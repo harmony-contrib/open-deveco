@@ -10,7 +10,7 @@ members = [
     "crates/dap",
     "crates/preview",
     "crates/profiler",
-    "crates/app",
+    "crates/desktop",
 ]
 
 [workspace.package]
@@ -29,14 +29,14 @@ open-deveco-dap = { path = "crates/dap" }
 open-deveco-preview = { path = "crates/preview" }
 open-deveco-profiler = { path = "crates/profiler" }
 
-gpui = { package = "gpui-fast", version = "0.1.20", default-features = false, features = ["font-kit", "wayland"] }
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.20", default-features = false, features = ["font-kit", "wayland"] }
+log = "0.4"
+env_logger = "0.11"
 
-# 后续接入外部库时在此统一固定版本（参见 DEPENDENCIES.md）：
-# gpui-component = "..."
-# tokio = { version = "...", features = ["full"] }
-# serde = { version = "...", features = ["derive"] }
-# serde_json = "..."
-# json5 = "..."
-# lsp-types = "..."
-# hdc_rs = "..."
+# NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库
+nsh-core = "0.8.0"
+nsh-base = { version = "0.8.0", default-features = false, features = ["editor", "highlight", "term"] }
+nsh-engine = { version = "0.8.0", default-features = false }
+nsh-testing = { version = "0.8.0", default-features = false }
+nsh-platform-linux = { version = "0.8.0", default-features = false, features = ["editor", "highlight", "term", "svg"] }
+nsh-platform-macos = { version = "0.8.0", default-features = false, features = ["editor", "highlight", "term", "svg"] }
+nsh-platform-windows = { version = "0.8.0", default-features = false, features = ["editor", "highlight", "term", "svg"] }

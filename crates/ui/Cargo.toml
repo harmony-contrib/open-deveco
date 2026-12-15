@@ -6,5 +6,10 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
+nsh-core.workspace = true
+nsh-base.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+nsh-engine.workspace = true
+nsh-testing.workspace = true

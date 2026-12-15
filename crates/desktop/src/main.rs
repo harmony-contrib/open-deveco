@@ -1,10 +1,13 @@
-//! `open-deveco-app` 应用装配入口。
+//! `open-deveco-desktop` 桌面版宿主入口（Windows / Linux / macOS）。
 //!
-//! 仅负责实例化各独立功能 crate 并注入 `AppServices`，再移交 `open-deveco-ui` 启动 GPUI 桌面窗口。
+//! 仅负责实例化各独立功能 crate 并注入 `open-deveco-ui`，再通过对应桌面平台 `nsh-platform-*` 后端启动窗口。
+
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use nsh_core::platform::Appearance;
 use open_deveco_build::BuildRunner;
 use open_deveco_core::AppServices;
 use open_deveco_dap::DapManager;
@@ -13,7 +16,14 @@ use open_deveco_lsp::LspManager;
 use open_deveco_preview::PlaceholderPreviewService;
 use open_deveco_profiler::PlaceholderProfilerService;
 use open_deveco_project::ProjectManager;
-use open_deveco_ui::{inspect_shell_state, run_gpui_app};
+use open_deveco_ui::{inspect_shell_state, set_app_services};
+
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(target_os = "windows")]
+use nsh_platform_windows as platform;
 
 fn assemble_services() -> AppServices {
     AppServices {
@@ -27,14 +37,15 @@ fn assemble_services() -> AppServices {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    env_logger::init();
     let services = assemble_services();
-    let headless = std::env::args().any(|arg| arg == "--headless");
 
-    if headless {
+    if std::env::args().any(|arg| arg == "--headless") {
         return match inspect_shell_state(&services) {
             Ok(state) => {
-                println!("Open-DevEco GPUI shell initialized (headless):");
+                println!("Open-DevEco NSH desktop shell initialized (headless):");
                 println!("  lsp      : {}", state.lsp_backend);
                 println!("  project  : {}", state.project_backend);
                 println!("  build    : {}", state.build_backend);
@@ -51,21 +62,32 @@ fn main() -> ExitCode {
         };
     }
 
-    match run_gpui_app(services) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("Failed to launch Open-DevEco GPUI app: {err}");
-            ExitCode::FAILURE
-        }
-    }
+    set_app_services(services);
+    platform::run_app(
+        platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
+        platform::AppOptions {
+            title: "Open-DevEco".to_owned(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            app_id: "com.opendeveco.desktop".to_owned(),
+            size: (1280, 820),
+            appearance: Appearance::Dark,
+            ..Default::default()
+        },
+    );
+    ExitCode::SUCCESS
 }
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+compile_error!(
+    "crates/desktop targets Windows, macOS and Linux; add a dedicated host crate for other targets."
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn app_assembles_all_independent_modules() {
+    fn desktop_assembles_all_independent_modules() {
         let services = assemble_services();
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(stub)");

@@ -26,7 +26,7 @@ open-deveco/
 ├── DEPENDENCIES.md            # 依赖调研与占位清单
 └── crates/
     ├── core/                  # 公共抽象层：领域模型、通用 Trait、事件/消息总线、错误类型（极薄，不含具体实现）
-    ├── ui/                    # 【独立模块】基于 GPUI 的桌面宿主、窗口布局、编辑器视图、终端面板、日志/调试 UI（只依赖 core 抽象）
+    ├── ui/                    # 【独立模块】基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 界面、编辑器视图、面板与控件库（只依赖 core 抽象，不直接绑定平台后端）
     ├── lsp/                   # 【独立模块】多语言 LSP 管理、oxc-ark (oxk) 集成、@arkts/language-server、clangd 调度
     ├── project/               # 【独立模块】Hvigor 工程识别、oh-package.json5 / module.json5 解析、$r() 资源索引
     ├── build/                 # 【独立模块】hvigorw / ohpm / restool / hap-sign-tool 构建与签名流水线
@@ -34,17 +34,20 @@ open-deveco/
     ├── dap/                   # 【独立模块】arkts-dap / CDP 桥接、lldb-dap Native 调试会话管理
     ├── preview/               # 【独立模块 / 占位】ArkUI Previewer 抽象接口与后端适配（预留热重载 / PC 预览实现）
     ├── profiler/              # 【独立模块 / 占位】CPU/Heap 采样解析、Trace 采集与分析数据适配
-    └── app/                   # 二进制装配入口（仅负责依赖注入、生命周期装配与启动各独立模块）
+    └── desktop/               # 桌面版宿主入口（Windows / Linux / macOS，基于 nsh-platform-* 装配并启动各独立模块；未来鸿蒙版可独立新增 harmonyos 宿主入口）
 ```
 
 ### 2.2 模块边界与依赖规则（强制）
 
 1. **单向依赖、禁止循环依赖**：
    - `core` 不得依赖任何业务模块（`ui`、`lsp`、`build`、`device` 等）。
-   - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `app` 进行编排。
+   - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
 2. **UI 与底层能力彻底分离**：
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw` 子进程、解析 AST 或直接处理底层 socket/LSP 协议细节。
-   - `ui` 统一基于 **GPUI**（`gpui` + `gpui-component`）构建，只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，确保核心模块支持无头运行（CLI / 测试模式）且业务与渲染完全解耦。
+   - `ui` 统一基于 **NSH（`nsh-core` + `nsh-base`）** 构建，不直接依赖具体平台的 `nsh-platform-*` crate；只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，从而做到：
+     - 核心业务模块支持无头运行（CLI / 测试模式）；
+     - `crates/desktop`（`nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows`）负责桌面版运行；
+     - 未来接入 `nsh-platform-harmonyos` 即可直接复用同一套 `crates/ui` 适配鸿蒙版。
 3. **LSP 独立成块**：
    - 语法分析、Formatting/Lint（如 `oxc-ark`）、Node Sidecar 托管（`@arkts/language-server`）、C++ `clangd`、JSON5 Schema 校验全部封装在 `crates/lsp` 内，对外仅暴露标准的文档同步、补全、诊断、跳转等服务接口。
 4. **可插拔与占位模块规范**：

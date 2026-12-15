@@ -1,0 +1,7 @@
+{
+  "name": "Open-DevEco",
+  "id": "com.opendeveco.desktop",
+  "appearance": "dark",
+  "rust": "../ui",
+  "root": "App"
+}

@@ -1,6 +1,6 @@
 # Open-DevEco IDE 依赖与技术栈全景分析
 
-> **目标**：搭建一个运行在 **Windows / Linux / macOS** 桌面平台、功能与 **DevEco Studio** 相当的开源 IDE（`open-deveco`），覆盖鸿蒙应用工程管理、ArkTS/ArkUI（及 C++/Cangjie）编辑与 LSP、构建打包、签名、设备连接、断点调试、UI 预览与性能分析等全链路能力。（注：IDE 宿主本身**仅支持 Windows / Linux / macOS**，暂不考虑推出鸿蒙端/HarmonyOS PC 运行版本。）
+> **目标**：搭建一个当前面向 **Windows / Linux / macOS** 桌面平台（`crates/desktop`）、功能与 **DevEco Studio** 相当的开源 IDE（`open-deveco`），覆盖鸿蒙应用工程管理、ArkTS/ArkUI（及 C++/Cangjie）编辑与 LSP、构建打包、签名、设备连接、断点调试、UI 预览与性能分析等全链路能力。UI 层采用 **NSH（Native Shell, `https://nsh.dev/docs/`）** 编写，先落地桌面版，同时为未来通过 `nsh-platform-harmonyos` 适配鸿蒙版保留平滑路径。
 >
 > **说明**：本文档基于对 `github.com/ohos-rs`、`github.com/richerfu` 及其紧密关联的鸿蒙开源工具链社区（如 `ohosvscode` / Arkcode、OpenHarmony 官方工具链）的调研整理。受限于网络检索粒度（例如 `ohos-rs` 下约 30 个仓库未能逐一全量拉取源码核验），**尚未确认细节、暂无开源实现或属于官方闭源的部分均已标注 `[占位 / 待核验]`**。
 
@@ -35,18 +35,19 @@
 
 ## 3. 全栈所需库清单（按子系统拆解）
 
-> 本项目确定采用 **纯 Rust + GPUI** 桌面技术栈（面向 **Windows / Linux / macOS**，暂不考虑鸿蒙宿主版本，结合必要的官方 CLI / Language Server Sidecar），`crates/ui` 完全围绕 `gpui` 及其组件生态构建。
+> 本项目确定采用 **纯 Rust + NSH（Native Shell）** 技术栈：`crates/ui` 基于平台无关的 `nsh-core` + `nsh-base` 编写 UI，当前由 `crates/desktop` 通过 `nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows` 运行在桌面端；未来只需对接 `nsh-platform-harmonyos` 即可复用同一套 UI 适配鸿蒙版。
 
-### 3.1 IDE 宿主、GPUI 界面框架与编辑器核心
+### 3.1 IDE 宿主、NSH 界面框架与编辑器核心
 
-| 能力 | 选定库 / 组件（Rust + GPUI） | 来源 | 作用说明 |
+| 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
-| **桌面 UI 框架** | `gpui`（Zed 开源 GPU 加速框架） | `zed-industries/gpui` / crates.io | 负责主窗口、GPU 渲染管线、事件分发、异步 `Entity` / `Context` 状态驱动与 120 FPS 高刷绘制 |
-| **IDE 基础 UI 组件库** | `gpui-component` | crates.io / `longbridge/gpui-component` | 提供 Dock 多窗格布局、文件树、虚拟列表、数据表格、输入框、菜单、弹窗与表单等开箱即用组件 |
-| **代码编辑器组件** | 基于 `gpui` + `ropey` + `cosmic-text`（参考 Zed `editor` 架构） | crates.io / 自研 | 文本缓冲区（Rope）、多光标、代码折叠、虚拟滚动、诊断波浪线、补全浮层与 Inlay Hints |
-| **通用语法高亮** | `tree-sitter` + `[占位: tree-sitter-arkts / tree-sitter-ets]` | crates.io / 需扩展 | 配合 TextMate 规则或基于 `tree-sitter-typescript` 扩展实现 `.ets` 语法高亮，也可结合 `oxc-ark` AST 语义高亮 |
-| **内置终端（Terminal）** | `portable-pty` + `alacritty_terminal`（GPUI 终端视图渲染） | crates.io | 在 GPUI 面板中运行 `hvigorw`、`ohpm`、`hdc shell`、Git 等交互式命令行 |
-| **异步运行时与 IPC** | `tokio`、`serde`、`serde_json`、`json5` | crates.io | 全系统的进程管理、JSON-RPC 通信、JSON5 配置读写（配合 GPUI 异步任务桥接） |
+| **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、指令挂载与窗口原语 |
+| **IDE 基础 UI 组件与编辑器** | `nsh-base`（Apache-2.0） | `longbridge/nsh` / crates.io | 内置无样式基础设施及 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`Terminal`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-linux`（GTK 4）、`nsh-platform-macos`、`nsh-platform-windows` | `longbridge/nsh` / crates.io | 将 `crates/ui` 渲染为各桌面操作系统的原生界面，并负责窗口管理、输入法与原生菜单 |
+| **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
+| **无头 UI 测试框架** | `nsh-testing`（`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、视图状态与布局 |
+| **内置终端进程桥接（PTY）** | `portable-pty`（配合 `nsh_base::terminal`） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
+| **异步运行时与序列化** | `tokio`、`serde`、`serde_json`、`json5` | crates.io | 后台进程调度、JSON-RPC 通信、JSON5 配置读写 |
 | **文件监听与快速检索** | `notify`、`ignore`、`grep-searcher`（ripgrep 内核） | crates.io | 工作区文件变更监听、全局文本搜索、`.gitignore` 过滤 |
 
 ---
@@ -126,9 +127,9 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 
 | 模块 | 所需库 / 现状 | 状态 | 说明与可行替代方案 |
 | :--- | :--- | :--- | :--- |
-| **ArkUI 实时预览器（Previewer）** | `ohosvscode/previewer-frontend` + OpenHarmony SDK `ide/tools/previewer`（`rich_previewer` / `lite_previewer`） | **`[半开源 / 需 GPUI 端适配]`** | `ohosvscode/previewer-frontend` 复刻了 Previewer 前端控制与展示逻辑，底层 Simulator 后端可调用 SDK 自带的 `rich_previewer` / `lite_previewer`。<br>**落地方案**：<br>1. 短期：通过 `hvigorw` 增量编译 + `hdc` 推送模拟器/真机；<br>2. 长期：参考 `ohosvscode/previewer-frontend` 对接 SDK `rich_previewer` 协议，并在 `crates/ui` 中用 **GPUI** 原生绘制预览画布与设备边框 |
-| **组件树 / UI 布局检查器（ArkUI Inspector）** | 参考 `hdckit` 布局抓取 + `hdc shell hidumper` / `uitest dumpLayout` | **`[有协议参考 / 需 GPUI 视图实现]`** | `ohosvscode/arkTS` 引入的 `hdckit` 已验证通过 HDC 抓取屏幕快照与 UI 布局树；Rust 侧可结合 `hdc_rs` / `uitest dumpLayout` 拉取布局树并在 GPUI 中绘制交互式节点树与属性面板 |
-| **性能与内存分析器（Profiler）** | `arkts-dap`（支持 `.cpuprofile` / `.heapsnapshot`）、`hdc` + `hitrace` / `rawheap` | **`[占位 / 缺少可视化 UI]`** | 底层采样文件可获取，但 IDE 内缺乏火焰图、内存分配时间轴展示：<br>- 后续基于 `gpui` 原生绘图能力实现火焰图与时间轴（解析侧参考 `inferno` / `pprof` 等格式） |
+| **ArkUI 实时预览器（Previewer）** | `ohosvscode/previewer-frontend` + OpenHarmony SDK `ide/tools/previewer`（`rich_previewer` / `lite_previewer`） | **`[半开源 / 需 NSH 端适配]`** | `ohosvscode/previewer-frontend` 复刻了 Previewer 前端控制与展示逻辑，底层 Simulator 后端可调用 SDK 自带的 `rich_previewer` / `lite_previewer`。<br>**落地方案**：<br>1. 短期：通过 `hvigorw` 增量编译 + `hdc` 推送模拟器/真机；<br>2. 长期：参考 `ohosvscode/previewer-frontend` 对接 SDK `rich_previewer` 协议，并在 `crates/ui` 中用 **NSH**（`image` / `canvas`）渲染预览画布与设备边框 |
+| **组件树 / UI 布局检查器（ArkUI Inspector）** | 参考 `hdckit` 布局抓取 + `hdc shell hidumper` / `uitest dumpLayout` | **`[有协议参考 / 需 NSH 视图实现]`** | `ohosvscode/arkTS` 引入的 `hdckit` 已验证通过 HDC 抓取屏幕快照与 UI 布局树；Rust 侧可结合 `hdc_rs` / `uitest dumpLayout` 拉取布局树并在 NSH（`tree`）中绘制交互式节点树与属性面板 |
+| **性能与内存分析器（Profiler）** | `arkts-dap`（支持 `.cpuprofile` / `.heapsnapshot`）、`hdc` + `hitrace` / `rawheap` | **`[占位 / 缺少可视化 UI]`** | 底层采样文件可获取，但 IDE 内缺乏火焰图、内存分配时间轴展示：<br>- 后续基于 NSH `canvas` / `plot` 原生绘图能力实现火焰图与时间轴（解析侧参考 `inferno` / `pprof` 等格式） |
 | **崩溃与冻屏日志分析（FaultLog）** | 端侧 `/data/log/faultlog/` 拉取 + SourceMap / `llvm-addr2line` 反解 | **`[占位 / 需整合]`** | 结合 `hdc` 自动拉取 `jscrash` / `cppcrash` / `appfreeze` 日志，并用编译产物的 `sourcemap.json` 和 `.so` 符号表自动还原堆栈 |
 
 ---
@@ -140,22 +141,23 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | 占位 ID | 模块名称 | 缺失 / 不确定原因 | 临时替代 / 落地建议 |
 | :--- | :--- | :--- | :--- |
 | **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 当前仅确认 `oxc-ark`、`ohos-rs` 等与桌面工具链/模板相关的仓库；其余仓库需进一步扫描 | 使用 GitHub API 拉取两个主页的完整 Repo 列表并补充到第 2 节 |
-| **`PLACEHOLDER-02`** | **ArkUI Previewer 桌面端渲染适配** | 底层 `rich_previewer`/`lite_previewer` 在 SDK 中可用，前端控制流可参考 `ohosvscode/previewer-frontend`，但缺少 GPUI 原生前端实现 | 预留 `PreviewBackend` Trait，短期用模拟器/真机增量部署替代，后续在 `crates/preview` 对接 `rich_previewer` 协议并在 GPUI 中渲染 |
+| **`PLACEHOLDER-02`** | **ArkUI Previewer 桌面端渲染适配** | 底层 `rich_previewer`/`lite_previewer` 在 SDK 中可用，前端控制流可参考 `ohosvscode/previewer-frontend`，但缺少 NSH 前端实现 | 预留 `PreviewBackend` Trait，短期用模拟器/真机增量部署替代，后续在 `crates/preview` 对接 `rich_previewer` 协议并在 NSH `crates/ui` 中渲染 |
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 预留 SDK Provider 抽象，支持用户手动指向本地已安装的 DevEco Studio SDK / 模拟器路径（如 `ets.sdkPath`） |
 | **`PLACEHOLDER-04`** | **ArkTS 纯 Rust 语义分析与类型推导** | `oxc-ark` 强项在解析/Lint/格式化，尚不能独立覆盖完整 ArkTS 1.0/1.1/1.2 类型系统 | 预留 `LanguageService` 接口：初期内置 Node Sidecar 运行 `@arkts/language-server` (`ohos-typescript`)，后续逐步将能力下沉至 `oxc-ark` |
 | **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 先通过解析 `build-profile.json5` + `hvigorw` 命令行标准输出构建工程模型，再按需适配 Hvigor Tooling Model |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与自动签名** | 涉及华为 AppGallery Connect 登录、OAuth、云测及自动申请 Debug/Release 证书 | 预留 `SigningProvider` 接口：初期支持本地 `hap-sign-tool.jar` 手动证书配置与 `connect-api-cli` 外部调用 |
-| **`PLACEHOLDER-07`** | **ArkUI Inspector & Profiler 可视化面板** | 布局/快照抓取可参考 `hdckit`，采样文件可由 `arkts-dap` 获取，但缺少 GPUI 可视化时间轴与树形检查器 UI | 在 Rust 中参考 `hdckit` + `uitest dumpLayout` + `hilog` 采集数据，结合 GPUI 原生组件绘制布局树、火焰图与时间轴面板 |
+| **`PLACEHOLDER-07`** | **ArkUI Inspector & Profiler 可视化面板** | 布局/快照抓取可参考 `hdckit`，采样文件可由 `arkts-dap` 获取，但缺少 NSH 可视化时间轴与树形检查器 UI | 在 Rust 中参考 `hdckit` + `uitest dumpLayout` + `hilog` 采集数据，结合 NSH `tree` / `canvas` / `plot` 绘制布局树、火焰图与时间轴面板 |
 | **`PLACEHOLDER-08`** | **工程模板库与代码片段（Templates）** | DevEco 自带丰富的 Empty Ability / 元服务 / NDK / AtomicService 模板 | 需单独建立开源模板仓库（类似 `ohos-rs/example` + OpenHarmony 官方 Samples 裁剪） |
 
 ---
 
-## 5. 确定的 MVP 技术栈组合方案（Rust + GPUI）
+## 5. 确定的 MVP 技术栈组合方案（Rust + NSH）
 
 从零开始把 `open-deveco` 跑通一个 **可写代码 + 可诊断/格式化 + 可构建 + 可签名 + 可推送真机/模拟器 + 可断点调试** 的最小闭环，采用以下统一装配方案：
 
-1. **IDE 壳与编辑器 UI（`crates/ui`，Windows / Linux / macOS）**：
-   - **GPUI**（`gpui` / `gpui-fast` + `gpui-component`）+ `ropey` + `cosmic-text` + `tree-sitter` + `portable-pty` + `alacritty_terminal`
+1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
+   - `crates/ui`：**NSH**（`nsh-core` + `nsh-base`，内置 `Editor`、`Tabs`、`Tree`、`Terminal`、`Theme` 等跨平台组件）
+   - `crates/desktop`：`nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows`（桌面端入口；未来鸿蒙版只需新增宿主接入 `nsh-platform-harmonyos`）
 2. **语言智能（LSP & Lint，`crates/lsp`）**：
    - `ohos-rs/oxc-ark`（直接作为 Rust 库或 Sidecar 提供极速 Format 与 Lint）
    - `ohosvscode/arkTS` 的 `@arkts/language-server`（Node Sidecar 提供完整 `.ets` 类型检查、补全与跳转）

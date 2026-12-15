@@ -1,6 +1,6 @@
 # Open-DevEco
 
-一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），面向 **Windows / Linux / macOS** 桌面平台（暂不考虑鸿蒙系统运行版本），基于 **Rust + GPUI** 模块化架构打造，整合社区高性能语言工具链与官方命令行工具，提供轻量、高帧率、可扩展且核心能力可无头验证的开发体验。
+一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），当前聚焦 **Windows / Linux / macOS** 桌面平台（`crates/desktop`），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，先落地桌面版同时为未来无缝适配鸿蒙版打好 UI 跨端基础。
 
 > **当前状态**：项目处于早期规划与架构设计阶段（已完成依赖调研、架构约束与模块边界定义）。
 
@@ -34,7 +34,7 @@ open-deveco/
 ├── DEPENDENCIES.md    # 技术栈选型、开源库清单与缺口占位分析
 └── crates/            # （规划中）按功能域隔离的独立模块
     ├── core/          # 公共领域模型、Trait 抽象、事件/消息总线
-    ├── ui/            # 基于 GPUI 的桌面宿主、编辑器视图、面板与交互界面
+    ├── ui/            # 基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图与控件库
     ├── lsp/           # 多语言 LSP、oxc-ark 集成、格式化与 Lint
     ├── project/       # Hvigor 工程模型、配置解析与资源索引
     ├── build/         # hvigorw / ohpm / 签名构建流水线
@@ -42,7 +42,7 @@ open-deveco/
     ├── dap/           # ArkTS / Native 调试会话管理
     ├── preview/       # [占位] ArkUI Previewer 适配层
     ├── profiler/      # [占位] 性能与内存分析适配层
-    └── app/           # 应用装配与启动入口
+    └── desktop/       # 桌面版宿主入口（Windows / Linux / macOS，基于 nsh-platform-*）
 ```
 
 ---
