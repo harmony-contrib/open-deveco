@@ -34,7 +34,7 @@ open-deveco/
     ├── dap/                   # 【独立模块】arkts-dap / CDP 桥接、lldb-dap Native 调试会话管理
     ├── preview/               # 【独立模块 / 占位】ArkUI Previewer 抽象接口与后端适配（预留热重载 / PC 预览实现）
     ├── profiler/              # 【独立模块 / 占位】CPU/Heap 采样解析、Trace 采集与分析数据适配
-    └── desktop/               # 桌面版宿主入口（Windows / Linux / macOS，基于 nsh-platform-* 装配并启动各独立模块；未来鸿蒙版可独立新增 harmonyos 宿主入口）
+    └── desktop/               # 桌面版宿主入口（Windows / Linux / macOS，统一基于 nsh-platform-gpui 装配并启动各独立模块；未来鸿蒙版可独立新增 harmonyos 宿主入口）
 ```
 
 ### 2.2 模块边界与依赖规则（强制）
@@ -46,7 +46,7 @@ open-deveco/
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw` 子进程、解析 AST 或直接处理底层 socket/LSP 协议细节。
    - `ui` 统一基于 **NSH（`nsh-core` + `nsh-base`）** 构建，不直接依赖具体平台的 `nsh-platform-*` crate；只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，从而做到：
      - 核心业务模块支持无头运行（CLI / 测试模式）；
-     - `crates/desktop`（`nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows`）负责桌面版运行；
+     - `crates/desktop` 统一通过 **`nsh-platform-gpui`**（覆盖 Windows / Linux / macOS）负责桌面版运行；
      - 未来接入 `nsh-platform-harmonyos` 即可直接复用同一套 `crates/ui` 适配鸿蒙版。
 3. **LSP 独立成块**：
    - 语法分析、Formatting/Lint（如 `oxc-ark`）、Node Sidecar 托管（`@arkts/language-server`）、C++ `clangd`、JSON5 Schema 校验全部封装在 `crates/lsp` 内，对外仅暴露标准的文档同步、补全、诊断、跳转等服务接口。

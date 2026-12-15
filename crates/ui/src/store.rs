@@ -1109,7 +1109,7 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
             CopyPathKind::Relative => (file.path.to_string(), "相对路径"),
             CopyPathKind::FileName => (file.display_name.to_string(), "文件名"),
         };
-        let _ = nsh_core::element::set_clipboard(value.clone());
+        let _ = set_clipboard_text(value.clone());
         s.status_message = format!("已复制{label}: {value}").into();
         push_log(s, format!("[clipboard] Copied {label}: {value}"));
     });

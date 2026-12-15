@@ -42,13 +42,14 @@ open-deveco/
     ├── dap/           # ArkTS / Native 调试会话管理
     ├── preview/       # [占位] ArkUI Previewer 适配层
     ├── profiler/      # [占位] 性能与内存分析适配层
-    └── desktop/       # 桌面版宿主入口（Windows / Linux / macOS，基于 nsh-platform-*）
+    └── desktop/       # 桌面版宿主入口（Windows / Linux / macOS，统一基于 nsh-platform-gpui）
 ```
 
 ---
 
 ## 相关文档
 
+- [PLAN.md](./PLAN.md) — 分阶段开发计划与路线图（UI/GPUI 基线已定，后续 Phase 2~6 推进规划）
 - [DEPENDENCIES.md](./DEPENDENCIES.md) — 所需开源库、工具链依赖及闭源缺口占位清单
 - [AGENTS.md](./AGENTS.md) — 模块边界规则、GPL-3.0 协议规范与开发约定
 

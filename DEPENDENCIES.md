@@ -35,7 +35,7 @@
 
 ## 3. 全栈所需库清单（按子系统拆解）
 
-> 本项目确定采用 **纯 Rust + NSH（Native Shell）** 技术栈：`crates/ui` 基于平台无关的 `nsh-core` + `nsh-base` 编写 UI，当前由 `crates/desktop` 通过 `nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows` 运行在桌面端；未来只需对接 `nsh-platform-harmonyos` 即可复用同一套 UI 适配鸿蒙版。
+> 本项目确定采用 **纯 Rust + NSH（Native Shell）** 技术栈：`crates/ui` 基于平台无关的 `nsh-core` + `nsh-base` 编写 UI，当前由 `crates/desktop` 通过 **`nsh-platform-gpui`**（GPUI 统一桌面渲染后端，覆盖 Windows / Linux / macOS）运行在桌面端；未来只需对接 `nsh-platform-harmonyos` 即可复用同一套 UI 适配鸿蒙版。
 
 ### 3.1 IDE 宿主、NSH 界面框架与编辑器核心
 
@@ -43,7 +43,7 @@
 | :--- | :--- | :--- | :--- |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、指令挂载与窗口原语 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（Apache-2.0） | `longbridge/nsh` / crates.io | 内置无样式基础设施及 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`Terminal`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
-| **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-linux`（GTK 4）、`nsh-platform-macos`、`nsh-platform-windows` | `longbridge/nsh` / crates.io | 将 `crates/ui` 渲染为各桌面操作系统的原生界面，并负责窗口管理、输入法与原生菜单 |
+| **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-gpui`（`gpui-fast` 后端） | `longbridge/nsh` / crates.io | 统一在 Windows / Linux / macOS 三大桌面平台通过 GPUI GPU 加速绘制 `crates/ui`，并处理窗口、输入法与剪贴板 |
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
 | **无头 UI 测试框架** | `nsh-testing`（`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、视图状态与布局 |
 | **内置终端进程桥接（PTY）** | `portable-pty`（配合 `nsh_base::terminal`） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
@@ -158,7 +158,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 
 1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
    - `crates/ui`：**NSH**（`nsh-core` + `nsh-base`，内置 `Editor`、`Tabs`、`Tree`、`Terminal`、`Theme` 等跨平台组件）
-   - `crates/desktop`：`nsh-platform-linux` / `nsh-platform-macos` / `nsh-platform-windows`（桌面端入口；未来鸿蒙版只需新增宿主接入 `nsh-platform-harmonyos`）
+   - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS 桌面端；未来鸿蒙版只需新增宿主接入 `nsh-platform-harmonyos`）
 2. **语言智能（LSP & Lint，`crates/lsp`）**：
    - `ohos-rs/oxc-ark`（直接作为 Rust 库或 Sidecar 提供极速 Format 与 Lint）
    - `ohosvscode/arkTS` 的 `@arkts/language-server`（Node Sidecar 提供完整 `.ets` 类型检查、补全与跳转）
