@@ -4,6 +4,7 @@
 
 use nsh_base::{button, context_menu, menu, menu_item, menu_separator, submenu, tab, theme};
 use nsh_core::LineHeight;
+use nsh_core::element::IntoProp;
 use nsh_core::prelude::*;
 
 use crate::icons;
@@ -139,9 +140,9 @@ pub fn secondary_icon_button(
 }
 
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
-pub fn icon_button(
+pub fn icon_button<M>(
     glyph: &'static str,
-    label: &'static str,
+    label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -173,9 +174,9 @@ pub fn icon_button(
 }
 
 /// 侧边竖向工具窗口按钮条项（Left/Right Tool Window Stripe）。
-pub fn stripe_button(
+pub fn stripe_button<M>(
     glyph: &'static str,
-    label: &'static str,
+    label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -300,7 +301,10 @@ pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 
 /// 顶部下拉菜单封装。
-pub fn top_menu(label: &'static str, items: Vec<nsh_base::MenuItemElement>) -> impl IntoElement {
+pub fn top_menu(
+    label: impl IntoReactive<SharedString>,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
     let mut m = menu()
         .offset(px(4.0))
         .popup_style(|s| {
@@ -334,7 +338,10 @@ pub fn top_menu(label: &'static str, items: Vec<nsh_base::MenuItemElement>) -> i
 }
 
 /// 顶部下拉菜单项。
-pub fn menu_action(label: &'static str, on_select: impl Fn() + 'static) -> nsh_base::MenuItemElement {
+pub fn menu_action(
+    label: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> nsh_base::MenuItemElement {
     menu_item()
         .on_select(on_select)
         .px_2p5()
@@ -352,7 +359,7 @@ pub fn menu_action(label: &'static str, on_select: impl Fn() + 'static) -> nsh_b
 /// 底部工具窗口条切换按钮（DevEco 4.1 Classic 带图标+文字样式）。
 pub fn bottom_stripe_button(
     glyph: &'static str,
-    label: &'static str,
+    label: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {

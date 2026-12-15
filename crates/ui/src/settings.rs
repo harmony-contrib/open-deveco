@@ -5,6 +5,7 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
 use crate::controls::{primary_button, secondary_button};
+use crate::i18n::{tr, tr_string};
 use crate::store;
 
 pub fn settings_modal() -> impl IntoElement {
@@ -36,54 +37,54 @@ pub fn settings_modal() -> impl IntoElement {
                                 .flex_col()
                                 .gap_0p5()
                                 .child(
-                                    text("SDK 与工具链设置")
+                                    text(tr("settings.title"))
                                         .text_size(px(15.0))
                                         .line_height(LineHeight::Normal)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(move || theme().popover_foreground),
                                 )
                                 .child(
-                                    text("配置保存在本地 SQLite 数据库，供构建、LSP Sidecar 与 HDC 调度复用")
+                                    text(tr("settings.subtitle"))
                                         .text_size(px(12.0))
                                         .line_height(LineHeight::Normal)
                                         .text_color(move || theme().muted_foreground),
                                 ),
                         )
-                        .child(secondary_button("自动探测", store::detect_toolchain_draft)),
+                        .child(secondary_button(tr("settings.auto_detect"), store::detect_toolchain_draft)),
                 )
                 .child(field_row(
-                    "SDK 根目录",
-                    "OpenHarmony / HarmonyOS SDK 路径（如 ~/OpenHarmony/Sdk）",
+                    tr("settings.sdk_root"),
+                    tr_string("settings.sdk_placeholder"),
                     store::draft_sdk_path,
                     store::set_draft_sdk_path,
                 ))
                 .child(field_row(
-                    "ohpm",
-                    "ohpm 可执行文件路径",
+                    tr("settings.ohpm_label"),
+                    tr_string("settings.ohpm_placeholder"),
                     store::draft_ohpm_path,
                     store::set_draft_ohpm_path,
                 ))
                 .child(field_row(
-                    "hvigorw",
-                    "hvigorw 可执行文件路径（或留空使用工程内置 hvigorw）",
+                    tr("settings.hvigorw_label"),
+                    tr_string("settings.hvigorw_placeholder"),
                     store::draft_hvigorw_path,
                     store::set_draft_hvigorw_path,
                 ))
                 .child(field_row(
-                    "hdc",
-                    "hdc 可执行文件路径",
+                    tr("settings.hdc_label"),
+                    tr_string("settings.hdc_placeholder"),
                     store::draft_hdc_path,
                     store::set_draft_hdc_path,
                 ))
                 .child(field_row(
-                    "Node.js",
-                    "Node.js 路径（用于 @arkts/language-server Sidecar）",
+                    tr("settings.node_label"),
+                    tr_string("settings.node_placeholder"),
                     store::draft_node_path,
                     store::set_draft_node_path,
                 ))
                 .child(field_row(
-                    "JAVA_HOME",
-                    "JDK 根目录（用于 hap-sign-tool.jar 签名）",
+                    tr("settings.java_label"),
+                    tr_string("settings.java_placeholder"),
                     store::draft_java_home,
                     store::set_draft_java_home,
                 ))
@@ -94,15 +95,15 @@ pub fn settings_modal() -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(secondary_button("取消", store::close_settings_modal))
-                        .child(primary_button("保存设置", store::save_toolchain_modal)),
+                        .child(secondary_button(tr("modals.cancel"), store::close_settings_modal))
+                        .child(primary_button(tr("settings.save"), store::save_toolchain_modal)),
                 ),
         )
 }
 
 fn field_row(
-    label: &'static str,
-    placeholder_text: &'static str,
+    label: impl IntoReactive<SharedString>,
+    placeholder_text: impl IntoReactive<String>,
     get_val: fn() -> String,
     set_val: fn(String),
 ) -> impl IntoElement {

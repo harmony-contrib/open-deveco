@@ -17,6 +17,7 @@ use crate::controls::{
     lucide_icon, menu_action, menu_divider, primary_button, primary_icon_button,
     secondary_button, secondary_icon_button, stripe_button, top_menu, with_context_menu,
 };
+use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons;
 use crate::store::{
     self, BottomTab, CopyPathKind, LeftToolTab, RightPanelTab, SplitDirection,
@@ -82,53 +83,77 @@ fn menu_bar_row() -> impl IntoElement {
                         .h(px(18.0)),
                 )
                 .child(top_menu(
-                    "文件",
+                    tr("menu.file"),
                     vec![
-                        menu_action("打开项目...", store::open_project_dialog),
-                        menu_action("新建项目...", store::create_project_stub),
-                        menu_action("保存当前文件", store::save_active_file),
-                        menu_action("返回欢迎页", store::back_to_welcome),
+                        menu_action(tr("menu.open_project"), store::open_project_dialog)
+                            .into_element(),
+                        menu_action(tr("menu.new_project"), store::create_project_stub)
+                            .into_element(),
+                        menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
+                        menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                     ],
                 ))
                 .child(top_menu(
-                    "视图",
+                    tr("menu.view"),
                     vec![
-                        menu_action("切换项目文件树", store::toggle_left_sidebar),
-                        menu_action("切换右侧辅助栏", store::toggle_right_panel),
-                        menu_action("切换底部工具栏", store::toggle_bottom_panel),
+                        menu_action(tr("menu.toggle_explorer"), store::toggle_left_sidebar)
+                            .into_element(),
+                        menu_action(tr("menu.toggle_right_panel"), store::toggle_right_panel)
+                            .into_element(),
+                        menu_action(tr("menu.toggle_bottom_panel"), store::toggle_bottom_panel)
+                            .into_element(),
                     ],
                 ))
                 .child(top_menu(
-                    "代码",
-                    vec![menu_action("代码检查 (Lint)", store::trigger_lint)],
+                    tr("menu.code"),
+                    vec![menu_action(tr("menu.code_lint"), store::trigger_lint).into_element()],
                 ))
                 .child(top_menu(
-                    "构建",
+                    tr("menu.build"),
                     vec![
-                        menu_action("同步工程 (Sync Hvigor)", store::trigger_sync),
-                        menu_action("构建当前目标", store::trigger_build),
-                        menu_action("切换产物类型 (HAP/HSP/APP)", store::cycle_build_target),
+                        menu_action(tr("menu.sync_project"), store::trigger_sync).into_element(),
+                        menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
+                        menu_action(tr("menu.cycle_target"), store::cycle_build_target)
+                            .into_element(),
                     ],
                 ))
                 .child(top_menu(
-                    "运行",
+                    tr("menu.run"),
                     vec![
-                        menu_action("运行 'entry'", store::trigger_run),
-                        menu_action("调试 'entry'", store::trigger_debug),
+                        menu_action(tr("menu.run_entry"), store::trigger_run).into_element(),
+                        menu_action(tr("menu.debug_entry"), store::trigger_debug).into_element(),
                     ],
                 ))
                 .child(top_menu(
-                    "工具",
+                    tr("menu.tools"),
                     vec![
-                        menu_action("SDK 与工具链设置...", store::open_settings_modal),
-                        menu_action("刷新设备列表 (HDC)", store::refresh_devices),
-                        menu_action("打开 Previewer", store::trigger_preview),
-                        menu_action("打开 Profiler", store::trigger_profiler),
+                        menu_action(tr("menu.sdk_settings"), store::open_settings_modal)
+                            .into_element(),
+                        menu_action(tr("menu.refresh_devices"), store::refresh_devices)
+                            .into_element(),
+                        menu_action(tr("menu.open_previewer"), store::trigger_preview)
+                            .into_element(),
+                        menu_action(tr("menu.open_profiler"), store::trigger_profiler)
+                            .into_element(),
+                        menu_divider().into_element(),
+                        context_submenu(
+                            Some(icons::SLIDERS_HORIZONTAL),
+                            tr("menu.language"),
+                            LanguageOption::ALL.into_iter().map(|lang| {
+                                menu_action(lang.native_name(), move || {
+                                    store::set_ui_language(lang);
+                                })
+                                .into_element()
+                            }),
+                        )
+                        .into_element(),
                     ],
                 ))
                 .child(top_menu(
-                    "帮助",
-                    vec![menu_action("返回欢迎页 / 学习", store::back_to_welcome)],
+                    tr("menu.help"),
+                    vec![
+                        menu_action(tr("menu.welcome_learn"), store::back_to_welcome).into_element(),
+                    ],
                 )),
         )
 }
@@ -231,27 +256,27 @@ fn run_toolbar() -> impl IntoElement {
                 .child(view().w(px(1.0)).h(px(18.0)).mx_1().bg(move || theme().border))
                 .child(secondary_icon_button(
                     icons::REFRESH_CW,
-                    "Sync",
+                    tr("toolbar.sync"),
                     store::trigger_sync,
                 ))
                 .child(secondary_icon_button(
                     icons::HAMMER,
-                    "Build",
+                    tr("toolbar.build"),
                     store::trigger_build,
                 ))
                 .child(primary_icon_button(
                     icons::PLAY,
-                    "Run",
+                    tr("toolbar.run"),
                     store::trigger_run,
                 ))
                 .child(secondary_icon_button(
                     icons::BUG,
-                    "Debug",
+                    tr("toolbar.debug"),
                     store::trigger_debug,
                 ))
                 .child(secondary_icon_button(
                     icons::CHECK_CIRCLE,
-                    "Lint",
+                    tr("toolbar.lint"),
                     store::trigger_lint,
                 )),
         )
@@ -285,19 +310,19 @@ fn left_tool_stripe() -> impl IntoElement {
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
             icons::FOLDER_TREE,
-            "Project",
+            tr("tabs.project"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Project,
             move || store::select_left_stripe_tab(LeftToolTab::Project),
         ))
         .child(stripe_button(
             icons::PACKAGE,
-            "Resource ($r)",
+            tr("tabs.resource"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Resource,
             move || store::select_left_stripe_tab(LeftToolTab::Resource),
         ))
         .child(stripe_button(
             icons::LIST_TREE,
-            "Structure",
+            tr("tabs.structure"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure,
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
         ))
@@ -335,37 +360,37 @@ fn left_explorer_panel() -> impl IntoElement {
                         .gap_0p5()
                         .child(icon_button(
                             icons::FILE_PLUS,
-                            "新建文件",
+                            tr("explorer.new_file"),
                             || false,
                             || store::begin_new_entry(String::new(), false),
                         ))
                         .child(icon_button(
                             icons::FOLDER_PLUS,
-                            "新建文件夹",
+                            tr("explorer.new_folder"),
                             || false,
                             || store::begin_new_entry(String::new(), true),
                         ))
                         .child(icon_button(
                             icons::LOCATE_FIXED,
-                            "定位当前文件",
+                            tr("explorer.locate_file"),
                             || false,
                             store::locate_active_file,
                         ))
                         .child(icon_button(
                             icons::CHEVRONS_DOWN_UP,
-                            "全部折叠",
+                            tr("explorer.collapse_all"),
                             || false,
                             store::collapse_all_dirs,
                         ))
                         .child(icon_button(
                             icons::REFRESH_CW,
-                            "刷新目录",
+                            tr("explorer.refresh"),
                             || false,
                             store::refresh_workspace_tree,
                         ))
                         .child(icon_button(
                             icons::X,
-                            "收起左侧面板",
+                            tr("explorer.hide_panel"),
                             || false,
                             store::toggle_left_sidebar,
                         )),
@@ -403,7 +428,7 @@ fn resource_index_body() -> impl IntoElement {
             .child(when(
                 move || store::indexed_resources().is_empty(),
                 || {
-                    text("当前工程未索引到 resources/ 资源项")
+                    text(tr("explorer.no_resources"))
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground)
@@ -468,7 +493,7 @@ fn structure_outline_body() -> impl IntoElement {
             .child(when(
                 move || store::outline_symbols().is_empty(),
                 || {
-                    text("当前文件暂无可识别结构符号")
+                    text(tr("explorer.no_outline"))
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground)
@@ -648,7 +673,7 @@ fn project_tree_body() -> impl IntoElement {
                 let mut menu_items = vec![
                     context_menu_action(
                         Some(icons::FILE_PLUS),
-                        "新建文件…",
+                        tr("tree_menu.new_file"),
                         None,
                         || false,
                         {
@@ -659,7 +684,7 @@ fn project_tree_body() -> impl IntoElement {
                     .into_element(),
                     context_menu_action(
                         Some(icons::FOLDER_PLUS),
-                        "新建文件夹…",
+                        tr("tree_menu.new_folder"),
                         None,
                         || false,
                         move || store::begin_new_entry(target_dir_for_menu.clone(), true),
@@ -671,7 +696,7 @@ fn project_tree_body() -> impl IntoElement {
                     menu_items.push(
                         context_menu_action(
                             Some(icons::PENCIL),
-                            "重命名文件…",
+                            tr("tree_menu.rename_file"),
                             None,
                             || false,
                             move || store::begin_rename_tab(idx),
@@ -683,7 +708,7 @@ fn project_tree_body() -> impl IntoElement {
                 menu_items.push(
                     context_menu_action(
                         Some(icons::TRASH_2),
-                        "删除…",
+                        tr("tree_menu.delete"),
                         None,
                         || false,
                         move || store::begin_delete_entry(rel_for_delete.clone()),
@@ -770,7 +795,7 @@ fn editor_pane() -> impl IntoElement {
                     )
                     .child(
                         nsh_base::button()
-                            .accessibility_label("关闭标签")
+                            .accessibility_label(tr("editor.close_tab"))
                             .on_press(move || store::close_tab(idx))
                             .w(px(16.0))
                             .h(px(16.0))
@@ -825,7 +850,7 @@ fn editor_pane() -> impl IntoElement {
                             .gap_1()
                             .child(icon_button(
                                 icons::COLUMNS_2,
-                                "向右拆分",
+                                tr("editor.split_right"),
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -835,7 +860,7 @@ fn editor_pane() -> impl IntoElement {
                             ))
                             .child(icon_button(
                                 icons::ROWS_2,
-                                "向下拆分",
+                                tr("editor.split_down"),
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -878,14 +903,14 @@ fn editor_pane() -> impl IntoElement {
                     .justify_center()
                     .gap_2()
                     .child(
-                        text("未打开文件")
+                        text(tr("editor.no_open_file"))
                             .text_size(px(14.0))
                             .line_height(LineHeight::Normal)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(
-                        text("从左侧项目文件列表选择 .ets 或 .json5 文件开始编辑")
+                        text(tr("editor.no_open_file_hint"))
                             .text_size(px(12.5))
                             .line_height(LineHeight::Normal)
                             .text_color(move || theme().muted_foreground),
@@ -903,7 +928,7 @@ fn primary_editor_view() -> impl IntoElement {
         .min_h(px(0.0))
         .value(move || Some(store::active_content()))
         .language(move || Some(store::active_editor_language()))
-        .accessibility_label("Code Editor")
+        .accessibility_label(tr("editor.code_editor"))
         .on_change(move |next: &SharedString| {
             store::update_active_content(next.clone());
         })
@@ -948,7 +973,7 @@ fn split_editor_view() -> impl IntoElement {
                 )
                 .child(
                     nsh_base::button()
-                        .accessibility_label("关闭拆分视图")
+                        .accessibility_label(tr("editor.close_split"))
                         .on_press(store::close_split)
                         .w(px(20.0))
                         .h(px(20.0))
@@ -970,7 +995,7 @@ fn split_editor_view() -> impl IntoElement {
                 .min_h(px(0.0))
                 .value(move || Some(store::split_content()))
                 .language(move || Some(store::split_editor_language()))
-                .accessibility_label("Split Code Editor")
+                .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {
                     store::update_split_content(next.clone());
                 }),
@@ -981,7 +1006,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
     vec![
         context_menu_action(
             None,
-            "关闭(C)",
+            tr("tab_menu.close"),
             Some("Ctrl+F4"),
             || false,
             move || store::close_tab(idx),
@@ -989,7 +1014,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         context_menu_action(
             None,
-            "关闭其他标签页(O)",
+            tr("tab_menu.close_others"),
             None,
             move || !store::can_close_other_tabs(idx),
             move || store::close_other_tabs(idx),
@@ -997,7 +1022,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         context_menu_action(
             None,
-            "关闭所有标签页(A)",
+            tr("tab_menu.close_all"),
             None,
             || !store::can_close_all_tabs(),
             store::close_all_tabs,
@@ -1005,23 +1030,23 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         context_menu_action(
             None,
-            "关闭未修改标签页(U)",
+            tr("tab_menu.close_unmodified"),
             None,
             || !store::can_close_unmodified_tabs(),
             store::close_unmodified_tabs,
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::COPY), "复制路径/引用…", [
-            context_menu_action(None, "绝对路径", None, || false, move || {
+        context_submenu(Some(icons::COPY), tr("tab_menu.copy_path"), [
+            context_menu_action(None, tr("tab_menu.copy_abs"), None, || false, move || {
                 store::copy_tab_path(idx, CopyPathKind::Absolute);
             })
             .into_element(),
-            context_menu_action(None, "相对路径", None, || false, move || {
+            context_menu_action(None, tr("tab_menu.copy_rel"), None, || false, move || {
                 store::copy_tab_path(idx, CopyPathKind::Relative);
             })
             .into_element(),
-            context_menu_action(None, "文件名", None, || false, move || {
+            context_menu_action(None, tr("tab_menu.copy_name"), None, || false, move || {
                 store::copy_tab_path(idx, CopyPathKind::FileName);
             })
             .into_element(),
@@ -1030,7 +1055,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         menu_divider().into_element(),
         context_menu_action(
             Some(icons::COLUMNS_2),
-            "向右拆分",
+            tr("tab_menu.split_right"),
             None,
             || false,
             move || store::split_tab(idx, SplitDirection::Right),
@@ -1038,7 +1063,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         context_menu_action(
             Some(icons::ROWS_2),
-            "向下拆分",
+            tr("tab_menu.split_down"),
             None,
             || false,
             move || store::split_tab(idx, SplitDirection::Down),
@@ -1049,9 +1074,9 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             Some(icons::PIN),
             move || -> SharedString {
                 if store::is_tab_pinned(idx) {
-                    "取消固定标签页(I)".into()
+                    nsh_core::t!("tab_menu.unpin_tab").into()
                 } else {
-                    "固定标签页(I)".into()
+                    nsh_core::t!("tab_menu.pin_tab").into()
                 }
             },
             None,
@@ -1060,10 +1085,10 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::FOLDER_OPEN), "打开于", [
+        context_submenu(Some(icons::FOLDER_OPEN), tr("tab_menu.open_in"), [
             context_menu_action(
                 Some(icons::FOLDER_OPEN),
-                "在文件管理器中显示",
+                tr("tab_menu.open_file_manager"),
                 None,
                 || false,
                 move || store::open_in_file_manager(idx),
@@ -1071,7 +1096,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             .into_element(),
             context_menu_action(
                 Some(icons::FILE_TEXT),
-                "在系统默认应用中打开",
+                tr("tab_menu.open_system_app"),
                 None,
                 || false,
                 move || store::open_in_system_app(idx),
@@ -1079,7 +1104,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             .into_element(),
             context_menu_action(
                 Some(icons::TERMINAL),
-                "在内置终端中定位",
+                tr("tab_menu.open_terminal"),
                 None,
                 || false,
                 move || store::open_in_terminal(idx),
@@ -1088,48 +1113,48 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         ])
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::HISTORY), "本地历史记录(H)", [
+        context_submenu(Some(icons::HISTORY), tr("tab_menu.local_history"), [
             context_menu_action(
                 Some(icons::HISTORY),
-                "显示本地历史记录… (预留)",
+                tr("tab_menu.show_local_history"),
                 None,
                 || false,
-                move || store::open_local_history_stub(idx, "显示历史"),
+                move || store::open_local_history_stub(idx, "show_history"),
             )
             .into_element(),
             context_menu_action(
                 None,
-                "放入标签… (预留)",
+                tr("tab_menu.put_label"),
                 None,
                 || false,
-                move || store::open_local_history_stub(idx, "放入标签"),
+                move || store::open_local_history_stub(idx, "put_label"),
             )
             .into_element(),
         ])
         .into_element(),
-        context_submenu(Some(icons::GIT_BRANCH), "Git(G)", [
+        context_submenu(Some(icons::GIT_BRANCH), tr("tab_menu.git"), [
             context_menu_action(
                 Some(icons::GIT_BRANCH),
-                "显示历史记录 (预留)",
+                tr("tab_menu.git_history"),
                 None,
                 || false,
-                move || store::open_git_stub(idx, "显示历史记录"),
+                move || store::open_git_stub(idx, "git_history"),
             )
             .into_element(),
             context_menu_action(
                 None,
-                "比较当前版本 (预留)",
+                tr("tab_menu.git_compare"),
                 None,
                 || false,
-                move || store::open_git_stub(idx, "比较当前版本"),
+                move || store::open_git_stub(idx, "git_compare"),
             )
             .into_element(),
             context_menu_action(
                 None,
-                "回滚… (预留)",
+                tr("tab_menu.git_rollback"),
                 None,
                 || false,
-                move || store::open_git_stub(idx, "回滚"),
+                move || store::open_git_stub(idx, "git_rollback"),
             )
             .into_element(),
         ])
@@ -1137,7 +1162,7 @@ fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         menu_divider().into_element(),
         context_menu_action(
             Some(icons::PENCIL),
-            "重命名文件…",
+            tr("tab_menu.rename_file"),
             None,
             || false,
             move || store::begin_rename_tab(idx),
@@ -1170,7 +1195,7 @@ fn rename_modal() -> impl IntoElement {
                         .flex_col()
                         .gap_1()
                         .child(
-                            text("重命名文件")
+                            text(tr("modals.rename_title"))
                                 .text_size(px(14.0))
                                 .line_height(LineHeight::Normal)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1195,7 +1220,7 @@ fn rename_modal() -> impl IntoElement {
                         .border_color(move || theme().border)
                         .value(store::rename_draft)
                         .on_change(move |val: &str| store::set_rename_draft(val.to_owned()))
-                        .placeholder("输入新文件名")
+                        .placeholder(tr_string("modals.rename_placeholder"))
                         .placeholder_color(|| color(theme().muted_foreground))
                         .caret_color(|| color(theme().primary))
                         .text_size(px(13.0))
@@ -1216,8 +1241,8 @@ fn rename_modal() -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(secondary_button("取消", store::cancel_rename_tab))
-                        .child(primary_button("确定", store::commit_rename_tab)),
+                        .child(secondary_button(tr("modals.cancel"), store::cancel_rename_tab))
+                        .child(primary_button(tr("modals.ok"), store::commit_rename_tab)),
                 ),
         )
 }
@@ -1246,11 +1271,11 @@ fn new_entry_modal() -> impl IntoElement {
                         .flex_col()
                         .gap_1()
                         .child(
-                            text(move || {
+                            text(move || -> SharedString {
                                 if store::new_entry_is_dir() {
-                                    "新建文件夹"
+                                    nsh_core::t!("modals.new_folder_title").into()
                                 } else {
-                                    "新建文件"
+                                    nsh_core::t!("modals.new_file_title").into()
                                 }
                             })
                             .text_size(px(14.0))
@@ -1259,11 +1284,17 @@ fn new_entry_modal() -> impl IntoElement {
                             .text_color(move || theme().popover_foreground),
                         )
                         .child(
-                            text(move || format!("父目录: {}", store::new_entry_parent_dir()))
-                                .truncate()
-                                .text_size(px(11.5))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().muted_foreground),
+                            text(move || {
+                                format!(
+                                    "{}{}",
+                                    nsh_core::t!("modals.parent_dir_prefix"),
+                                    store::new_entry_parent_dir()
+                                )
+                            })
+                            .truncate()
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground),
                         ),
                 )
                 .child(
@@ -1279,9 +1310,9 @@ fn new_entry_modal() -> impl IntoElement {
                         .on_change(move |val: &str| store::set_new_entry_draft(val.to_owned()))
                         .placeholder(move || {
                             if store::new_entry_is_dir() {
-                                "例如 components"
+                                nsh_core::t!("modals.new_folder_placeholder")
                             } else {
-                                "例如 Helper.ets"
+                                nsh_core::t!("modals.new_file_placeholder")
                             }
                         })
                         .placeholder_color(|| color(theme().muted_foreground))
@@ -1304,8 +1335,8 @@ fn new_entry_modal() -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(secondary_button("取消", store::cancel_new_entry))
-                        .child(primary_button("创建", store::commit_new_entry)),
+                        .child(secondary_button(tr("modals.cancel"), store::cancel_new_entry))
+                        .child(primary_button(tr("modals.create"), store::commit_new_entry)),
                 ),
         )
 }
@@ -1330,7 +1361,7 @@ fn delete_confirm_modal() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .shadow_lg()
                 .child(
-                    text("确认删除")
+                    text(tr("modals.delete_title"))
                         .text_size(px(14.0))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1339,8 +1370,10 @@ fn delete_confirm_modal() -> impl IntoElement {
                 .child(
                     text(move || {
                         format!(
-                            "确定从磁盘永久删除 {} ？",
-                            store::delete_target_rel().unwrap_or_default()
+                            "{}{}{}",
+                            nsh_core::t!("modals.delete_confirm_prefix"),
+                            store::delete_target_rel().unwrap_or_default(),
+                            nsh_core::t!("modals.delete_confirm_suffix"),
                         )
                     })
                     .text_size(px(12.5))
@@ -1353,8 +1386,8 @@ fn delete_confirm_modal() -> impl IntoElement {
                         .items_center()
                         .justify_end()
                         .gap_2()
-                        .child(secondary_button("取消", store::cancel_delete_entry))
-                        .child(primary_button("删除", store::commit_delete_entry)),
+                        .child(secondary_button(tr("modals.cancel"), store::cancel_delete_entry))
+                        .child(primary_button(tr("modals.delete"), store::commit_delete_entry)),
                 ),
         )
 }
@@ -1411,7 +1444,7 @@ fn problems_panel() -> impl IntoElement {
         view().w_full().p_3().child(when(
             move || store::diagnostics().is_empty(),
             || {
-                text("No problems detected in active workspace.")
+                text(tr("panels.problems_empty"))
                     .text_size(px(12.5))
                     .line_height(LineHeight::Normal)
                     .text_color(move || theme().foreground)
@@ -1423,7 +1456,7 @@ fn problems_panel() -> impl IntoElement {
 fn hilog_panel() -> impl IntoElement {
     scroll().flex_1().w_full().min_h(px(0.0)).child(
         view().w_full().p_3().child(
-            text("HiLog stream waiting for connected HarmonyOS / OpenHarmony device...")
+            text(tr("panels.hilog_waiting"))
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
@@ -1469,7 +1502,7 @@ fn terminal_panel() -> impl IntoElement {
                 )
                 .child(icon_button(
                     icons::REFRESH_CW,
-                    "重启终端会话",
+                    tr("explorer.restart_terminal"),
                     || false,
                     move || {
                         if let Some(api) = term_ref.api::<TerminalApi>() {
@@ -1531,7 +1564,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
                 )
                 .child(icon_button(
                     icons::X,
-                    "收起右侧辅助栏",
+                    tr("explorer.hide_right_panel"),
                     || false,
                     store::toggle_right_panel,
                 )),
@@ -1572,7 +1605,7 @@ fn previewer_body() -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(
-            text("ArkUI Previewer (PLACEHOLDER-02)")
+            text(tr("panels.preview_title"))
                 .text_size(px(13.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD),
@@ -1625,7 +1658,7 @@ fn previewer_body() -> impl IntoElement {
                                 .font_weight(FontWeight::BOLD),
                         )
                         .child(
-                            text("Preview Canvas Stub")
+                            text(tr("panels.preview_stub_subtitle"))
                                 .text_size(px(12.0))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || theme().muted_foreground),
@@ -1634,7 +1667,7 @@ fn previewer_body() -> impl IntoElement {
         )
         .child(secondary_icon_button(
             icons::PLAY,
-            "Start Preview",
+            tr("panels.start_preview"),
             store::trigger_preview,
         ))
 }
@@ -1645,13 +1678,13 @@ fn inspector_body() -> impl IntoElement {
         .flex_col()
         .gap_2()
         .child(
-            text("ArkUI Component Tree (PLACEHOLDER-07)")
+            text(tr("panels.inspector_title"))
                 .text_size(px(13.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(
-            text("参考 hdckit / uitest dumpLayout 获取真机布局树后在此渲染组件属性与盒模型。")
+            text(tr("panels.inspector_desc"))
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
@@ -1664,20 +1697,20 @@ fn profiler_body() -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(
-            text("Profiler (PLACEHOLDER-07)")
+            text(tr("panels.profiler_title"))
                 .text_size(px(13.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(
-            text("CPU / Heap / HiTrace 采样管道占位，后续对接 arkts-dap 与 NSH Canvas 火焰图。")
+            text(tr("panels.profiler_desc"))
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
         )
         .child(secondary_icon_button(
             icons::ACTIVITY,
-            "Capture CPU",
+            tr("panels.capture_cpu"),
             store::trigger_profiler,
         ))
 }
@@ -1688,7 +1721,7 @@ fn device_body() -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(
-            text("Device Manager (HDC)")
+            text(tr("panels.device_title"))
                 .text_size(px(13.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD),
@@ -1701,7 +1734,7 @@ fn device_body() -> impl IntoElement {
         )
         .child(secondary_icon_button(
             icons::REFRESH_CW,
-            "刷新设备",
+            tr("panels.refresh_devices"),
             store::refresh_devices,
         ))
 }
@@ -1719,25 +1752,25 @@ fn right_tool_stripe() -> impl IntoElement {
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
             icons::SMARTPHONE,
-            "Previewer",
+            tr("tabs.previewer"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Previewer,
             move || store::select_right_stripe_tab(RightPanelTab::Previewer),
         ))
         .child(stripe_button(
             icons::LAYERS,
-            "Inspector",
+            tr("tabs.inspector"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Inspector,
             move || store::select_right_stripe_tab(RightPanelTab::Inspector),
         ))
         .child(stripe_button(
             icons::ACTIVITY,
-            "Profiler",
+            tr("tabs.profiler"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Profiler,
             move || store::select_right_stripe_tab(RightPanelTab::Profiler),
         ))
         .child(stripe_button(
             icons::CPU,
-            "Device",
+            tr("tabs.device"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Device,
             move || store::select_right_stripe_tab(RightPanelTab::Device),
         ))
@@ -1758,31 +1791,31 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(bottom_stripe_button(
             icons::HAMMER,
-            "Build",
+            tr("tabs.build"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
             move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
         ))
         .child(bottom_stripe_button(
             icons::CHECK_CIRCLE,
-            "Problems",
+            tr("tabs.problems"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
             move || store::select_bottom_stripe_tab(BottomTab::Problems),
         ))
         .child(bottom_stripe_button(
             icons::ACTIVITY,
-            "HiLog",
+            tr("tabs.hilog"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
             move || store::select_bottom_stripe_tab(BottomTab::HiLog),
         ))
         .child(bottom_stripe_button(
             icons::TERMINAL,
-            "Terminal",
+            tr("tabs.terminal"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
             move || store::select_bottom_stripe_tab(BottomTab::Terminal),
         ))
 }
 
-/// 最底部状态栏：显示后台任务状态与文件语言/编码/行尾/协议。
+/// 最底部状态栏：显示后台任务状态、语言快速切换与文件编码/行尾/协议。
 fn status_bar() -> impl IntoElement {
     view()
         .h(px(24.0))
@@ -1807,6 +1840,18 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
+                .child(top_menu(
+                    move || SharedString::from(store::ui_language().native_name()),
+                    LanguageOption::ALL
+                        .into_iter()
+                        .map(|lang| {
+                            menu_action(lang.native_name(), move || {
+                                store::set_ui_language(lang);
+                            })
+                            .into_element()
+                        })
+                        .collect(),
+                ))
                 .child(
                     text(store::active_language_label)
                         .text_size(px(11.5))

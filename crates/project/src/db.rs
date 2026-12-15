@@ -170,6 +170,51 @@ impl ProjectDb {
         Ok(())
     }
 
+    pub fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        let conn = self.open_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT value FROM settings WHERE key = 'ui.locale'")
+            .map_err(|err| CoreError::Internal(format!("failed to prepare ui.locale query: {err}")))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|err| CoreError::Internal(format!("failed to query ui.locale: {err}")))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|err| CoreError::Internal(format!("sqlite ui.locale decode: {err}")))?
+        {
+            let value: String = row
+                .get(0)
+                .map_err(|err| CoreError::Internal(format!("sqlite ui.locale get: {err}")))?;
+            let clean = value.trim();
+            return Ok((!clean.is_empty()).then(|| clean.to_string()));
+        }
+        Ok(None)
+    }
+
+    pub fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        let conn = self.open_conn()?;
+        match locale.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(tag) => {
+                conn.execute(
+                    "INSERT INTO settings (key, value)
+                     VALUES ('ui.locale', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![tag],
+                )
+                .map_err(|err| {
+                    CoreError::Internal(format!("failed to persist ui.locale: {err}"))
+                })?;
+            }
+            None => {
+                conn.execute("DELETE FROM settings WHERE key = 'ui.locale'", [])
+                    .map_err(|err| {
+                        CoreError::Internal(format!("failed to clear ui.locale: {err}"))
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn db_path(&self) -> &Path {
         &self.db_path
     }

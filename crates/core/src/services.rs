@@ -37,6 +37,8 @@ pub trait ProjectService: Send + Sync {
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()>;
+    fn load_ui_locale(&self) -> CoreResult<Option<String>>;
+    fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn take_workspace_changed(&self) -> bool;

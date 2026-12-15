@@ -110,6 +110,14 @@ impl ProjectService for ProjectManager {
         self.db.save_toolchain_settings(settings)
     }
 
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        self.db.load_ui_locale()
+    }
+
+    fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        self.db.save_ui_locale(locale)
+    }
+
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(toolchain::detect_toolchain_settings())
     }

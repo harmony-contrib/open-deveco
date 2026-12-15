@@ -123,6 +123,12 @@ impl ProjectService for FallbackStub {
     fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
         Ok(())
     }
+    fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(ToolchainSettings::default())
     }

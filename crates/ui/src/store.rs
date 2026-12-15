@@ -11,6 +11,7 @@ use open_deveco_core::{
     ToolchainSettings,
 };
 
+use crate::i18n::{self, LanguageOption};
 use crate::services::app_services;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,13 +31,17 @@ pub enum WelcomeTab {
 impl WelcomeTab {
     pub const ALL: [Self; 4] = [Self::Projects, Self::Customize, Self::Diagnose, Self::Learn];
 
-    pub fn label(self) -> &'static str {
+    pub fn i18n_key(self) -> &'static str {
         match self {
-            Self::Projects => "项目",
-            Self::Customize => "自定义",
-            Self::Diagnose => "诊断",
-            Self::Learn => "学习",
+            Self::Projects => "welcome.projects",
+            Self::Customize => "welcome.customize",
+            Self::Diagnose => "welcome.diagnose",
+            Self::Learn => "welcome.learn",
         }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
     }
 }
 
@@ -55,12 +60,16 @@ pub enum LeftToolTab {
 }
 
 impl LeftToolTab {
-    pub fn label(self) -> &'static str {
+    pub fn i18n_key(self) -> &'static str {
         match self {
-            Self::Project => "Project",
-            Self::Resource => "Resource ($r)",
-            Self::Structure => "Structure",
+            Self::Project => "tabs.project",
+            Self::Resource => "tabs.resource",
+            Self::Structure => "tabs.structure",
         }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
     }
 }
 
@@ -80,13 +89,17 @@ impl BottomTab {
         Self::Terminal,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn i18n_key(self) -> &'static str {
         match self {
-            Self::BuildOutput => "Build",
-            Self::Problems => "Problems",
-            Self::HiLog => "HiLog",
-            Self::Terminal => "Terminal",
+            Self::BuildOutput => "tabs.build",
+            Self::Problems => "tabs.problems",
+            Self::HiLog => "tabs.hilog",
+            Self::Terminal => "tabs.terminal",
         }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
     }
 }
 
@@ -99,13 +112,17 @@ pub enum RightPanelTab {
 }
 
 impl RightPanelTab {
-    pub fn label(self) -> &'static str {
+    pub fn i18n_key(self) -> &'static str {
         match self {
-            Self::Previewer => "Previewer",
-            Self::Inspector => "Inspector",
-            Self::Profiler => "Profiler",
-            Self::Device => "Device",
+            Self::Previewer => "tabs.previewer",
+            Self::Inspector => "tabs.inspector",
+            Self::Profiler => "tabs.profiler",
+            Self::Device => "tabs.device",
         }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
     }
 }
 
@@ -146,6 +163,7 @@ pub struct FileEntry {
 
 #[derive(Clone)]
 struct IdeState {
+    ui_language: LanguageOption,
     screen: AppScreen,
     welcome_tab: WelcomeTab,
     search_query: String,
@@ -220,6 +238,13 @@ impl Default for IdeState {
             Ok(saved) => saved,
             Err(_) => ToolchainSettings::default(),
         };
+        let ui_language = services
+            .project
+            .load_ui_locale()
+            .ok()
+            .flatten()
+            .and_then(|tag| LanguageOption::from_tag(&tag))
+            .unwrap_or(LanguageOption::ZhCn);
 
         let output_logs: Vec<SharedString> = vec![
             format!("[project] Backend: {}", services.project.name()).into(),
@@ -233,6 +258,7 @@ impl Default for IdeState {
         ];
 
         Self {
+            ui_language,
             screen: AppScreen::Welcome,
             welcome_tab: WelcomeTab::Projects,
             search_query: String::new(),
@@ -298,13 +324,26 @@ fn state() -> Signal<IdeState> {
     global::<IdeState>()
 }
 
+pub fn ui_language() -> LanguageOption {
+    state().with(|s| s.ui_language)
+}
+
+pub fn set_ui_language(lang: LanguageOption) {
+    i18n::apply_locale(lang);
+    let _ = app_services().project.save_ui_locale(Some(lang.tag()));
+    state().update(|s| {
+        s.ui_language = lang;
+        s.status_message = i18n::tr_once("status.language_switched").into();
+    });
+}
+
 pub fn current_screen() -> AppScreen {
     state().with(|s| s.screen)
 }
 
 pub fn window_title() -> String {
     state().with(|s| match s.screen {
-        AppScreen::Welcome => "欢迎访问 Open-DevEco".to_owned(),
+        AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
         AppScreen::Workspace => format!("Open-DevEco — {} ({})", s.project.name, s.project.root.display()),
     })
 }
@@ -648,7 +687,7 @@ pub fn open_recent_project(path: &str) {
 
 pub fn clone_repo_stub() {
     state().update(|s| {
-        s.welcome_notice = Some("「克隆仓库」待接入 Git 仓库拉取流程".into());
+        s.welcome_notice = Some(nsh_core::t!("welcome.clone_notice").into());
     });
 }
 
@@ -658,17 +697,17 @@ pub fn back_to_welcome() {
     });
 }
 
-pub fn backend_diagnostics() -> Vec<(SharedString, SharedString)> {
+pub fn backend_diagnostics() -> Vec<(&'static str, SharedString)> {
     let services = app_services();
     vec![
-        ("语言服务 (LSP)".into(), services.lsp.name().into()),
-        ("工程解析 (Project)".into(), services.project.name().into()),
-        ("构建流水线 (Build)".into(), services.build.name().into()),
-        ("设备管理 (HDC)".into(), services.device.name().into()),
-        ("调试器 (DAP)".into(), services.dap.name().into()),
-        ("UI 预览 (Preview)".into(), services.preview.name().into()),
-        ("性能分析 (Profiler)".into(), services.profiler.name().into()),
-        ("内置终端 (PTY)".into(), services.terminal.name().into()),
+        ("diag.lsp", services.lsp.name().into()),
+        ("diag.project", services.project.name().into()),
+        ("diag.build", services.build.name().into()),
+        ("diag.device", services.device.name().into()),
+        ("diag.dap", services.dap.name().into()),
+        ("diag.preview", services.preview.name().into()),
+        ("diag.profiler", services.profiler.name().into()),
+        ("diag.terminal", services.terminal.name().into()),
     ]
 }
 
@@ -2006,9 +2045,11 @@ pub fn show_settings_modal() -> bool {
 
 pub fn toolchain_summary() -> SharedString {
     state().with(|s| {
-        let sdk = s.toolchain.sdk_path.as_deref().unwrap_or("未配置");
-        let ohpm = s.toolchain.ohpm_path.as_deref().unwrap_or("未检测到");
-        let hdc = s.toolchain.hdc_path.as_deref().unwrap_or("未检测到");
+        let not_configured = nsh_core::t!("settings.not_configured");
+        let not_detected = nsh_core::t!("settings.not_detected");
+        let sdk = s.toolchain.sdk_path.as_deref().unwrap_or(&not_configured);
+        let ohpm = s.toolchain.ohpm_path.as_deref().unwrap_or(&not_detected);
+        let hdc = s.toolchain.hdc_path.as_deref().unwrap_or(&not_detected);
         format!("SDK: {sdk} · ohpm: {ohpm} · hdc: {hdc}").into()
     })
 }
@@ -2060,7 +2101,7 @@ pub fn detect_toolchain_draft() {
     if let Ok(detected) = services.project.detect_toolchain_settings() {
         state().update(|s| {
             s.toolchain_draft = detected;
-            s.status_message = "已完成本机 SDK 与工具链自动探测".into();
+            s.status_message = nsh_core::t!("status.detected_toolchain").into();
         });
     }
 }
@@ -2073,13 +2114,13 @@ pub fn save_toolchain_modal() {
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = false;
-                s.status_message = "已保存 SDK 与工具链设置到 SQLite".into();
+                s.status_message = nsh_core::t!("status.saved_toolchain").into();
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
         }
         Err(err) => {
             state().update(|s| {
-                s.status_message = format!("保存配置失败: {err}").into();
+                s.status_message = format!("{}: {err}", nsh_core::t!("status.save_failed")).into();
                 push_log(s, format!("[settings] Save error: {err}"));
             });
         }
@@ -2144,7 +2185,7 @@ pub fn restart_terminal_session() {
     }
     state().update(|s| {
         s.terminal_session_id = None;
-        s.terminal_status = "Restarting PTY...".into();
+        s.terminal_status = nsh_core::t!("status.terminal_restarting").into();
     });
     let _ = ensure_terminal_session(80, 24);
 }

@@ -5,6 +5,7 @@
 //! - 桌面端由 `crates/desktop` 通过 `nsh-platform-*` 驱动；未来鸿蒙版可通过 `nsh-platform-harmonyos` 直接复用本 crate。
 
 mod controls;
+mod i18n;
 mod icons;
 mod services;
 mod settings;
@@ -21,6 +22,7 @@ use nsh_core::{
     prelude::*,
 };
 
+pub use i18n::LanguageOption;
 pub use icons::{APP_ICON_SVG, LUCIDE_FONT};
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
@@ -36,6 +38,7 @@ fn native(registry: &mut Registry) {
 pub fn App() -> impl IntoElement {
     drop(register_font(icons::LUCIDE_FONT));
     theme::apply_ide_theme();
+    i18n::init_i18n(store::ui_language());
 
     let win = main_window();
     effect(move || {
@@ -96,6 +99,28 @@ mod tests {
 
         app.press("学习")?;
         app.wait_for("Open-DevEco 架构说明")?;
+        Ok(())
+    }
+
+    #[test]
+    fn live_language_switching_updates_ui_across_four_yaml_locales() -> Result<(), String> {
+        let mut app = start_headless();
+        app.wait_for("暂无项目")?;
+
+        app.press("自定义")?;
+        app.wait_for("界面语言 / Language")?;
+
+        app.press("繁體中文")?;
+        app.wait_for("外觀與佈景主題")?;
+
+        app.press("English")?;
+        app.wait_for("Appearance & Theme")?;
+
+        app.press("Русский")?;
+        app.wait_for("Оформление и тема")?;
+
+        app.press("简体中文")?;
+        app.wait_for("外观与主题")?;
         Ok(())
     }
 }

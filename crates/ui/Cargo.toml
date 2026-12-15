@@ -9,6 +9,8 @@ open-deveco-core.workspace = true
 nsh-core.workspace = true
 nsh-base.workspace = true
 log.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 nsh-engine.workspace = true

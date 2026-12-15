@@ -6,6 +6,7 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
 use crate::controls::{lucide_icon, secondary_button};
+use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons;
 use crate::store::{self, WelcomeTab};
 
@@ -31,7 +32,7 @@ pub fn welcome_screen() -> impl IntoElement {
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(
-                    text("欢迎访问 Open-DevEco")
+                    text(tr("app.welcome_title"))
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -82,7 +83,7 @@ fn welcome_sidebar() -> impl IntoElement {
                 .active(|s| s.opacity(0.85))
                 .child(
                     view().w_full().child(
-                        text(tab.label())
+                        text(move || tab.label())
                             .text_size(px(14.0))
                             .line_height(LineHeight::Normal)
                             .font_weight(FontWeight::MEDIUM)
@@ -130,14 +131,14 @@ fn brand_header() -> impl IntoElement {
                 .flex_col()
                 .gap_0p5()
                 .child(
-                    text("Open-DevEco")
+                    text(tr("app.brand_name"))
                         .text_size(px(14.0))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().sidebar_foreground),
                 )
                 .child(
-                    text("0.1.0 Dev")
+                    text(tr("app.brand_version"))
                         .text_size(px(12.0))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
@@ -153,7 +154,7 @@ fn sidebar_footer() -> impl IntoElement {
         .items_center()
         .child(
             button()
-                .accessibility_label("设置")
+                .accessibility_label(tr("welcome.settings_tooltip"))
                 .on_press(|| store::set_welcome_tab(WelcomeTab::Customize))
                 .w(px(32.0))
                 .h(px(32.0))
@@ -253,7 +254,7 @@ fn projects_top_bar() -> impl IntoElement {
                         .h(px(32.0))
                         .value(store::search_query)
                         .on_change(move |val: &str| store::set_search_query(val.to_owned()))
-                        .placeholder("搜索项目")
+                        .placeholder(tr_string("welcome.search_placeholder"))
                         .placeholder_color(|| color(theme().muted_foreground))
                         .caret_color(|| color(theme().primary))
                         .text_size(px(13.5))
@@ -265,9 +266,9 @@ fn projects_top_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(secondary_button("新建项目", store::create_project_stub))
-                .child(secondary_button("打开项目", store::open_project_dialog))
-                .child(secondary_button("克隆仓库", store::clone_repo_stub)),
+                .child(secondary_button(tr("welcome.new_project"), store::create_project_stub))
+                .child(secondary_button(tr("welcome.open_project"), store::open_project_dialog))
+                .child(secondary_button(tr("welcome.clone_repo"), store::clone_repo_stub)),
         )
 }
 
@@ -290,14 +291,14 @@ fn projects_body() -> impl IntoElement {
                         .justify_center()
                         .gap_2()
                         .child(
-                            text("暂无项目")
+                            text(tr("welcome.no_projects"))
                                 .text_size(px(14.0))
                                 .line_height(LineHeight::Normal)
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(move || theme().muted_foreground),
                         )
                         .child(
-                            text("点击右上角「打开项目」导入本地鸿蒙工程后，项目将显示在此处")
+                            text(tr("welcome.no_projects_hint"))
                                 .text_size(px(12.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || theme().muted_foreground),
@@ -363,6 +364,59 @@ fn projects_body() -> impl IntoElement {
 }
 
 fn customize_panel() -> impl IntoElement {
+    let mut lang_buttons = view().flex_row().flex_wrap().items_center().gap_2();
+    for lang in LanguageOption::ALL {
+        let selected = move || store::ui_language() == lang;
+        lang_buttons = lang_buttons.child(
+            button()
+                .selected(selected)
+                .on_press(move || store::set_ui_language(lang))
+                .h(px(30.0))
+                .px_3()
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .bg(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .border_1()
+                .border_color(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        theme().border
+                    }
+                })
+                .hover(|s| {
+                    s.bg(move || {
+                        if selected() {
+                            theme().primary
+                        } else {
+                            theme().accent
+                        }
+                    })
+                })
+                .active(|s| s.opacity(0.85))
+                .child(
+                    text(lang.native_name())
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if selected() {
+                                theme().primary_foreground
+                            } else {
+                                theme().secondary_foreground
+                            }
+                        }),
+                ),
+        );
+    }
+
     scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
         view()
             .w_full()
@@ -371,13 +425,47 @@ fn customize_panel() -> impl IntoElement {
             .flex_col()
             .gap_3()
             .child(
-                text("自定义")
+                text(tr("welcome.customize"))
                     .text_size(px(16.0))
                     .line_height(LineHeight::Normal)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().foreground),
             )
-            .child(info_card("外观与主题", "当前使用 DevEco 暗色语义主题系统（Dark 模式）"))
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_4()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                text(tr("welcome.language_title"))
+                                    .text_size(px(14.0))
+                                    .line_height(LineHeight::Normal)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(
+                                text(tr("welcome.language_desc"))
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child(lang_buttons),
+            )
+            .child(info_card(
+                tr("welcome.appearance_title"),
+                tr("welcome.appearance_desc"),
+            ))
             .child(
                 button()
                     .w_full()
@@ -401,7 +489,7 @@ fn customize_panel() -> impl IntoElement {
                                     .flex_col()
                                     .gap_1()
                                     .child(
-                                        text("SDK 与工具链")
+                                        text(tr("welcome.toolchain_title"))
                                             .text_size(px(14.0))
                                             .line_height(LineHeight::Normal)
                                             .font_weight(FontWeight::MEDIUM)
@@ -416,7 +504,7 @@ fn customize_panel() -> impl IntoElement {
                                     ),
                             )
                             .child(
-                                text("配置…")
+                                text(tr("welcome.configure_action"))
                                     .text_size(px(12.5))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || theme().primary),
@@ -434,14 +522,14 @@ fn diagnose_panel() -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(
-            text("诊断")
+            text(tr("welcome.diagnose"))
                 .text_size(px(16.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().foreground),
         );
-    for (label, status) in store::backend_diagnostics() {
-        list = list.child(info_card_owned(label, status));
+    for (key, status) in store::backend_diagnostics() {
+        list = list.child(info_card(i18n::tr(key), status));
     }
     scroll()
         .flex_1()
@@ -460,28 +548,27 @@ fn learn_panel() -> impl IntoElement {
             .flex_col()
             .gap_3()
             .child(
-                text("学习")
+                text(tr("welcome.learn"))
                     .text_size(px(16.0))
                     .line_height(LineHeight::Normal)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(move || theme().foreground),
             )
             .child(info_card(
-                "Open-DevEco 架构说明",
-                "基于 Rust + NSH 跨平台 UI 与模块化 Crate 隔离架构（见仓库 AGENTS.md 与 DEPENDENCIES.md）",
+                tr("welcome.learn_arch_title"),
+                tr("welcome.learn_arch_desc"),
             ))
             .child(info_card(
-                "ArkTS 与工具链集成路线",
-                "整合 ohos-rs/oxc-ark、@arkts/language-server、ohosvscode/project-detector、hdc_rs 与 arkts-dap",
+                tr("welcome.learn_roadmap_title"),
+                tr("welcome.learn_roadmap_desc"),
             )),
     )
 }
 
-fn info_card(title: &'static str, desc: &'static str) -> impl IntoElement {
-    info_card_owned(title.into(), desc.into())
-}
-
-fn info_card_owned(title: SharedString, desc: SharedString) -> impl IntoElement {
+fn info_card(
+    title: impl IntoReactive<SharedString>,
+    desc: impl IntoReactive<SharedString>,
+) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
