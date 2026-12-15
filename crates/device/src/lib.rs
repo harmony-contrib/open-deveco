@@ -25,10 +25,15 @@ impl DeviceService for DeviceManager {
     }
 
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+        log::info!("Listing devices via HDC (stub)");
         Ok(Vec::new())
     }
 
-    fn install_package(&self, _device_id: &str, _package_path: &Path) -> CoreResult<()> {
+    fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()> {
+        log::warn!(
+            "Device install_package unavailable (stub): device={device_id}, pkg={}",
+            package_path.display()
+        );
         Err(CoreError::NotImplemented("hdc install"))
     }
 }

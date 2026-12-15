@@ -25,11 +25,16 @@ impl PreviewService for PlaceholderPreviewService {
         PreviewState::Stopped
     }
 
-    fn start_preview(&self, _entry_file: &Path) -> CoreResult<()> {
+    fn start_preview(&self, entry_file: &Path) -> CoreResult<()> {
+        log::warn!(
+            "Preview start_preview unavailable (placeholder): {}",
+            entry_file.display()
+        );
         Err(CoreError::NotImplemented("ArkUI Previewer backend"))
     }
 
     fn stop_preview(&self) -> CoreResult<()> {
+        log::info!("Preview stop_preview (placeholder)");
         Ok(())
     }
 }

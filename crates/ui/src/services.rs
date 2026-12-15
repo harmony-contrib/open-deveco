@@ -1,12 +1,12 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use open_deveco_core::{
     AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-    LspService, OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
-    ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    TerminalService, ToolchainSettings,
+    LogRecordLevel, LogService, LspService, OutlineSymbol, PreviewService, PreviewState,
+    ProfileSampleKind, ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, TerminalService, ToolchainSettings,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -22,6 +22,7 @@ pub struct WorkspaceShellState {
     pub preview_backend: &'static str,
     pub profiler_backend: &'static str,
     pub terminal_backend: &'static str,
+    pub log_backend: &'static str,
 }
 
 impl WorkspaceShellState {
@@ -35,6 +36,7 @@ impl WorkspaceShellState {
             preview_backend: services.preview.name(),
             profiler_backend: services.profiler.name(),
             terminal_backend: services.terminal.name(),
+            log_backend: services.log.name(),
         }
     }
 }
@@ -127,6 +129,12 @@ impl ProjectService for FallbackStub {
         Ok(None)
     }
     fn save_ui_locale(&self, _: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_log_level(&self, _: LogRecordLevel) -> CoreResult<()> {
         Ok(())
     }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
@@ -227,6 +235,28 @@ impl TerminalService for FallbackStub {
     }
 }
 
+impl LogService for FallbackStub {
+    fn name(&self) -> &'static str {
+        "fallback-log"
+    }
+    fn level(&self) -> LogRecordLevel {
+        LogRecordLevel::Error
+    }
+    fn set_level(&self, _: LogRecordLevel) {}
+    fn log_dir(&self) -> PathBuf {
+        PathBuf::from("logs")
+    }
+    fn current_log_file(&self) -> PathBuf {
+        PathBuf::from("logs/open-deveco.log")
+    }
+    fn write(&self, _: LogRecordLevel, _: &str, _: &str) -> CoreResult<bool> {
+        Ok(false)
+    }
+    fn recent_lines(&self, _: usize) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
@@ -237,6 +267,7 @@ fn fallback_services() -> AppServices {
         dap: stub.clone(),
         preview: stub.clone(),
         profiler: stub.clone(),
-        terminal: stub,
+        terminal: stub.clone(),
+        log: stub,
     }
 }

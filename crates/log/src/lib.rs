@@ -16,7 +16,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use open_deveco_core::{CoreError, CoreResult};
+use open_deveco_core::{CoreError, CoreResult, LogRecordLevel, LogService};
 use serde::{Deserialize, Serialize};
 
 use time::UtcTimestamp;
@@ -76,6 +76,22 @@ impl LogLevel {
             log::Level::Warn => Some(Self::Warning),
             log::Level::Info => Some(Self::Info),
             log::Level::Debug | log::Level::Trace => None,
+        }
+    }
+
+    pub const fn from_record_level(level: LogRecordLevel) -> Self {
+        match level {
+            LogRecordLevel::Info => Self::Info,
+            LogRecordLevel::Warning => Self::Warning,
+            LogRecordLevel::Error => Self::Error,
+        }
+    }
+
+    pub const fn into_record_level(self) -> LogRecordLevel {
+        match self {
+            Self::Info => LogRecordLevel::Info,
+            Self::Warning => LogRecordLevel::Warning,
+            Self::Error => LogRecordLevel::Error,
         }
     }
 
@@ -355,6 +371,36 @@ impl FileLogger {
             lines.drain(0..(lines.len() - limit));
         }
         Ok(lines)
+    }
+}
+
+impl LogService for FileLogger {
+    fn name(&self) -> &'static str {
+        "file-logger(error/warning/info)"
+    }
+
+    fn level(&self) -> LogRecordLevel {
+        FileLogger::level(self).into_record_level()
+    }
+
+    fn set_level(&self, level: LogRecordLevel) {
+        FileLogger::set_level(self, LogLevel::from_record_level(level));
+    }
+
+    fn log_dir(&self) -> PathBuf {
+        self.log_dir.clone()
+    }
+
+    fn current_log_file(&self) -> PathBuf {
+        FileLogger::current_log_file(self)
+    }
+
+    fn write(&self, level: LogRecordLevel, module: &str, message: &str) -> CoreResult<bool> {
+        FileLogger::write(self, LogLevel::from_record_level(level), module, message)
+    }
+
+    fn recent_lines(&self, limit: usize) -> CoreResult<Vec<String>> {
+        FileLogger::read_recent_lines(self, limit)
     }
 }
 

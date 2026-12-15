@@ -62,7 +62,10 @@ impl TerminalService for PtyTerminalManager {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|err| CoreError::ProcessFailed(format!("failed to open pty: {err}")))?;
+            .map_err(|err| {
+                log::error!("Failed to open PTY: {err}");
+                CoreError::ProcessFailed(format!("failed to open pty: {err}"))
+            })?;
 
         let shell = detect_default_shell();
         let mut cmd = CommandBuilder::new(&shell);
@@ -75,7 +78,10 @@ impl TerminalService for PtyTerminalManager {
         let child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|err| CoreError::ProcessFailed(format!("failed to spawn {shell}: {err}")))?;
+            .map_err(|err| {
+                log::error!("Failed to spawn PTY shell {shell}: {err}");
+                CoreError::ProcessFailed(format!("failed to spawn {shell}: {err}"))
+            })?;
         drop(pair.slave);
 
         let mut reader = pair
@@ -119,6 +125,10 @@ impl TerminalService for PtyTerminalManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id, session);
+        log::info!(
+            "Opened PTY session #{session_id} ({shell}) at {}",
+            cwd.display()
+        );
         Ok(session_id)
     }
 
@@ -134,7 +144,10 @@ impl TerminalService for PtyTerminalManager {
             .writer
             .write_all(data)
             .and_then(|_| guard.writer.flush())
-            .map_err(|err| CoreError::ProcessFailed(format!("pty write failed: {err}")))
+            .map_err(|err| {
+                log::error!("PTY #{session_id} write failed: {err}");
+                CoreError::ProcessFailed(format!("pty write failed: {err}"))
+            })
     }
 
     fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> CoreResult<()> {

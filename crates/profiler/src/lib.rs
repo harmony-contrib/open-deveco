@@ -19,11 +19,15 @@ impl ProfilerService for PlaceholderProfilerService {
         "profiler-service(placeholder)"
     }
 
-    fn start_capture(&self, _device_id: &str, _kind: ProfileSampleKind) -> CoreResult<()> {
+    fn start_capture(&self, device_id: &str, kind: ProfileSampleKind) -> CoreResult<()> {
+        log::warn!(
+            "Profiler start_capture unavailable (placeholder): device={device_id}, kind={kind:?}"
+        );
         Err(CoreError::NotImplemented("profiler capture pipeline"))
     }
 
-    fn stop_capture(&self, _device_id: &str) -> CoreResult<()> {
+    fn stop_capture(&self, device_id: &str) -> CoreResult<()> {
+        log::info!("Profiler stop_capture (placeholder): device={device_id}");
         Ok(())
     }
 }

@@ -9,10 +9,11 @@ name = "open-deveco"
 path = "src/main.rs"
 
 [dependencies]
-env_logger.workspace = true
+log.workspace = true
 nsh-core.workspace = true
 nsh-platform-gpui.workspace = true
 open-deveco-core.workspace = true
+open-deveco-log.workspace = true
 open-deveco-ui.workspace = true
 open-deveco-lsp.workspace = true
 open-deveco-project.workspace = true

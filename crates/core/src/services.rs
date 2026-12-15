@@ -1,11 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, Diagnostic,
-    LanguageId, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    LanguageId, LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -39,6 +39,8 @@ pub trait ProjectService: Send + Sync {
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()>;
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;
     fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()>;
+    fn load_log_level(&self) -> CoreResult<Option<String>>;
+    fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn take_workspace_changed(&self) -> bool;
@@ -91,6 +93,17 @@ pub trait TerminalService: Send + Sync {
     fn close_session(&self, session_id: u64) -> CoreResult<()>;
 }
 
+/// 文件日志记录抽象接口（由 `crates/log` 实现）。
+pub trait LogService: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn level(&self) -> LogRecordLevel;
+    fn set_level(&self, level: LogRecordLevel);
+    fn log_dir(&self) -> PathBuf;
+    fn current_log_file(&self) -> PathBuf;
+    fn write(&self, level: LogRecordLevel, module: &str, message: &str) -> CoreResult<bool>;
+    fn recent_lines(&self, limit: usize) -> CoreResult<Vec<String>>;
+}
+
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
@@ -102,4 +115,5 @@ pub struct AppServices {
     pub preview: Arc<dyn PreviewService>,
     pub profiler: Arc<dyn ProfilerService>,
     pub terminal: Arc<dyn TerminalService>,
+    pub log: Arc<dyn LogService>,
 }

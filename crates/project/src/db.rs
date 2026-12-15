@@ -170,49 +170,61 @@ impl ProjectDb {
         Ok(())
     }
 
-    pub fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+    fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
         let conn = self.open_conn()?;
         let mut stmt = conn
-            .prepare("SELECT value FROM settings WHERE key = 'ui.locale'")
-            .map_err(|err| CoreError::Internal(format!("failed to prepare ui.locale query: {err}")))?;
+            .prepare("SELECT value FROM settings WHERE key = ?1")
+            .map_err(|err| CoreError::Internal(format!("failed to prepare {key} query: {err}")))?;
         let mut rows = stmt
-            .query([])
-            .map_err(|err| CoreError::Internal(format!("failed to query ui.locale: {err}")))?;
+            .query(params![key])
+            .map_err(|err| CoreError::Internal(format!("failed to query {key}: {err}")))?;
         if let Some(row) = rows
             .next()
-            .map_err(|err| CoreError::Internal(format!("sqlite ui.locale decode: {err}")))?
+            .map_err(|err| CoreError::Internal(format!("sqlite {key} decode: {err}")))?
         {
             let value: String = row
                 .get(0)
-                .map_err(|err| CoreError::Internal(format!("sqlite ui.locale get: {err}")))?;
+                .map_err(|err| CoreError::Internal(format!("sqlite {key} get: {err}")))?;
             let clean = value.trim();
             return Ok((!clean.is_empty()).then(|| clean.to_string()));
         }
         Ok(None)
     }
 
-    pub fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+    fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
         let conn = self.open_conn()?;
-        match locale.map(str::trim).filter(|v| !v.is_empty()) {
-            Some(tag) => {
+        match value.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => {
                 conn.execute(
                     "INSERT INTO settings (key, value)
-                     VALUES ('ui.locale', ?1)
+                     VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![tag],
+                    params![key, v],
                 )
-                .map_err(|err| {
-                    CoreError::Internal(format!("failed to persist ui.locale: {err}"))
-                })?;
+                .map_err(|err| CoreError::Internal(format!("failed to persist {key}: {err}")))?;
             }
             None => {
-                conn.execute("DELETE FROM settings WHERE key = 'ui.locale'", [])
-                    .map_err(|err| {
-                        CoreError::Internal(format!("failed to clear ui.locale: {err}"))
-                    })?;
+                conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
+                    .map_err(|err| CoreError::Internal(format!("failed to clear {key}: {err}")))?;
             }
         }
         Ok(())
+    }
+
+    pub fn load_ui_locale(&self) -> CoreResult<Option<String>> {
+        self.load_setting("ui.locale")
+    }
+
+    pub fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
+        self.save_setting("ui.locale", locale)
+    }
+
+    pub fn load_log_level(&self) -> CoreResult<Option<String>> {
+        self.load_setting("log.level")
+    }
+
+    pub fn save_log_level(&self, level: &str) -> CoreResult<()> {
+        self.save_setting("log.level", Some(level))
     }
 
     pub fn db_path(&self) -> &Path {

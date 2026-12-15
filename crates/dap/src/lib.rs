@@ -21,11 +21,20 @@ impl DapService for DapManager {
         "dap-manager(stub)"
     }
 
-    fn start_session(&self, _config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+    fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+        log::warn!(
+            "DAP start_session unavailable (stub): device={}, bundle={}",
+            config.device_id,
+            config.bundle_name
+        );
         Err(CoreError::NotImplemented("arkts-dap session start"))
     }
 
-    fn stop_session(&self, _handle: &DebugSessionHandle) -> CoreResult<()> {
+    fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()> {
+        log::warn!(
+            "DAP stop_session unavailable (stub): session={}",
+            handle.session_id
+        );
         Err(CoreError::NotImplemented("arkts-dap session stop"))
     }
 }

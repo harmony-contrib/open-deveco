@@ -12,9 +12,10 @@ use std::sync::Arc;
 use nsh_core::platform::Appearance;
 use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
-use open_deveco_core::AppServices;
+use open_deveco_core::{AppServices, LogRecordLevel, ProjectService};
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
+use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
 use open_deveco_lsp::LspManager;
 use open_deveco_preview::PlaceholderPreviewService;
 use open_deveco_profiler::PlaceholderProfilerService;
@@ -27,15 +28,49 @@ const APP_ID: &str = "com.opendeveco.desktop";
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
 fn assemble_services() -> AppServices {
+    let project = Arc::new(ProjectManager::new());
+    let initial_level = project
+        .load_log_level()
+        .ok()
+        .flatten()
+        .and_then(|raw| LogRecordLevel::parse_str(&raw))
+        .map(LogLevel::from_record_level)
+        .unwrap_or(LogLevel::Error);
+
+    let cfg = LogConfig {
+        level: initial_level,
+        ..LogConfig::default()
+    };
+    let logger = init_global_logger(cfg).unwrap_or_else(|err| {
+        eprintln!("Warning: falling back to temp log directory ({err})");
+        let fallback_dir = std::env::temp_dir().join("open-deveco-logs");
+        init_global_logger(LogConfig {
+            log_dir: fallback_dir.clone(),
+            level: initial_level,
+            ..LogConfig::default()
+        })
+        .unwrap_or_else(|_| {
+            Arc::new(
+                FileLogger::new(LogConfig {
+                    log_dir: std::env::temp_dir(),
+                    level: initial_level,
+                    ..LogConfig::default()
+                })
+                .expect("temp dir logger should initialize"),
+            )
+        })
+    });
+
     AppServices {
         lsp: Arc::new(LspManager::new()),
-        project: Arc::new(ProjectManager::new()),
+        project,
         build: Arc::new(BuildRunner::new()),
         device: Arc::new(DeviceManager::new()),
         dap: Arc::new(DapManager::new()),
         preview: Arc::new(PlaceholderPreviewService::new()),
         profiler: Arc::new(PlaceholderProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
+        log: logger,
     }
 }
 
@@ -120,15 +155,19 @@ fn ensure_linux_desktop_icon(app_id: &str) {
         }
         Ok(false) => {}
         Err(err) => {
-            eprintln!("Warning: skipped installing Linux desktop icon entry: {err}");
+            log::warn!("Skipped installing Linux desktop icon entry: {err}");
         }
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
-    env_logger::init();
     let services = assemble_services();
+    log::info!(
+        "Open-DevEco initialized (log level: {}, log dir: {})",
+        services.log.level().as_str(),
+        services.log.log_dir().display()
+    );
 
     if std::env::args().any(|arg| arg == "--headless") {
         return match inspect_shell_state(&services) {
@@ -142,9 +181,11 @@ fn main() -> ExitCode {
                 println!("  preview  : {}", state.preview_backend);
                 println!("  profiler : {}", state.profiler_backend);
                 println!("  terminal : {}", state.terminal_backend);
+                println!("  log      : {}", state.log_backend);
                 ExitCode::SUCCESS
             }
             Err(err) => {
+                log::error!("Failed to inspect Open-DevEco shell: {err}");
                 eprintln!("Failed to inspect Open-DevEco shell: {err}");
                 ExitCode::FAILURE
             }
@@ -155,6 +196,7 @@ fn main() -> ExitCode {
     ensure_linux_desktop_icon(APP_ID);
 
     set_app_services(services);
+    log::info!("Launching Open-DevEco GPUI desktop window");
     platform::run_app(
         platform::AppSource::Rust(
             platform::Root::of::<open_deveco_ui::App>().font(open_deveco_ui::LUCIDE_FONT),

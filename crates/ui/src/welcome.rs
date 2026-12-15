@@ -4,6 +4,7 @@ use nsh_base::{button, input, theme, title_bar};
 use nsh_core::element::ImageSrc;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
+use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{lucide_icon, secondary_button};
 use crate::i18n::{self, LanguageOption, tr, tr_string};
@@ -417,6 +418,63 @@ fn customize_panel() -> impl IntoElement {
         );
     }
 
+    let mut log_buttons = view().flex_row().flex_wrap().items_center().gap_2();
+    for (lvl, label_key) in [
+        (LogRecordLevel::Error, "welcome.log_error"),
+        (LogRecordLevel::Warning, "welcome.log_warning"),
+        (LogRecordLevel::Info, "welcome.log_info"),
+    ] {
+        let selected = move || store::log_level() == lvl;
+        log_buttons = log_buttons.child(
+            button()
+                .selected(selected)
+                .on_press(move || store::set_log_level(lvl))
+                .h(px(30.0))
+                .px_3()
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .bg(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .border_1()
+                .border_color(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        theme().border
+                    }
+                })
+                .hover(|s| {
+                    s.bg(move || {
+                        if selected() {
+                            theme().primary
+                        } else {
+                            theme().accent
+                        }
+                    })
+                })
+                .active(|s| s.opacity(0.85))
+                .child(
+                    text(tr(label_key))
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if selected() {
+                                theme().primary_foreground
+                            } else {
+                                theme().secondary_foreground
+                            }
+                        }),
+                ),
+        );
+    }
+
     scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
         view()
             .w_full()
@@ -461,6 +519,44 @@ fn customize_panel() -> impl IntoElement {
                             ),
                     )
                     .child(lang_buttons),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_4()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                text(tr("welcome.log_level_title"))
+                                    .text_size(px(14.0))
+                                    .line_height(LineHeight::Normal)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(
+                                text(tr("welcome.log_level_desc"))
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                text(store::log_dir_summary)
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child(log_buttons),
             )
             .child(info_card(
                 tr("welcome.appearance_title"),

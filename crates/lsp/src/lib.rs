@@ -24,15 +24,21 @@ impl LspService for LspManager {
         "lsp-manager(stub)"
     }
 
-    fn open_document(&self, _path: &Path, _language: LanguageId, _content: &str) -> CoreResult<()> {
+    fn open_document(&self, path: &Path, language: LanguageId, _content: &str) -> CoreResult<()> {
+        log::info!("LSP open_document ({language:?}): {}", path.display());
         Ok(())
     }
 
-    fn format_document(&self, _path: &Path, _content: &str) -> CoreResult<String> {
+    fn format_document(&self, path: &Path, _content: &str) -> CoreResult<String> {
+        log::warn!(
+            "LSP format_document skipped (stub): {}",
+            path.display()
+        );
         Err(CoreError::NotImplemented("oxc-ark formatter integration"))
     }
 
-    fn lint_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<Diagnostic>> {
+    fn lint_document(&self, path: &Path, _content: &str) -> CoreResult<Vec<Diagnostic>> {
+        log::info!("LSP lint_document (stub): {}", path.display());
         Ok(Vec::new())
     }
 }

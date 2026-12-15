@@ -10,7 +10,7 @@ use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
-use open_deveco_core::LanguageId;
+use open_deveco_core::{LanguageId, LogRecordLevel};
 
 use crate::controls::{
     bottom_stripe_button, config_chip, context_menu_action, context_submenu, icon_button,
@@ -142,6 +142,23 @@ fn menu_bar_row() -> impl IntoElement {
                             LanguageOption::ALL.into_iter().map(|lang| {
                                 menu_action(lang.native_name(), move || {
                                     store::set_ui_language(lang);
+                                })
+                                .into_element()
+                            }),
+                        )
+                        .into_element(),
+                        context_submenu(
+                            Some(icons::FILE_TEXT),
+                            tr("menu.log_level"),
+                            [
+                                (LogRecordLevel::Error, "welcome.log_error"),
+                                (LogRecordLevel::Warning, "welcome.log_warning"),
+                                (LogRecordLevel::Info, "welcome.log_info"),
+                            ]
+                            .into_iter()
+                            .map(|(lvl, key)| {
+                                menu_action(tr(key), move || {
+                                    store::set_log_level(lvl);
                                 })
                                 .into_element()
                             }),

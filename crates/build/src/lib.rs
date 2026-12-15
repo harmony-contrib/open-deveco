@@ -21,16 +21,24 @@ impl BuildService for BuildRunner {
         "build-runner(stub)"
     }
 
-    fn sync_project(&self, _workspace_root: &Path) -> CoreResult<()> {
+    fn sync_project(&self, workspace_root: &Path) -> CoreResult<()> {
+        log::warn!(
+            "Build sync_project unavailable (stub): {}",
+            workspace_root.display()
+        );
         Err(CoreError::NotImplemented("hvigorw project sync"))
     }
 
     fn build(
         &self,
-        _workspace_root: &Path,
-        _target: BuildTarget,
-        _sign: bool,
+        workspace_root: &Path,
+        target: BuildTarget,
+        sign: bool,
     ) -> CoreResult<BuildArtifact> {
+        log::warn!(
+            "Build target {target:?} (sign={sign}) unavailable (stub) for {}",
+            workspace_root.display()
+        );
         Err(CoreError::NotImplemented("hvigorw build pipeline"))
     }
 }

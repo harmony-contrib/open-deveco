@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core.workspace = true
+log.workspace = true
 dirs.workspace = true
 json5.workspace = true
 notify.workspace = true

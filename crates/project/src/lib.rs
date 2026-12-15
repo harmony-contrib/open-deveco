@@ -8,8 +8,8 @@ mod watcher;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, ToolchainSettings,
+    CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, ToolchainSettings,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -54,31 +54,78 @@ impl ProjectService for ProjectManager {
     }
 
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {
-        scanner::detect_project(workspace_root)
+        log::info!("Detecting project at {}", workspace_root.display());
+        match scanner::detect_project(workspace_root) {
+            Ok(info) => {
+                log::info!(
+                    "Detected project '{}' ({} module(s))",
+                    info.name,
+                    info.modules.len()
+                );
+                Ok(info)
+            }
+            Err(err) => {
+                log::error!(
+                    "Failed to detect project at {}: {err}",
+                    workspace_root.display()
+                );
+                Err(err)
+            }
+        }
     }
 
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
-        self.db.list_recent()
+        self.db.list_recent().inspect_err(|err| {
+            log::error!("Failed to list recent projects from SQLite: {err}");
+        })
     }
 
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()> {
-        self.db.upsert_project(project)
+        log::info!(
+            "Saving recent project '{}' ({})",
+            project.name,
+            project.root.display()
+        );
+        self.db.upsert_project(project).inspect_err(|err| {
+            log::error!("Failed to save recent project '{}': {err}", project.name);
+        })
     }
 
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
-        scanner::list_project_files(workspace_root)
+        scanner::list_project_files(workspace_root).inspect_err(|err| {
+            log::error!(
+                "Failed to list project files under {}: {err}",
+                workspace_root.display()
+            );
+        })
     }
 
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String> {
-        scanner::read_project_file(file_path)
+        scanner::read_project_file(file_path).inspect_err(|err| {
+            log::error!("Failed to read file {}: {err}", file_path.display());
+        })
     }
 
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()> {
-        scanner::write_project_file(file_path, content)
+        log::info!("Writing project file {}", file_path.display());
+        scanner::write_project_file(file_path, content).inspect_err(|err| {
+            log::error!("Failed to write file {}: {err}", file_path.display());
+        })
     }
 
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
-        scanner::rename_project_file(old_path, new_path)
+        log::info!(
+            "Renaming project file {} -> {}",
+            old_path.display(),
+            new_path.display()
+        );
+        scanner::rename_project_file(old_path, new_path).inspect_err(|err| {
+            log::error!(
+                "Failed to rename {} -> {}: {err}",
+                old_path.display(),
+                new_path.display()
+            );
+        })
     }
 
     fn create_project_entry(
@@ -87,11 +134,32 @@ impl ProjectService for ProjectManager {
         relative_path: &Path,
         is_dir: bool,
     ) -> CoreResult<()> {
-        scanner::create_project_entry(workspace_root, relative_path, is_dir)
+        log::info!(
+            "Creating {} '{}' under {}",
+            if is_dir { "directory" } else { "file" },
+            relative_path.display(),
+            workspace_root.display()
+        );
+        scanner::create_project_entry(workspace_root, relative_path, is_dir).inspect_err(|err| {
+            log::error!(
+                "Failed to create entry '{}': {err}",
+                relative_path.display()
+            );
+        })
     }
 
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()> {
-        scanner::delete_project_entry(workspace_root, relative_path)
+        log::warn!(
+            "Deleting project entry '{}' under {}",
+            relative_path.display(),
+            workspace_root.display()
+        );
+        scanner::delete_project_entry(workspace_root, relative_path).inspect_err(|err| {
+            log::error!(
+                "Failed to delete entry '{}': {err}",
+                relative_path.display()
+            );
+        })
     }
 
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
@@ -107,15 +175,36 @@ impl ProjectService for ProjectManager {
     }
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
-        self.db.save_toolchain_settings(settings)
+        log::info!("Saving toolchain settings to SQLite");
+        self.db.save_toolchain_settings(settings).inspect_err(|err| {
+            log::error!("Failed to save toolchain settings: {err}");
+        })
     }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
-        self.db.load_ui_locale()
+        self.db.load_ui_locale().inspect_err(|err| {
+            log::warn!("Failed to read ui.locale from SQLite: {err}");
+        })
     }
 
     fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()> {
-        self.db.save_ui_locale(locale)
+        log::info!("Persisting UI locale setting: {:?}", locale);
+        self.db.save_ui_locale(locale).inspect_err(|err| {
+            log::error!("Failed to save ui.locale: {err}");
+        })
+    }
+
+    fn load_log_level(&self) -> CoreResult<Option<String>> {
+        self.db.load_log_level().inspect_err(|err| {
+            log::warn!("Failed to read log.level from SQLite: {err}");
+        })
+    }
+
+    fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()> {
+        log::info!("Persisting log.level setting: {}", level.as_str());
+        self.db.save_log_level(level.as_str()).inspect_err(|err| {
+            log::error!("Failed to save log.level: {err}");
+        })
     }
 
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
@@ -123,7 +212,13 @@ impl ProjectService for ProjectManager {
     }
 
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
-        self.watcher.watch(workspace_root)
+        log::info!("Watching workspace directory {}", workspace_root.display());
+        self.watcher.watch(workspace_root).inspect_err(|err| {
+            log::error!(
+                "Failed to watch workspace {}: {err}",
+                workspace_root.display()
+            );
+        })
     }
 
     fn take_workspace_changed(&self) -> bool {

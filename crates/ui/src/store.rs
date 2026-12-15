@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, OutlineSymbol, PreviewState,
-    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    ToolchainSettings,
+    BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, LogRecordLevel, OutlineSymbol,
+    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, ToolchainSettings,
 };
 
 use crate::i18n::{self, LanguageOption};
@@ -164,6 +164,7 @@ pub struct FileEntry {
 #[derive(Clone)]
 struct IdeState {
     ui_language: LanguageOption,
+    log_level: LogRecordLevel,
     screen: AppScreen,
     welcome_tab: WelcomeTab,
     search_query: String,
@@ -245,6 +246,14 @@ impl Default for IdeState {
             .flatten()
             .and_then(|tag| LanguageOption::from_tag(&tag))
             .unwrap_or(LanguageOption::ZhCn);
+        let log_level = services
+            .project
+            .load_log_level()
+            .ok()
+            .flatten()
+            .and_then(|raw| LogRecordLevel::parse_str(&raw))
+            .unwrap_or_else(|| services.log.level());
+        services.log.set_level(log_level);
 
         let output_logs: Vec<SharedString> = vec![
             format!("[project] Backend: {}", services.project.name()).into(),
@@ -255,10 +264,12 @@ impl Default for IdeState {
             format!("[preview] Backend: {}", services.preview.name()).into(),
             format!("[profiler] Backend: {}", services.profiler.name()).into(),
             format!("[terminal] Backend: {}", services.terminal.name()).into(),
+            format!("[log] Backend: {}", services.log.name()).into(),
         ];
 
         Self {
             ui_language,
+            log_level,
             screen: AppScreen::Welcome,
             welcome_tab: WelcomeTab::Projects,
             search_query: String::new(),
@@ -331,9 +342,34 @@ pub fn ui_language() -> LanguageOption {
 pub fn set_ui_language(lang: LanguageOption) {
     i18n::apply_locale(lang);
     let _ = app_services().project.save_ui_locale(Some(lang.tag()));
+    log::info!("Switched UI language to {}", lang.tag());
     state().update(|s| {
         s.ui_language = lang;
         s.status_message = i18n::tr_once("status.language_switched").into();
+    });
+}
+
+pub fn log_level() -> LogRecordLevel {
+    state().with(|s| s.log_level)
+}
+
+pub fn log_dir_summary() -> SharedString {
+    let dir = app_services().log.log_dir();
+    format!("{}{}", nsh_core::t!("welcome.log_dir_prefix"), dir.display()).into()
+}
+
+pub fn set_log_level(level: LogRecordLevel) {
+    let services = app_services();
+    services.log.set_level(level);
+    if let Err(err) = services.project.save_log_level(level) {
+        log::error!("Failed to persist log level '{}': {err}", level.as_str());
+    } else {
+        log::info!("Switched log level mode to {}", level.as_str());
+    }
+    state().update(|s| {
+        s.log_level = level;
+        s.status_message = i18n::tr_once("status.log_level_switched").into();
+        push_log(s, format!("[log] Level switched to {}", level.as_str()));
     });
 }
 
@@ -1559,10 +1595,12 @@ pub fn save_active_file() {
         };
         match write_res {
             Ok(()) => {
+                log::info!("Saved active file {}", rel_path);
                 s.status_message = format!("Saved {rel_path}").into();
                 push_log(s, format!("[fs] Saved {rel_path}"));
             }
             Err(err) => {
+                log::error!("Failed to save active file {rel_path}: {err}");
                 s.status_message = format!("Save failed: {err}").into();
                 push_log(s, format!("[fs] Save failed {rel_path}: {err}"));
             }
@@ -2119,6 +2157,7 @@ pub fn save_toolchain_modal() {
             });
         }
         Err(err) => {
+            log::error!("Failed to save toolchain settings modal: {err}");
             state().update(|s| {
                 s.status_message = format!("{}: {err}", nsh_core::t!("status.save_failed")).into();
                 push_log(s, format!("[settings] Save error: {err}"));
@@ -2146,6 +2185,7 @@ pub fn ensure_terminal_session(cols: u16, rows: u16) -> Option<u64> {
             Some(sid)
         }
         Err(err) => {
+            log::error!("Failed to initialize embedded PTY terminal: {err}");
             state().update(|s| {
                 s.terminal_status = format!("PTY 不可用: {err}").into();
             });

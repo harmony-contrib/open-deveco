@@ -56,11 +56,13 @@ impl WorkspaceWatcher {
         flag.store(false, Ordering::SeqCst);
 
         let mut watcher = RecommendedWatcher::new(
-            move |res: notify::Result<Event>| {
-                if let Ok(ev) = res {
-                    if is_relevant_event(&ev) {
-                        flag.store(true, Ordering::SeqCst);
-                    }
+            move |res: notify::Result<Event>| match res {
+                Ok(ev) if is_relevant_event(&ev) => {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    log::warn!("Workspace file watcher reported error: {err}");
                 }
             },
             Config::default(),
