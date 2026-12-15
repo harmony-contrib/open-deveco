@@ -33,7 +33,7 @@ log = "0.4"
 env_logger = "0.11"
 
 # NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库
-nsh-core = "0.8.0"
+nsh-core = { version = "0.8.0", features = ["svg"] }
 nsh-base = { version = "0.8.0", default-features = false, features = ["editor", "highlight", "term"] }
 nsh-engine = { version = "0.8.0", default-features = false }
 nsh-testing = { version = "0.8.0", default-features = false }

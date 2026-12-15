@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 928 928" width="1024" height="1024">
+  <defs>
+    <clipPath id="tile-clip">
+      <rect x="48" y="48" width="928" height="928" rx="224" />
+    </clipPath>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="52%" stop-color="#2f65ca" />
+      <stop offset="100%" stop-color="#1e3a8a" />
+    </linearGradient>
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0" />
+    </linearGradient>
+    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#dbeafe" />
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#tile-clip)">
+    <rect x="48" y="48" width="928" height="928" fill="url(#bg)" />
+    <ellipse cx="512" cy="180" rx="520" ry="300" fill="url(#sheen)" />
+  </g>
+  <rect x="54" y="54" width="916" height="916" rx="218" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="12" />
+
+  <!-- Open-DevEco geometric triangle / Ark prism emblem -->
+  <path
+    d="M512 214 L772 678 Q788 708 754 708 L596 708 L552 628 L664 628 L512 356 L360 628 L472 628 L428 708 L270 708 Q236 708 252 678 Z"
+    fill="url(#prism)"
+  />
+  <!-- Inner code / Ark diamond core -->
+  <path
+    d="M512 468 L586 598 L512 728 L438 598 Z"
+    fill="#60a5fa"
+  />
+  <path
+    d="M512 518 L552 598 L512 678 L472 598 Z"
+    fill="#ffffff"
+  />
+  <!-- Accent bar -->
+  <rect x="372" y="758" width="280" height="26" rx="13" fill="#93c5fd" opacity="0.92" />
+</svg>

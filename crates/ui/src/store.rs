@@ -1,7 +1,8 @@
-//! NSH 响应式工作区状态仓库（基于 `global::<IdeStore>()`，每个引擎实例相互隔离）。
+//! NSH 响应式应用状态仓库（包含启动欢迎页与 IDE 工作区状态）。
 
 use std::path::PathBuf;
 
+use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, PreviewState, ProfileSampleKind,
@@ -9,6 +10,40 @@ use open_deveco_core::{
 };
 
 use crate::services::app_services;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppScreen {
+    Welcome,
+    Workspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WelcomeTab {
+    Projects,
+    Customize,
+    Diagnose,
+    Learn,
+}
+
+impl WelcomeTab {
+    pub const ALL: [Self; 4] = [Self::Projects, Self::Customize, Self::Diagnose, Self::Learn];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Projects => "项目",
+            Self::Customize => "自定义",
+            Self::Diagnose => "诊断",
+            Self::Learn => "学习",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentProject {
+    pub name: SharedString,
+    pub path: SharedString,
+    pub badge_letter: SharedString,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
@@ -66,6 +101,11 @@ pub struct FileEntry {
 
 #[derive(Clone)]
 struct IdeState {
+    screen: AppScreen,
+    welcome_tab: WelcomeTab,
+    search_query: String,
+    recent_projects: Vec<RecentProject>,
+    welcome_notice: Option<SharedString>,
     project: ProjectInfo,
     files: Vec<FileEntry>,
     active_file_index: usize,
@@ -85,15 +125,12 @@ impl Default for IdeState {
     fn default() -> Self {
         let services = app_services();
         let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let project = services
-            .project
-            .detect_project(&workspace_root)
-            .unwrap_or_else(|_| ProjectInfo {
-                name: "open-deveco".into(),
-                root: workspace_root,
-                bundle_name: Some("com.opendeveco.sample".into()),
-                modules: Vec::new(),
-            });
+        let project = ProjectInfo {
+            name: "open-deveco".into(),
+            root: workspace_root,
+            bundle_name: Some("com.opendeveco.sample".into()),
+            modules: Vec::new(),
+        };
 
         let files = sample_workspace_files();
         let device_summary: SharedString = match services.device.list_devices() {
@@ -102,8 +139,7 @@ impl Default for IdeState {
             Err(err) => format!("Device Err: {err}").into(),
         };
 
-        let mut output_logs: Vec<SharedString> = vec![
-            format!("[init] Workspace loaded: {}", project.name).into(),
+        let output_logs: Vec<SharedString> = vec![
             format!("[lsp] Backend: {}", services.lsp.name()).into(),
             format!("[build] Backend: {}", services.build.name()).into(),
             format!("[device] Backend: {}", services.device.name()).into(),
@@ -112,16 +148,12 @@ impl Default for IdeState {
             format!("[profiler] Backend: {}", services.profiler.name()).into(),
         ];
 
-        if let Some(first) = files.first() {
-            let _ = services.lsp.open_document(
-                PathBuf::from(first.path.as_str()).as_path(),
-                first.language,
-                first.content.as_str(),
-            );
-            output_logs.push(format!("[lsp] Opened {}", first.path).into());
-        }
-
         Self {
+            screen: AppScreen::Welcome,
+            welcome_tab: WelcomeTab::Projects,
+            search_query: String::new(),
+            recent_projects: Vec::new(),
+            welcome_notice: None,
             project,
             files,
             active_file_index: 0,
@@ -132,7 +164,7 @@ impl Default for IdeState {
             show_bottom_panel: true,
             selected_target: BuildTarget::Hap,
             device_summary,
-            status_message: "Ready (NSH Cross-Platform UI)".into(),
+            status_message: "Ready".into(),
             output_logs,
             diagnostics: Vec::new(),
         }
@@ -141,6 +173,161 @@ impl Default for IdeState {
 
 fn state() -> Signal<IdeState> {
     global::<IdeState>()
+}
+
+pub fn current_screen() -> AppScreen {
+    state().with(|s| s.screen)
+}
+
+pub fn window_title() -> String {
+    state().with(|s| match s.screen {
+        AppScreen::Welcome => "欢迎访问 Open-DevEco".to_owned(),
+        AppScreen::Workspace => format!("Open-DevEco — {}", s.project.name),
+    })
+}
+
+pub fn welcome_tab() -> WelcomeTab {
+    state().with(|s| s.welcome_tab)
+}
+
+pub fn set_welcome_tab(tab: WelcomeTab) {
+    state().update(|s| {
+        s.welcome_tab = tab;
+        s.welcome_notice = None;
+    });
+}
+
+pub fn search_query() -> String {
+    state().with(|s| s.search_query.clone())
+}
+
+pub fn set_search_query(query: String) {
+    state().update(|s| s.search_query = query);
+}
+
+pub fn filtered_recent_projects() -> Vec<RecentProject> {
+    state().with(|s| {
+        let q = s.search_query.trim().to_lowercase();
+        if q.is_empty() {
+            s.recent_projects.clone()
+        } else {
+            s.recent_projects
+                .iter()
+                .filter(|p| {
+                    p.name.to_lowercase().contains(&q) || p.path.to_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect()
+        }
+    })
+}
+
+pub fn welcome_notice() -> Option<SharedString> {
+    state().with(|s| s.welcome_notice.clone())
+}
+
+pub fn open_project_dialog() {
+    spawn(async move {
+        let picked = pick_paths(
+            OpenDialog::folders()
+                .title("打开鸿蒙项目")
+                .button_label("打开"),
+        )
+        .await;
+
+        match picked {
+            Ok(Some(paths)) => {
+                if let Some(folder) = paths.into_iter().next() {
+                    import_and_open_project(folder);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                state().update(|s| {
+                    s.welcome_notice = Some(format!("打开项目对话框不可用: {err}").into());
+                });
+            }
+        }
+    });
+}
+
+pub fn import_and_open_project(folder: PathBuf) {
+    let services = app_services();
+    let project = services
+        .project
+        .detect_project(&folder)
+        .unwrap_or_else(|_| ProjectInfo {
+            name: folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unnamed")
+                .to_owned(),
+            root: folder.clone(),
+            bundle_name: None,
+            modules: Vec::new(),
+        });
+
+    let path_str: SharedString = folder.display().to_string().into();
+    let name_str: SharedString = project.name.clone().into();
+    let badge_letter: SharedString = project
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "P".to_owned())
+        .into();
+
+    state().update(|s| {
+        s.recent_projects.retain(|item| item.path != path_str);
+        s.recent_projects.insert(
+            0,
+            RecentProject {
+                name: name_str,
+                path: path_str.clone(),
+                badge_letter,
+            },
+        );
+        s.project = project;
+        s.screen = AppScreen::Workspace;
+        s.welcome_notice = None;
+        s.status_message = format!("Opened {path_str}").into();
+        push_log(s, format!("[project] Opened workspace: {path_str}"));
+    });
+}
+
+pub fn open_recent_project(path: &str) {
+    import_and_open_project(PathBuf::from(path));
+}
+
+pub fn create_project_stub() {
+    state().update(|s| {
+        s.welcome_notice = Some("「新建项目」向导待接入工程模板库（PLACEHOLDER-08）".into());
+    });
+}
+
+pub fn clone_repo_stub() {
+    state().update(|s| {
+        s.welcome_notice = Some("「克隆仓库」待接入 Git 仓库拉取流程".into());
+    });
+}
+
+pub fn back_to_welcome() {
+    state().update(|s| {
+        s.screen = AppScreen::Welcome;
+    });
+}
+
+pub fn backend_diagnostics() -> Vec<(SharedString, SharedString)> {
+    let services = app_services();
+    vec![
+        ("语言服务 (LSP)".into(), services.lsp.name().into()),
+        ("工程解析 (Project)".into(), services.project.name().into()),
+        ("构建流水线 (Build)".into(), services.build.name().into()),
+        ("设备管理 (HDC)".into(), services.device.name().into()),
+        ("调试器 (DAP)".into(), services.dap.name().into()),
+        ("UI 预览 (Preview)".into(), services.preview.name().into()),
+        ("性能分析 (Profiler)".into(), services.profiler.name().into()),
+    ]
 }
 
 pub fn project_name() -> SharedString {
@@ -160,15 +347,6 @@ pub fn active_file_path() -> SharedString {
         s.files
             .get(s.active_file_index)
             .map(|f| f.path.clone())
-            .unwrap_or_default()
-    })
-}
-
-pub fn active_file_name() -> SharedString {
-    state().with(|s| {
-        s.files
-            .get(s.active_file_index)
-            .map(|f| f.display_name.clone())
             .unwrap_or_default()
     })
 }

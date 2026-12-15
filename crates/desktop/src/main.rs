@@ -64,17 +64,41 @@ fn main() -> ExitCode {
 
     set_app_services(services);
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
+        platform::AppSource::Rust(
+            platform::Root::of::<open_deveco_ui::App>().font(open_deveco_ui::LUCIDE_FONT),
+        ),
         platform::AppOptions {
-            title: "Open-DevEco".to_owned(),
+            title: "欢迎访问 Open-DevEco".to_owned(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "com.opendeveco.desktop".to_owned(),
-            size: (1280, 820),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            icon: dev_icon(),
+            size: (920, 660),
             appearance: Appearance::Dark,
             ..Default::default()
         },
     );
     ExitCode::SUCCESS
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn dev_icon() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if exe
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(".app"))
+    {
+        return None;
+    }
+    let name = if cfg!(target_os = "windows") {
+        "icon.ico"
+    } else {
+        "icon.png"
+    };
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets")
+        .join(name);
+    icon.exists().then_some(icon)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
