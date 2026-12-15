@@ -333,7 +333,7 @@ pub fn top_menu(label: &'static str, items: Vec<nsh_base::MenuItemElement>) -> i
     m
 }
 
-/// 下拉菜单项。
+/// 顶部下拉菜单项。
 pub fn menu_action(label: &'static str, on_select: impl Fn() + 'static) -> nsh_base::MenuItemElement {
     menu_item()
         .on_select(on_select)
@@ -346,6 +346,52 @@ pub fn menu_action(label: &'static str, on_select: impl Fn() + 'static) -> nsh_b
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().popover_foreground),
+        )
+}
+
+/// 底部工具窗口条切换按钮（DevEco 4.1 Classic 带图标+文字样式）。
+pub fn bottom_stripe_button(
+    glyph: &'static str,
+    label: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .selected(selected)
+        .on_press(on_press)
+        .h(px(22.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(3.0))
+        .bg(move || {
+            if selected() {
+                theme().accent
+            } else {
+                theme().sidebar
+            }
+        })
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.opacity(0.85))
+        .child(lucide_icon(glyph, 12.0, move || {
+            if selected() {
+                color(theme().foreground)
+            } else {
+                color(theme().muted_foreground)
+            }
+        }))
+        .child(
+            text(label)
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || {
+                    if selected() {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         )
 }
 

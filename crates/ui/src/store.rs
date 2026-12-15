@@ -672,10 +672,6 @@ pub fn backend_diagnostics() -> Vec<(SharedString, SharedString)> {
     ]
 }
 
-pub fn project_name() -> SharedString {
-    state().with(|s| s.project.name.clone().into())
-}
-
 pub fn visible_tree_nodes() -> Vec<ProjectTreeNode> {
     state().with(|s| {
         s.tree_nodes
@@ -716,6 +712,65 @@ pub fn toggle_dir(dir_id: SharedString) {
             s.collapsed_dirs.push(dir_id);
         }
     });
+}
+
+pub fn collapse_all_dirs() {
+    state().update(|s| {
+        s.collapsed_dirs = s
+            .tree_nodes
+            .iter()
+            .filter(|n| n.is_dir)
+            .map(|n| n.id.clone())
+            .collect();
+        s.status_message = "Collapsed all folders".into();
+    });
+}
+
+pub fn locate_active_file() {
+    state().update(|s| {
+        s.show_left_sidebar = true;
+        s.active_left_tab = LeftToolTab::Project;
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let Some(node_idx) = s.tree_nodes.iter().position(|n| n.file_index == Some(idx)) else {
+            return;
+        };
+        let mut parent = s.tree_nodes[node_idx].parent_id.clone();
+        while let Some(pid) = parent {
+            s.collapsed_dirs.retain(|d| d != &pid);
+            parent = s
+                .tree_nodes
+                .iter()
+                .find(|n| n.id == pid)
+                .and_then(|n| n.parent_id.clone());
+        }
+        if let Some(file) = s.files.get(idx) {
+            s.status_message = format!("Located {}", file.path).into();
+        }
+    });
+}
+
+pub fn tab_language(idx: usize) -> Option<LanguageId> {
+    state().with(|s| s.files.get(idx).map(|f| f.language))
+}
+
+pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
+    state().with(|s| {
+        let mut out: Vec<(SharedString, bool)> = vec![(s.project.name.clone().into(), false)];
+        if let Some(rel) = s
+            .active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.path.as_str())
+        {
+            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+            let last = parts.len().saturating_sub(1);
+            for (i, part) in parts.into_iter().enumerate() {
+                out.push((part.to_owned().into(), i == last));
+            }
+        }
+        out
+    })
 }
 
 pub fn open_tabs() -> Vec<(usize, SharedString)> {
@@ -774,15 +829,6 @@ pub fn can_close_unmodified_tabs() -> bool {
 
 pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
-}
-
-pub fn active_file_path() -> SharedString {
-    state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.path.clone())
-            .unwrap_or_else(|| "No file open".into())
-    })
 }
 
 pub fn active_content() -> SharedString {
@@ -1011,13 +1057,6 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
             s.active_bottom_tab = tab;
             s.show_bottom_panel = true;
         }
-    });
-}
-
-pub fn set_bottom_tab(tab: BottomTab) {
-    state().update(|s| {
-        s.active_bottom_tab = tab;
-        s.show_bottom_panel = true;
     });
 }
 

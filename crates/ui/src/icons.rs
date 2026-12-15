@@ -55,3 +55,5 @@ pub const FILE_PLUS: &str = "\u{e0c9}";
 pub const TRASH_2: &str = "\u{e18e}";
 pub const WRENCH: &str = "\u{e1b1}";
 pub const PLUS: &str = "\u{e13d}";
+pub const LOCATE_FIXED: &str = "\u{e1db}";
+pub const CHEVRONS_DOWN_UP: &str = "\u{e228}";

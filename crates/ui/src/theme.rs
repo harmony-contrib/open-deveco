@@ -6,38 +6,38 @@ use nsh_core::prelude::*;
 const DEVECO_THEME_JSON: &str = r##"{
   "cssVars": {
     "theme": {
-      "radius": "6px"
+      "radius": "4px"
     },
     "light": {
       "primary": "#2f65ca",
       "primary-foreground": "#ffffff"
     },
     "dark": {
-      "background": "#2b2d30",
-      "foreground": "#dfe1e5",
-      "card": "#323438",
-      "card-foreground": "#dfe1e5",
-      "popover": "#323438",
-      "popover-foreground": "#dfe1e5",
+      "background": "#2b2b2b",
+      "foreground": "#bbbbbb",
+      "card": "#3c3f41",
+      "card-foreground": "#bbbbbb",
+      "popover": "#3c3f41",
+      "popover-foreground": "#bbbbbb",
       "primary": "#2f65ca",
       "primary-foreground": "#ffffff",
-      "secondary": "#3c3f41",
-      "secondary-foreground": "#dfe1e5",
-      "muted": "#36383c",
-      "muted-foreground": "#8c919b",
-      "accent": "#3d424b",
+      "secondary": "#4c5052",
+      "secondary-foreground": "#bbbbbb",
+      "muted": "#313335",
+      "muted-foreground": "#808080",
+      "accent": "#4e5254",
       "accent-foreground": "#ffffff",
-      "border": "#43454a",
-      "input": "#43454a",
-      "ring": "#4b82e5",
-      "sidebar": "#313335",
-      "sidebar-foreground": "#dfe1e5",
+      "border": "#323232",
+      "input": "#45494a",
+      "ring": "#4a88ff",
+      "sidebar": "#3c3f41",
+      "sidebar-foreground": "#bbbbbb",
       "sidebar-primary": "#2f65ca",
       "sidebar-primary-foreground": "#ffffff",
-      "sidebar-accent": "#3d424b",
+      "sidebar-accent": "#4e5254",
       "sidebar-accent-foreground": "#ffffff",
-      "sidebar-border": "#3c3f41",
-      "sidebar-ring": "#4b82e5"
+      "sidebar-border": "#323232",
+      "sidebar-ring": "#4a88ff"
     }
   }
 }"##;

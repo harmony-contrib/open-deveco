@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use nsh_base::{Terminal, TerminalApi, TerminalEvent, editor, input, tabs, terminal, theme, title_bar};
+use nsh_base::{Terminal, TerminalApi, TerminalEvent, editor, input, terminal, theme, title_bar};
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
@@ -13,9 +13,9 @@ use nsh_core::prelude::*;
 use open_deveco_core::LanguageId;
 
 use crate::controls::{
-    config_chip, context_menu_action, context_submenu, icon_button, lucide_icon, menu_action,
-    menu_divider, primary_button, primary_icon_button, secondary_button, secondary_icon_button,
-    stripe_button, tab_item, top_menu, with_context_menu,
+    bottom_stripe_button, config_chip, context_menu_action, context_submenu, icon_button,
+    lucide_icon, menu_action, menu_divider, primary_button, primary_icon_button,
+    secondary_button, secondary_icon_button, stripe_button, top_menu, with_context_menu,
 };
 use crate::icons;
 use crate::store::{
@@ -50,6 +50,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(menu_bar_row())
         .child(run_toolbar())
         .child(main_workspace_row())
+        .child(bottom_tool_window_bar())
         .child(status_bar())
         .child(when(move || store::rename_target().is_some(), rename_modal))
         .child(when(store::show_new_entry_modal, new_entry_modal))
@@ -132,13 +133,13 @@ fn menu_bar_row() -> impl IntoElement {
         )
 }
 
-/// 顶部第二行：工程面包屑 + 配置信息（模块 / 产物 / 设备）+ 运行调试按钮组 + 布局开关。
+/// 顶部第二行：DevEco 4.1 经典导航面包屑 + 运行配置（模块 / 产物 / 设备）+ 运行调试按钮组。
 fn run_toolbar() -> impl IntoElement {
     view()
-        .h(px(40.0))
+        .h(px(36.0))
         .w_full()
         .min_w(px(0.0))
-        .px_3()
+        .px_2p5()
         .flex_row()
         .items_center()
         .justify_between()
@@ -147,29 +148,65 @@ fn run_toolbar() -> impl IntoElement {
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    text(store::project_name)
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().foreground),
-                )
-                .child(lucide_icon(icons::CHEVRON_RIGHT, 13.0, move || {
-                    color(theme().muted_foreground)
-                }))
-                .child(
-                    text(store::active_file_path)
-                        .number_of_lines(1)
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                ),
+            scroll().horizontal().flex_1().min_w(px(0.0)).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(each(
+                        store::breadcrumb_segments,
+                        |(seg, is_file)| format!("{}:{}", is_file, seg),
+                        |item, index| {
+                            let (seg, is_file) = item.get_untracked();
+                            let idx = index.get_untracked();
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(when(
+                                    move || idx > 0,
+                                    || {
+                                        lucide_icon(icons::CHEVRON_RIGHT, 11.5, move || {
+                                            color(theme().muted_foreground)
+                                        })
+                                    },
+                                ))
+                                .child(when(
+                                    move || idx == 0,
+                                    || {
+                                        lucide_icon(icons::FOLDER_ROOT, 12.5, move || {
+                                            color(theme().muted_foreground)
+                                        })
+                                    },
+                                ))
+                                .child(when(
+                                    move || idx > 0 && is_file,
+                                    || {
+                                        lucide_icon(icons::FILE_CODE, 12.0, move || {
+                                            color(theme().foreground)
+                                        })
+                                    },
+                                ))
+                                .child(
+                                    text(seg)
+                                        .text_size(px(12.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(if idx == 0 || is_file {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(move || {
+                                            if idx == 0 || is_file {
+                                                theme().foreground
+                                            } else {
+                                                theme().muted_foreground
+                                            }
+                                        }),
+                                )
+                        },
+                    )),
+            ),
         )
         .child(
             view()
@@ -295,7 +332,7 @@ fn left_explorer_panel() -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_1()
+                        .gap_0p5()
                         .child(icon_button(
                             icons::FILE_PLUS,
                             "新建文件",
@@ -307,6 +344,18 @@ fn left_explorer_panel() -> impl IntoElement {
                             "新建文件夹",
                             || false,
                             || store::begin_new_entry(String::new(), true),
+                        ))
+                        .child(icon_button(
+                            icons::LOCATE_FIXED,
+                            "定位当前文件",
+                            || false,
+                            store::locate_active_file,
+                        ))
+                        .child(icon_button(
+                            icons::CHEVRONS_DOWN_UP,
+                            "全部折叠",
+                            || false,
+                            store::collapse_all_dirs,
                         ))
                         .child(icon_button(
                             icons::REFRESH_CW,
@@ -663,40 +712,44 @@ fn center_column() -> impl IntoElement {
 
 fn editor_pane() -> impl IntoElement {
     let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
-        view().flex_row().items_center().gap_1().px_2().py_1().child(each(
+        view().flex_row().items_center().child(each(
             store::open_tabs,
             |(idx, _)| *idx,
             |item, _| {
                 let (idx, _) = item.get_untracked();
                 let selected = move || store::active_file_index() == Some(idx);
+                let file_glyph = match store::tab_language(idx) {
+                    Some(LanguageId::Json5) => icons::BRACES,
+                    _ => icons::FILE_CODE,
+                };
                 let tab_pill = view()
-                    .h(px(28.0))
+                    .relative()
+                    .h(px(32.0))
                     .flex_row()
                     .items_center()
-                    .gap_1()
-                    .px_2()
-                    .rounded(px(4.0))
+                    .gap_1p5()
+                    .px_2p5()
                     .bg(move || {
                         if selected() {
-                            theme().background
+                            theme().accent
                         } else {
                             theme().card
                         }
                     })
-                    .border_1()
-                    .border_color(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().border
-                        }
-                    })
+                    .border_r_1()
+                    .border_color(move || theme().border)
+                    .hover(|s| s.bg(move || theme().accent))
                     .child(when(
                         move || store::is_tab_pinned(idx),
-                        || {
-                            lucide_icon(icons::PIN, 11.0, move || color(theme().primary))
-                        },
+                        || lucide_icon(icons::PIN, 11.0, move || color(theme().ring)),
                     ))
+                    .child(lucide_icon(file_glyph, 12.5, move || {
+                        if selected() {
+                            color(theme().foreground)
+                        } else {
+                            color(theme().muted_foreground)
+                        }
+                    }))
                     .child(
                         nsh_base::button()
                             .on_press(move || store::select_file(idx))
@@ -719,16 +772,25 @@ fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .accessibility_label("关闭标签")
                             .on_press(move || store::close_tab(idx))
-                            .w(px(18.0))
-                            .h(px(18.0))
+                            .w(px(16.0))
+                            .h(px(16.0))
                             .items_center()
                             .justify_center()
                             .rounded(px(3.0))
-                            .hover(|s| s.bg(move || theme().accent))
-                            .child(lucide_icon(icons::X, 11.0, move || {
+                            .hover(|s| s.bg(move || theme().secondary))
+                            .child(lucide_icon(icons::X, 10.5, move || {
                                 color(theme().muted_foreground)
                             })),
-                    );
+                    )
+                    .child(when(selected, || {
+                        view()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(2.0))
+                            .bg(move || theme().ring)
+                    }));
 
                 with_context_menu(tab_pill, tab_context_menu_items(idx))
             },
@@ -743,15 +805,46 @@ fn editor_pane() -> impl IntoElement {
         .flex_col()
         .child(
             view()
-                .h(px(36.0))
+                .h(px(32.0))
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()
                 .items_center()
+                .justify_between()
                 .bg(move || theme().card)
                 .border_b_1()
                 .border_color(move || theme().border)
-                .child(tab_bar),
+                .child(tab_bar)
+                .child(when(
+                    move || store::active_file_index().is_some(),
+                    || {
+                        view()
+                            .px_1p5()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_button(
+                                icons::COLUMNS_2,
+                                "向右拆分",
+                                || store::split_mode() == Some(SplitDirection::Right),
+                                || {
+                                    if let Some(idx) = store::active_file_index() {
+                                        store::split_tab(idx, SplitDirection::Right);
+                                    }
+                                },
+                            ))
+                            .child(icon_button(
+                                icons::ROWS_2,
+                                "向下拆分",
+                                || store::split_mode() == Some(SplitDirection::Down),
+                                || {
+                                    if let Some(idx) = store::active_file_index() {
+                                        store::split_tab(idx, SplitDirection::Down);
+                                    }
+                                },
+                            ))
+                    },
+                )),
         )
         .child(when(
             move || store::active_file_index().is_some(),
@@ -1267,19 +1360,6 @@ fn delete_confirm_modal() -> impl IntoElement {
 }
 
 fn bottom_dock() -> impl IntoElement {
-    let mut tab_bar = tabs()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .bg(move || theme().muted);
-    for tab in BottomTab::ALL {
-        let selected = move || store::active_bottom_tab() == tab;
-        tab_bar = tab_bar.child(tab_item(tab.label(), selected, move || {
-            store::set_bottom_tab(tab)
-        }));
-    }
-
     view()
         .h(px(185.0))
         .w_full()
@@ -1288,23 +1368,6 @@ fn bottom_dock() -> impl IntoElement {
         .bg(move || theme().card)
         .border_t_1()
         .border_color(move || theme().border)
-        .child(
-            view()
-                .h(px(34.0))
-                .px_2()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(tab_bar)
-                .child(icon_button(
-                    icons::X,
-                    "收起底部面板",
-                    || false,
-                    store::toggle_bottom_panel,
-                )),
-        )
         .child(when(
             move || store::active_bottom_tab() == BottomTab::BuildOutput,
             logs_panel,
@@ -1680,55 +1743,64 @@ fn right_tool_stripe() -> impl IntoElement {
         ))
 }
 
-/// 最底部状态栏：包含底部工具窗口快捷按钮 + 当前状态 + 语言/编码/协议。
+/// 底部工具窗口切换条（DevEco 4.1 经典带图标与文字名称切换条，点击激活/再次点击关闭）。
+fn bottom_tool_window_bar() -> impl IntoElement {
+    view()
+        .h(px(26.0))
+        .w_full()
+        .min_w(px(0.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .bg(move || theme().sidebar)
+        .border_t_1()
+        .border_color(move || theme().border)
+        .child(bottom_stripe_button(
+            icons::HAMMER,
+            "Build",
+            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
+            move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
+        ))
+        .child(bottom_stripe_button(
+            icons::CHECK_CIRCLE,
+            "Problems",
+            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
+            move || store::select_bottom_stripe_tab(BottomTab::Problems),
+        ))
+        .child(bottom_stripe_button(
+            icons::ACTIVITY,
+            "HiLog",
+            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
+            move || store::select_bottom_stripe_tab(BottomTab::HiLog),
+        ))
+        .child(bottom_stripe_button(
+            icons::TERMINAL,
+            "Terminal",
+            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
+            move || store::select_bottom_stripe_tab(BottomTab::Terminal),
+        ))
+}
+
+/// 最底部状态栏：显示后台任务状态与文件语言/编码/行尾/协议。
 fn status_bar() -> impl IntoElement {
     view()
-        .h(px(28.0))
+        .h(px(24.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
         .flex_row()
         .items_center()
         .justify_between()
-        .bg(move || theme().sidebar)
+        .bg(move || theme().muted)
         .border_t_1()
         .border_color(move || theme().border)
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(icon_button(
-                    icons::HAMMER,
-                    "Build",
-                    move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
-                    move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
-                ))
-                .child(icon_button(
-                    icons::CHECK_CIRCLE,
-                    "Problems",
-                    move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
-                    move || store::select_bottom_stripe_tab(BottomTab::Problems),
-                ))
-                .child(icon_button(
-                    icons::ACTIVITY,
-                    "HiLog",
-                    move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
-                    move || store::select_bottom_stripe_tab(BottomTab::HiLog),
-                ))
-                .child(icon_button(
-                    icons::TERMINAL,
-                    "Terminal",
-                    move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
-                    move || store::select_bottom_stripe_tab(BottomTab::Terminal),
-                ))
-                .child(view().w(px(1.0)).h(px(14.0)).mx_1().bg(move || theme().border))
-                .child(
-                    text(store::status_message)
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                ),
+            text(store::status_message)
+                .truncate()
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground),
         )
         .child(
             view()
@@ -1737,25 +1809,25 @@ fn status_bar() -> impl IntoElement {
                 .gap_3()
                 .child(
                     text(store::active_language_label)
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
                     text("UTF-8")
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    text("NSH")
-                        .text_size(px(12.0))
+                    text("LF")
+                        .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
                     text("GPL-3.0")
-                        .text_size(px(12.0))
+                        .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
                 ),
