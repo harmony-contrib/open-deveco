@@ -56,6 +56,26 @@ pub struct ProjectInfo {
     pub modules: Vec<ModuleInfo>,
 }
 
+/// 持久化在本地数据库中的最近项目记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentProjectRecord {
+    pub name: String,
+    pub root: PathBuf,
+    pub bundle_name: Option<String>,
+    pub last_opened_ms: i64,
+}
+
+/// 工程目录树节点（对应真实磁盘目录与文件）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTreeItem {
+    pub relative_path: String,
+    pub name: String,
+    pub parent_relative_path: Option<String>,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub language: Option<LanguageId>,
+}
+
 /// 构建目标类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildTarget {

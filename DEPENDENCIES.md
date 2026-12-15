@@ -47,6 +47,7 @@
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
 | **无头 UI 测试框架** | `nsh-testing`（`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、视图状态与布局 |
 | **内置终端进程桥接（PTY）** | `portable-pty`（配合 `nsh_base::terminal`） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
+| **本地历史数据库与配置解析** | `rusqlite`（`bundled`）、`dirs`、`json5`、`serde` | crates.io | 持久化保存已打开/导入的项目记录到 SQLite，并解析 `app.json5` / `module.json5` / `build-profile.json5` / `oh-package.json5` |
 | **异步运行时与序列化** | `tokio`、`serde`、`serde_json`、`json5` | crates.io | 后台进程调度、JSON-RPC 通信、JSON5 配置读写 |
 | **文件监听与快速检索** | `notify`、`ignore`、`grep-searcher`（ripgrep 内核） | crates.io | 工作区文件变更监听、全局文本搜索、`.gitignore` 过滤 |
 

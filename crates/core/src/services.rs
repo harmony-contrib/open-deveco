@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, Diagnostic,
-    LanguageId, PreviewState, ProfileSampleKind, ProjectInfo,
+    LanguageId, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -15,10 +15,16 @@ pub trait LspService: Send + Sync {
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
 }
 
-/// 工程识别与资源索引抽象接口（由 `crates/project` 实现）。
+/// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
+    fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>>;
+    fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
+    fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
+    fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
+    fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
+    fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()>;
     fn resolve_resource(&self, workspace_root: &Path, resource_expr: &str) -> CoreResult<Option<String>>;
 }
 

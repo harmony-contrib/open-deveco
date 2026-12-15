@@ -6,3 +6,7 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core.workspace = true
+dirs.workspace = true
+json5.workspace = true
+rusqlite.workspace = true
+serde.workspace = true

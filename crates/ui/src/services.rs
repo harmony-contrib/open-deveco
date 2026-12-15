@@ -5,7 +5,7 @@ use open_deveco_core::{
     AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
     LspService, PreviewService, PreviewState, ProfileSampleKind, ProfilerService, ProjectInfo,
-    ProjectService,
+    ProjectService, ProjectTreeItem, RecentProjectRecord,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -83,6 +83,24 @@ impl ProjectService for FallbackStub {
             bundle_name: Some("com.opendeveco.sample".into()),
             modules: Vec::new(),
         })
+    }
+    fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
+        Ok(Vec::new())
+    }
+    fn save_recent_project(&self, _: &ProjectInfo) -> CoreResult<()> {
+        Ok(())
+    }
+    fn list_project_files(&self, _: &Path) -> CoreResult<Vec<ProjectTreeItem>> {
+        Ok(Vec::new())
+    }
+    fn read_project_file(&self, _: &Path) -> CoreResult<String> {
+        Ok(String::new())
+    }
+    fn write_project_file(&self, _: &Path, _: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
     }
     fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
         Ok(None)

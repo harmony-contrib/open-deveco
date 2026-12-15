@@ -73,7 +73,7 @@ fn main() -> ExitCode {
             app_id: "com.opendeveco.desktop".to_owned(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             icon: dev_icon(),
-            size: (920, 660),
+            size: (1160, 740),
             appearance: Appearance::Dark,
             ..Default::default()
         },

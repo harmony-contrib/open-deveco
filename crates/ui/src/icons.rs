@@ -12,41 +12,42 @@ pub const LUCIDE_FAMILY: &str = "lucide";
 /// Open-DevEco 品牌 SVG 矢量图标源码。
 pub const APP_ICON_SVG: &str = include_str!("../../../assets/icon.svg");
 
-/// `.icon-search` (`\e151`)
 pub const SEARCH: &str = "\u{e151}";
-/// `.icon-settings` (`\e154`)
 pub const SETTINGS: &str = "\u{e154}";
-/// `.icon-folder-plus` (`\e0d9`)
 pub const FOLDER_PLUS: &str = "\u{e0d9}";
-/// `.icon-folder-open` (`\e247`)
 pub const FOLDER_OPEN: &str = "\u{e247}";
-/// `.icon-git-branch` (`\e0e2`)
-pub const GIT_BRANCH: &str = "\u{e0e2}";
-/// `.icon-arrow-left` (`\e048`)
-pub const ARROW_LEFT: &str = "\u{e048}";
-/// `.icon-refresh-cw` (`\e145`)
-pub const REFRESH_CW: &str = "\u{e145}";
-/// `.icon-check-circle` (`\e07c`)
-pub const CHECK_CIRCLE: &str = "\u{e07c}";
-/// `.icon-play` (`\e13c`)
-pub const PLAY: &str = "\u{e13c}";
-/// `.icon-bug` (`\e20c`)
-pub const BUG: &str = "\u{e20c}";
-/// `.icon-terminal` (`\e181`)
-pub const TERMINAL: &str = "\u{e181}";
-/// `.icon-activity` (`\e038`)
-pub const ACTIVITY: &str = "\u{e038}";
-/// `.icon-layers` (`\e529`)
-pub const LAYERS: &str = "\u{e529}";
-/// `.icon-smartphone` (`\e163`)
-pub const SMARTPHONE: &str = "\u{e163}";
-/// `.icon-book-open` (`\e05f`)
-pub const BOOK_OPEN: &str = "\u{e05f}";
-/// `.icon-sliders-horizontal` (`\e29a`)
-pub const SLIDERS_HORIZONTAL: &str = "\u{e29a}";
-/// `.icon-folder-root` (`\e4c8`)
+pub const FOLDER: &str = "\u{e0d7}";
+pub const FOLDER_TREE: &str = "\u{e33c}";
 pub const FOLDER_ROOT: &str = "\u{e4c8}";
-/// `.icon-file-code` (`\e0c3`)
+pub const GIT_BRANCH: &str = "\u{e0e2}";
+pub const ARROW_LEFT: &str = "\u{e048}";
+pub const REFRESH_CW: &str = "\u{e145}";
+pub const CHECK_CIRCLE: &str = "\u{e07c}";
+pub const PLAY: &str = "\u{e13c}";
+pub const BUG: &str = "\u{e20c}";
+pub const HAMMER: &str = "\u{e0ec}";
+pub const TERMINAL: &str = "\u{e181}";
+pub const ACTIVITY: &str = "\u{e038}";
+pub const LAYERS: &str = "\u{e529}";
+pub const SMARTPHONE: &str = "\u{e163}";
+pub const CPU: &str = "\u{e0a9}";
+pub const PACKAGE: &str = "\u{e129}";
+pub const LIST_TREE: &str = "\u{e408}";
+pub const BOOK_OPEN: &str = "\u{e05f}";
+pub const SLIDERS_HORIZONTAL: &str = "\u{e29a}";
 pub const FILE_CODE: &str = "\u{e0c3}";
-/// `.icon-braces` (`\e36a`)
+pub const FILE_TEXT: &str = "\u{e0cc}";
 pub const BRACES: &str = "\u{e36a}";
+pub const CHEVRON_DOWN: &str = "\u{e06d}";
+pub const CHEVRON_RIGHT: &str = "\u{e06f}";
+pub const PANEL_LEFT: &str = "\u{e12a}";
+pub const PANEL_RIGHT: &str = "\u{e431}";
+pub const PANEL_BOTTOM: &str = "\u{e42c}";
+pub const X: &str = "\u{e1b2}";
+pub const COPY: &str = "\u{e09e}";
+pub const COLUMNS_2: &str = "\u{e098}";
+pub const ROWS_2: &str = "\u{e439}";
+pub const PIN: &str = "\u{e259}";
+pub const PIN_OFF: &str = "\u{e2b6}";
+pub const HISTORY: &str = "\u{e1f5}";
+pub const PENCIL: &str = "\u{e1f9}";

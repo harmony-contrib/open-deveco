@@ -1,12 +1,13 @@
-//! NSH 响应式应用状态仓库（包含启动欢迎页与 IDE 工作区状态）。
+//! NSH 响应式应用状态仓库（接入 SQLite 项目持久化与真实磁盘工程文件加载）。
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, PreviewState, ProfileSampleKind,
-    ProjectInfo,
+    ProjectInfo, ProjectTreeItem, RecentProjectRecord,
 };
 
 use crate::services::app_services;
@@ -46,6 +47,23 @@ pub struct RecentProject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftToolTab {
+    Project,
+    Resource,
+    Structure,
+}
+
+impl LeftToolTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Project",
+            Self::Resource => "Resource ($r)",
+            Self::Structure => "Structure",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
     BuildOutput,
     Problems,
@@ -63,7 +81,7 @@ impl BottomTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::BuildOutput => "Build Output",
+            Self::BuildOutput => "Build",
             Self::Problems => "Problems",
             Self::HiLog => "HiLog",
             Self::Terminal => "Terminal",
@@ -76,27 +94,53 @@ pub enum RightPanelTab {
     Previewer,
     Inspector,
     Profiler,
+    Device,
 }
 
 impl RightPanelTab {
-    pub const ALL: [Self; 3] = [Self::Previewer, Self::Inspector, Self::Profiler];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Previewer => "Previewer",
             Self::Inspector => "Inspector",
             Self::Profiler => "Profiler",
+            Self::Device => "Device",
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTreeNode {
+    pub id: SharedString,
+    pub name: SharedString,
+    pub parent_id: Option<SharedString>,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub file_index: Option<usize>,
+    pub language: Option<LanguageId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDirection {
+    Right,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPathKind {
+    Absolute,
+    Relative,
+    FileName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
+    pub full_path: PathBuf,
     pub path: SharedString,
     pub display_name: SharedString,
     pub language: LanguageId,
-    pub depth: usize,
-    pub content: SharedString,
+    pub content: Option<SharedString>,
+    pub dirty: bool,
+    pub pinned: bool,
 }
 
 #[derive(Clone)]
@@ -107,13 +151,23 @@ struct IdeState {
     recent_projects: Vec<RecentProject>,
     welcome_notice: Option<SharedString>,
     project: ProjectInfo,
+    tree_nodes: Vec<ProjectTreeNode>,
+    collapsed_dirs: Vec<SharedString>,
     files: Vec<FileEntry>,
-    active_file_index: usize,
+    open_tabs: Vec<usize>,
+    active_file_index: Option<usize>,
+    split_mode: Option<SplitDirection>,
+    split_file_index: Option<usize>,
+    rename_target: Option<usize>,
+    rename_draft: String,
+    rename_error: Option<SharedString>,
+    active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
     show_left_sidebar: bool,
     show_right_panel: bool,
     show_bottom_panel: bool,
+    selected_module: SharedString,
     selected_target: BuildTarget,
     device_summary: SharedString,
     status_message: SharedString,
@@ -128,18 +182,27 @@ impl Default for IdeState {
         let project = ProjectInfo {
             name: "open-deveco".into(),
             root: workspace_root,
-            bundle_name: Some("com.opendeveco.sample".into()),
+            bundle_name: None,
             modules: Vec::new(),
         };
 
-        let files = sample_workspace_files();
+        let mut notice: Option<SharedString> = None;
+        let recent_projects = match services.project.list_recent_projects() {
+            Ok(records) => records.into_iter().map(record_to_recent).collect(),
+            Err(err) => {
+                notice = Some(format!("读取历史项目数据库失败: {err}").into());
+                Vec::new()
+            }
+        };
+
         let device_summary: SharedString = match services.device.list_devices() {
             Ok(devices) if !devices.is_empty() => format!("{} device(s)", devices.len()).into(),
-            Ok(_) => "No Device (HDC)".into(),
+            Ok(_) => "No Device".into(),
             Err(err) => format!("Device Err: {err}").into(),
         };
 
         let output_logs: Vec<SharedString> = vec![
+            format!("[project] Backend: {}", services.project.name()).into(),
             format!("[lsp] Backend: {}", services.lsp.name()).into(),
             format!("[build] Backend: {}", services.build.name()).into(),
             format!("[device] Backend: {}", services.device.name()).into(),
@@ -152,22 +215,47 @@ impl Default for IdeState {
             screen: AppScreen::Welcome,
             welcome_tab: WelcomeTab::Projects,
             search_query: String::new(),
-            recent_projects: Vec::new(),
-            welcome_notice: None,
+            recent_projects,
+            welcome_notice: notice,
             project,
-            files,
-            active_file_index: 0,
+            tree_nodes: Vec::new(),
+            collapsed_dirs: Vec::new(),
+            files: Vec::new(),
+            open_tabs: Vec::new(),
+            active_file_index: None,
+            split_mode: None,
+            split_file_index: None,
+            rename_target: None,
+            rename_draft: String::new(),
+            rename_error: None,
+            active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
             show_left_sidebar: true,
             show_right_panel: true,
             show_bottom_panel: true,
+            selected_module: "entry | default".into(),
             selected_target: BuildTarget::Hap,
             device_summary,
             status_message: "Ready".into(),
             output_logs,
             diagnostics: Vec::new(),
         }
+    }
+}
+
+fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
+    let badge_letter: SharedString = rec
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "P".to_owned())
+        .into();
+    RecentProject {
+        name: rec.name.into(),
+        path: rec.root.display().to_string().into(),
+        badge_letter,
     }
 }
 
@@ -182,7 +270,7 @@ pub fn current_screen() -> AppScreen {
 pub fn window_title() -> String {
     state().with(|s| match s.screen {
         AppScreen::Welcome => "欢迎访问 Open-DevEco".to_owned(),
-        AppScreen::Workspace => format!("Open-DevEco — {}", s.project.name),
+        AppScreen::Workspace => format!("Open-DevEco — {} ({})", s.project.name, s.project.root.display()),
     })
 }
 
@@ -226,11 +314,12 @@ pub fn welcome_notice() -> Option<SharedString> {
     state().with(|s| s.welcome_notice.clone())
 }
 
+/// 打开/导入本地鸿蒙项目目录，写入 SQLite 数据库并加载该目录真实文件树。
 pub fn open_project_dialog() {
     spawn(async move {
         let picked = pick_paths(
             OpenDialog::folders()
-                .title("打开鸿蒙项目")
+                .title("打开或导入鸿蒙项目")
                 .button_label("打开"),
         )
         .await;
@@ -251,58 +340,247 @@ pub fn open_project_dialog() {
     });
 }
 
+/// 选择父目录并在其中创建一个真实鸿蒙示例工程，然后保存到 SQLite 并打开。
+pub fn create_project_stub() {
+    spawn(async move {
+        let picked = pick_paths(
+            OpenDialog::folders()
+                .title("选择新建项目存放目录")
+                .button_label("创建 HarmonyDemo"),
+        )
+        .await;
+
+        match picked {
+            Ok(Some(paths)) => {
+                if let Some(parent_dir) = paths.into_iter().next() {
+                    let target = parent_dir.join("HarmonyDemo");
+                    match scaffold_sample_project(&target) {
+                        Ok(()) => import_and_open_project(target),
+                        Err(err) => {
+                            state().update(|s| {
+                                s.welcome_notice = Some(format!("创建示例工程失败: {err}").into());
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                state().update(|s| {
+                    s.welcome_notice = Some(format!("选择新建目录失败: {err}").into());
+                });
+            }
+        }
+    });
+}
+
+fn scaffold_sample_project(root: &Path) -> Result<(), String> {
+    if !root.exists() {
+        fs::create_dir_all(root.join("AppScope")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("entry/src/main/ets/pages")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("entry/src/main/ets/entryability"))
+            .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("oh-package.json5"),
+            "{\n  \"modelVersion\": \"5.0.0\",\n  \"name\": \"harmony-demo\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("AppScope/app.json5"),
+            "{\n  \"app\": {\n    \"bundleName\": \"com.opendeveco.demo\",\n    \"versionCode\": 1000000,\n    \"versionName\": \"1.0.0\"\n  }\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("build-profile.json5"),
+            "{\n  \"app\": {\n    \"products\": [{ \"name\": \"default\", \"compatibleSdkVersion\": \"5.0.0(12)\" }]\n  },\n  \"modules\": [{ \"name\": \"entry\", \"srcPath\": \"./entry\" }]\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("entry/src/main/module.json5"),
+            "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\"phone\", \"tablet\"]\n  }\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("entry/src/main/ets/pages/Index.ets"),
+            "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello Open-DevEco';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 识别并持久化项目到 SQLite，同时从磁盘扫描该路径下的真实文件树。
 pub fn import_and_open_project(folder: PathBuf) {
     let services = app_services();
-    let project = services
-        .project
-        .detect_project(&folder)
-        .unwrap_or_else(|_| ProjectInfo {
-            name: folder
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unnamed")
-                .to_owned(),
-            root: folder.clone(),
-            bundle_name: None,
-            modules: Vec::new(),
-        });
+    let project = match services.project.detect_project(&folder) {
+        Ok(info) => info,
+        Err(err) => {
+            state().update(|s| {
+                s.welcome_notice = Some(format!("打开项目失败: {err}").into());
+            });
+            return;
+        }
+    };
 
-    let path_str: SharedString = folder.display().to_string().into();
-    let name_str: SharedString = project.name.clone().into();
-    let badge_letter: SharedString = project
-        .name
-        .chars()
-        .next()
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "P".to_owned())
+    let db_err = services.project.save_recent_project(&project).err();
+    let scanned = services.project.list_project_files(&project.root);
+
+    let (tree_nodes, mut files, collapsed_dirs) = match scanned {
+        Ok(items) => build_tree_and_files(&project.root, items),
+        Err(err) => {
+            state().update(|s| {
+                s.welcome_notice = Some(format!("扫描项目目录失败: {err}").into());
+            });
+            return;
+        }
+    };
+
+    let initial_file_idx = pick_initial_file_index(&files);
+    let mut open_tabs = Vec::new();
+    let mut active_file_index = None;
+    let mut initial_log = format!(
+        "[project] Opened {} ({} entries)",
+        project.root.display(),
+        tree_nodes.len()
+    );
+
+    if let Some(idx) = initial_file_idx {
+        if let Some(entry) = files.get_mut(idx) {
+            match services.project.read_project_file(&entry.full_path) {
+                Ok(text) => {
+                    let _ = services.lsp.open_document(
+                        &entry.full_path,
+                        entry.language,
+                        &text,
+                    );
+                    entry.content = Some(text.into());
+                    open_tabs.push(idx);
+                    active_file_index = Some(idx);
+                }
+                Err(err) => {
+                    initial_log = format!("[project] Failed to read {}: {err}", entry.path);
+                }
+            }
+        }
+    }
+
+    let recent_projects = match services.project.list_recent_projects() {
+        Ok(records) => records.into_iter().map(record_to_recent).collect(),
+        Err(_) => Vec::new(),
+    };
+
+    let module_label: SharedString = project
+        .modules
+        .first()
+        .map(|m| format!("{} | default", m.name))
+        .unwrap_or_else(|| "entry | default".to_owned())
         .into();
 
+    let root_display = project.root.display().to_string();
+
     state().update(|s| {
-        s.recent_projects.retain(|item| item.path != path_str);
-        s.recent_projects.insert(
-            0,
-            RecentProject {
-                name: name_str,
-                path: path_str.clone(),
-                badge_letter,
-            },
-        );
+        if !recent_projects.is_empty() {
+            s.recent_projects = recent_projects;
+        }
         s.project = project;
+        s.tree_nodes = tree_nodes;
+        s.collapsed_dirs = collapsed_dirs;
+        s.files = files;
+        s.open_tabs = open_tabs;
+        s.active_file_index = active_file_index;
+        s.split_mode = None;
+        s.split_file_index = None;
+        s.rename_target = None;
+        s.rename_draft.clear();
+        s.rename_error = None;
+        s.selected_module = module_label;
         s.screen = AppScreen::Workspace;
-        s.welcome_notice = None;
-        s.status_message = format!("Opened {path_str}").into();
-        push_log(s, format!("[project] Opened workspace: {path_str}"));
+        s.welcome_notice = db_err.as_ref().map(|e| format!("SQLite 写入警告: {e}").into());
+        s.status_message = format!("Loaded {root_display}").into();
+        push_log(s, initial_log);
+        if let Some(err) = db_err {
+            push_log(s, format!("[sqlite] Warning: {err}"));
+        } else {
+            push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
+        }
     });
+}
+
+fn build_tree_and_files(
+    root: &Path,
+    items: Vec<ProjectTreeItem>,
+) -> (Vec<ProjectTreeNode>, Vec<FileEntry>, Vec<SharedString>) {
+    let mut tree_nodes = Vec::with_capacity(items.len());
+    let mut files = Vec::new();
+    let mut collapsed_dirs = Vec::new();
+
+    for item in items {
+        let node_id: SharedString = item.relative_path.clone().into();
+        if item.is_dir {
+            // 默认展开最上两层目录，深层目录折叠以保持工程树清晰
+            if item.depth >= 2 {
+                collapsed_dirs.push(node_id.clone());
+            }
+            tree_nodes.push(ProjectTreeNode {
+                id: node_id,
+                name: item.name.into(),
+                parent_id: item.parent_relative_path.map(Into::into),
+                depth: item.depth,
+                is_dir: true,
+                file_index: None,
+                language: None,
+            });
+        } else {
+            let file_idx = files.len();
+            let lang = item.language.unwrap_or(LanguageId::TypeScript);
+            let full_path = root.join(&item.relative_path);
+            files.push(FileEntry {
+                full_path,
+                path: item.relative_path.into(),
+                display_name: item.name.clone().into(),
+                language: lang,
+                content: None,
+                dirty: false,
+                pinned: false,
+            });
+            tree_nodes.push(ProjectTreeNode {
+                id: node_id,
+                name: item.name.into(),
+                parent_id: item.parent_relative_path.map(Into::into),
+                depth: item.depth,
+                is_dir: false,
+                file_index: Some(file_idx),
+                language: item.language,
+            });
+        }
+    }
+
+    (tree_nodes, files, collapsed_dirs)
+}
+
+fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
+    let priorities = [
+        "Index.ets",
+        "EntryAbility.ets",
+        "build-profile.json5",
+        "oh-package.json5",
+        "module.json5",
+        "Cargo.toml",
+        "README.md",
+    ];
+    for target in priorities {
+        if let Some(pos) = files.iter().position(|f| f.display_name.as_str() == target) {
+            return Some(pos);
+        }
+    }
+    files
+        .iter()
+        .position(|f| matches!(f.language, LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript))
+        .or_else(|| (!files.is_empty()).then_some(0))
 }
 
 pub fn open_recent_project(path: &str) {
     import_and_open_project(PathBuf::from(path));
-}
-
-pub fn create_project_stub() {
-    state().update(|s| {
-        s.welcome_notice = Some("「新建项目」向导待接入工程模板库（PLACEHOLDER-08）".into());
-    });
 }
 
 pub fn clone_repo_stub() {
@@ -334,53 +612,203 @@ pub fn project_name() -> SharedString {
     state().with(|s| s.project.name.clone().into())
 }
 
-pub fn files() -> Vec<FileEntry> {
-    state().with(|s| s.files.clone())
+pub fn visible_tree_nodes() -> Vec<ProjectTreeNode> {
+    state().with(|s| {
+        s.tree_nodes
+            .iter()
+            .filter(|node| is_node_visible(node, &s.collapsed_dirs, &s.tree_nodes))
+            .cloned()
+            .collect()
+    })
 }
 
-pub fn active_file_index() -> usize {
+fn is_node_visible(
+    node: &ProjectTreeNode,
+    collapsed: &[SharedString],
+    all: &[ProjectTreeNode],
+) -> bool {
+    let mut current_parent = node.parent_id.as_ref();
+    while let Some(pid) = current_parent {
+        if collapsed.iter().any(|c| c == pid) {
+            return false;
+        }
+        current_parent = all
+            .iter()
+            .find(|n| &n.id == pid)
+            .and_then(|n| n.parent_id.as_ref());
+    }
+    true
+}
+
+pub fn is_dir_collapsed(dir_id: &SharedString) -> bool {
+    state().with(|s| s.collapsed_dirs.iter().any(|d| d == dir_id))
+}
+
+pub fn toggle_dir(dir_id: SharedString) {
+    state().update(|s| {
+        if let Some(pos) = s.collapsed_dirs.iter().position(|d| d == &dir_id) {
+            s.collapsed_dirs.remove(pos);
+        } else {
+            s.collapsed_dirs.push(dir_id);
+        }
+    });
+}
+
+pub fn open_tabs() -> Vec<(usize, SharedString)> {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .filter_map(|&idx| s.files.get(idx).map(|f| (idx, format_tab_title(f))))
+            .collect()
+    })
+}
+
+fn format_tab_title(f: &FileEntry) -> SharedString {
+    if f.dirty {
+        format!("{} *", f.display_name).into()
+    } else {
+        f.display_name.clone()
+    }
+}
+
+pub fn tab_label(idx: usize) -> SharedString {
+    state().with(|s| {
+        s.files
+            .get(idx)
+            .map(format_tab_title)
+            .unwrap_or_else(|| "Unknown".into())
+    })
+}
+
+pub fn is_tab_pinned(idx: usize) -> bool {
+    state().with(|s| s.files.get(idx).is_some_and(|f| f.pinned))
+}
+
+pub fn can_close_other_tabs(idx: usize) -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
+    })
+}
+
+pub fn can_close_all_tabs() -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
+    })
+}
+
+pub fn can_close_unmodified_tabs() -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&idx| s.files.get(idx).is_some_and(|f| !f.dirty && !f.pinned))
+    })
+}
+
+pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
 }
 
 pub fn active_file_path() -> SharedString {
     state().with(|s| {
-        s.files
-            .get(s.active_file_index)
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
             .map(|f| f.path.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| "No file open".into())
     })
 }
 
 pub fn active_content() -> SharedString {
     state().with(|s| {
-        s.files
-            .get(s.active_file_index)
-            .map(|f| f.content.clone())
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .and_then(|f| f.content.clone())
             .unwrap_or_default()
     })
+}
+
+fn language_for_editor(lang: LanguageId) -> SharedString {
+    match lang {
+        LanguageId::ArkTs | LanguageId::TypeScript => "typescript",
+        LanguageId::Json5 => "json",
+        LanguageId::Cpp => "cpp",
+        LanguageId::Cangjie => "rust",
+    }
+    .into()
 }
 
 pub fn active_editor_language() -> SharedString {
     state().with(|s| {
         let lang = s
-            .files
-            .get(s.active_file_index)
+            .active_file_index
+            .and_then(|idx| s.files.get(idx))
             .map(|f| f.language)
             .unwrap_or(LanguageId::ArkTs);
-        match lang {
-            LanguageId::ArkTs | LanguageId::TypeScript => "typescript",
-            LanguageId::Json5 => "json",
-            LanguageId::Cpp => "cpp",
-            LanguageId::Cangjie => "rust",
-        }
-        .into()
+        language_for_editor(lang)
+    })
+}
+
+pub fn split_mode() -> Option<SplitDirection> {
+    state().with(|s| s.split_mode)
+}
+
+pub fn split_file_title() -> SharedString {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(format_tab_title)
+            .unwrap_or_else(|| "Split".into())
+    })
+}
+
+pub fn split_content() -> SharedString {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .and_then(|f| f.content.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub fn split_editor_language() -> SharedString {
+    state().with(|s| {
+        let lang = s
+            .split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.language)
+            .unwrap_or(LanguageId::ArkTs);
+        language_for_editor(lang)
+    })
+}
+
+pub fn rename_target() -> Option<usize> {
+    state().with(|s| s.rename_target)
+}
+
+pub fn rename_draft() -> String {
+    state().with(|s| s.rename_draft.clone())
+}
+
+pub fn rename_error() -> Option<SharedString> {
+    state().with(|s| s.rename_error.clone())
+}
+
+pub fn rename_target_rel_path() -> SharedString {
+    state().with(|s| {
+        s.rename_target
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.path.clone())
+            .unwrap_or_default()
     })
 }
 
 pub fn active_language_label() -> SharedString {
     state().with(|s| {
-        s.files
-            .get(s.active_file_index)
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
             .map(|f| match f.language {
                 LanguageId::ArkTs => "ArkTS",
                 LanguageId::TypeScript => "TypeScript",
@@ -405,6 +833,10 @@ pub fn show_bottom_panel() -> bool {
     state().with(|s| s.show_bottom_panel)
 }
 
+pub fn active_left_tab() -> LeftToolTab {
+    state().with(|s| s.active_left_tab)
+}
+
 pub fn active_bottom_tab() -> BottomTab {
     state().with(|s| s.active_bottom_tab)
 }
@@ -413,8 +845,43 @@ pub fn active_right_tab() -> RightPanelTab {
     state().with(|s| s.active_right_tab)
 }
 
+pub fn selected_module_label() -> SharedString {
+    state().with(|s| s.selected_module.clone())
+}
+
 pub fn target_label() -> SharedString {
-    state().with(|s| format!("Target: {:?}", s.selected_target).into())
+    state().with(|s| format!("{:?}", s.selected_target).into())
+}
+
+pub fn cycle_build_target() {
+    state().update(|s| {
+        s.selected_target = match s.selected_target {
+            BuildTarget::Hap => BuildTarget::Hsp,
+            BuildTarget::Hsp => BuildTarget::App,
+            BuildTarget::App => BuildTarget::Hap,
+        };
+        s.status_message = format!("Target switched to {:?}", s.selected_target).into();
+    });
+}
+
+pub fn refresh_devices() {
+    let services = app_services();
+    state().update(|s| match services.device.list_devices() {
+        Ok(devices) if !devices.is_empty() => {
+            s.device_summary = format!("{} device(s)", devices.len()).into();
+            s.status_message = format!("Detected {} HDC device(s)", devices.len()).into();
+            push_log(s, format!("[hdc] Found {} device(s)", devices.len()));
+        }
+        Ok(_) => {
+            s.device_summary = "No Device".into();
+            s.status_message = "No HDC device connected".into();
+            push_log(s, "[hdc] No connected device found");
+        }
+        Err(err) => {
+            s.status_message = format!("HDC: {err}").into();
+            push_log(s, format!("[hdc] Device refresh failed: {err}"));
+        }
+    });
 }
 
 pub fn device_summary() -> SharedString {
@@ -450,34 +917,484 @@ pub fn toggle_bottom_panel() {
     state().update(|s| s.show_bottom_panel = !s.show_bottom_panel);
 }
 
-pub fn set_bottom_tab(tab: BottomTab) {
-    state().update(|s| s.active_bottom_tab = tab);
+pub fn select_left_stripe_tab(tab: LeftToolTab) {
+    state().update(|s| {
+        if s.show_left_sidebar && s.active_left_tab == tab {
+            s.show_left_sidebar = false;
+        } else {
+            s.active_left_tab = tab;
+            s.show_left_sidebar = true;
+        }
+    });
 }
 
-pub fn set_right_tab(tab: RightPanelTab) {
-    state().update(|s| s.active_right_tab = tab);
+pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    state().update(|s| {
+        if s.show_right_panel && s.active_right_tab == tab {
+            s.show_right_panel = false;
+        } else {
+            s.active_right_tab = tab;
+            s.show_right_panel = true;
+        }
+    });
+}
+
+pub fn select_bottom_stripe_tab(tab: BottomTab) {
+    state().update(|s| {
+        if s.show_bottom_panel && s.active_bottom_tab == tab {
+            s.show_bottom_panel = false;
+        } else {
+            s.active_bottom_tab = tab;
+            s.show_bottom_panel = true;
+        }
+    });
+}
+
+pub fn set_bottom_tab(tab: BottomTab) {
+    state().update(|s| {
+        s.active_bottom_tab = tab;
+        s.show_bottom_panel = true;
+    });
 }
 
 pub fn select_file(index: usize) {
     let services = app_services();
     state().update(|s| {
-        if let Some(file) = s.files.get(index) {
-            s.active_file_index = index;
-            let _ = services.lsp.open_document(
-                PathBuf::from(file.path.as_str()).as_path(),
-                file.language,
-                file.content.as_str(),
-            );
-            s.status_message = format!("Opened {}", file.path).into();
+        let Some(entry) = s.files.get_mut(index) else {
+            return;
+        };
+
+        if entry.content.is_none() {
+            match services.project.read_project_file(&entry.full_path) {
+                Ok(text) => {
+                    entry.content = Some(text.into());
+                }
+                Err(err) => {
+                    let msg = format!("无法读取 {}: {err}", entry.path);
+                    s.status_message = msg.clone().into();
+                    push_log(s, format!("[fs] {msg}"));
+                    return;
+                }
+            }
+        }
+
+        if !s.open_tabs.contains(&index) {
+            s.open_tabs.push(index);
+        }
+        s.active_file_index = Some(index);
+        if let Some(content) = entry.content.as_ref() {
+            let _ = services
+                .lsp
+                .open_document(&entry.full_path, entry.language, content.as_str());
+        }
+        s.status_message = format!("Opened {}", entry.path).into();
+    });
+}
+
+fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>) {
+    if let Some(active) = s.active_file_index {
+        if !s.open_tabs.contains(&active) {
+            s.active_file_index = if s.open_tabs.is_empty() {
+                None
+            } else {
+                let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
+                Some(s.open_tabs[pos])
+            };
+        }
+    }
+    if let Some(split_idx) = s.split_file_index {
+        if !s.open_tabs.contains(&split_idx) {
+            s.split_file_index = s.active_file_index;
+            if s.split_file_index.is_none() {
+                s.split_mode = None;
+            }
+        }
+    }
+}
+
+pub fn close_tab(index: usize) {
+    state().update(|s| {
+        if let Some(file) = s.files.get_mut(index) {
+            file.pinned = false;
+        }
+        if let Some(pos) = s.open_tabs.iter().position(|&t| t == index) {
+            s.open_tabs.remove(pos);
+            reconcile_open_tabs(s, Some(pos));
         }
     });
 }
 
+pub fn close_active_tab() {
+    if let Some(idx) = active_file_index() {
+        close_tab(idx);
+    }
+}
+
+pub fn close_other_tabs(keep_index: usize) {
+    state().update(|s| {
+        s.open_tabs
+            .retain(|&idx| idx == keep_index || s.files.get(idx).is_some_and(|f| f.pinned));
+        if s.open_tabs.contains(&keep_index) {
+            s.active_file_index = Some(keep_index);
+        }
+        reconcile_open_tabs(s, None);
+        s.status_message = "Closed other tabs".into();
+    });
+}
+
+pub fn close_all_tabs() {
+    state().update(|s| {
+        s.open_tabs
+            .retain(|&idx| s.files.get(idx).is_some_and(|f| f.pinned));
+        reconcile_open_tabs(s, None);
+        s.status_message = "Closed all unpinned tabs".into();
+    });
+}
+
+pub fn close_unmodified_tabs() {
+    state().update(|s| {
+        let mut closed = 0usize;
+        s.open_tabs.retain(|&idx| {
+            let keep = s
+                .files
+                .get(idx)
+                .is_some_and(|f| f.pinned || f.dirty);
+            if !keep {
+                closed += 1;
+            }
+            keep
+        });
+        reconcile_open_tabs(s, None);
+        s.status_message = format!("Closed {closed} unmodified tab(s)").into();
+    });
+}
+
+pub fn toggle_pin_tab(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get_mut(index) else {
+            return;
+        };
+        file.pinned = !file.pinned;
+        let now_pinned = file.pinned;
+        let name = file.display_name.clone();
+
+        // 将已固定标签页前置，未固定标签页按原顺序保留在右侧
+        let mut pinned_tabs = Vec::new();
+        let mut regular_tabs = Vec::new();
+        for &tab_idx in &s.open_tabs {
+            if s.files.get(tab_idx).is_some_and(|f| f.pinned) {
+                pinned_tabs.push(tab_idx);
+            } else {
+                regular_tabs.push(tab_idx);
+            }
+        }
+        pinned_tabs.extend(regular_tabs);
+        s.open_tabs = pinned_tabs;
+
+        s.status_message = if now_pinned {
+            format!("Pinned {name}").into()
+        } else {
+            format!("Unpinned {name}").into()
+        };
+    });
+}
+
+pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let (value, label) = match kind {
+            CopyPathKind::Absolute => (file.full_path.display().to_string(), "绝对路径"),
+            CopyPathKind::Relative => (file.path.to_string(), "相对路径"),
+            CopyPathKind::FileName => (file.display_name.to_string(), "文件名"),
+        };
+        let _ = nsh_core::element::set_clipboard(value.clone());
+        s.status_message = format!("已复制{label}: {value}").into();
+        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+    });
+}
+
+pub fn split_tab(index: usize, dir: SplitDirection) {
+    let services = app_services();
+    state().update(|s| {
+        let (display_name, rel_path) = {
+            let Some(entry) = s.files.get_mut(index) else {
+                return;
+            };
+            if entry.content.is_none() {
+                match services.project.read_project_file(&entry.full_path) {
+                    Ok(text) => entry.content = Some(text.into()),
+                    Err(err) => {
+                        let msg = format!("无法读取 {}: {err}", entry.path);
+                        s.status_message = msg.clone().into();
+                        push_log(s, format!("[fs] {msg}"));
+                        return;
+                    }
+                }
+            }
+            (entry.display_name.clone(), entry.path.clone())
+        };
+        if !s.open_tabs.contains(&index) {
+            s.open_tabs.push(index);
+        }
+        s.split_mode = Some(dir);
+        s.split_file_index = Some(index);
+        let dir_label = match dir {
+            SplitDirection::Right => "向右拆分",
+            SplitDirection::Down => "向下拆分",
+        };
+        s.status_message = format!("{dir_label}: {display_name}").into();
+        push_log(s, format!("[editor] {dir_label} -> {rel_path}"));
+    });
+}
+
+pub fn close_split() {
+    state().update(|s| {
+        s.split_mode = None;
+        s.split_file_index = None;
+        s.status_message = "已关闭分栏编辑器".into();
+    });
+}
+
+pub fn open_in_file_manager(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let _ = nsh_core::element::reveal_path(&file.full_path);
+        s.status_message = format!("在文件管理器中显示: {}", file.path).into();
+        push_log(s, format!("[os] Reveal path: {}", file.full_path.display()));
+    });
+}
+
+pub fn open_in_system_app(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let _ = nsh_core::element::open_path(&file.full_path);
+        s.status_message = format!("使用系统默认应用打开: {}", file.display_name).into();
+        push_log(s, format!("[os] Open path: {}", file.full_path.display()));
+    });
+}
+
+pub fn open_in_terminal(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let parent = file
+            .full_path
+            .parent()
+            .unwrap_or(&s.project.root)
+            .display()
+            .to_string();
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Terminal;
+        s.status_message = format!("已在终端定位目录: {parent}").into();
+        push_log(s, format!("[terminal] cd {parent}"));
+    });
+}
+
+pub fn open_local_history_stub(index: usize, action: &'static str) {
+    state().update(|s| {
+        let target = s
+            .files
+            .get(index)
+            .map(|f| f.path.as_str())
+            .unwrap_or("<unknown>");
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = format!("本地历史记录({action}) 预留: {target}").into();
+        push_log(
+            s,
+            format!("[history] 本地历史记录「{action}」预留入口 -> {target}（待接入快照存储）"),
+        );
+    });
+}
+
+pub fn open_git_stub(index: usize, action: &'static str) {
+    state().update(|s| {
+        let target = s
+            .files
+            .get(index)
+            .map(|f| f.path.as_str())
+            .unwrap_or("<unknown>");
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = format!("Git({action}) 预留: {target}").into();
+        push_log(
+            s,
+            format!("[git] Git「{action}」预留入口 -> {target}（待接入 git2 / Git CLI 集成）"),
+        );
+    });
+}
+
+pub fn begin_rename_tab(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        s.rename_target = Some(index);
+        s.rename_draft = file.display_name.to_string();
+        s.rename_error = None;
+    });
+}
+
+pub fn set_rename_draft(next: String) {
+    state().update(|s| {
+        s.rename_draft = next;
+        s.rename_error = None;
+    });
+}
+
+pub fn cancel_rename_tab() {
+    state().update(|s| {
+        s.rename_target = None;
+        s.rename_draft.clear();
+        s.rename_error = None;
+    });
+}
+
+pub fn commit_rename_tab() {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.rename_target else {
+            return;
+        };
+        let new_name = s.rename_draft.trim().to_owned();
+        if new_name.is_empty() || new_name == "." || new_name == ".." {
+            s.rename_error = Some("文件名不能为空或特殊目录名".into());
+            return;
+        }
+        if new_name.contains('/') || new_name.contains('\\') {
+            s.rename_error = Some("重命名仅支持修改文件名，不能包含路径分隔符".into());
+            return;
+        }
+        let Some(file) = s.files.get(idx).cloned() else {
+            s.rename_target = None;
+            return;
+        };
+        if new_name == file.display_name.as_str() {
+            s.rename_target = None;
+            s.rename_draft.clear();
+            s.rename_error = None;
+            return;
+        }
+        let Some(parent_dir) = file.full_path.parent() else {
+            s.rename_error = Some("无法解析文件所在目录".into());
+            return;
+        };
+        let new_full_path = parent_dir.join(&new_name);
+        if let Err(err) = services
+            .project
+            .rename_project_file(&file.full_path, &new_full_path)
+        {
+            s.rename_error = Some(format!("重命名失败: {err}").into());
+            return;
+        }
+
+        let old_rel = file.path.clone();
+        let new_rel: SharedString = match old_rel.rsplit_once('/') {
+            Some((dir_prefix, _)) => format!("{dir_prefix}/{new_name}").into(),
+            None => new_name.clone().into(),
+        };
+        let new_lang = infer_language_from_name(&new_name);
+
+        if let Some(entry) = s.files.get_mut(idx) {
+            entry.full_path = new_full_path;
+            entry.path = new_rel.clone();
+            entry.display_name = new_name.clone().into();
+            if let Some(lang) = new_lang {
+                entry.language = lang;
+            }
+        }
+        for node in &mut s.tree_nodes {
+            if node.file_index == Some(idx) {
+                node.id = new_rel.clone();
+                node.name = new_name.clone().into();
+                if let Some(lang) = new_lang {
+                    node.language = Some(lang);
+                }
+            }
+        }
+
+        s.rename_target = None;
+        s.rename_draft.clear();
+        s.rename_error = None;
+        s.status_message = format!("Renamed {} -> {}", old_rel, new_rel).into();
+        push_log(s, format!("[fs] Renamed {} -> {}", old_rel, new_rel));
+    });
+}
+
+fn infer_language_from_name(name: &str) -> Option<LanguageId> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "ets" => Some(LanguageId::ArkTs),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(LanguageId::TypeScript),
+        "json5" | "json" => Some(LanguageId::Json5),
+        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
+        "cj" => Some(LanguageId::Cangjie),
+        _ => None,
+    }
+}
+
 pub fn update_active_content(next: SharedString) {
     state().update(|s| {
-        if let Some(file) = s.files.get_mut(s.active_file_index) {
-            if file.content != next {
-                file.content = next;
+        if let Some(idx) = s.active_file_index {
+            if let Some(file) = s.files.get_mut(idx) {
+                if file.content.as_ref() != Some(&next) {
+                    file.content = Some(next);
+                    file.dirty = true;
+                }
+            }
+        }
+    });
+}
+
+pub fn update_split_content(next: SharedString) {
+    state().update(|s| {
+        if let Some(idx) = s.split_file_index {
+            if let Some(file) = s.files.get_mut(idx) {
+                if file.content.as_ref() != Some(&next) {
+                    file.content = Some(next);
+                    file.dirty = true;
+                }
+            }
+        }
+    });
+}
+
+pub fn save_active_file() {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let (rel_path, write_res) = {
+            let Some(file) = s.files.get_mut(idx) else {
+                return;
+            };
+            let Some(content) = file.content.as_ref() else {
+                return;
+            };
+            let res = services
+                .project
+                .write_project_file(&file.full_path, content.as_str());
+            if res.is_ok() {
+                file.dirty = false;
+            }
+            (file.path.clone(), res)
+        };
+        match write_res {
+            Ok(()) => {
+                s.status_message = format!("Saved {rel_path}").into();
+                push_log(s, format!("[fs] Saved {rel_path}"));
+            }
+            Err(err) => {
+                s.status_message = format!("Save failed: {err}").into();
+                push_log(s, format!("[fs] Save failed {rel_path}: {err}"));
             }
         }
     });
@@ -486,6 +1403,7 @@ pub fn update_active_content(next: SharedString) {
 pub fn trigger_sync() {
     let services = app_services();
     state().update(|s| {
+        s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         match services.build.sync_project(&s.project.root) {
             Ok(()) => {
@@ -503,6 +1421,7 @@ pub fn trigger_sync() {
 pub fn trigger_build() {
     let services = app_services();
     state().update(|s| {
+        s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         match services
             .build
@@ -523,9 +1442,30 @@ pub fn trigger_build() {
     });
 }
 
+pub fn trigger_run() {
+    let services = app_services();
+    state().update(|s| {
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        let target = s.selected_target;
+        match services.build.build(&s.project.root, target, true) {
+            Ok(artifact) => {
+                let msg = format!("Running {}", artifact.output_path.display());
+                s.status_message = msg.clone().into();
+                push_log(s, format!("[run] {msg}"));
+            }
+            Err(err) => {
+                s.status_message = format!("Run: {err}").into();
+                push_log(s, format!("[run] Build & deploy pending: {err}"));
+            }
+        }
+    });
+}
+
 pub fn trigger_debug() {
     let services = app_services();
     state().update(|s| {
+        s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         let bundle_name = s
             .project
@@ -554,14 +1494,16 @@ pub fn trigger_debug() {
 pub fn trigger_lint() {
     let services = app_services();
     state().update(|s| {
+        s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::Problems;
-        let Some(file) = s.files.get(s.active_file_index).cloned() else {
+        let Some(idx) = s.active_file_index else {
             return;
         };
-        match services.lsp.lint_document(
-            PathBuf::from(file.path.as_str()).as_path(),
-            file.content.as_str(),
-        ) {
+        let Some(file) = s.files.get(idx).cloned() else {
+            return;
+        };
+        let content = file.content.as_deref().unwrap_or("");
+        match services.lsp.lint_document(&file.full_path, content) {
             Ok(diags) => {
                 s.status_message =
                     format!("Lint {}: {} issue(s)", file.display_name, diags.len()).into();
@@ -582,12 +1524,13 @@ pub fn trigger_lint() {
 pub fn trigger_preview() {
     let services = app_services();
     state().update(|s| {
+        s.show_right_panel = true;
         s.active_right_tab = RightPanelTab::Previewer;
         let path = s
-            .files
-            .get(s.active_file_index)
-            .map(|f| PathBuf::from(f.path.as_str()))
-            .unwrap_or_else(|| PathBuf::from("entry/src/main/ets/pages/Index.ets"));
+            .active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.full_path.clone())
+            .unwrap_or_else(|| s.project.root.join("entry/src/main/ets/pages/Index.ets"));
         match services.preview.start_preview(&path) {
             Ok(()) => {
                 s.status_message = "Previewer running".into();
@@ -604,6 +1547,7 @@ pub fn trigger_preview() {
 pub fn trigger_profiler() {
     let services = app_services();
     state().update(|s| {
+        s.show_right_panel = true;
         s.active_right_tab = RightPanelTab::Profiler;
         match services
             .profiler
@@ -627,90 +1571,4 @@ fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
         let overflow = s.output_logs.len() - 200;
         s.output_logs.drain(0..overflow);
     }
-}
-
-fn sample_workspace_files() -> Vec<FileEntry> {
-    vec![
-        FileEntry {
-            path: "entry/src/main/ets/pages/Index.ets".into(),
-            display_name: "Index.ets".into(),
-            language: LanguageId::ArkTs,
-            depth: 2,
-            content: [
-                "@Entry",
-                "@Component",
-                "struct Index {",
-                "  @State message: string = 'Hello Open-DevEco';",
-                "",
-                "  build() {",
-                "    Column({ space: 12 }) {",
-                "      Text(this.message)",
-                "        .fontSize(24)",
-                "        .fontWeight(FontWeight.Bold)",
-                "      Button('Build & Run')",
-                "        .onClick(() => {",
-                "          this.message = 'Powered by Rust + NSH';",
-                "        })",
-                "    }",
-                "    .width('100%')",
-                "    .height('100%')",
-                "    .justifyContent(FlexAlign.Center)",
-                "  }",
-                "}",
-            ]
-            .join("\n")
-            .into(),
-        },
-        FileEntry {
-            path: "entry/src/main/module.json5".into(),
-            display_name: "module.json5".into(),
-            language: LanguageId::Json5,
-            depth: 2,
-            content: [
-                "{",
-                "  \"module\": {",
-                "    \"name\": \"entry\",",
-                "    \"type\": \"entry\",",
-                "    \"mainElement\": \"EntryAbility\",",
-                "    \"deviceTypes\": [\"phone\", \"tablet\"]",
-                "  }",
-                "}",
-            ]
-            .join("\n")
-            .into(),
-        },
-        FileEntry {
-            path: "build-profile.json5".into(),
-            display_name: "build-profile.json5".into(),
-            language: LanguageId::Json5,
-            depth: 0,
-            content: [
-                "{",
-                "  \"app\": {",
-                "    \"signingConfigs\": [],",
-                "    \"products\": [{ \"name\": \"default\", \"compatibleSdkVersion\": \"5.0.0(12)\" }]",
-                "  },",
-                "  \"modules\": [{ \"name\": \"entry\", \"srcPath\": \"./entry\" }]",
-                "}",
-            ]
-            .join("\n")
-            .into(),
-        },
-        FileEntry {
-            path: "oh-package.json5".into(),
-            display_name: "oh-package.json5".into(),
-            language: LanguageId::Json5,
-            depth: 0,
-            content: [
-                "{",
-                "  \"modelVersion\": \"5.0.0\",",
-                "  \"name\": \"open-deveco-sample\",",
-                "  \"version\": \"1.0.0\",",
-                "  \"dependencies\": {}",
-                "}",
-            ]
-            .join("\n")
-            .into(),
-        },
-    ]
 }

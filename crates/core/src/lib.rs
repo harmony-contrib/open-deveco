@@ -10,7 +10,7 @@ pub use error::{CoreError, CoreResult};
 pub use model::{
     BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceState,
     Diagnostic, DiagnosticSeverity, IdeEvent, LanguageId, ModuleInfo, ModuleKind, PreviewState,
-    ProfileSampleKind, ProjectInfo,
+    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
 };
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LspService, PreviewService,

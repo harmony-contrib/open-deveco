@@ -17,7 +17,7 @@ use nsh_core::{element::desktop::window as app_window, prelude::*};
 
 pub use icons::{APP_ICON_SVG, LUCIDE_FONT};
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
-pub use store::{AppScreen, BottomTab, FileEntry, RightPanelTab, WelcomeTab};
+pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
 
 /// NSH 原生模块注册入口（供桌面宿主或 `nsh` CLI 打包使用）。
 #[native_module("open-deveco/ui")]
