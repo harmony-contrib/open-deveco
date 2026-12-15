@@ -6,6 +6,5 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core.workspace = true
-# 后续启用桌面窗口渲染时在此接入：
-# gpui.workspace = true
-# gpui-component.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

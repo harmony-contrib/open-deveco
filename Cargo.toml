@@ -29,8 +29,10 @@ open-deveco-dap = { path = "crates/dap" }
 open-deveco-preview = { path = "crates/preview" }
 open-deveco-profiler = { path = "crates/profiler" }
 
+gpui = { package = "gpui-fast", version = "0.1.20", default-features = false, features = ["font-kit", "wayland"] }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.20", default-features = false, features = ["font-kit", "wayland"] }
+
 # 后续接入外部库时在此统一固定版本（参见 DEPENDENCIES.md）：
-# gpui = "..."
 # gpui-component = "..."
 # tokio = { version = "...", features = ["full"] }
 # serde = { version = "...", features = ["derive"] }

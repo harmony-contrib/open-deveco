@@ -1,12 +1,19 @@
 //! `open-deveco-ui` 独立桌面界面模块（基于 GPUI）。
 //!
 //! 严格遵守 `AGENTS.md` 边界约定：
-//! - 仅依赖 `open-deveco-core` 抽象层，禁止直接依赖 `lsp` / `build` / `device` / `dap` 等后端实现。
-//! - 后续接入 `gpui` + `gpui-component` 时，所有窗口、Dock 面板、编辑器与终端视图均在本 crate 内实现。
+//! - 仅依赖 `open-deveco-core` 抽象层与 `gpui` / `gpui_platform`，禁止直接依赖后端实现 crate。
 
+mod state;
+mod theme;
+mod workspace_view;
+
+use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use open_deveco_core::{AppServices, CoreResult};
 
-/// GPUI 工作区主视图状态快照（空壳骨架）。
+pub use state::{BottomTab, FileEntry, RightPanelTab, WorkspaceViewState};
+pub use workspace_view::IdeWorkspaceView;
+
+/// 后端服务状态快照（可用于无头检查与测试）。
 #[derive(Debug, Clone)]
 pub struct WorkspaceShellState {
     pub lsp_backend: &'static str,
@@ -32,10 +39,31 @@ impl WorkspaceShellState {
     }
 }
 
-/// GPUI 宿主启动入口（当前为无头空壳，待接入 `gpui::Application` 事件循环）。
-pub fn run_gpui_shell(services: AppServices) -> CoreResult<WorkspaceShellState> {
-    let state = WorkspaceShellState::from_services(&services);
-    Ok(state)
+/// 无头检测服务装配快照（不创建桌面窗口）。
+pub fn inspect_shell_state(services: &AppServices) -> CoreResult<WorkspaceShellState> {
+    Ok(WorkspaceShellState::from_services(services))
+}
+
+/// 启动 GPUI 桌面窗口主事件循环。
+pub fn run_gpui_app(services: AppServices) -> CoreResult<()> {
+    gpui_platform::application().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Open-DevEco".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let services_for_window = services.clone();
+        cx.open_window(options, move |_window, cx| {
+            cx.new(|_| IdeWorkspaceView::new(services_for_window))
+        })
+        .expect("failed to open Open-DevEco GPUI window");
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -116,7 +144,7 @@ mod tests {
             preview: mock.clone(),
             profiler: mock,
         };
-        let state = run_gpui_shell(services).expect("ui shell should start with mock services");
+        let state = inspect_shell_state(&services).expect("inspect should succeed");
         assert_eq!(state.lsp_backend, "mock-lsp");
         assert_eq!(state.profiler_backend, "mock-profiler");
     }
