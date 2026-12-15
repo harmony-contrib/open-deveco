@@ -26,7 +26,7 @@ open-deveco/
 ├── DEPENDENCIES.md            # 依赖调研与占位清单
 └── crates/
     ├── core/                  # 公共抽象层：领域模型、通用 Trait、事件/消息总线、错误类型（极薄，不含具体实现）
-    ├── ui/                    # 【独立模块】桌面宿主、窗口布局、编辑器视图、终端面板、日志/调试 UI（只依赖 core 抽象）
+    ├── ui/                    # 【独立模块】基于 GPUI 的桌面宿主、窗口布局、编辑器视图、终端面板、日志/调试 UI（只依赖 core 抽象）
     ├── lsp/                   # 【独立模块】多语言 LSP 管理、oxc-ark (oxk) 集成、@arkts/language-server、clangd 调度
     ├── project/               # 【独立模块】Hvigor 工程识别、oh-package.json5 / module.json5 解析、$r() 资源索引
     ├── build/                 # 【独立模块】hvigorw / ohpm / restool / hap-sign-tool 构建与签名流水线
@@ -44,7 +44,7 @@ open-deveco/
    - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `app` 进行编排。
 2. **UI 与底层能力彻底分离**：
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw` 子进程、解析 AST 或直接处理底层 socket/LSP 协议细节。
-   - `ui` 只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，确保未来切换 GUI 框架（如 GPUI / Tauri / Web）或无头运行（CLI / 测试模式）时核心模块零改动。
+   - `ui` 统一基于 **GPUI**（`gpui` + `gpui-component`）构建，只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，确保核心模块支持无头运行（CLI / 测试模式）且业务与渲染完全解耦。
 3. **LSP 独立成块**：
    - 语法分析、Formatting/Lint（如 `oxc-ark`）、Node Sidecar 托管（`@arkts/language-server`）、C++ `clangd`、JSON5 Schema 校验全部封装在 `crates/lsp` 内，对外仅暴露标准的文档同步、补全、诊断、跳转等服务接口。
 4. **可插拔与占位模块规范**：

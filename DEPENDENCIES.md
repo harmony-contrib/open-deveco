@@ -29,9 +29,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | 已确认存在；完整语义类型检查与全量 LSP 能力待核验 |
 | **Native 桥接与 SDK 框架** | `ohos-rs/ohos-rs`（`ohrs` CLI、`napi-ohos`、`napi-derive-ohos`、`napi-build-ohos`） | `ohos-rs` / `richerfu` | Fork 自 `napi-rs`，用于将 Rust 工具/库编译为 `.so` 并通过 Node-API 暴露给 ArkTS，或用于编写 IDE 与鸿蒙端侧交互的 Native Agent | 已确认存在；若 IDE 插件或端侧探针用 Rust 编写可直接复用 |
-| **桌面 GUI 框架适配** | `ohos-rs/gpui-ohos` / `ohos-rs/winit-ohos` | `ohos-rs` | Zed 的 **GPUI** 框架及 `winit` 的 OpenHarmony 平台后端（窗口、GPU 渲染、IME、手势） | 若 IDE 本身需支持运行在 HarmonyOS PC 上，或参考 GPUI 桌面渲染方案时可用 |
-| **轻量 CPU 桌面 UI** | `DEEIX-AI/cpui` | `richerfu` 参与贡献 | 纯 CPU 渲染的 Rust 原生桌面 UI 框架 | 备选轻量 GUI 方案，但构建完整 IDE 更推荐成熟框架（见第 3 节） |
-| **跨平台桌面壳参考** | `richerfu/tauri-demo` | `richerfu` | Tauri v2 适配 HarmonyOS/OpenHarmony 的演示与移植层 | 若采用 Web 前端 + Rust 后端（Tauri）架构可作参考 |
+| **桌面 GUI 框架与 HarmonyOS 适配** | `ohos-rs/gpui-ohos` | `ohos-rs` | Zed 的 **GPUI** 框架在 OpenHarmony 上的平台后端（窗口、GPU 渲染、IME、手势） | 与桌面端 `gpui` 技术栈完全一致，若 IDE 未来支持运行在 HarmonyOS PC 上可直接复用 |
 | **Native 底层绑定** | `ohos-rs/ohos-native-bindings`、`ohos-rs/ohos-openssl`、`ohos-rs/packages` | `ohos-rs` | OpenHarmony NDK/OpenSSL 等 Rust 绑定集合 | 主要用于端侧 Agent / 端侧调试工具编译 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有独立维护的 `hdc`、LSP Wrapper、脚手架等子仓库 | **`[占位 / 待核验]`** |
 
@@ -39,18 +37,19 @@
 
 ## 3. 全栈所需库清单（按子系统拆解）
 
-> 由于当前工程路径为 `rust/open-deveco`，下面以 **Rust 为核心底座**（结合必要的前端/TS/官方 CLI 工具）给出完整依赖清单；若编辑器 UI 选择 **VS Code / OpenVSCode (Electron/Web)** 或 **Tauri**，对应 UI 层可按需替换。
+> 本项目确定采用 **纯 Rust + GPUI** 桌面技术栈（结合必要的官方 CLI / Language Server Sidecar），`crates/ui` 完全围绕 `gpui` 及其组件生态构建。
 
-### 3.1 IDE 宿主、UI 框架与编辑器核心（Rust 底座选型）
+### 3.1 IDE 宿主、GPUI 界面框架与编辑器核心
 
-| 能力 | 推荐库 / 组件（Rust 生态） | 备选方案（Web / 混合路线） | 作用说明 |
+| 能力 | 选定库 / 组件（Rust + GPUI） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
-| **桌面 UI 框架** | `gpui`（Zed 开源框架）或 `tauri` (v2) | Electron / OpenVSCode Server / Eclipse Theia | `gpui` 适合纯 Rust 高性能 IDE；`tauri` + Web UI（如 Monaco Editor）开发效率更高、生态插件兼容性更强 |
-| **代码编辑器组件** | 自研基于 `gpui` + `ropey` + `cosmic-text`（参考 Zed `editor` crate） | **Monaco Editor** / **CodeMirror 6**（在 Tauri/WebView 中） | 文本缓冲区（Rope）、语法高亮、多光标、折叠、虚拟滚动、诊断波浪线、Inlay Hints |
-| **通用语法高亮** | `tree-sitter` + `[占位: tree-sitter-arkts / tree-sitter-ets]` | TextMate Grammar（`.tmLanguage.json` from `ohosvscode/arkTS`） | ArkTS 暂无广泛标准的官方 `tree-sitter` grammar，需基于 `tree-sitter-typescript` 扩展或复用 `oxc-ark` CST/AST |
-| **内置终端（Terminal）** | `portable-pty` + `alacritty_terminal` | `xterm.js` + `portable-pty` | 运行 `hvigorw`、`ohpm`、`hdc shell`、Git 等交互式命令行 |
-| **异步运行时与 IPC** | `tokio`、`serde`、`serde_json`、`json5` | Node.js / Bun | 全系统的进程管理、JSON-RPC 通信、JSON5 配置读写 |
-| **文件监听与快速检索** | `notify`、`ignore`、`grep-searcher`（ripgrep 内核） | `@parcel/watcher` + `ripgrep` | 工作区文件变更监听、全局文本搜索、`.gitignore` 过滤 |
+| **桌面 UI 框架** | `gpui`（Zed 开源 GPU 加速框架） | `zed-industries/gpui` / crates.io | 负责主窗口、GPU 渲染管线、事件分发、异步 `Entity` / `Context` 状态驱动与 120 FPS 高刷绘制 |
+| **IDE 基础 UI 组件库** | `gpui-component` | crates.io / `longbridge/gpui-component` | 提供 Dock 多窗格布局、文件树、虚拟列表、数据表格、输入框、菜单、弹窗与表单等开箱即用组件 |
+| **代码编辑器组件** | 基于 `gpui` + `ropey` + `cosmic-text`（参考 Zed `editor` 架构） | crates.io / 自研 | 文本缓冲区（Rope）、多光标、代码折叠、虚拟滚动、诊断波浪线、补全浮层与 Inlay Hints |
+| **通用语法高亮** | `tree-sitter` + `[占位: tree-sitter-arkts / tree-sitter-ets]` | crates.io / 需扩展 | 配合 TextMate 规则或基于 `tree-sitter-typescript` 扩展实现 `.ets` 语法高亮，也可结合 `oxc-ark` AST 语义高亮 |
+| **内置终端（Terminal）** | `portable-pty` + `alacritty_terminal`（GPUI 终端视图渲染） | crates.io | 在 GPUI 面板中运行 `hvigorw`、`ohpm`、`hdc shell`、Git 等交互式命令行 |
+| **异步运行时与 IPC** | `tokio`、`serde`、`serde_json`、`json5` | crates.io | 全系统的进程管理、JSON-RPC 通信、JSON5 配置读写（配合 GPUI 异步任务桥接） |
+| **文件监听与快速检索** | `notify`、`ignore`、`grep-searcher`（ripgrep 内核） | crates.io | 工作区文件变更监听、全局文本搜索、`.gitignore` 过滤 |
 
 ---
 
@@ -131,7 +130,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | :--- | :--- | :--- | :--- |
 | **ArkUI 实时预览器（Previewer）** | **官方闭源组件**（耦合于 DevEco Studio 内部预览运行时） | **`[占位 / 暂无开源替代]`** | 社区目前没有独立的开源 ArkUI Previewer。<br>**占位方案**：<br>1. 短期：通过 `hvigorw` 增量编译 + `hdc` 快速推送/热重载（Hot Reload）到模拟器/真机；<br>2. 长期：基于 OpenHarmony 开源的 `arkui_ace_engine` 编译桌面端（Linux/macOS/Windows）`previewer` 渲染宿主并对接 IDE 双向通信 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | 依赖 `hdc shell hidumper -s WindowManagerService` / `uitest` | **`[占位 / 需自研协议解析与渲染]`** | DevEco 的布局树抓取基于私有或半公开协议；可先用 `uitest dumpLayout` 获取控件树 XML/JSON，在 IDE 中绘制交互式布局树与属性面板 |
-| **性能与内存分析器（Profiler）** | `arkts-dap`（支持 `.cpuprofile` / `.heapsnapshot`）、`hdc` + `hitrace` / `rawheap` | **`[占位 / 缺少可视化 UI]`** | 底层采样文件可获取，但 IDE 内缺乏火焰图、内存分配时间轴展示：<br>- 可内嵌 **Perfetto UI**（WebView）或自研火焰图渲染（参考 `inferno` / `speedscope`） |
+| **性能与内存分析器（Profiler）** | `arkts-dap`（支持 `.cpuprofile` / `.heapsnapshot`）、`hdc` + `hitrace` / `rawheap` | **`[占位 / 缺少可视化 UI]`** | 底层采样文件可获取，但 IDE 内缺乏火焰图、内存分配时间轴展示：<br>- 后续基于 `gpui` 原生绘图能力实现火焰图与时间轴（解析侧参考 `inferno` / `pprof` 等格式） |
 | **崩溃与冻屏日志分析（FaultLog）** | 端侧 `/data/log/faultlog/` 拉取 + SourceMap / `llvm-addr2line` 反解 | **`[占位 / 需整合]`** | 结合 `hdc` 自动拉取 `jscrash` / `cppcrash` / `appfreeze` 日志，并用编译产物的 `sourcemap.json` 和 `.so` 符号表自动还原堆栈 |
 
 ---
@@ -142,25 +141,25 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 
 | 占位 ID | 模块名称 | 缺失 / 不确定原因 | 临时替代 / 落地建议 |
 | :--- | :--- | :--- | :--- |
-| **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 当前仅确认 `oxc-ark`、`ohos-rs`、`gpui-ohos`、`winit-ohos`、`cpui`、`tauri-demo` 等；其余仓库需进一步扫描 | 使用 GitHub API 拉取两个主页的完整 Repo 列表并补充到第 2 节 |
+| **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 当前仅确认 `oxc-ark`、`ohos-rs`、`gpui-ohos` 等；其余仓库需进一步扫描 | 使用 GitHub API 拉取两个主页的完整 Repo 列表并补充到第 2 节 |
 | **`PLACEHOLDER-02`** | **ArkUI Previewer 桌面端渲染引擎** | DevEco 内置 Previewer 闭源，无独立开源包 | 预留 `PreviewBackend` Trait，初期使用“模拟器/真机增量部署 + 投屏”替代，远期评估裁剪编译 OpenHarmony `ace_engine` PC 预览宿主 |
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 预留 SDK Provider 抽象，支持用户手动指向本地已安装的 DevEco Studio SDK / 模拟器路径（如 `ets.sdkPath`） |
 | **`PLACEHOLDER-04`** | **ArkTS 纯 Rust 语义分析与类型推导** | `oxc-ark` 强项在解析/Lint/格式化，尚不能独立覆盖完整 ArkTS 1.0/1.1/1.2 类型系统 | 预留 `LanguageService` 接口：初期内置 Node Sidecar 运行 `@arkts/language-server` (`ohos-typescript`)，后续逐步将能力下沉至 `oxc-ark` |
 | **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 先通过解析 `build-profile.json5` + `hvigorw` 命令行标准输出构建工程模型，再按需适配 Hvigor Tooling Model |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与自动签名** | 涉及华为 AppGallery Connect 登录、OAuth、云测及自动申请 Debug/Release 证书 | 预留 `SigningProvider` 接口：初期支持本地 `hap-sign-tool.jar` 手动证书配置与 `connect-api-cli` 外部调用 |
-| **`PLACEHOLDER-07`** | **ArkUI Inspector & Profiler 可视化面板** | 缺乏开源的组件树实时联动协议及多维度性能时间轴 UI | 先通过 `uitest dumpLayout` + `hilog` + Perfetto/Speedscope 嵌入实现基础版 |
+| **`PLACEHOLDER-07`** | **ArkUI Inspector & Profiler 可视化面板** | 缺乏开源的组件树实时联动协议及多维度性能时间轴 UI | 先通过 `uitest dumpLayout` + `hilog` 采集数据，结合 `gpui` 原生组件绘制布局树、火焰图与时间轴面板 |
 | **`PLACEHOLDER-08`** | **工程模板库与代码片段（Templates）** | DevEco 自带丰富的 Empty Ability / 元服务 / NDK / AtomicService 模板 | 需单独建立开源模板仓库（类似 `ohos-rs/example` + OpenHarmony 官方 Samples 裁剪） |
 
 ---
 
-## 5. 推荐的 MVP 技术栈组合方案（Rust 主导）
+## 5. 确定的 MVP 技术栈组合方案（Rust + GPUI）
 
-如果你想从零开始快速把 `open-deveco` 跑通一个 **可写代码 + 可诊断/格式化 + 可构建 + 可签名 + 可推送真机/模拟器 + 可断点调试** 的最小闭环，推荐按以下组合装配：
+从零开始把 `open-deveco` 跑通一个 **可写代码 + 可诊断/格式化 + 可构建 + 可签名 + 可推送真机/模拟器 + 可断点调试** 的最小闭环，采用以下统一装配方案：
 
-1. **IDE 壳与编辑器 UI**：
-   - 方案 A（重开发效率，最快成型）：**Tauri v2** + **Monaco Editor** + **xterm.js**（前端负责编辑、调试面板、日志表格；Rust 后端负责 LSP 代理、文件索引、HDC、进程管理）
-   - 方案 B（纯 Rust 极致性能）：**GPUI**（Zed 架构，参考 `ohos-rs/gpui-ohos` 团队对 GPUI 的积累）+ `ropey` + `cosmic-text` + `alacritty_terminal`
-2. **语言智能（LSP & Lint）**：
+1. **IDE 壳与编辑器 UI（`crates/ui`）**：
+   - **GPUI**（`gpui` + `gpui-component`）+ `ropey` + `cosmic-text` + `tree-sitter` + `portable-pty` + `alacritty_terminal`
+   - 后续如需跨端运行至 HarmonyOS PC，可直接对接 `ohos-rs/gpui-ohos`
+2. **语言智能（LSP & Lint，`crates/lsp`）**：
    - `ohos-rs/oxc-ark`（直接作为 Rust 库或 Sidecar 提供极速 Format 与 Lint）
    - `ohosvscode/arkTS` 的 `@arkts/language-server`（Node Sidecar 提供完整 `.ets` 类型检查、补全与跳转）
    - `clangd`（来自 OHOS NDK，负责 C/C++）

@@ -1,6 +1,6 @@
 # Open-DevEco
 
-一个致力于对标 **DevEco Studio** 的开源鸿蒙（OpenHarmony / HarmonyOS）集成开发环境（IDE），采用 **Rust** 主导的模块化架构，整合社区高性能语言工具链与官方命令行工具，打造轻量、可扩展、可无头验证的跨平台开发体验。
+一个致力于对标 **DevEco Studio** 的开源鸿蒙（OpenHarmony / HarmonyOS）集成开发环境（IDE），基于 **Rust + GPUI** 模块化架构打造，整合社区高性能语言工具链与官方命令行工具，提供轻量、高帧率、可扩展且核心能力可无头验证的跨平台开发体验。
 
 > **当前状态**：项目处于早期规划与架构设计阶段（已完成依赖调研、架构约束与模块边界定义）。
 
@@ -34,7 +34,7 @@ open-deveco/
 ├── DEPENDENCIES.md    # 技术栈选型、开源库清单与缺口占位分析
 └── crates/            # （规划中）按功能域隔离的独立模块
     ├── core/          # 公共领域模型、Trait 抽象、事件/消息总线
-    ├── ui/            # 桌面宿主、编辑器视图、面板与交互界面
+    ├── ui/            # 基于 GPUI 的桌面宿主、编辑器视图、面板与交互界面
     ├── lsp/           # 多语言 LSP、oxc-ark 集成、格式化与 Lint
     ├── project/       # Hvigor 工程模型、配置解析与资源索引
     ├── build/         # hvigorw / ohpm / 签名构建流水线
