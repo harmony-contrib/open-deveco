@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/ui",
+    "crates/lsp",
+    "crates/project",
+    "crates/build",
+    "crates/device",
+    "crates/dap",
+    "crates/preview",
+    "crates/profiler",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0"
+
+[workspace.dependencies]
+open-deveco-core = { path = "crates/core" }
+open-deveco-ui = { path = "crates/ui" }
+open-deveco-lsp = { path = "crates/lsp" }
+open-deveco-project = { path = "crates/project" }
+open-deveco-build = { path = "crates/build" }
+open-deveco-device = { path = "crates/device" }
+open-deveco-dap = { path = "crates/dap" }
+open-deveco-preview = { path = "crates/preview" }
+open-deveco-profiler = { path = "crates/profiler" }
+
+# 后续接入外部库时在此统一固定版本（参见 DEPENDENCIES.md）：
+# gpui = "..."
+# gpui-component = "..."
+# tokio = { version = "...", features = ["full"] }
+# serde = { version = "...", features = ["derive"] }
+# serde_json = "..."
+# json5 = "..."
+# lsp-types = "..."
+# hdc_rs = "..."

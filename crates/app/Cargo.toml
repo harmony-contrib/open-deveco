@@ -1,0 +1,20 @@
+[package]
+name = "open-deveco-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "open-deveco"
+path = "src/main.rs"
+
+[dependencies]
+open-deveco-core.workspace = true
+open-deveco-ui.workspace = true
+open-deveco-lsp.workspace = true
+open-deveco-project.workspace = true
+open-deveco-build.workspace = true
+open-deveco-device.workspace = true
+open-deveco-dap.workspace = true
+open-deveco-preview.workspace = true
+open-deveco-profiler.workspace = true
