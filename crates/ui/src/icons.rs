@@ -51,3 +51,7 @@ pub const PIN: &str = "\u{e259}";
 pub const PIN_OFF: &str = "\u{e2b6}";
 pub const HISTORY: &str = "\u{e1f5}";
 pub const PENCIL: &str = "\u{e1f9}";
+pub const FILE_PLUS: &str = "\u{e0c9}";
+pub const TRASH_2: &str = "\u{e18e}";
+pub const WRENCH: &str = "\u{e1b1}";
+pub const PLUS: &str = "\u{e13d}";

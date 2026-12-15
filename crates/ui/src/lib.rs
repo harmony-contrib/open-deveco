@@ -7,13 +7,19 @@
 mod controls;
 mod icons;
 mod services;
+mod settings;
 mod store;
 mod theme;
 mod welcome;
 mod workspace;
 
 use nsh_base::theme;
-use nsh_core::{element::desktop::window as app_window, prelude::*};
+use nsh_core::{
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::desktop::main_window,
+    geometry::Points,
+    prelude::*,
+};
 
 pub use icons::{APP_ICON_SVG, LUCIDE_FONT};
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
@@ -30,27 +36,35 @@ fn native(registry: &mut Registry) {
 pub fn App() -> impl IntoElement {
     drop(register_font(icons::LUCIDE_FONT));
     theme::apply_ide_theme();
-    let content = || {
-        view()
-            .flex_1()
-            .w_full()
-            .h_full()
-            .min_w(px(0.0))
-            .min_h(px(0.0))
-            .bg(move || theme().background)
-            .child(when(
-                move || store::current_screen() == AppScreen::Welcome,
-                welcome::welcome_screen,
-            ))
-            .child(when(
-                move || store::current_screen() == AppScreen::Workspace,
-                workspace::workspace_shell,
-            ))
-    };
-    app_window()
-        .id("main")
-        .title(store::window_title)
-        .content(content)
+
+    let win = main_window();
+    effect(move || {
+        let mut attrs = WindowAttributes::default();
+        let mut title_bar = TitleBarOptions::default();
+        title_bar.style = TitleBarStyle::Hidden;
+        title_bar.height = Some(Points(34.0));
+        attrs.title = Some(store::window_title());
+        attrs.title_bar = Some(title_bar);
+        win.set(attrs);
+    });
+
+    view()
+        .relative()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .bg(move || theme().background)
+        .child(when(
+            move || store::current_screen() == AppScreen::Welcome,
+            welcome::welcome_screen,
+        ))
+        .child(when(
+            move || store::current_screen() == AppScreen::Workspace,
+            workspace::workspace_shell,
+        ))
+        .child(when(store::show_settings_modal, settings::settings_modal))
 }
 
 #[cfg(test)]

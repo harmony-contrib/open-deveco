@@ -9,12 +9,13 @@ pub mod services;
 pub use error::{CoreError, CoreResult};
 pub use model::{
     BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceState,
-    Diagnostic, DiagnosticSeverity, IdeEvent, LanguageId, ModuleInfo, ModuleKind, PreviewState,
-    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    Diagnostic, DiagnosticSeverity, IdeEvent, LanguageId, ModuleInfo, ModuleKind, OutlineSymbol,
+    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, ToolchainSettings,
 };
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LspService, PreviewService,
-    ProfilerService, ProjectService,
+    ProfilerService, ProjectService, TerminalService,
 };
 
 #[cfg(test)]

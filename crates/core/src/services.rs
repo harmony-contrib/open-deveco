@@ -4,7 +4,8 @@ use std::sync::Arc;
 use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, Diagnostic,
-    LanguageId, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    LanguageId, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -25,6 +26,20 @@ pub trait ProjectService: Send + Sync {
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()>;
+    fn create_project_entry(
+        &self,
+        workspace_root: &Path,
+        relative_path: &Path,
+        is_dir: bool,
+    ) -> CoreResult<()>;
+    fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
+    fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
+    fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
+    fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()>;
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
+    fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
+    fn take_workspace_changed(&self) -> bool;
     fn resolve_resource(&self, workspace_root: &Path, resource_expr: &str) -> CoreResult<Option<String>>;
 }
 
@@ -64,6 +79,16 @@ pub trait ProfilerService: Send + Sync {
     fn stop_capture(&self, device_id: &str) -> CoreResult<()>;
 }
 
+/// 交互式伪终端会话抽象接口（由 `crates/device` 实现）。
+pub trait TerminalService: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn open_session(&self, cwd: &Path, cols: u16, rows: u16) -> CoreResult<u64>;
+    fn write_input(&self, session_id: u64, data: &[u8]) -> CoreResult<()>;
+    fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> CoreResult<()>;
+    fn drain_output(&self, session_id: u64) -> CoreResult<Vec<u8>>;
+    fn close_session(&self, session_id: u64) -> CoreResult<()>;
+}
+
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
@@ -74,4 +99,5 @@ pub struct AppServices {
     pub dap: Arc<dyn DapService>,
     pub preview: Arc<dyn PreviewService>,
     pub profiler: Arc<dyn ProfilerService>,
+    pub terminal: Arc<dyn TerminalService>,
 }

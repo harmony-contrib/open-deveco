@@ -12,7 +12,7 @@ use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
 use open_deveco_core::AppServices;
 use open_deveco_dap::DapManager;
-use open_deveco_device::DeviceManager;
+use open_deveco_device::{DeviceManager, PtyTerminalManager};
 use open_deveco_lsp::LspManager;
 use open_deveco_preview::PlaceholderPreviewService;
 use open_deveco_profiler::PlaceholderProfilerService;
@@ -28,6 +28,7 @@ fn assemble_services() -> AppServices {
         dap: Arc::new(DapManager::new()),
         preview: Arc::new(PlaceholderPreviewService::new()),
         profiler: Arc::new(PlaceholderProfilerService::new()),
+        terminal: Arc::new(PtyTerminalManager::new()),
     }
 }
 
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
                 println!("  dap      : {}", state.dap_backend);
                 println!("  preview  : {}", state.preview_backend);
                 println!("  profiler : {}", state.profiler_backend);
+                println!("  terminal : {}", state.terminal_backend);
                 ExitCode::SUCCESS
             }
             Err(err) => {

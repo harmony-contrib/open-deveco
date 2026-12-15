@@ -1,6 +1,6 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
-use nsh_base::{button, input, theme};
+use nsh_base::{button, input, theme, title_bar};
 use nsh_core::element::ImageSrc;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
@@ -17,11 +17,37 @@ pub fn welcome_screen() -> impl IntoElement {
         .h_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .flex_row()
+        .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(welcome_sidebar())
-        .child(welcome_content())
+        .child(
+            title_bar()
+                .h(px(34.0))
+                .w_full()
+                .min_w(px(0.0))
+                .px_3()
+                .justify_center()
+                .bg(move || theme().sidebar)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    text("欢迎访问 Open-DevEco")
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                ),
+        )
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .flex_row()
+                .child(welcome_sidebar())
+                .child(welcome_content()),
+        )
 }
 
 fn welcome_sidebar() -> impl IntoElement {
@@ -352,7 +378,51 @@ fn customize_panel() -> impl IntoElement {
                     .text_color(move || theme().foreground),
             )
             .child(info_card("外观与主题", "当前使用 DevEco 暗色语义主题系统（Dark 模式）"))
-            .child(info_card("SDK 与工具链", "OpenHarmony / HarmonyOS SDK 路径与 ohpm / hvigorw 配置待接入")),
+            .child(
+                button()
+                    .w_full()
+                    .on_press(store::open_settings_modal)
+                    .child(
+                        view()
+                            .w_full()
+                            .p_4()
+                            .rounded(move || theme().radius)
+                            .bg(move || theme().card)
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        text("SDK 与工具链")
+                                            .text_size(px(14.0))
+                                            .line_height(LineHeight::Normal)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme().foreground),
+                                    )
+                                    .child(
+                                        text(store::toolchain_summary)
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                text("配置…")
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().primary),
+                            ),
+                    ),
+            ),
     )
 }
 

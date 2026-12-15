@@ -3,7 +3,9 @@
 //! 中部：左竖向工具条 + 左侧项目文件树 + 中间编辑器/底部工具面板 + 右侧辅助栏 + 右竖向工具条；
 //! 底部：工具窗口快捷切换与全局状态栏。
 
-use nsh_base::{editor, input, tabs, theme};
+use std::time::Duration;
+
+use nsh_base::{Terminal, TerminalApi, TerminalEvent, editor, input, tabs, terminal, theme, title_bar};
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
@@ -13,7 +15,7 @@ use open_deveco_core::LanguageId;
 use crate::controls::{
     config_chip, context_menu_action, context_submenu, icon_button, lucide_icon, menu_action,
     menu_divider, primary_button, primary_icon_button, secondary_button, secondary_icon_button,
-    status_pill, stripe_button, tab_item, top_menu, with_context_menu,
+    stripe_button, tab_item, top_menu, with_context_menu,
 };
 use crate::icons;
 use crate::store::{
@@ -33,6 +35,7 @@ pub fn workspace_shell() -> impl IntoElement {
     if nsh_core::desktop::Shortcut::parse("mod+s", apple).is_ok() {
         nsh_core::element::on_key_with("mod+s", always, |_| store::save_active_file());
     }
+    let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
 
     view()
         .relative()
@@ -49,17 +52,20 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(main_workspace_row())
         .child(status_bar())
         .child(when(move || store::rename_target().is_some(), rename_modal))
+        .child(when(store::show_new_entry_modal, new_entry_modal))
+        .child(when(
+            move || store::delete_target_rel().is_some(),
+            delete_confirm_modal,
+        ))
 }
 
-/// 顶部第一行：功能菜单栏（文件 / 编辑 / 视图 / 代码 / 构建 / 运行 / 工具 / 帮助）。
+/// 顶部第一行：集成窗口标题与功能菜单栏（支持拖拽移动与双击最大化）。
 fn menu_bar_row() -> impl IntoElement {
-    view()
-        .h(px(32.0))
+    title_bar()
+        .h(px(34.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
-        .flex_row()
-        .items_center()
         .justify_between()
         .bg(move || theme().sidebar)
         .border_b_1()
@@ -113,6 +119,7 @@ fn menu_bar_row() -> impl IntoElement {
                 .child(top_menu(
                     "工具",
                     vec![
+                        menu_action("SDK 与工具链设置...", store::open_settings_modal),
                         menu_action("刷新设备列表 (HDC)", store::refresh_devices),
                         menu_action("打开 Previewer", store::trigger_preview),
                         menu_action("打开 Profiler", store::trigger_profiler),
@@ -169,7 +176,11 @@ fn run_toolbar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .child(status_pill(store::selected_module_label))
+                .child(config_chip(
+                    icons::LAYERS,
+                    store::selected_module_label,
+                    store::cycle_selected_module,
+                ))
                 .child(config_chip(
                     icons::PACKAGE,
                     store::target_label,
@@ -280,12 +291,36 @@ fn left_explorer_panel() -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().sidebar_foreground),
                 )
-                .child(icon_button(
-                    icons::X,
-                    "收起左侧面板",
-                    || false,
-                    store::toggle_left_sidebar,
-                )),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(icon_button(
+                            icons::FILE_PLUS,
+                            "新建文件",
+                            || false,
+                            || store::begin_new_entry(String::new(), false),
+                        ))
+                        .child(icon_button(
+                            icons::FOLDER_PLUS,
+                            "新建文件夹",
+                            || false,
+                            || store::begin_new_entry(String::new(), true),
+                        ))
+                        .child(icon_button(
+                            icons::REFRESH_CW,
+                            "刷新目录",
+                            || false,
+                            store::refresh_workspace_tree,
+                        ))
+                        .child(icon_button(
+                            icons::X,
+                            "收起左侧面板",
+                            || false,
+                            store::toggle_left_sidebar,
+                        )),
+                ),
         )
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Project,
@@ -293,48 +328,139 @@ fn left_explorer_panel() -> impl IntoElement {
         ))
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Resource,
-            || {
-                view()
-                    .flex_1()
-                    .p_3()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        text("资源索引 ($r)")
-                            .text_size(px(13.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        text("待接入 project-detector 扫描 resources/base、限定符目录并支持 $r('app.string.xxx') 跳转。")
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
-                    )
-            },
+            resource_index_body,
         ))
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Structure,
-            || {
-                view()
-                    .flex_1()
-                    .p_3()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        text("文件结构大纲 (Structure)")
-                            .text_size(px(13.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        text("待接入 oxc-ark AST 符号大纲：@Entry struct Index / @State / build()。")
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
-                    )
-            },
+            structure_outline_body,
         ))
+}
+
+fn resource_index_body() -> impl IntoElement {
+    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .p_2()
+            .flex_col()
+            .gap_1()
+            .child(
+                text(store::project_modules_summary)
+                    .truncate()
+                    .text_size(px(11.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(when(
+                move || store::indexed_resources().is_empty(),
+                || {
+                    text("当前工程未索引到 resources/ 资源项")
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                },
+            ))
+            .child(each(
+                store::indexed_resources,
+                |item| {
+                    format!(
+                        "{}:{}:{}:{}",
+                        item.module_name, item.qualifier, item.kind, item.name
+                    )
+                },
+                |item, _| {
+                    let entry = item.get_untracked();
+                    let expr = entry.resource_expr.clone();
+                    let detail = format!("{} · {} [{}]", entry.value, entry.qualifier, entry.module_name);
+                    let jump = entry.clone();
+                    nsh_base::button()
+                        .on_press(move || store::open_resource_entry(jump.clone()))
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(4.0))
+                        .flex_col()
+                        .items_start()
+                        .gap_0p5()
+                        .hover(|s| s.bg(move || theme().sidebar_accent))
+                        .child(
+                            text(expr)
+                                .w_full()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().sidebar_foreground),
+                        )
+                        .child(
+                            text(detail)
+                                .w_full()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                },
+            )),
+    )
+}
+
+fn structure_outline_body() -> impl IntoElement {
+    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .p_2()
+            .flex_col()
+            .gap_1()
+            .child(when(
+                move || store::outline_symbols().is_empty(),
+                || {
+                    text("当前文件暂无可识别结构符号")
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                },
+            ))
+            .child(each(
+                store::outline_symbols,
+                |sym| format!("{}:{}:{}", sym.line, sym.kind, sym.name),
+                |sym, _| {
+                    let s = sym.get_untracked();
+                    let indent = px((s.depth * 14) as f32 + 6.0);
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .h(px(24.0))
+                        .pl(indent)
+                        .pr_2()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .rounded(px(4.0))
+                        .hover(|st| st.bg(move || theme().sidebar_accent))
+                        .child(
+                            text(format!("{} {}", s.kind, s.name))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().sidebar_foreground),
+                        )
+                        .child(
+                            text(format!(":{}", s.line))
+                                .text_size(px(11.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                },
+            )),
+    )
 }
 
 fn project_tree_body() -> impl IntoElement {
@@ -362,7 +488,18 @@ fn project_tree_body() -> impl IntoElement {
                     _ => icons::FILE_CODE,
                 };
 
-                nsh_base::button()
+                let target_dir_for_menu = if is_dir {
+                    snapshot.id.to_string()
+                } else {
+                    snapshot
+                        .parent_id
+                        .as_ref()
+                        .map(|p| p.to_string())
+                        .unwrap_or_default()
+                };
+                let rel_for_delete = snapshot.id.to_string();
+
+                let row_btn = nsh_base::button()
                     .selected(selected)
                     .on_press(move || {
                         if is_dir {
@@ -457,7 +594,55 @@ fn project_tree_body() -> impl IntoElement {
                                     theme().sidebar_foreground
                                 }
                             }),
+                    );
+
+                let mut menu_items = vec![
+                    context_menu_action(
+                        Some(icons::FILE_PLUS),
+                        "新建文件…",
+                        None,
+                        || false,
+                        {
+                            let dir = target_dir_for_menu.clone();
+                            move || store::begin_new_entry(dir.clone(), false)
+                        },
                     )
+                    .into_element(),
+                    context_menu_action(
+                        Some(icons::FOLDER_PLUS),
+                        "新建文件夹…",
+                        None,
+                        || false,
+                        move || store::begin_new_entry(target_dir_for_menu.clone(), true),
+                    )
+                    .into_element(),
+                ];
+                if let Some(idx) = file_idx {
+                    menu_items.push(menu_divider().into_element());
+                    menu_items.push(
+                        context_menu_action(
+                            Some(icons::PENCIL),
+                            "重命名文件…",
+                            None,
+                            || false,
+                            move || store::begin_rename_tab(idx),
+                        )
+                        .into_element(),
+                    );
+                }
+                menu_items.push(menu_divider().into_element());
+                menu_items.push(
+                    context_menu_action(
+                        Some(icons::TRASH_2),
+                        "删除…",
+                        None,
+                        || false,
+                        move || store::begin_delete_entry(rel_for_delete.clone()),
+                    )
+                    .into_element(),
+                );
+
+                with_context_menu(row_btn, menu_items)
             },
         )),
     )
@@ -944,6 +1129,143 @@ fn rename_modal() -> impl IntoElement {
         )
 }
 
+fn new_entry_modal() -> impl IntoElement {
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(110)
+        .items_center()
+        .justify_center()
+        .bg(|| hsla(0.0, 0.0, 0.0, 0.55))
+        .child(
+            view()
+                .w(px(390.0))
+                .p_4()
+                .flex_col()
+                .gap_3()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            text(move || {
+                                if store::new_entry_is_dir() {
+                                    "新建文件夹"
+                                } else {
+                                    "新建文件"
+                                }
+                            })
+                            .text_size(px(14.0))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().popover_foreground),
+                        )
+                        .child(
+                            text(move || format!("父目录: {}", store::new_entry_parent_dir()))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    input()
+                        .w_full()
+                        .h(px(32.0))
+                        .px_2p5()
+                        .rounded(px(4.0))
+                        .bg(move || theme().background)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .value(store::new_entry_draft)
+                        .on_change(move |val: &str| store::set_new_entry_draft(val.to_owned()))
+                        .placeholder(move || {
+                            if store::new_entry_is_dir() {
+                                "例如 components"
+                            } else {
+                                "例如 Helper.ets"
+                            }
+                        })
+                        .placeholder_color(|| color(theme().muted_foreground))
+                        .caret_color(|| color(theme().primary))
+                        .text_size(px(13.0))
+                        .text_color(move || theme().foreground),
+                )
+                .child(when(
+                    move || store::new_entry_error().is_some(),
+                    || {
+                        text(move || store::new_entry_error().unwrap_or_default())
+                            .text_size(px(12.0))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().destructive)
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(secondary_button("取消", store::cancel_new_entry))
+                        .child(primary_button("创建", store::commit_new_entry)),
+                ),
+        )
+}
+
+fn delete_confirm_modal() -> impl IntoElement {
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(110)
+        .items_center()
+        .justify_center()
+        .bg(|| hsla(0.0, 0.0, 0.0, 0.55))
+        .child(
+            view()
+                .w(px(390.0))
+                .p_4()
+                .flex_col()
+                .gap_3()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .child(
+                    text("确认删除")
+                        .text_size(px(14.0))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().popover_foreground),
+                )
+                .child(
+                    text(move || {
+                        format!(
+                            "确定从磁盘永久删除 {} ？",
+                            store::delete_target_rel().unwrap_or_default()
+                        )
+                    })
+                    .text_size(px(12.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(secondary_button("取消", store::cancel_delete_entry))
+                        .child(primary_button("删除", store::commit_delete_entry)),
+                ),
+        )
+}
+
 fn bottom_dock() -> impl IntoElement {
     let mut tab_bar = tabs()
         .flex_row()
@@ -1047,14 +1369,75 @@ fn hilog_panel() -> impl IntoElement {
 }
 
 fn terminal_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_h(px(0.0)).child(
-        view().w_full().p_3().child(
-            text("$ open-deveco terminal ready (nsh_base::terminal + portable-pty target)")
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
-        ),
-    )
+    let term_ref = component_ref::<Terminal>();
+    let _ = store::ensure_terminal_session(80, 24);
+    let _pump = set_interval(Duration::from_millis(24), move || {
+        let bytes = store::drain_terminal_output();
+        if !bytes.is_empty() {
+            if let Some(api) = term_ref.api::<TerminalApi>() {
+                api.write_bytes(&bytes);
+            }
+        }
+    });
+
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .bg(move || theme().background)
+        .child(
+            view()
+                .h(px(26.0))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .bg(move || theme().card)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    text(store::terminal_status)
+                        .truncate()
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(icon_button(
+                    icons::REFRESH_CW,
+                    "重启终端会话",
+                    || false,
+                    move || {
+                        if let Some(api) = term_ref.api::<TerminalApi>() {
+                            api.reset();
+                        }
+                        store::restart_terminal_session();
+                    },
+                )),
+        )
+        .child(
+            terminal()
+                .component_ref(&term_ref)
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .px_2()
+                .py_1()
+                .font_size(px(12.5))
+                .line_height(px(17.5))
+                .cursor_style(|s| s.w(px(2.0)).bg(move || theme().primary))
+                .accessibility_label("Integrated Terminal")
+                .on_data(move |data: &SharedString| {
+                    store::write_terminal_input(data.as_bytes());
+                })
+                .on_resize(move |ev: &TerminalEvent| {
+                    if let TerminalEvent::Resize(cols, rows) = *ev {
+                        store::resize_terminal(cols as u16, rows as u16);
+                    }
+                }),
+        )
 }
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler / Device）。

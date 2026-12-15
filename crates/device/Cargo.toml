@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core.workspace = true
+portable-pty.workspace = true

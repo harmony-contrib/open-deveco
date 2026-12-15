@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, PreviewState, ProfileSampleKind,
-    ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, OutlineSymbol, PreviewState,
+    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+    ToolchainSettings,
 };
 
 use crate::services::app_services;
@@ -161,6 +162,20 @@ struct IdeState {
     rename_target: Option<usize>,
     rename_draft: String,
     rename_error: Option<SharedString>,
+    resources: Vec<ResourceEntry>,
+    outline: Vec<OutlineSymbol>,
+    toolchain: ToolchainSettings,
+    toolchain_draft: ToolchainSettings,
+    show_settings_modal: bool,
+    show_new_entry_modal: bool,
+    new_entry_parent_dir: String,
+    new_entry_is_dir: bool,
+    new_entry_draft: String,
+    new_entry_error: Option<SharedString>,
+    delete_target_rel: Option<String>,
+    terminal_session_id: Option<u64>,
+    terminal_status: SharedString,
+    pending_terminal_cd: Option<String>,
     active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
@@ -201,6 +216,11 @@ impl Default for IdeState {
             Err(err) => format!("Device Err: {err}").into(),
         };
 
+        let toolchain = match services.project.load_toolchain_settings() {
+            Ok(saved) => saved,
+            Err(_) => ToolchainSettings::default(),
+        };
+
         let output_logs: Vec<SharedString> = vec![
             format!("[project] Backend: {}", services.project.name()).into(),
             format!("[lsp] Backend: {}", services.lsp.name()).into(),
@@ -209,6 +229,7 @@ impl Default for IdeState {
             format!("[dap] Backend: {}", services.dap.name()).into(),
             format!("[preview] Backend: {}", services.preview.name()).into(),
             format!("[profiler] Backend: {}", services.profiler.name()).into(),
+            format!("[terminal] Backend: {}", services.terminal.name()).into(),
         ];
 
         Self {
@@ -228,6 +249,20 @@ impl Default for IdeState {
             rename_target: None,
             rename_draft: String::new(),
             rename_error: None,
+            resources: Vec::new(),
+            outline: Vec::new(),
+            toolchain_draft: toolchain.clone(),
+            toolchain,
+            show_settings_modal: false,
+            show_new_entry_modal: false,
+            new_entry_parent_dir: String::new(),
+            new_entry_is_dir: false,
+            new_entry_draft: String::new(),
+            new_entry_error: None,
+            delete_target_rel: None,
+            terminal_session_id: None,
+            terminal_status: "Terminal idle".into(),
+            pending_terminal_cd: None,
             active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
@@ -472,9 +507,26 @@ pub fn import_and_open_project(folder: PathBuf) {
     let module_label: SharedString = project
         .modules
         .first()
-        .map(|m| format!("{} | default", m.name))
+        .map(|m| {
+            let target = m.targets.first().map(String::as_str).unwrap_or("default");
+            format!("{} | {}", m.name, target)
+        })
         .unwrap_or_else(|| "entry | default".to_owned())
         .into();
+
+    let resources = services
+        .project
+        .index_resources(&project.root)
+        .unwrap_or_default();
+    let initial_outline = active_file_index
+        .and_then(|idx| files.get(idx))
+        .and_then(|f| {
+            f.content
+                .as_ref()
+                .and_then(|c| services.project.extract_outline(&f.full_path, c.as_str()).ok())
+        })
+        .unwrap_or_default();
+    let watch_err = services.project.watch_workspace(&project.root).err();
 
     let root_display = project.root.display().to_string();
 
@@ -493,11 +545,22 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.rename_target = None;
         s.rename_draft.clear();
         s.rename_error = None;
+        s.resources = resources;
+        s.outline = initial_outline;
+        s.show_new_entry_modal = false;
+        s.delete_target_rel = None;
         s.selected_module = module_label;
         s.screen = AppScreen::Workspace;
         s.welcome_notice = db_err.as_ref().map(|e| format!("SQLite 写入警告: {e}").into());
         s.status_message = format!("Loaded {root_display}").into();
         push_log(s, initial_log);
+        push_log(
+            s,
+            format!("[resource] Indexed {} resource entry(s)", s.resources.len()),
+        );
+        if let Some(err) = watch_err {
+            push_log(s, format!("[watch] Warning: {err}"));
+        }
         if let Some(err) = db_err {
             push_log(s, format!("[sqlite] Warning: {err}"));
         } else {
@@ -605,6 +668,7 @@ pub fn backend_diagnostics() -> Vec<(SharedString, SharedString)> {
         ("调试器 (DAP)".into(), services.dap.name().into()),
         ("UI 预览 (Preview)".into(), services.preview.name().into()),
         ("性能分析 (Profiler)".into(), services.profiler.name().into()),
+        ("内置终端 (PTY)".into(), services.terminal.name().into()),
     ]
 }
 
@@ -960,34 +1024,43 @@ pub fn set_bottom_tab(tab: BottomTab) {
 pub fn select_file(index: usize) {
     let services = app_services();
     state().update(|s| {
-        let Some(entry) = s.files.get_mut(index) else {
-            return;
-        };
-
-        if entry.content.is_none() {
-            match services.project.read_project_file(&entry.full_path) {
-                Ok(text) => {
-                    entry.content = Some(text.into());
-                }
-                Err(err) => {
-                    let msg = format!("无法读取 {}: {err}", entry.path);
-                    s.status_message = msg.clone().into();
-                    push_log(s, format!("[fs] {msg}"));
-                    return;
+        let (full_path, rel_path, language, loaded_text) = {
+            let Some(entry) = s.files.get_mut(index) else {
+                return;
+            };
+            if entry.content.is_none() {
+                match services.project.read_project_file(&entry.full_path) {
+                    Ok(text) => {
+                        entry.content = Some(text.into());
+                    }
+                    Err(err) => {
+                        let msg = format!("无法读取 {}: {err}", entry.path);
+                        s.status_message = msg.clone().into();
+                        push_log(s, format!("[fs] {msg}"));
+                        return;
+                    }
                 }
             }
-        }
+            (
+                entry.full_path.clone(),
+                entry.path.clone(),
+                entry.language,
+                entry.content.clone().unwrap_or_default(),
+            )
+        };
 
         if !s.open_tabs.contains(&index) {
             s.open_tabs.push(index);
         }
         s.active_file_index = Some(index);
-        if let Some(content) = entry.content.as_ref() {
-            let _ = services
-                .lsp
-                .open_document(&entry.full_path, entry.language, content.as_str());
-        }
-        s.status_message = format!("Opened {}", entry.path).into();
+        let _ = services
+            .lsp
+            .open_document(&full_path, language, loaded_text.as_str());
+        s.outline = services
+            .project
+            .extract_outline(&full_path, loaded_text.as_str())
+            .unwrap_or_default();
+        s.status_message = format!("Opened {rel_path}").into();
     });
 }
 
@@ -1180,6 +1253,7 @@ pub fn open_in_system_app(index: usize) {
 }
 
 pub fn open_in_terminal(index: usize) {
+    let services = app_services();
     state().update(|s| {
         let Some(file) = s.files.get(index) else {
             return;
@@ -1190,8 +1264,15 @@ pub fn open_in_terminal(index: usize) {
             .unwrap_or(&s.project.root)
             .display()
             .to_string();
+        let escaped = parent.replace('\'', "'\\''");
+        let cmd = format!("cd '{escaped}'\r");
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::Terminal;
+        if let Some(sid) = s.terminal_session_id {
+            let _ = services.terminal.write_input(sid, cmd.as_bytes());
+        } else {
+            s.pending_terminal_cd = Some(cmd);
+        }
         s.status_message = format!("已在终端定位目录: {parent}").into();
         push_log(s, format!("[terminal] cd {parent}"));
     });
@@ -1341,15 +1422,26 @@ fn infer_language_from_name(name: &str) -> Option<LanguageId> {
 }
 
 pub fn update_active_content(next: SharedString) {
+    let services = app_services();
     state().update(|s| {
-        if let Some(idx) = s.active_file_index {
-            if let Some(file) = s.files.get_mut(idx) {
-                if file.content.as_ref() != Some(&next) {
-                    file.content = Some(next);
-                    file.dirty = true;
-                }
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let full_path = {
+            let Some(file) = s.files.get_mut(idx) else {
+                return;
+            };
+            if file.content.as_ref() == Some(&next) {
+                return;
             }
-        }
+            file.content = Some(next.clone());
+            file.dirty = true;
+            file.full_path.clone()
+        };
+        s.outline = services
+            .project
+            .extract_outline(&full_path, next.as_str())
+            .unwrap_or_default();
     });
 }
 
@@ -1571,4 +1663,453 @@ fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
         let overflow = s.output_logs.len() - 200;
         s.output_logs.drain(0..overflow);
     }
+}
+
+pub fn cycle_selected_module() {
+    state().update(|s| {
+        if s.project.modules.is_empty() {
+            s.selected_module = "entry | default".into();
+            return;
+        }
+        let mut choices = Vec::new();
+        for m in &s.project.modules {
+            if m.targets.is_empty() {
+                choices.push(format!("{} | default", m.name));
+            } else {
+                for t in &m.targets {
+                    choices.push(format!("{} | {t}", m.name));
+                }
+            }
+        }
+        if choices.is_empty() {
+            return;
+        }
+        let next_idx = choices
+            .iter()
+            .position(|c| c.as_str() == s.selected_module.as_str())
+            .map(|i| (i + 1) % choices.len())
+            .unwrap_or(0);
+        s.selected_module = choices[next_idx].clone().into();
+        s.status_message = format!("Module/Target: {}", s.selected_module).into();
+    });
+}
+
+pub fn project_modules_summary() -> SharedString {
+    state().with(|s| {
+        if s.project.modules.is_empty() {
+            return "未检测到 build-profile.json5 模块".into();
+        }
+        let sdk = s
+            .project
+            .modules
+            .first()
+            .and_then(|m| m.compile_sdk_version.as_deref())
+            .unwrap_or("API ?");
+        let names: Vec<String> = s
+            .project
+            .modules
+            .iter()
+            .map(|m| format!("{}({:?})", m.name, m.kind))
+            .collect();
+        format!("{} · SDK {}", names.join(", "), sdk).into()
+    })
+}
+
+pub fn indexed_resources() -> Vec<ResourceEntry> {
+    state().with(|s| s.resources.clone())
+}
+
+pub fn outline_symbols() -> Vec<OutlineSymbol> {
+    state().with(|s| s.outline.clone())
+}
+
+pub fn open_resource_entry(entry: ResourceEntry) {
+    let services = app_services();
+    state().update(|s| {
+        if let Some(idx) = s.files.iter().position(|f| f.full_path == entry.file_path) {
+            if let Some(file) = s.files.get_mut(idx) {
+                if file.content.is_none() {
+                    if let Ok(text) = services.project.read_project_file(&file.full_path) {
+                        file.content = Some(text.into());
+                    }
+                }
+            }
+            if !s.open_tabs.contains(&idx) {
+                s.open_tabs.push(idx);
+            }
+            s.active_file_index = Some(idx);
+            s.status_message = format!("Resource {} ({}:{})", entry.resource_expr, entry.qualifier, entry.line).into();
+        } else {
+            s.status_message = format!("Resource {} -> {}", entry.resource_expr, entry.value).into();
+        }
+    });
+}
+
+pub fn poll_workspace_fs_changes() {
+    let services = app_services();
+    if !services.project.take_workspace_changed() {
+        return;
+    }
+    refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
+}
+
+pub fn refresh_workspace_tree() {
+    refresh_workspace_tree_inner("[project] Workspace tree refreshed");
+}
+
+fn refresh_workspace_tree_inner(log_msg: &str) {
+    let services = app_services();
+    let log_owned = log_msg.to_owned();
+    let root = state().with(|s| s.project.root.clone());
+    let Ok(items) = services.project.list_project_files(&root) else {
+        return;
+    };
+    let resources = services.project.index_resources(&root).unwrap_or_default();
+    let (tree_nodes, mut new_files, _) = build_tree_and_files(&root, items);
+
+    state().update(|s| {
+        // 保留已打开文件的脏缓冲、固定状态与标签顺序
+        let old_by_path: Vec<FileEntry> = s.files.clone();
+        let old_tabs: Vec<PathBuf> = s
+            .open_tabs
+            .iter()
+            .filter_map(|&i| old_by_path.get(i).map(|f| f.full_path.clone()))
+            .collect();
+        let old_active = s
+            .active_file_index
+            .and_then(|i| old_by_path.get(i).map(|f| f.full_path.clone()));
+        let old_split = s
+            .split_file_index
+            .and_then(|i| old_by_path.get(i).map(|f| f.full_path.clone()));
+
+        for nf in &mut new_files {
+            if let Some(prev) = old_by_path.iter().find(|o| o.full_path == nf.full_path) {
+                nf.content = prev.content.clone();
+                nf.dirty = prev.dirty;
+                nf.pinned = prev.pinned;
+            }
+        }
+
+        let mut next_tabs = Vec::new();
+        for p in old_tabs {
+            if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
+                next_tabs.push(pos);
+            }
+        }
+        let next_active =
+            old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
+        let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
+
+        s.tree_nodes = tree_nodes;
+        s.files = new_files;
+        s.open_tabs = next_tabs;
+        s.active_file_index = next_active;
+        s.split_file_index = next_split;
+        if s.split_file_index.is_none() {
+            s.split_mode = None;
+        }
+        s.resources = resources;
+        push_log(s, log_owned);
+    });
+}
+
+pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
+    state().update(|s| {
+        s.show_new_entry_modal = true;
+        s.new_entry_parent_dir = parent_rel;
+        s.new_entry_is_dir = is_dir;
+        s.new_entry_draft.clear();
+        s.new_entry_error = None;
+    });
+}
+
+pub fn show_new_entry_modal() -> bool {
+    state().with(|s| s.show_new_entry_modal)
+}
+
+pub fn new_entry_is_dir() -> bool {
+    state().with(|s| s.new_entry_is_dir)
+}
+
+pub fn new_entry_parent_dir() -> SharedString {
+    state().with(|s| {
+        if s.new_entry_parent_dir.is_empty() {
+            "<根目录>".into()
+        } else {
+            s.new_entry_parent_dir.clone().into()
+        }
+    })
+}
+
+pub fn new_entry_draft() -> String {
+    state().with(|s| s.new_entry_draft.clone())
+}
+
+pub fn new_entry_error() -> Option<SharedString> {
+    state().with(|s| s.new_entry_error.clone())
+}
+
+pub fn set_new_entry_draft(next: String) {
+    state().update(|s| {
+        s.new_entry_draft = next;
+        s.new_entry_error = None;
+    });
+}
+
+pub fn cancel_new_entry() {
+    state().update(|s| {
+        s.show_new_entry_modal = false;
+        s.new_entry_draft.clear();
+        s.new_entry_error = None;
+    });
+}
+
+pub fn commit_new_entry() {
+    let services = app_services();
+    let (root, parent, name, is_dir) = state().with(|s| {
+        (
+            s.project.root.clone(),
+            s.new_entry_parent_dir.clone(),
+            s.new_entry_draft.trim().to_owned(),
+            s.new_entry_is_dir,
+        )
+    });
+    if name.is_empty() || name == "." || name == ".." {
+        state().update(|s| {
+            s.new_entry_error = Some("名称不能为空或特殊路径".into());
+        });
+        return;
+    }
+    let rel_str = if parent.is_empty() {
+        name
+    } else {
+        format!("{parent}/{name}")
+    };
+    let rel_path = PathBuf::from(&rel_str);
+    if let Err(err) = services.project.create_project_entry(&root, &rel_path, is_dir) {
+        state().update(|s| {
+            s.new_entry_error = Some(format!("创建失败: {err}").into());
+        });
+        return;
+    }
+    state().update(|s| {
+        s.show_new_entry_modal = false;
+        s.new_entry_draft.clear();
+        s.new_entry_error = None;
+        if !parent.is_empty() {
+            let p_id: SharedString = parent.into();
+            s.collapsed_dirs.retain(|d| d != &p_id);
+        }
+    });
+    refresh_workspace_tree_inner("[fs] Created entry");
+    if !is_dir {
+        let idx = state().with(|s| s.files.iter().position(|f| f.path.as_str() == rel_str));
+        if let Some(i) = idx {
+            select_file(i);
+        }
+    }
+}
+
+pub fn begin_delete_entry(rel_path: String) {
+    state().update(|s| {
+        s.delete_target_rel = Some(rel_path);
+    });
+}
+
+pub fn delete_target_rel() -> Option<SharedString> {
+    state().with(|s| s.delete_target_rel.clone().map(Into::into))
+}
+
+pub fn cancel_delete_entry() {
+    state().update(|s| s.delete_target_rel = None);
+}
+
+pub fn commit_delete_entry() {
+    let services = app_services();
+    let (root, target) = state().with(|s| (s.project.root.clone(), s.delete_target_rel.clone()));
+    let Some(rel) = target else {
+        return;
+    };
+    match services.project.delete_project_entry(&root, Path::new(&rel)) {
+        Ok(()) => {
+            state().update(|s| {
+                s.delete_target_rel = None;
+                s.status_message = format!("Deleted {rel}").into();
+            });
+            refresh_workspace_tree_inner(&format!("[fs] Deleted {rel}"));
+        }
+        Err(err) => {
+            state().update(|s| {
+                s.delete_target_rel = None;
+                s.status_message = format!("Delete failed: {err}").into();
+                push_log(s, format!("[fs] Delete failed {rel}: {err}"));
+            });
+        }
+    }
+}
+
+pub fn open_settings_modal() {
+    state().update(|s| {
+        s.toolchain_draft = s.toolchain.clone();
+        s.show_settings_modal = true;
+    });
+}
+
+pub fn close_settings_modal() {
+    state().update(|s| {
+        s.show_settings_modal = false;
+    });
+}
+
+pub fn show_settings_modal() -> bool {
+    state().with(|s| s.show_settings_modal)
+}
+
+pub fn toolchain_summary() -> SharedString {
+    state().with(|s| {
+        let sdk = s.toolchain.sdk_path.as_deref().unwrap_or("未配置");
+        let ohpm = s.toolchain.ohpm_path.as_deref().unwrap_or("未检测到");
+        let hdc = s.toolchain.hdc_path.as_deref().unwrap_or("未检测到");
+        format!("SDK: {sdk} · ohpm: {ohpm} · hdc: {hdc}").into()
+    })
+}
+
+pub fn draft_sdk_path() -> String {
+    state().with(|s| s.toolchain_draft.sdk_path.clone().unwrap_or_default())
+}
+pub fn set_draft_sdk_path(v: String) {
+    state().update(|s| s.toolchain_draft.sdk_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_ohpm_path() -> String {
+    state().with(|s| s.toolchain_draft.ohpm_path.clone().unwrap_or_default())
+}
+pub fn set_draft_ohpm_path(v: String) {
+    state().update(|s| s.toolchain_draft.ohpm_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_hvigorw_path() -> String {
+    state().with(|s| s.toolchain_draft.hvigorw_path.clone().unwrap_or_default())
+}
+pub fn set_draft_hvigorw_path(v: String) {
+    state().update(|s| s.toolchain_draft.hvigorw_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_hdc_path() -> String {
+    state().with(|s| s.toolchain_draft.hdc_path.clone().unwrap_or_default())
+}
+pub fn set_draft_hdc_path(v: String) {
+    state().update(|s| s.toolchain_draft.hdc_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_node_path() -> String {
+    state().with(|s| s.toolchain_draft.node_path.clone().unwrap_or_default())
+}
+pub fn set_draft_node_path(v: String) {
+    state().update(|s| s.toolchain_draft.node_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_java_home() -> String {
+    state().with(|s| s.toolchain_draft.java_home.clone().unwrap_or_default())
+}
+pub fn set_draft_java_home(v: String) {
+    state().update(|s| s.toolchain_draft.java_home = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn detect_toolchain_draft() {
+    let services = app_services();
+    if let Ok(detected) = services.project.detect_toolchain_settings() {
+        state().update(|s| {
+            s.toolchain_draft = detected;
+            s.status_message = "已完成本机 SDK 与工具链自动探测".into();
+        });
+    }
+}
+
+pub fn save_toolchain_modal() {
+    let services = app_services();
+    let draft = state().with(|s| s.toolchain_draft.clone());
+    match services.project.save_toolchain_settings(&draft) {
+        Ok(()) => {
+            state().update(|s| {
+                s.toolchain = draft;
+                s.show_settings_modal = false;
+                s.status_message = "已保存 SDK 与工具链设置到 SQLite".into();
+                push_log(s, "[settings] Saved toolchain settings to sqlite");
+            });
+        }
+        Err(err) => {
+            state().update(|s| {
+                s.status_message = format!("保存配置失败: {err}").into();
+                push_log(s, format!("[settings] Save error: {err}"));
+            });
+        }
+    }
+}
+
+pub fn ensure_terminal_session(cols: u16, rows: u16) -> Option<u64> {
+    if let Some(existing) = state().with(|s| s.terminal_session_id) {
+        return Some(existing);
+    }
+    let services = app_services();
+    let (cwd, pending_cd) = state().with(|s| (s.project.root.clone(), s.pending_terminal_cd.clone()));
+    match services.terminal.open_session(&cwd, cols, rows) {
+        Ok(sid) => {
+            if let Some(cmd) = pending_cd {
+                let _ = services.terminal.write_input(sid, cmd.as_bytes());
+            }
+            state().update(|s| {
+                s.terminal_session_id = Some(sid);
+                s.pending_terminal_cd = None;
+                s.terminal_status = format!("PTY #{sid} ({})", cwd.display()).into();
+            });
+            Some(sid)
+        }
+        Err(err) => {
+            state().update(|s| {
+                s.terminal_status = format!("PTY 不可用: {err}").into();
+            });
+            None
+        }
+    }
+}
+
+pub fn write_terminal_input(data: &[u8]) {
+    let Some(sid) = ensure_terminal_session(80, 24) else {
+        return;
+    };
+    let _ = app_services().terminal.write_input(sid, data);
+}
+
+pub fn resize_terminal(cols: u16, rows: u16) {
+    if let Some(sid) = state().with(|s| s.terminal_session_id) {
+        let _ = app_services().terminal.resize_session(sid, cols, rows);
+    }
+}
+
+pub fn drain_terminal_output() -> Vec<u8> {
+    let Some(sid) = state().with(|s| s.terminal_session_id) else {
+        return Vec::new();
+    };
+    app_services()
+        .terminal
+        .drain_output(sid)
+        .unwrap_or_default()
+}
+
+pub fn restart_terminal_session() {
+    let services = app_services();
+    let old = state().with(|s| s.terminal_session_id);
+    if let Some(sid) = old {
+        let _ = services.terminal.close_session(sid);
+    }
+    state().update(|s| {
+        s.terminal_session_id = None;
+        s.terminal_status = "Restarting PTY...".into();
+    });
+    let _ = ensure_terminal_session(80, 24);
+}
+
+pub fn terminal_status() -> SharedString {
+    state().with(|s| s.terminal_status.clone())
 }

@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），当前聚焦 **Windows / Linux / macOS** 桌面平台（`crates/desktop`），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，先落地桌面版同时为未来无缝适配鸿蒙版打好 UI 跨端基础。
 
-> **当前状态**：项目处于早期规划与架构设计阶段（已完成依赖调研、架构约束与模块边界定义）。
+> **当前状态**：已完成 **Phase 0 ~ Phase 2**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、SQLite 最近项目与 SDK/工具链配置持久化、DevEco 三栏工作区、多标签拆分/固定/右键管理、`build-profile.json5`/`module.json5` 深度解析、`$r()` 资源索引、文件结构大纲、`notify` 磁盘监听及 `portable-pty` 交互式内置终端）。下一步按 [PLAN.md](./PLAN.md) 推进 **Phase 3（构建签名流水线与 HDC/HiLog 闭环）**。
 
 ---
 
@@ -30,9 +30,10 @@
 ```text
 open-deveco/
 ├── LICENSE            # GNU GPL-3.0 许可证
+├── PLAN.md            # 分阶段开发计划与路线图（Phase 0~6）
 ├── AGENTS.md          # 工程架构约束与协作规范
 ├── DEPENDENCIES.md    # 技术栈选型、开源库清单与缺口占位分析
-└── crates/            # （规划中）按功能域隔离的独立模块
+└── crates/            # 按功能域隔离的独立模块
     ├── core/          # 公共领域模型、Trait 抽象、事件/消息总线
     ├── ui/            # 基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图与控件库
     ├── lsp/           # 多语言 LSP、oxc-ark 集成、格式化与 Lint

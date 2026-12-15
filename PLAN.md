@@ -10,45 +10,36 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | 架构规范与多 Crate 空壳 | GPL-3.0 协议、10 个独立 Workspace Crate、接口 Trait 抽象与依赖调研 | 全部 10 个 crate | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成（UI 已敲定）** |
-| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型完整解析、`$r()` 资源索引、设置持久化、文件监听、`portable-pty` 真实终端 | `project`, `core`, `ui` | **下一步** |
-| **Phase 3** | 构建、签名与设备日志闭环 | `ohpm` / `hvigorw` / `hap-sign-tool` 流水线 + `hdc_rs`/`hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui` | 待开始 |
+| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 3** | 构建、签名与设备日志闭环 | `ohpm` / `hvigorw` / `hap-sign-tool` 流水线 + `hdc_rs`/`hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui` | **下一步** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | 集成 `oxc-ark`（极速 Parse/Format/Lint）、`@arkts/language-server` Sidecar、JSON5 Schema、`clangd` | `lsp`, `core`, `ui` | 待开始 |
 | **Phase 5** | ArkTS & Native 断点调试 | 集成 `arkts-dap`（DAP ↔ CDP）与 `lldb-dap`，实现断点、调用栈、变量监视与混合调试 | `dap`, `device`, `core`, `ui` | 待开始 |
 | **Phase 6** | 预览器、Inspector、Profiler 与 VCS | `rich_previewer` 渲染、UI 布局树检查、CPU/Heap 火焰图、FaultLog 反解、Git / 本地历史与项目模板 | `preview`, `profiler`, `ui` | 待开始 |
 
 ---
 
-## 1. 已完成基线（Phase 0 ~ Phase 1）
+## 1. 已完成基线（Phase 0 ~ Phase 2）
 
-以下能力已按模块化原则落地并可独立编译验证：
+以下能力已按模块化原则落地并验证通过：
 
-- **抽象与隔离层（`crates/core`）**：定义 `ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService` 及跨模块 DTO，确保业务模块互不直接依赖。
+- **抽象与隔离层（`crates/core`）**：定义 `ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService` 及跨模块 DTO，确保业务模块互不直接依赖。
 - **UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
-  - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，支持亮/暗语义主题与 Lucide 图标字体（`assets/lucide.woff2`）。
-  - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）渲染，单一渲染代码即可同时覆盖 **Windows / Linux / macOS**，并支持 `--headless` 服务检测。
-  - **欢迎页**：`项目 / 自定义 / 诊断 / 学习` 四页签，支持 SQLite 最近打开项目持久化检索与原生系统目录选择器导入。
-  - **DevEco 经典三栏工作区**：顶部菜单栏 + 运行配置条、左侧边栏（`Project` 真实目录树 / `Resource ($r)` / `Structure`）、中间多标签编辑器（支持固定标签、向右/向下拆分、关闭其他/所有/未修改、路径复制、系统文件管理器/默认应用/终端定位、磁盘文件重命名、`Ctrl+S` / `Ctrl+F4`）、底部面板（`Build / Problems / HiLog / Terminal`）及右侧辅助栏（`Previewer / Inspector / Profiler / Device`）。
-- **工程基础能力（`crates/project`）**：SQLite（`open-deveco.db`）保存/读取最近项目，解析 `oh-package.json5` / `AppScope/app.json5` / `build-profile.json5`，真实递归扫描工程目录并提供文本读写与重命名能力。
+  - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，支持暗色语义主题与 Lucide 图标字体（`assets/lucide.woff2`）。
+  - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）渲染，单一代码覆盖 **Windows / Linux (Wayland/X11) / macOS**，采用 `TitleBarStyle::Hidden` + `nsh_base::title_bar()` 实现可拖拽集成标题栏与系统窗口按钮，支持 `--headless` 服务检测。
+  - **欢迎页**：`项目 / 自定义 / 诊断 / 学习` 四页签，支持 SQLite 最近打开项目持久化检索、原生目录选择器导入及「自定义 -> SDK 与工具链」配置入口。
+  - **DevEco 经典三栏工作区**：顶部集成菜单标题栏 + 运行配置条（支持点击切换工程真实 `Module | Target` 与产物类型）、左侧边栏（`Project` 真实目录树含新建/重命名/删除与 `notify` 自动刷新 / `Resource ($r)` 真实资源索引点击跳转 / `Structure` 实时结构大纲）、中间多标签编辑器（固定标签、向右/向下拆分、关闭控制组、路径复制、系统文件管理器/默认应用/终端定位、磁盘文件重命名、`Ctrl+S` / `Ctrl+F4`）、底部面板（`Build / Problems / HiLog / Terminal` 含状态栏图标一键开关）及右侧辅助栏（`Previewer / Inspector / Profiler / Device`）。
+- **工程与终端能力（`crates/project` + `crates/device`）**：
+  - `crates/project`：SQLite（`open-deveco.db`）持久化最近项目与 `settings` 表（SDK / `ohpm` / `hvigorw` / `hdc` / `node` / `JAVA_HOME` 自动探测与保存）；深度解析 `oh-package.json5` / `AppScope/app.json5` / `build-profile.json5` / `module.json5`；实现安全路径校验下的目录树增删改、`resources/` `$r()` 索引、多语言大纲提取及 `notify` 磁盘监听。
+  - `crates/device`：基于 `portable-pty` 实现 `PtyTerminalManager`（`TerminalService`），驱动底部 `nsh_base::terminal()` 交互式伪终端会话。
 
 ---
 
 ## 2. 详细分阶段开发计划
 
-### Phase 2：工程深度模型、工具链配置与内置终端
+### Phase 2：工程深度模型、工具链配置与内置终端（已完成）
 
-**目标**：打通真实鸿蒙工程结构分析、SDK/工具链路径设置持久化与可交互命令行终端，为构建与设备操作铺路。
-
-1. **`crates/project` 工程模型增强**：
-   - 深度解析各模块 `module.json5`（Ability 入口、Bundle/Module 类型：`entry` / `feature` / `har` / `hsp`、设备类型、Compile/Compatible SDK 版本）与多 `target` 配置，驱动顶部栏动态切换 Module / Target。
-   - **工作区文件树增删改与监听**：在 `ProjectService` 扩展新建文件/目录、删除文件及右键菜单；接入 `notify` crate 监听磁盘变更自动局部刷新目录树。
-   - **资源索引与大纲**：扫描 `resources/`（`base` / 限定符目录 / `element/*.json`），建立 `$r('app.string.xxx')`、`app.color.xxx`、`app.media.xxx` 真实索引供左侧 `Resource ($r)` 面板展示；基于轻量语法扫描填充 `Structure` 面板的 `@Entry`/`@Component`/方法大纲。
-2. **SDK / 工具链配置中心（`crates/core` + `crates/project` + `crates/ui`）**：
-   - 在 SQLite 新增 `settings` 表持久化配置：OpenHarmony / HarmonyOS SDK 路径（`PLACEHOLDER-03` 兼容手动指定 DevEco 自带 SDK）、`ohpm`、`hvigorw`、`hdc`、Node.js（Sidecar）、Java/JDK（签名）路径，以及自动探测逻辑（`DEVECO_SDK_HOME` / `OHOS_SDK_HOME` / PATH）。
-   - 在欢迎页「自定义 -> SDK 与工具链」及工作区菜单提供可视化配置弹窗与环境变量一键校验。
-3. **内置真实终端（`crates/ui` + `crates/core`）**：
-   - 接入 `portable-pty` 驱动 `nsh_base::terminal`，支持多终端会话与右键菜单「在内置终端中定位」自动切换工作目录（`cd <file_dir>`）。
-
-**验收标准**：打开真实 HarmonyOS / OpenHarmony 工程后，顶部可选真实 Module/Target，`Resource ($r)` 与 `Structure` 显示真实条目，新建/删除/重命名即时反映在文件树，内置终端可交互执行 `ohpm -v` / `hdc -v`。
+- `crates/project`：完成多模块/Target 与 SDK 版本解析、文件树增删改与 `notify` 监听、`resources/` `$r()` 索引、ArkTS/TS/JSON5/C++/Cangjie 大纲提取以及 SQLite 工具链配置持久化与自动探测。
+- `crates/device` + `crates/ui`：完成 `portable-pty` 后端与 `nsh_base::terminal()` 前后端桥接、左/底/右三栏真实交互及 `TitleBarStyle::Hidden` 跨平台集成标题栏。
 
 ---
 

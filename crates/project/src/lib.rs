@@ -1,20 +1,25 @@
-//! `open-deveco-project` 独立工程、SQLite 历史记录与磁盘文件加载模块。
+//! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
 mod db;
 mod scanner;
+mod toolchain;
+mod watcher;
 
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreResult, ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord,
+    CoreResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, ToolchainSettings,
 };
 
 use db::{ProjectDb, default_db_path};
+use watcher::WorkspaceWatcher;
 
-/// 工程解析、SQLite 持久化与真实文件加载管理器。
-#[derive(Debug, Clone)]
+/// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
+#[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
+    watcher: WorkspaceWatcher,
 }
 
 impl Default for ProjectManager {
@@ -27,12 +32,14 @@ impl ProjectManager {
     pub fn new() -> Self {
         Self {
             db: ProjectDb::new(default_db_path()),
+            watcher: WorkspaceWatcher::new(),
         }
     }
 
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db: ProjectDb::new(db_path),
+            watcher: WorkspaceWatcher::new(),
         }
     }
 
@@ -43,7 +50,7 @@ impl ProjectManager {
 
 impl ProjectService for ProjectManager {
     fn name(&self) -> &'static str {
-        "project-manager(sqlite+fs)"
+        "project-manager(sqlite+fs+watch)"
     }
 
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {
@@ -74,12 +81,53 @@ impl ProjectService for ProjectManager {
         scanner::rename_project_file(old_path, new_path)
     }
 
+    fn create_project_entry(
+        &self,
+        workspace_root: &Path,
+        relative_path: &Path,
+        is_dir: bool,
+    ) -> CoreResult<()> {
+        scanner::create_project_entry(workspace_root, relative_path, is_dir)
+    }
+
+    fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()> {
+        scanner::delete_project_entry(workspace_root, relative_path)
+    }
+
+    fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+        scanner::index_resources(workspace_root)
+    }
+
+    fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
+        scanner::extract_outline(file_path, content)
+    }
+
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        self.db.load_toolchain_settings()
+    }
+
+    fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+        self.db.save_toolchain_settings(settings)
+    }
+
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(toolchain::detect_toolchain_settings())
+    }
+
+    fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()> {
+        self.watcher.watch(workspace_root)
+    }
+
+    fn take_workspace_changed(&self) -> bool {
+        self.watcher.take_changed()
+    }
+
     fn resolve_resource(
         &self,
-        _workspace_root: &Path,
-        _resource_expr: &str,
+        workspace_root: &Path,
+        resource_expr: &str,
     ) -> CoreResult<Option<String>> {
-        Ok(None)
+        scanner::resolve_resource(workspace_root, resource_expr)
     }
 }
 

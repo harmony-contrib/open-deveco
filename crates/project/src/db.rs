@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use open_deveco_core::{CoreError, CoreResult, ProjectInfo, RecentProjectRecord};
+use open_deveco_core::{
+    CoreError, CoreResult, ProjectInfo, RecentProjectRecord, ToolchainSettings,
+};
 use rusqlite::{Connection, params};
 
 /// 计算默认 SQLite 数据库文件路径（跨平台位于本地应用数据目录）。
@@ -41,6 +43,10 @@ impl ProjectDb {
                 name TEXT NOT NULL,
                 bundle_name TEXT,
                 last_opened_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
@@ -96,6 +102,72 @@ impl ProjectDb {
             );
         }
         Ok(out)
+    }
+
+    pub fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        let conn = self.open_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'toolchain.%'")
+            .map_err(|err| CoreError::Internal(format!("failed to prepare settings query: {err}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let key: String = row.get(0)?;
+                let value: String = row.get(1)?;
+                Ok((key, value))
+            })
+            .map_err(|err| CoreError::Internal(format!("failed to query settings: {err}")))?;
+
+        let mut settings = ToolchainSettings::default();
+        for row in rows {
+            let (key, value) =
+                row.map_err(|err| CoreError::Internal(format!("sqlite setting decode: {err}")))?;
+            let clean = (!value.trim().is_empty()).then_some(value);
+            match key.as_str() {
+                "toolchain.sdk_path" => settings.sdk_path = clean,
+                "toolchain.ohpm_path" => settings.ohpm_path = clean,
+                "toolchain.hvigorw_path" => settings.hvigorw_path = clean,
+                "toolchain.hdc_path" => settings.hdc_path = clean,
+                "toolchain.node_path" => settings.node_path = clean,
+                "toolchain.java_home" => settings.java_home = clean,
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
+        let conn = self.open_conn()?;
+        let pairs = [
+            ("toolchain.sdk_path", &settings.sdk_path),
+            ("toolchain.ohpm_path", &settings.ohpm_path),
+            ("toolchain.hvigorw_path", &settings.hvigorw_path),
+            ("toolchain.hdc_path", &settings.hdc_path),
+            ("toolchain.node_path", &settings.node_path),
+            ("toolchain.java_home", &settings.java_home),
+        ];
+        for (key, value) in pairs {
+            match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(v) => {
+                    conn.execute(
+                        "INSERT INTO settings (key, value)
+                         VALUES (?1, ?2)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        params![key, v],
+                    )
+                    .map_err(|err| {
+                        CoreError::Internal(format!("failed to persist setting {key}: {err}"))
+                    })?;
+                }
+                None => {
+                    conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
+                        .map_err(|err| {
+                            CoreError::Internal(format!("failed to clear setting {key}: {err}"))
+                        })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn db_path(&self) -> &Path {

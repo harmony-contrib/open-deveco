@@ -4,8 +4,9 @@ use std::sync::{Arc, RwLock};
 use open_deveco_core::{
     AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-    LspService, PreviewService, PreviewState, ProfileSampleKind, ProfilerService, ProjectInfo,
-    ProjectService, ProjectTreeItem, RecentProjectRecord,
+    LspService, OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
+    ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+    TerminalService, ToolchainSettings,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -20,6 +21,7 @@ pub struct WorkspaceShellState {
     pub dap_backend: &'static str,
     pub preview_backend: &'static str,
     pub profiler_backend: &'static str,
+    pub terminal_backend: &'static str,
 }
 
 impl WorkspaceShellState {
@@ -32,6 +34,7 @@ impl WorkspaceShellState {
             dap_backend: services.dap.name(),
             preview_backend: services.preview.name(),
             profiler_backend: services.profiler.name(),
+            terminal_backend: services.terminal.name(),
         }
     }
 }
@@ -102,6 +105,33 @@ impl ProjectService for FallbackStub {
     fn rename_project_file(&self, _: &Path, _: &Path) -> CoreResult<()> {
         Ok(())
     }
+    fn create_project_entry(&self, _: &Path, _: &Path, _: bool) -> CoreResult<()> {
+        Ok(())
+    }
+    fn delete_project_entry(&self, _: &Path, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn index_resources(&self, _: &Path) -> CoreResult<Vec<ResourceEntry>> {
+        Ok(Vec::new())
+    }
+    fn extract_outline(&self, _: &Path, _: &str) -> CoreResult<Vec<OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
+        Ok(())
+    }
+    fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
+        Ok(ToolchainSettings::default())
+    }
+    fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn take_workspace_changed(&self) -> bool {
+        false
+    }
     fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
         Ok(None)
     }
@@ -170,6 +200,27 @@ impl ProfilerService for FallbackStub {
     }
 }
 
+impl TerminalService for FallbackStub {
+    fn name(&self) -> &'static str {
+        "fallback-terminal"
+    }
+    fn open_session(&self, _: &Path, _: u16, _: u16) -> CoreResult<u64> {
+        Err(CoreError::NotImplemented("terminal"))
+    }
+    fn write_input(&self, _: u64, _: &[u8]) -> CoreResult<()> {
+        Ok(())
+    }
+    fn resize_session(&self, _: u64, _: u16, _: u16) -> CoreResult<()> {
+        Ok(())
+    }
+    fn drain_output(&self, _: u64) -> CoreResult<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn close_session(&self, _: u64) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
@@ -179,6 +230,7 @@ fn fallback_services() -> AppServices {
         device: stub.clone(),
         dap: stub.clone(),
         preview: stub.clone(),
-        profiler: stub,
+        profiler: stub.clone(),
+        terminal: stub,
     }
 }
