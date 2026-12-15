@@ -1,4 +1,5 @@
-//! 构建期在 Windows MSVC 目标下嵌入 `assets/icon.ico` 为可执行文件图标。
+//! Embeds `assets/icon.ico` into the executable as a Win32 icon resource on Windows MSVC,
+//! so Explorer, the taskbar, and Alt+Tab show Open-DevEco's icon automatically.
 
 use std::env;
 use std::fs;
@@ -16,14 +17,14 @@ fn main() {
         return;
     }
     if !target.contains("msvc") {
-        println!("cargo:warning={target}: the executable icon is only embedded for MSVC targets");
+        println!("cargo:warning={target}: executable icon embedding is only configured for MSVC targets");
         return;
     }
 
     let ico = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon.ico");
     let Ok(bytes) = fs::read(&ico) else {
         println!(
-            "cargo:warning={} is missing; executable icon will be skipped",
+            "cargo:warning={} is missing; run assets/make-ico.ps1 to embed the executable icon",
             ico.display()
         );
         return;

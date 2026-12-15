@@ -8,6 +8,7 @@ members = [
     "crates/build",
     "crates/device",
     "crates/dap",
+    "crates/log",
     "crates/preview",
     "crates/profiler",
     "crates/desktop",

@@ -4,7 +4,9 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use std::process::ExitCode;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 
 use nsh_core::platform::Appearance;
@@ -19,6 +21,11 @@ use open_deveco_profiler::PlaceholderProfilerService;
 use open_deveco_project::ProjectManager;
 use open_deveco_ui::{inspect_shell_state, set_app_services};
 
+const APP_ID: &str = "com.opendeveco.desktop";
+
+#[cfg(target_os = "linux")]
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
 fn assemble_services() -> AppServices {
     AppServices {
         lsp: Arc::new(LspManager::new()),
@@ -29,6 +36,92 @@ fn assemble_services() -> AppServices {
         preview: Arc::new(PlaceholderPreviewService::new()),
         profiler: Arc::new(PlaceholderProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    if let Ok(existing) = fs::read(path) {
+        if existing == bytes {
+            return Ok(false);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)?;
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_desktop_assets(
+    data_home: &Path,
+    app_id: &str,
+    exe_path: &Path,
+) -> std::io::Result<bool> {
+    let icon_png = data_home
+        .join("icons/hicolor/512x512/apps")
+        .join(format!("{app_id}.png"));
+    let icon_svg = data_home
+        .join("icons/hicolor/scalable/apps")
+        .join(format!("{app_id}.svg"));
+    let desktop_file = data_home
+        .join("applications")
+        .join(format!("{app_id}.desktop"));
+
+    let mut changed = false;
+    changed |= write_if_changed(&icon_png, APP_ICON_PNG)?;
+    changed |= write_if_changed(&icon_svg, open_deveco_ui::APP_ICON_SVG.as_bytes())?;
+
+    let desktop_entry = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Open-DevEco\n\
+         Comment=Open-source HarmonyOS / OpenHarmony IDE\n\
+         Exec={}\n\
+         Icon={}\n\
+         Terminal=false\n\
+         Categories=Development;IDE;\n\
+         StartupNotify=true\n\
+         StartupWMClass={app_id}\n",
+        exe_path.display(),
+        icon_png.display(),
+    );
+    changed |= write_if_changed(&desktop_file, desktop_entry.as_bytes())?;
+    Ok(changed)
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_icon(app_id: &str) {
+    let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })
+    else {
+        return;
+    };
+
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("open-deveco"));
+    match install_linux_desktop_assets(&data_home, app_id, &exe_path) {
+        Ok(true) => {
+            let hicolor_dir = data_home.join("icons/hicolor");
+            let apps_dir = data_home.join("applications");
+            let _ = Command::new("gtk-update-icon-cache")
+                .args(["-q", "-t", "-f"])
+                .arg(&hicolor_dir)
+                .status();
+            let _ = Command::new("update-desktop-database")
+                .arg(&apps_dir)
+                .status();
+        }
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!("Warning: skipped installing Linux desktop icon entry: {err}");
+        }
     }
 }
 
@@ -58,6 +151,9 @@ fn main() -> ExitCode {
         };
     }
 
+    #[cfg(target_os = "linux")]
+    ensure_linux_desktop_icon(APP_ID);
+
     set_app_services(services);
     platform::run_app(
         platform::AppSource::Rust(
@@ -65,7 +161,7 @@ fn main() -> ExitCode {
         ),
         platform::AppOptions {
             title: "欢迎访问 Open-DevEco".to_owned(),
-            app_id: "com.opendeveco.desktop".to_owned(),
+            app_id: APP_ID.to_owned(),
             size: (1160, 740),
             appearance: Appearance::Dark,
             ..Default::default()
@@ -88,5 +184,28 @@ mod tests {
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(stub)");
         assert_eq!(state.preview_backend, "preview-service(placeholder)");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_desktop_icon_assets_match_app_id() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!("open_deveco_desktop_icon_{uniq}"));
+        let changed = install_linux_desktop_assets(&temp, APP_ID, Path::new("/tmp/open-deveco"))
+            .expect("should write linux desktop assets");
+        assert!(changed);
+        assert!(temp.join("icons/hicolor/512x512/apps/com.opendeveco.desktop.png").is_file());
+        assert!(temp.join("icons/hicolor/scalable/apps/com.opendeveco.desktop.svg").is_file());
+        let desktop = fs::read_to_string(temp.join("applications/com.opendeveco.desktop.desktop"))
+            .expect("desktop file should exist");
+        assert!(desktop.contains("StartupWMClass=com.opendeveco.desktop"));
+        assert!(desktop.contains("com.opendeveco.desktop.png"));
+        let second = install_linux_desktop_assets(&temp, APP_ID, Path::new("/tmp/open-deveco"))
+            .expect("second call should be idempotent");
+        assert!(!second);
+        let _ = fs::remove_dir_all(&temp);
     }
 }

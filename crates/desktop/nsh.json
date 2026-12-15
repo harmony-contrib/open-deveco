@@ -1,8 +1,13 @@
 {
   "name": "Open-DevEco",
   "id": "com.opendeveco.desktop",
+  "version": "0.1.0",
+  "build": 1,
   "icon": "../../assets/icon.png",
-  "appearance": "dark",
-  "rust": "../ui",
-  "root": "App"
+  "rust": ".",
+  "root": "App",
+  "window": {
+    "defaultSize": { "width": 1160, "height": 740 },
+    "minSize": { "width": 840, "height": 560 }
+  }
 }
