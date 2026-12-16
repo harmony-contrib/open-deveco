@@ -1,9 +1,11 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use nsh_base::{button, input, theme, title_bar};
-use nsh_core::LineHeight;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
+use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
 
 use crate::controls::{
@@ -277,32 +279,39 @@ fn projects_top_bar() -> impl IntoElement {
 }
 
 fn projects_body() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+    let list = scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0));
+    list.child(
         view()
             .w_full()
             .min_w(px(0.0))
-            .p_5()
+            .p_3()
             .flex_col()
-            .gap_1()
+            .gap_0p5()
             .child(when(
                 move || store::filtered_recent_projects().is_empty(),
                 || {
                     view()
                         .w_full()
                         .min_w(px(0.0))
+                        .px_3()
                         .py_12()
+                        .flex_col()
                         .items_center()
                         .justify_center()
                         .gap_2()
+                        .child(lucide_icon(icons::FOLDER_OPEN, 32.0, move || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(
                             text(tr("welcome.no_projects"))
                                 .text_size(px(14.0))
                                 .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().muted_foreground),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground),
                         )
                         .child(
                             text(tr("welcome.no_projects_hint"))
+                                .text_center()
                                 .text_size(px(12.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || theme().muted_foreground),
@@ -313,12 +322,12 @@ fn projects_body() -> impl IntoElement {
                 store::filtered_recent_projects,
                 |item| item.path.clone(),
                 |item, _| {
-                    let snapshot = item.get_untracked();
-                    let open_path = snapshot.path.clone();
-                    let remove_path = snapshot.path;
+                    let path = item.get_untracked().path;
+                    let open_path = path.clone();
+                    let remove_path = path.clone();
                     recent_project_row(
                         move || item.get().name,
-                        move || item.get().path,
+                        path,
                         move || item.get().badge_letter,
                         move || store::open_recent_project(open_path.as_str()),
                         move || store::remove_recent_project(remove_path.as_str()),
@@ -328,52 +337,65 @@ fn projects_body() -> impl IntoElement {
     )
 }
 
+// 按列表的路径键分配颜色，搜索或重排后同一项目仍使用相同的标记。
+fn project_badge_color(path: &str) -> AdaptiveColor {
+    const COLORS: [AdaptiveColor; 5] = [
+        AdaptiveColor::rgb(0x295bb5, 0x96bdff),
+        AdaptiveColor::rgb(0x087365, 0x75d6c2),
+        AdaptiveColor::rgb(0x7042ad, 0xc7a8ff),
+        AdaptiveColor::rgb(0x9b531b, 0xf2b77e),
+        AdaptiveColor::rgb(0xa23e6b, 0xf3a3c7),
+    ];
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    COLORS[hash.finish() as usize % COLORS.len()]
+}
+
 fn recent_project_row(
     name: impl IntoReactive<SharedString>,
-    path: impl IntoReactive<SharedString>,
+    path: SharedString,
     badge_letter: impl IntoReactive<SharedString>,
     on_open: impl Fn() + 'static,
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let badge_color = project_badge_color(path.as_str());
     view()
+        .group()
         .w_full()
         .min_w(px(0.0))
-        .px_1()
-        .py_0p5()
-        .rounded(move || theme().radius)
+        .pr_3()
+        .rounded(px(8.0))
         .flex_row()
         .items_center()
-        .gap_1p5()
-        .hover(|s| s.bg(move || theme().card))
+        .hover(|s| s.bg(move || theme().foreground.opacity(0.06)))
         .child(
             button()
                 .on_press(on_open)
                 .flex_1()
                 .min_w(px(0.0))
-                .px_2p5()
-                .py_2()
-                .rounded(move || theme().radius)
+                .px_3()
+                .py_2p5()
+                .rounded(px(8.0))
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .hover(|s| s.bg(move || theme().accent))
                 .active(|s| s.opacity(0.85))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
                     view()
-                        .w(px(28.0))
-                        .h(px(28.0))
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .flex_shrink_0()
-                        .rounded(px(6.0))
-                        .bg(move || theme().primary)
+                        .rounded(px(9.0))
+                        .bg(badge_color.opacity(0.13))
                         .items_center()
                         .justify_center()
                         .child(
                             text(badge_letter)
-                                .text_size(px(13.0))
+                                .text_size(px(16.0))
                                 .line_height(LineHeight::Normal)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().primary_foreground),
+                                .text_color(badge_color),
                         ),
                 )
                 .child(
@@ -387,18 +409,21 @@ fn recent_project_row(
                             text(name)
                                 .w_full()
                                 .truncate()
-                                .text_size(px(14.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().foreground),
+                                .text_size(px(14.5))
+                                .line_height(LineHeight::Points(px(20.0)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground)
+                                .group_hover(|s| s.text_color(move || theme().accent_foreground)),
                         )
                         .child(
                             text(path)
                                 .w_full()
-                                .truncate()
+                                .number_of_lines(1u32)
+                                .text_overflow(EllipsizeMode::Middle)
                                 .text_size(px(12.5))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().muted_foreground),
+                                .line_height(LineHeight::Points(px(18.0)))
+                                .text_color(move || theme().muted_foreground)
+                                .dark(|s| s.text_color(move || theme().foreground.opacity(0.8))),
                         ),
                 ),
         )
@@ -412,11 +437,18 @@ fn recent_project_row(
                 .items_center()
                 .justify_center()
                 .rounded(move || theme().radius)
-                .hover(|s| s.bg(move || theme().accent))
+                .opacity(0.5)
+                .group_hover(|s| s.opacity(1.0))
+                .group_focus_within(|s| s.opacity(1.0))
+                .hover(|s| s.bg(move || theme().foreground.opacity(0.1)))
                 .active(|s| s.opacity(0.8))
-                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .focus_visible(|s| {
+                    s.opacity(1.0)
+                        .outline(px(2.0))
+                        .outline_color(move || theme().ring)
+                })
                 .child(lucide_icon(icons::X, 14.0, move || {
-                    color(theme().muted_foreground)
+                    color(theme().foreground)
                 })),
         )
 }
@@ -1068,10 +1100,14 @@ fn info_card(
 
 #[cfg(test)]
 mod tests {
+    use nsh_core::platform::{ColorScheme, Os};
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
 
     use super::*;
+
+    const PROJECT_PATH: &str =
+        "/projects/HarmonyOS/samples/application/feature/示例工程/HarmonyDemo";
 
     #[component]
     fn RecentProjectRowHarness() -> impl IntoElement {
@@ -1090,7 +1126,7 @@ mod tests {
             .bg(move || theme().background)
             .child(recent_project_row(
                 "HarmonyDemo",
-                "/tmp/HarmonyDemo",
+                PROJECT_PATH.into(),
                 "H",
                 move || opened.set(true),
                 move || removed.set(true),
@@ -1115,12 +1151,12 @@ mod tests {
     fn recent_project_row_separates_open_and_remove_buttons() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(Points(720.0), Points(360.0)),
-            ..EngineConfig::new(Root::of::<RecentProjectRowHarness>())
+            ..EngineConfig::new(nsh_testing::windowed_root::<RecentProjectRowHarness>())
         })
         .expect("headless recent row harness should start");
 
         app.wait_for("HarmonyDemo")?;
-        app.wait_for("/tmp/HarmonyDemo")?;
+        app.wait_for(PROJECT_PATH)?;
         app.wait_for("移除")?;
         app.wait_for("opened=no")?;
         app.wait_for("removed=no")?;
@@ -1146,6 +1182,41 @@ mod tests {
 
         app.press("移除")?;
         app.wait_for("removed=yes")?;
+        Ok(())
+    }
+
+    #[test]
+    fn recent_project_row_keeps_long_paths_clear_of_remove_action() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RecentProjectRowHarness>());
+        config.viewport = Size::new(Points(360.0), Points(200.0));
+        config.environment.os = Os::MacOs;
+        config.environment.color_scheme = ColorScheme::Dark;
+        let mut app = Headless::start(config).expect("headless recent row harness should start");
+        app.wait_for(PROJECT_PATH)?;
+
+        let name = app.screen().layout("HarmonyDemo")?.unwrap().bounds;
+        let path = app.screen().layout(PROJECT_PATH)?.unwrap().bounds;
+        let remove = app.screen().layout("移除")?.unwrap().bounds;
+        assert_eq!(name.origin.x, path.origin.x);
+        assert!(name.origin.y + name.size.height <= path.origin.y);
+        assert!(path.size.width > Points(0.0));
+        assert!(path.origin.x + path.size.width < remove.origin.x);
+        assert!(remove.origin.x + remove.size.width <= Points(360.0));
+
+        let path_text = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter_map(|node| node.text)
+            .find(|layout| layout.text.text == PROJECT_PATH)
+            .expect("project path should have a text layout");
+        assert_eq!(path_text.text.max_lines, 1);
+        assert_eq!(path_text.text.ellipsize, EllipsizeMode::Middle);
+
+        let idle = app.screen().view_style("移除")?.unwrap().opacity;
+        app.hover("HarmonyDemo")?;
+        assert!(app.screen().view_style("移除")?.unwrap().opacity > idle);
+        assert_eq!(remove, app.screen().layout("移除")?.unwrap().bounds);
         Ok(())
     }
 
