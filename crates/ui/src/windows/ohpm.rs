@@ -8,15 +8,16 @@
 
 use std::path::Path;
 
-use nsh_base::{button, h_resizable, input, resizable_panel, theme};
+use nsh_base::{button, h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 use open_deveco_core::{OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage};
 
 use crate::controls::{
-    badge_pill, empty_state_card, icon_button, lucide_icon, primary_button, primary_icon_button,
-    progress_bar, scope_chip, secondary_icon_button, section_header, version_badge,
+    badge_pill, empty_state_card, field_frame, icon_button, inline_input, lucide_icon,
+    primary_button, primary_icon_button, progress_bar, scope_chip, secondary_icon_button,
+    section_header, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons;
@@ -267,66 +268,17 @@ fn compact_toolbar_button(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
+    let action = if primary {
+        primary_icon_button(glyph, tr(label_key), on_press)
+    } else {
+        secondary_icon_button(glyph, tr(label_key), on_press)
+    };
+    action
         .accessibility_label(tr(label_key))
         .disabled(disabled)
-        .on_press(on_press)
         .h(px(26.0))
-        .px_2p5()
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .justify_center()
         .gap_1()
-        .rounded(move || theme().radius)
-        .bg(move || {
-            if primary {
-                theme().primary
-            } else {
-                theme().secondary
-            }
-        })
-        .border_1()
-        .border_color(move || {
-            if primary {
-                theme().primary
-            } else {
-                theme().border
-            }
-        })
-        .hover(move |s| {
-            s.bg(move || {
-                if primary {
-                    theme().primary
-                } else {
-                    theme().accent
-                }
-            })
-            .opacity(if primary { 0.9 } else { 1.0 })
-        })
-        .active(|s| s.opacity(0.82))
         .style_when(disabled, |s| s.opacity(0.45))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 12.0, move || {
-            if primary {
-                color(theme().primary_foreground)
-            } else {
-                color(theme().secondary_foreground)
-            }
-        }))
-        .child(
-            text(tr(label_key))
-                .text_size(px(11.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if primary {
-                        theme().primary_foreground
-                    } else {
-                        theme().secondary_foreground
-                    }
-                }),
-        )
 }
 
 fn ohpm_top_toolbar() -> impl IntoElement {
@@ -539,7 +491,7 @@ fn status_notice_banner() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(lucide_icon(icons::LOADER_2, 13.0, move || {
-                            color(theme().primary)
+                            color(theme().ring)
                         }))
                         .child(
                             text(move || -> SharedString {
@@ -638,25 +590,14 @@ fn ohpm_online_column() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(
-                            view()
+                            field_frame()
                                 .flex_1()
-                                .min_w(px(0.0))
-                                .h(px(28.0))
-                                .px_2()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().background)
-                                .border_1()
-                                .border_color(move || theme().border)
                                 .child(lucide_icon(icons::SEARCH, 12.5, move || {
                                     color(theme().muted_foreground)
                                 }))
                                 .child(
-                                    input()
+                                    inline_input()
                                         .flex_1()
-                                        .min_w(px(0.0))
                                         .h(px(24.0))
                                         .value(store::ohpm_search_query)
                                         .on_change(move |val: &str| {
@@ -666,11 +607,7 @@ fn ohpm_online_column() -> impl IntoElement {
                                             store::set_ohpm_search_query(val.to_owned());
                                             store::ohpm_search(false);
                                         })
-                                        .placeholder(tr_string("panels.ohpm_search_placeholder"))
-                                        .placeholder_color(|| color(theme().muted_foreground))
-                                        .caret_color(|| color(theme().primary))
-                                        .text_size(px(12.0))
-                                        .text_color(move || theme().foreground),
+                                        .placeholder(tr_string("panels.ohpm_search_placeholder")),
                                 )
                                 .child(when(
                                     move || !store::ohpm_search_query().is_empty(),
@@ -824,15 +761,9 @@ fn custom_host_section() -> impl IntoElement {
                 ),
         )
         .child(when(store::ohpm_use_custom_host, || {
-            input()
+            text_field()
                 .w_full()
-                .min_w(px(0.0))
                 .h(px(28.0))
-                .px_2()
-                .rounded(move || theme().radius)
-                .bg(move || theme().background)
-                .border_1()
-                .border_color(move || theme().border)
                 .value(store::ohpm_custom_host)
                 .on_change(move |val: &str| store::set_ohpm_custom_host(val.to_owned()))
                 .on_submit(move |val: &str| {
@@ -840,10 +771,6 @@ fn custom_host_section() -> impl IntoElement {
                     store::ohpm_search(false);
                 })
                 .placeholder(tr_string("panels.ohpm_host_placeholder"))
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().primary))
-                .text_size(px(12.0))
-                .text_color(move || theme().foreground)
         }))
 }
 
@@ -932,7 +859,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                 }
                             },
                             13.5,
-                            move || color(theme().primary),
+                            move || color(theme().ring),
                         ))
                         .child(
                             text(pkg_name.clone())
@@ -976,7 +903,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                         .gap_1()
                                         .child(badge_pill(
                                             tr("panels.ohpm_installed_badge"),
-                                            move || AdaptiveColor::from(hsla(0.38, 0.52, 0.34, 1.0)),
+                                            || crate::theme::SUCCESS,
                                         ))
                                         .child(version_badge(move || -> SharedString {
                                             installed_version_in_scope(&n2, selected_scope())
@@ -1003,7 +930,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                         .gap_1()
                                         .child(badge_pill(
                                             tr("panels.ohpm_updatable_badge"),
-                                            move || theme().primary,
+                                            move || theme().ring,
                                         ))
                                         .child(version_badge(move || -> SharedString {
                                             let inst = installed_version_in_scope(
@@ -1271,7 +1198,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .justify_center()
                 .gap_1()
                 .child(when(store::ohpm_busy, || {
-                    lucide_icon(icons::LOADER_2, 11.5, move || color(theme().primary))
+                    lucide_icon(icons::LOADER_2, 11.5, move || color(theme().ring))
                 }))
                 .child(
                     text(store::ohpm_page_summary)
@@ -1443,15 +1370,9 @@ fn manual_add_form() -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(
-                    input()
+                    text_field()
                         .flex_1()
-                        .min_w(px(0.0))
                         .h(px(28.0))
-                        .px_2()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .border_1()
-                        .border_color(move || theme().border)
                         .value(move || local_state().with(|st| st.manual_pkg.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_pkg != val) {
@@ -1464,22 +1385,13 @@ fn manual_add_form() -> impl IntoElement {
                             local_state().update(|st| st.manual_pkg = next);
                             submit_manual_add();
                         })
-                        .placeholder(tr_string("panels.ohpm_manual_pkg_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(12.0))
-                        .text_color(move || theme().foreground),
+                        .placeholder(tr_string("panels.ohpm_manual_pkg_placeholder")),
                 )
                 .child(
-                    input()
+                    text_field()
                         .w(px(76.0))
                         .flex_shrink_0()
                         .h(px(28.0))
-                        .px_2()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().card)
-                        .border_1()
-                        .border_color(move || theme().border)
                         .value(move || local_state().with(|st| st.manual_ver.clone()))
                         .on_change(move |val: &str| {
                             if local_state().with_untracked(|st| st.manual_ver != val) {
@@ -1492,11 +1404,7 @@ fn manual_add_form() -> impl IntoElement {
                             local_state().update(|st| st.manual_ver = next);
                             submit_manual_add();
                         })
-                        .placeholder(tr_string("panels.ohpm_manual_ver_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(12.0))
-                        .text_color(move || theme().foreground),
+                        .placeholder(tr_string("panels.ohpm_manual_ver_placeholder")),
                 )
                 .child(primary_icon_button(
                     icons::PLUS,
@@ -1507,25 +1415,14 @@ fn manual_add_form() -> impl IntoElement {
 }
 
 fn installed_filter_bar() -> impl IntoElement {
-    view()
+    field_frame()
         .w_full()
-        .min_w(px(0.0))
-        .h(px(28.0))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().background)
-        .border_1()
-        .border_color(move || theme().border)
         .child(lucide_icon(icons::LIST_FILTER, 12.5, move || {
             color(theme().muted_foreground)
         }))
         .child(
-            input()
+            inline_input()
                 .flex_1()
-                .min_w(px(0.0))
                 .h(px(24.0))
                 .value(move || local_state().with(|st| st.installed_filter.clone()))
                 .on_change(move |val: &str| {
@@ -1534,11 +1431,7 @@ fn installed_filter_bar() -> impl IntoElement {
                         local_state().update(|st| st.installed_filter = next);
                     }
                 })
-                .placeholder(tr_string("panels.ohpm_filter_installed"))
-                .placeholder_color(|| color(theme().muted_foreground))
-                .caret_color(|| color(theme().primary))
-                .text_size(px(12.0))
-                .text_color(move || theme().foreground),
+                .placeholder(tr_string("panels.ohpm_filter_installed")),
         )
         .child(when(
             move || !local_state().with(|st| st.installed_filter.is_empty()),
@@ -1605,9 +1498,9 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                             scope.short_label(),
                             move || {
                                 if selected_scope() == scope {
-                                    theme().primary
+                                    theme().ring
                                 } else {
-                                    theme().secondary
+                                    theme().muted_foreground
                                 }
                             },
                         ))

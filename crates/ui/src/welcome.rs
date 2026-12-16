@@ -2,14 +2,15 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use nsh_base::{button, input, theme, title_bar};
+use nsh_base::{button, theme, title_bar};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
 
 use crate::controls::{
-    badge_pill, lucide_icon, secondary_button, secondary_icon_button, section_header, version_badge,
+    badge_pill, field_frame, inline_input, item_background, lucide_icon, primary_icon_button,
+    scope_chip, secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons;
@@ -58,55 +59,52 @@ pub fn welcome_screen() -> impl IntoElement {
 }
 
 fn welcome_sidebar() -> impl IntoElement {
-    let mut nav = view().w_full().flex_col().gap_0p5().py_2();
+    let mut nav = view().w_full().flex_col().gap_1().px_3().py_2();
     for tab in WelcomeTab::ALL {
+        let glyph = match tab {
+            WelcomeTab::Projects => icons::FOLDER_OPEN,
+            WelcomeTab::Customize => icons::SLIDERS_HORIZONTAL,
+            WelcomeTab::Diagnose => icons::ACTIVITY,
+            WelcomeTab::Learn => icons::BOOK_OPEN,
+        };
         let selected = move || store::welcome_tab() == tab;
+        let foreground = move || {
+            if selected() {
+                theme().sidebar_primary_foreground
+            } else {
+                theme().sidebar_foreground
+            }
+        };
         nav = nav.child(
             button()
                 .selected(selected)
                 .on_press(move || store::set_welcome_tab(tab))
                 .w_full()
                 .h(px(38.0))
-                .px_6()
+                .px_3()
+                .rounded(move || theme().radius)
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().sidebar
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().sidebar_accent
-                        }
-                    })
-                })
+                .justify_start()
+                .gap_3()
+                .bg(move || item_background(selected(), false))
+                .hover(|s| s.bg(move || item_background(selected(), true)))
                 .active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(lucide_icon(glyph, 16.0, move || color(foreground())))
                 .child(
-                    view().w_full().child(
-                        text(move || tab.label())
-                            .text_size(px(14.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                if selected() {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().sidebar_foreground
-                                }
-                            }),
-                    ),
+                    text(move || tab.label())
+                        .text_size(px(13.5))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(foreground),
                 ),
         );
     }
 
     view()
         .w(px(230.0))
+        .flex_shrink_0()
         .h_full()
         .min_h(px(0.0))
         .flex_col()
@@ -121,7 +119,7 @@ fn welcome_sidebar() -> impl IntoElement {
 
 fn brand_header() -> impl IntoElement {
     view()
-        .px_5()
+        .px_6()
         .pt_6()
         .pb_5()
         .flex_row()
@@ -233,48 +231,67 @@ fn projects_panel() -> impl IntoElement {
 
 fn projects_top_bar() -> impl IntoElement {
     view()
-        .h(px(60.0))
+        .h(px(68.0))
         .w_full()
         .min_w(px(0.0))
         .px_6()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap_4()
+        .gap_3()
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            view()
+            field_frame()
                 .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
+                .max_w(px(440.0))
+                .h(px(34.0))
+                .px_3()
                 .gap_2()
+                .bg(move || theme().card)
                 .child(lucide_icon(icons::SEARCH, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
-                    input()
+                    inline_input()
                         .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(32.0))
+                        .h(px(30.0))
                         .value(store::search_query)
                         .on_change(move |val: &str| store::set_search_query(val.to_owned()))
                         .placeholder(tr_string("welcome.search_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(13.5))
-                        .text_color(move || theme().foreground),
+                        .text_size(px(13.0)),
                 ),
         )
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(secondary_button(tr("welcome.new_project"), store::create_project_stub))
-                .child(secondary_button(tr("welcome.open_project"), store::open_project_dialog))
-                .child(secondary_button(tr("welcome.clone_repo"), store::clone_repo_stub)),
+                .child(
+                    primary_icon_button(
+                        icons::PLUS,
+                        tr("welcome.new_project"),
+                        store::create_project_stub,
+                    )
+                    .h(px(34.0)),
+                )
+                .child(
+                    secondary_icon_button(
+                        icons::FOLDER_OPEN,
+                        tr("welcome.open_project"),
+                        store::open_project_dialog,
+                    )
+                    .h(px(34.0)),
+                )
+                .child(
+                    secondary_icon_button(
+                        icons::GIT_BRANCH,
+                        tr("welcome.clone_repo"),
+                        store::clone_repo_stub,
+                    )
+                    .h(px(34.0)),
+                ),
         )
 }
 
@@ -422,8 +439,7 @@ fn recent_project_row(
                                 .text_overflow(EllipsizeMode::Middle)
                                 .text_size(px(12.5))
                                 .line_height(LineHeight::Points(px(18.0)))
-                                .text_color(move || theme().muted_foreground)
-                                .dark(|s| s.text_color(move || theme().foreground.opacity(0.8))),
+                                .text_color(move || theme().muted_foreground),
                         ),
                 ),
         )
@@ -458,52 +474,11 @@ fn customize_panel() -> impl IntoElement {
     for lang in LanguageOption::ALL {
         let selected = move || store::ui_language() == lang;
         lang_buttons = lang_buttons.child(
-            button()
-                .selected(selected)
-                .on_press(move || store::set_ui_language(lang))
-                .h(px(30.0))
-                .px_3()
-                .items_center()
-                .justify_center()
-                .rounded(move || theme().radius)
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().accent
-                        }
-                    })
-                })
-                .active(|s| s.opacity(0.85))
-                .child(
-                    text(lang.native_name())
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+            scope_chip(lang.native_name(), selected, move || {
+                store::set_ui_language(lang)
+            })
+            .h(px(30.0))
+            .px_3(),
         );
     }
 
@@ -515,52 +490,9 @@ fn customize_panel() -> impl IntoElement {
     ] {
         let selected = move || store::log_level() == lvl;
         log_buttons = log_buttons.child(
-            button()
-                .selected(selected)
-                .on_press(move || store::set_log_level(lvl))
+            scope_chip(tr(label_key), selected, move || store::set_log_level(lvl))
                 .h(px(30.0))
-                .px_3()
-                .items_center()
-                .justify_center()
-                .rounded(move || theme().radius)
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().accent
-                        }
-                    })
-                })
-                .active(|s| s.opacity(0.85))
-                .child(
-                    text(tr(label_key))
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+                .px_3(),
         );
     }
 
@@ -692,7 +624,7 @@ fn customize_panel() -> impl IntoElement {
                                 text(tr("welcome.configure_action"))
                                     .text_size(px(12.5))
                                     .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().primary),
+                                    .text_color(move || theme().ring),
                             ),
                     ),
             ),
@@ -969,10 +901,7 @@ fn diag_card(
     badge_text: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
     let status_badge = if ready {
-        badge_pill(badge_text, || -> nsh_core::element::AdaptiveColor {
-            hsla(0.38, 0.52, 0.34, 1.0).into()
-        })
-        .into_element()
+        badge_pill(badge_text, || crate::theme::SUCCESS).into_element()
     } else {
         version_badge(badge_text).into_element()
     };
@@ -1009,7 +938,7 @@ fn diag_card(
                         .justify_center()
                         .child(lucide_icon(glyph, 15.0, move || {
                             if ready {
-                                color(theme().primary)
+                                color(theme().ring)
                             } else {
                                 color(theme().muted_foreground)
                             }
@@ -1217,6 +1146,65 @@ mod tests {
         app.hover("HarmonyDemo")?;
         assert!(app.screen().view_style("移除")?.unwrap().opacity > idle);
         assert_eq!(remove, app.screen().layout("移除")?.unwrap().bounds);
+        Ok(())
+    }
+
+    #[test]
+    fn project_actions_fit_the_minimum_window_in_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.viewport = Size::new(Points(840.0), Points(560.0));
+        let mut app = Headless::start(config).expect("start welcome screen");
+        app.wait_for("Open-DevEco")?;
+        for (customize, language, projects, new, open, clone) in [
+            (
+                "自定义",
+                "English",
+                "Projects",
+                "New Project",
+                "Open",
+                "Get from VCS",
+            ),
+            (
+                "Customize",
+                "Русский",
+                "Проекты",
+                "Создать проект",
+                "Открыть",
+                "Клонировать",
+            ),
+            (
+                "Настройка",
+                "繁體中文",
+                "專案",
+                "新建專案",
+                "開啟專案",
+                "複製儲存庫",
+            ),
+            (
+                "自訂",
+                "简体中文",
+                "项目",
+                "新建项目",
+                "打开项目",
+                "克隆仓库",
+            ),
+        ] {
+            app.press(customize)?;
+            app.press(language)?;
+            app.press(projects)?;
+            app.wait_for(new)?;
+            let mut right = Points(230.0);
+            for label in [new, open, clone] {
+                let layout = app.screen().layout(label)?.unwrap();
+                assert!(!layout.clipped, "{label} is clipped");
+                assert!(
+                    layout.bounds.origin.x > right,
+                    "{label} overlaps its neighbor"
+                );
+                right = layout.bounds.origin.x + layout.bounds.size.width;
+                assert!(right <= Points(840.0), "{label} exceeds the window");
+            }
+        }
         Ok(())
     }
 

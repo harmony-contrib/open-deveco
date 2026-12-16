@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use nsh_base::{DiffLayout, button, diff_view, input, theme};
+use nsh_base::{DiffLayout, button, diff_view, theme};
 use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
@@ -15,7 +15,8 @@ use open_deveco_core::{
 
 use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
-    primary_icon_button, scope_chip, secondary_button, secondary_icon_button, version_badge,
+    primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
+    version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons;
@@ -135,23 +136,12 @@ fn styled_modal_input(
     on_submit: impl Fn(&str) + 'static,
     placeholder_key: &'static str,
 ) -> nsh_core::element::Input {
-    input()
+    text_field()
         .w_full()
-        .min_w(px(0.0))
-        .h(px(30.0))
-        .px_2p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().background)
-        .border_1()
-        .border_color(move || theme().border)
         .value(value)
         .on_change(on_change)
         .on_submit(on_submit)
         .placeholder(tr_string(placeholder_key))
-        .placeholder_color(|| color(theme().muted_foreground))
-        .caret_color(|| color(theme().primary))
-        .text_size(px(12.5))
-        .text_color(move || theme().foreground)
 }
 
 fn diff_layout_toggle_bar(
@@ -321,7 +311,7 @@ pub fn new_project_modal() -> impl IntoElement {
                     .rounded(move || theme().radius)
                     .bg(move || {
                         if selected() {
-                            theme().primary
+                            theme().sidebar_primary
                         } else {
                             theme().card
                         }
@@ -337,7 +327,7 @@ pub fn new_project_modal() -> impl IntoElement {
                     .hover(move |s| {
                         s.bg(move || {
                             if selected() {
-                                theme().primary
+                                theme().sidebar_primary
                             } else {
                                 theme().accent
                             }
@@ -354,9 +344,9 @@ pub fn new_project_modal() -> impl IntoElement {
                             .gap_1p5()
                             .child(lucide_icon(glyph, 14.5, move || {
                                 if selected() {
-                                    color(theme().primary_foreground)
+                                    color(theme().sidebar_primary_foreground)
                                 } else {
-                                    color(theme().primary)
+                                    color(theme().ring)
                                 }
                             }))
                             .child(
@@ -365,7 +355,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || {
                                         if selected() {
-                                            theme().primary_foreground
+                                            theme().sidebar_primary_foreground
                                         } else {
                                             theme().muted_foreground
                                         }
@@ -381,7 +371,7 @@ pub fn new_project_modal() -> impl IntoElement {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || {
                                 if selected() {
-                                    theme().primary_foreground
+                                    theme().sidebar_primary_foreground
                                 } else {
                                     theme().foreground
                                 }
@@ -426,7 +416,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                         .items_center()
                                         .justify_center()
                                         .child(lucide_icon(icons::FOLDER_PLUS, 15.0, move || {
-                                            color(theme().primary)
+                                            color(theme().ring)
                                         })),
                                 )
                                 .child(
@@ -890,7 +880,7 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                         .items_center()
                                         .justify_center()
                                         .child(lucide_icon(icons::FOLDER_GIT_2, 15.0, move || {
-                                            color(theme().primary)
+                                            color(theme().ring)
                                         })),
                                 )
                                 .child(
@@ -1361,7 +1351,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                             .items_center()
                                             .justify_center()
                                             .child(lucide_icon(icons::HISTORY, 15.0, move || {
-                                                color(theme().primary)
+                                                color(theme().ring)
                                             })),
                                     )
                                     .child(
@@ -1521,7 +1511,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                                                     |btn, lbl| {
                                                                         btn.child(badge_pill(
                                                                             lbl,
-                                                                            move || theme().primary,
+                                                                            move || theme().ring,
                                                                         ))
                                                                     },
                                                                 )
@@ -2079,7 +2069,7 @@ pub fn git_modal() -> impl IntoElement {
                                             .items_center()
                                             .justify_center()
                                             .child(lucide_icon(icons::GIT_BRANCH, 15.0, move || {
-                                                color(theme().primary)
+                                                color(theme().ring)
                                             })),
                                     )
                                     .child(
@@ -2222,7 +2212,7 @@ pub fn git_modal() -> impl IntoElement {
                                                                         icons::GIT_COMMIT_HORIZONTAL,
                                                                         12.0,
                                                                         move || {
-                                                                            color(theme().primary)
+                                                                            color(theme().ring)
                                                                         },
                                                                     ))
                                                                     .child(version_badge(

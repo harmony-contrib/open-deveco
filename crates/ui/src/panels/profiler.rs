@@ -320,7 +320,7 @@ pub fn profiler_body() -> impl IntoElement {
             tr("panels.profiler_title"),
             Some(
                 when(profiler_capturing, || {
-                    badge_pill("REC", move || AdaptiveColor::from(hsla(0.0, 0.72, 0.46, 1.0)))
+                    badge_pill("REC", move || theme().destructive)
                 })
                 .otherwise(|| {
                     version_badge(move || match profiler_kind() {
@@ -691,12 +691,12 @@ fn faultlog_section() -> impl IntoElement {
                         let (idx, entry) = item.get_untracked();
                         let expanded = move || expanded_faultlog() == Some(idx);
                         let kind_lower = entry.kind.to_ascii_lowercase();
-                        let kind_badge_bg = if kind_lower.contains("crash") {
-                            AdaptiveColor::from(hsla(0.0, 0.68, 0.44, 1.0))
+                        let kind_color = if kind_lower.contains("crash") {
+                            theme().destructive
                         } else if kind_lower.contains("freeze") {
-                            AdaptiveColor::from(hsla(0.10, 0.78, 0.44, 1.0))
+                            crate::theme::WARNING
                         } else {
-                            theme().secondary
+                            theme().muted_foreground
                         };
                         let kind_text = if entry.kind.is_empty() {
                             "faultlog".to_owned()
@@ -743,7 +743,9 @@ fn faultlog_section() -> impl IntoElement {
                                                     .flex_row()
                                                     .items_center()
                                                     .gap_1p5()
-                                                    .child(badge_pill(kind_text, kind_badge_bg))
+                                                    .child(badge_pill(kind_text, move || {
+                                                        kind_color
+                                                    }))
                                                     .when(!entry.timestamp.is_empty(), |v| {
                                                         v.child(
                                                             text(entry.timestamp)

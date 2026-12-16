@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nsh_base::{button, input, theme};
+use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
 use nsh_core::file_dialog::OpenDialog;
@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::{
     badge_pill, lucide_icon, primary_icon_button, secondary_button, secondary_icon_button,
-    section_header, version_badge,
+    section_header, text_field, version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons;
@@ -246,8 +246,8 @@ fn detection_banner_text() -> SharedString {
     .into()
 }
 
-fn validation_label(kind: PathPickerKind, val: &str) -> SharedString {
-    match validate_path(kind, val) {
+fn validation_label(kind: PathPickerKind, status: PathValidation) -> SharedString {
+    match status {
         PathValidation::Empty => match kind {
             PathPickerKind::Folder => nsh_core::t!("settings.not_configured").into(),
             PathPickerKind::File => nsh_core::t!("settings.not_detected").into(),
@@ -352,7 +352,7 @@ fn settings_header() -> impl IntoElement {
                                 .items_center()
                                 .justify_center()
                                 .child(lucide_icon(icons::WRENCH, 14.0, move || {
-                                    color(theme().primary)
+                                    color(theme().ring)
                                 })),
                         )
                         .child(
@@ -401,7 +401,7 @@ fn settings_header() -> impl IntoElement {
                             13.5,
                             move || {
                                 if configured_counts().1 > 0 {
-                                    hsla(0.38, 0.62, 0.56, 1.0)
+                                    color(crate::theme::SUCCESS)
                                 } else {
                                     color(theme().muted_foreground)
                                 }
@@ -424,11 +424,11 @@ fn settings_header() -> impl IntoElement {
                     move || {
                         let (configured, ready) = configured_counts();
                         if configured > 0 && ready == configured {
-                            hsla(0.38, 0.52, 0.34, 1.0).into()
+                            crate::theme::SUCCESS
                         } else if configured > 0 {
-                            theme().primary
+                            theme().ring
                         } else {
-                            theme().secondary
+                            theme().muted_foreground
                         }
                     },
                 )),
@@ -631,69 +631,36 @@ fn field_row(
                 .items_center()
                 .gap_2()
                 .child(
-                    input()
+                    text_field()
                         .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(30.0))
-                        .px_2p5()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().background)
-                        .border_1()
-                        .border_color(move || theme().border)
                         .value(get_val)
                         .on_change(move |val: &str| set_val(val.to_owned()))
-                        .placeholder(placeholder_text)
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(12.5))
-                        .text_color(move || theme().foreground),
+                        .placeholder(placeholder_text),
                 )
                 .child(
-                    button()
-                        .accessibility_label(move || {
-                            SharedString::from(format!(
-                                "{} - {}",
-                                nsh_core::t!(label_key),
-                                browse_label()
-                            ))
-                        })
-                        .on_press(move || {
-                            open_field_picker(
-                                picker_kind,
-                                nsh_core::t!(label_key),
-                                get_val(),
-                                set_val,
-                            );
-                        })
-                        .h(px(30.0))
-                        .px_2p5()
-                        .flex_shrink_0()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .gap_1p5()
-                        .rounded(move || theme().radius)
-                        .bg(move || theme().secondary)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .hover(|s| s.bg(move || theme().accent))
-                        .active(|s| s.opacity(0.82))
-                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                        .child(lucide_icon(icons::FOLDER_OPEN, 12.5, move || {
-                            color(theme().secondary_foreground)
-                        }))
-                        .child(
-                            text(browse_label)
-                                .text_size(px(12.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().secondary_foreground),
-                        ),
+                    secondary_icon_button(icons::FOLDER_OPEN, browse_label, move || {
+                        open_field_picker(picker_kind, nsh_core::t!(label_key), get_val(), set_val);
+                    })
+                    .accessibility_label(move || {
+                        SharedString::from(format!(
+                            "{} - {}",
+                            nsh_core::t!(label_key),
+                            browse_label()
+                        ))
+                    })
+                    .h(px(30.0)),
                 ),
         )
 }
 
 fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl IntoElement {
+    let status = computed(move || validate_path(kind, &get_val()));
+    let tint = move || match status.get() {
+        PathValidation::Empty => theme().muted_foreground,
+        PathValidation::Ready => crate::theme::SUCCESS,
+        PathValidation::PathCommand => theme().ring,
+        PathValidation::Missing => crate::theme::WARNING,
+    };
     view()
         .h(px(20.0))
         .px_2()
@@ -702,64 +669,25 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
         .items_center()
         .gap_1()
         .rounded_full()
-        .bg(move || {
-            let val = get_val();
-            match validate_path(kind, &val) {
-                PathValidation::Empty => theme().muted,
-                PathValidation::Ready => hsla(0.38, 0.50, 0.28, 1.0).into(),
-                PathValidation::PathCommand => theme().primary,
-                PathValidation::Missing => hsla(0.10, 0.58, 0.30, 1.0).into(),
-            }
-        })
-        .border_1()
-        .border_color(move || {
-            let val = get_val();
-            match validate_path(kind, &val) {
-                PathValidation::Empty => theme().border,
-                PathValidation::Ready => hsla(0.38, 0.55, 0.42, 1.0).into(),
-                PathValidation::PathCommand => theme().primary,
-                PathValidation::Missing => hsla(0.10, 0.65, 0.48, 1.0).into(),
-            }
-        })
+        .bg(move || tint().opacity(0.12))
         .child(lucide_icon(
             move || -> SharedString {
-                let val = get_val();
-                match validate_path(kind, &val) {
-                    PathValidation::Empty => icons::CIRCLE_DOT.into(),
-                    PathValidation::Ready | PathValidation::PathCommand => icons::CHECK.into(),
-                    PathValidation::Missing => icons::ALERT_TRIANGLE.into(),
+                match status.get() {
+                    PathValidation::Empty => icons::CIRCLE_DOT,
+                    PathValidation::Ready | PathValidation::PathCommand => icons::CHECK,
+                    PathValidation::Missing => icons::ALERT_TRIANGLE,
                 }
+                .into()
             },
             10.5,
-            move || {
-                let val = get_val();
-                match validate_path(kind, &val) {
-                    PathValidation::Empty => color(theme().muted_foreground),
-                    PathValidation::Ready | PathValidation::PathCommand => {
-                        color(theme().primary_foreground)
-                    }
-                    PathValidation::Missing => hsla(0.11, 0.85, 0.72, 1.0),
-                }
-            },
+            move || color(tint()),
         ))
         .child(
-            text(move || {
-                let val = get_val();
-                validation_label(kind, &val)
-            })
-            .text_size(px(11.0))
-            .line_height(LineHeight::Normal)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || {
-                let val = get_val();
-                match validate_path(kind, &val) {
-                    PathValidation::Empty => theme().muted_foreground,
-                    PathValidation::Ready | PathValidation::PathCommand => {
-                        theme().primary_foreground
-                    }
-                    PathValidation::Missing => hsla(0.11, 0.85, 0.80, 1.0).into(),
-                }
-            }),
+            text(move || validation_label(kind, status.get()))
+                .text_size(px(11.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tint),
         )
 }
 

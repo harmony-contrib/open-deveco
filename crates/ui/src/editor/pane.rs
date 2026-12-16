@@ -36,35 +36,48 @@ pub fn editor_pane() -> impl IntoElement {
                 };
                 let tab_pill = view()
                     .relative()
-                    .h(px(32.0))
+                    .h(px(36.0))
                     .flex_row()
                     .items_center()
                     .gap_1p5()
                     .px_2p5()
                     .bg(move || {
                         if selected() {
-                            theme().accent
+                            theme().background
                         } else {
                             theme().card
                         }
                     })
                     .border_r_1()
                     .border_color(move || theme().border)
-                    .hover(|s| s.bg(move || theme().accent))
+                    .hover(|s| {
+                        s.bg(move || {
+                            if selected() {
+                                theme().background
+                            } else {
+                                theme().accent
+                            }
+                        })
+                    })
                     .child(when(
                         move || store::is_tab_pinned(idx),
                         || lucide_icon(icons::PIN, 11.0, move || color(theme().ring)),
                     ))
-                    .child(lucide_icon(file_glyph, 12.5, move || {
-                        if selected() {
-                            color(theme().foreground)
+                    .child(lucide_icon(file_glyph, 13.5, move || {
+                        if file_glyph == icons::BRACES {
+                            color(crate::theme::WARNING)
                         } else {
-                            color(theme().muted_foreground)
+                            color(theme().ring)
                         }
                     }))
                     .child(
                         nsh_base::button()
+                            .selected(selected)
                             .on_press(move || store::select_file(idx))
+                            .h_full()
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .items_center()
                             .justify_center()
                             .child(
@@ -84,13 +97,16 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .accessibility_label(tr("editor.close_tab"))
                             .on_press(move || store::close_tab(idx))
-                            .w(px(16.0))
-                            .h(px(16.0))
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .items_center()
                             .justify_center()
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().secondary))
-                            .child(lucide_icon(icons::X, 10.5, move || {
+                            .child(lucide_icon(icons::X, 12.0, move || {
                                 color(theme().muted_foreground)
                             })),
                     )
@@ -117,7 +133,7 @@ pub fn editor_pane() -> impl IntoElement {
         .flex_col()
         .child(
             view()
-                .h(px(32.0))
+                .h(px(36.0))
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()

@@ -79,7 +79,7 @@ pub fn problems_panel() -> impl IntoElement {
                                     if is_err {
                                         color(theme().destructive)
                                     } else if is_warn {
-                                        hsla(0.11, 0.72, 0.62, 1.0)
+                                        color(crate::theme::WARNING)
                                     } else {
                                         color(theme().ring)
                                     }
