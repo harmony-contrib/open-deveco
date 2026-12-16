@@ -1,43 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 928 928" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 40 944 944" width="1024" height="1024">
   <defs>
-    <clipPath id="tile-clip">
-      <rect x="48" y="48" width="928" height="928" rx="224" />
-    </clipPath>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="52%" stop-color="#2f65ca" />
-      <stop offset="100%" stop-color="#1e3a8a" />
+    <linearGradient id="base" x1="28%" y1="0%" x2="67%" y2="100%">
+      <stop offset="0%" stop-color="#188AFA"/>
+      <stop offset="48%" stop-color="#1265EB"/>
+      <stop offset="100%" stop-color="#1136B7"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0" />
+    <radialGradient id="sky" cx="14%" cy="0%" r="86%">
+      <stop offset="0%" stop-color="#7AF1FF" stop-opacity="0.76"/>
+      <stop offset="45%" stop-color="#2ECFFF" stop-opacity="0.31"/>
+      <stop offset="100%" stop-color="#079CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="twilight" cx="96%" cy="100%" r="73%">
+      <stop offset="0%" stop-color="#6543FF" stop-opacity="0.54"/>
+      <stop offset="63%" stop-color="#5235FC" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#512BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="30%" y1="0%" x2="64%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="28%" stop-color="#DCF6FF" stop-opacity="0.12"/>
+      <stop offset="64%" stop-color="#9DBDFF" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#ABCFFF" stop-opacity="0.24"/>
     </linearGradient>
-    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#dbeafe" />
+    <linearGradient id="brackets" gradientUnits="userSpaceOnUse" x1="0" y1="-132" x2="0" y2="132">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="47%" stop-color="#F6FCFF"/>
+      <stop offset="100%" stop-color="#E2F2FF"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="-98" y1="-132" x2="94" y2="162">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#FAFFFF"/>
+      <stop offset="100%" stop-color="#DEF6FF"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="0" y1="-166" x2="0" y2="166">
+      <stop offset="0%" stop-color="#9CEAFF"/>
+      <stop offset="40%" stop-color="#CAFCFF"/>
+      <stop offset="74%" stop-color="#86F1FF"/>
+      <stop offset="100%" stop-color="#58BFFF"/>
     </linearGradient>
   </defs>
 
-  <g clip-path="url(#tile-clip)">
-    <rect x="48" y="48" width="928" height="928" fill="url(#bg)" />
-    <ellipse cx="512" cy="180" rx="520" ry="300" fill="url(#sheen)" />
-  </g>
-  <rect x="54" y="54" width="916" height="916" rx="218" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="12" />
+  <rect x="40" y="40" width="944" height="944" rx="224" ry="224" fill="url(#base)"/>
+  <rect x="40" y="40" width="944" height="944" rx="224" ry="224" fill="url(#sky)"/>
+  <rect x="40" y="40" width="944" height="944" rx="224" ry="224" fill="url(#twilight)"/>
+  <rect x="44" y="44" width="936" height="936" rx="220" ry="220" fill="none" stroke="url(#edge)" stroke-width="8"/>
 
-  <!-- Open-DevEco geometric triangle / Ark prism emblem -->
-  <path
-    d="M512 214 L772 678 Q788 708 754 708 L596 708 L552 628 L664 628 L512 356 L360 628 L472 628 L428 708 L270 708 Q236 708 252 678 Z"
-    fill="url(#prism)"
-  />
-  <!-- Inner code / Ark diamond core -->
-  <path
-    d="M512 468 L586 598 L512 728 L438 598 Z"
-    fill="#60a5fa"
-  />
-  <path
-    d="M512 518 L552 598 L512 678 L472 598 Z"
-    fill="#ffffff"
-  />
-  <!-- Accent bar -->
-  <rect x="372" y="758" width="280" height="26" rx="13" fill="#93c5fd" opacity="0.92" />
+  <g transform="translate(512 512) scale(1.18)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M -200 -112 L -282 0 L -200 112 M 200 -112 L 282 0 L 200 112" stroke-width="60" stroke="url(#brackets)"/>
+    <circle r="134" stroke-width="64" stroke="url(#ring)"/>
+    <path transform="rotate(-50)" fill="url(#fold)"
+          d="M 0 -166 Q 74 -166 60 -82.49 A 102 102 0 0 0 -60 82.49 Q -74 166 0 166 A 166 166 0 0 1 0 -166 Z"/>
+  </g>
 </svg>

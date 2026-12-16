@@ -7,10 +7,18 @@ use nsh_base::{
     theme,
 };
 use nsh_core::LineHeight;
-use nsh_core::element::{Input, IntoChild, IntoProp};
+use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
 
 use crate::icons;
+
+/// 欢迎页与工作区共用的应用图标，窄窗口下保持正方形。
+pub(crate) fn app_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+}
 
 /// 使用内嵌 Lucide 字体渲染单个矢量图标。
 pub fn lucide_icon(

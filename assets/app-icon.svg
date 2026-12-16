@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="base" x1="28%" y1="0%" x2="67%" y2="100%">
+      <stop offset="0%" stop-color="#188AFA"/>
+      <stop offset="48%" stop-color="#1265EB"/>
+      <stop offset="100%" stop-color="#1136B7"/>
+    </linearGradient>
+    <radialGradient id="sky" cx="14%" cy="0%" r="86%">
+      <stop offset="0%" stop-color="#7AF1FF" stop-opacity="0.76"/>
+      <stop offset="45%" stop-color="#2ECFFF" stop-opacity="0.31"/>
+      <stop offset="100%" stop-color="#079CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="twilight" cx="96%" cy="100%" r="73%">
+      <stop offset="0%" stop-color="#6543FF" stop-opacity="0.54"/>
+      <stop offset="63%" stop-color="#5235FC" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#512BFA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="brackets" gradientUnits="userSpaceOnUse" x1="0" y1="-132" x2="0" y2="132">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="47%" stop-color="#F6FCFF"/>
+      <stop offset="100%" stop-color="#C3E6FF"/>
+    </linearGradient>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="-98" y1="-132" x2="94" y2="162">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#FAFFFF"/>
+      <stop offset="100%" stop-color="#DEF6FF"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="0" y1="-166" x2="0" y2="166">
+      <stop offset="0%" stop-color="#9CEAFF"/>
+      <stop offset="40%" stop-color="#CAFCFF"/>
+      <stop offset="74%" stop-color="#86F1FF"/>
+      <stop offset="100%" stop-color="#58BFFF"/>
+    </linearGradient>
+    <filter id="lift" x="-22%" y="-36%" width="144%" height="172%">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#001367" flood-opacity="0.28"/>
+    </filter>
+    <path id="chevrons" d="M -200 -112 L -282 0 L -200 112 M 200 -112 L 282 0 L 200 112" stroke-width="56"/>
+    <circle id="orbit" r="134" stroke-width="64"/>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#base)"/>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <rect width="1024" height="1024" fill="url(#twilight)"/>
+
+  <g transform="translate(512 512) scale(1.16)" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#lift)">
+    <g transform="translate(0 5)" stroke="#68AEFF">
+      <use xlink:href="#chevrons"/>
+      <use xlink:href="#orbit"/>
+    </g>
+    <use xlink:href="#chevrons" stroke="url(#brackets)"/>
+    <use xlink:href="#orbit" stroke="url(#ring)"/>
+    <path transform="rotate(-50)" fill="url(#fold)"
+          d="M 0 -166 Q 74 -166 60 -82.49 A 102 102 0 0 0 -60 82.49 Q -74 166 0 166 A 166 166 0 0 1 0 -166 Z"/>
+  </g>
+</svg>
