@@ -228,7 +228,7 @@ pub fn install_package(
     Ok(())
 }
 
-pub fn launch_ability(toolchain: &ToolchainSettings, config: &LaunchConfig) -> CoreResult<String> {
+pub fn build_launch_args(config: &LaunchConfig) -> Vec<String> {
     let mut args = Vec::new();
     if !config.device_id.trim().is_empty() {
         args.push("-t".to_owned());
@@ -238,6 +238,11 @@ pub fn launch_ability(toolchain: &ToolchainSettings, config: &LaunchConfig) -> C
         "shell".to_owned(),
         "aa".to_owned(),
         "start".to_owned(),
+    ]);
+    if config.debug_mode {
+        args.push("-D".to_owned());
+    }
+    args.extend([
         "-a".to_owned(),
         config.ability_name.clone(),
         "-b".to_owned(),
@@ -247,14 +252,48 @@ pub fn launch_ability(toolchain: &ToolchainSettings, config: &LaunchConfig) -> C
         args.push("-m".to_owned());
         args.push(module.to_owned());
     }
+    args
+}
 
+pub fn launch_ability(toolchain: &ToolchainSettings, config: &LaunchConfig) -> CoreResult<String> {
+    let args = build_launch_args(config);
     log::info!(
-        "Launching {}/{} on device '{}'",
+        "Launching {}/{} on device '{}' (debug={})",
         config.bundle_name,
         config.ability_name,
-        config.device_id
+        config.device_id,
+        config.debug_mode
     );
     run_hdc(toolchain, &args)
+}
+
+pub fn parse_pidof_output(stdout: &str) -> Option<u32> {
+    stdout
+        .split_whitespace()
+        .find_map(|tok| tok.trim().parse::<u32>().ok())
+}
+
+pub fn resolve_pid(
+    toolchain: &ToolchainSettings,
+    device_id: &str,
+    bundle_name: &str,
+) -> CoreResult<Option<u32>> {
+    if bundle_name.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut args = Vec::new();
+    if !device_id.trim().is_empty() {
+        args.push("-t".to_owned());
+        args.push(device_id.trim().to_owned());
+    }
+    args.extend(["shell".to_owned(), "pidof".to_owned(), bundle_name.trim().to_owned()]);
+    match run_hdc(toolchain, &args) {
+        Ok(out) => Ok(parse_pidof_output(&out)),
+        Err(err) => {
+            log::info!("hdc shell pidof {} returned no PID: {err}", bundle_name);
+            Ok(None)
+        }
+    }
 }
 
 pub fn port_forward(

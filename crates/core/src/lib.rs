@@ -9,11 +9,12 @@ pub mod services;
 pub use error::{CoreError, CoreResult};
 pub use model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, CompletionKind,
-    DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceState, Diagnostic,
+    DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
+    DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, LanguageId, LaunchConfig,
     LocationLink, LogRecordLevel, ModuleInfo, ModuleKind, OutlineSymbol, PreviewState,
     ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    SigningConfig, TextPosition, TextRange, ToolchainSettings,
+    SigningConfig, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
 };
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LogService, LspService, PreviewService,

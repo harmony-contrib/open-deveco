@@ -65,6 +65,10 @@ impl DeviceService for DeviceManager {
         hdc::port_forward(&self.current_toolchain(), device_id, local, remote)
     }
 
+    fn resolve_pid(&self, device_id: &str, bundle_name: &str) -> CoreResult<Option<u32>> {
+        hdc::resolve_pid(&self.current_toolchain(), device_id, bundle_name)
+    }
+
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
         self.hilog
             .start(&self.current_toolchain(), device_id, pid_or_tag)
@@ -132,5 +136,19 @@ mod tests {
             ..ToolchainSettings::default()
         });
         assert!(dm.list_devices().expect("missing hdc should not panic").is_empty());
+    }
+
+    #[test]
+    fn builds_debug_launch_args_and_parses_pidof() {
+        let args = hdc::build_launch_args(&LaunchConfig {
+            device_id: "emulator-5554".into(),
+            bundle_name: "com.example.app".into(),
+            ability_name: "EntryAbility".into(),
+            module_name: Some("entry".into()),
+            debug_mode: true,
+        });
+        assert!(args.contains(&"-D".to_owned()));
+        assert_eq!(hdc::parse_pidof_output("  4321  4322\n"), Some(4321));
+        assert_eq!(hdc::parse_pidof_output(""), None);
     }
 }

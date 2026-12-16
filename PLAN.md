@@ -13,8 +13,8 @@
 | **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 3** | 构建、签名与设备日志闭环 | `ohpm` / `hvigorw` / `hap-sign-tool` 流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_codegen`、`@arkts/language-server` Sidecar、JSON5 校验、`clangd` 与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
-| **Phase 5** | ArkTS & Native 断点调试 | 集成 `arkts-dap`（DAP ↔ CDP）与 `lldb-dap`，实现断点、调用栈、变量监视与混合调试 | `dap`, `device`, `core`, `ui` | **下一步** |
-| **Phase 6** | 预览器、Inspector、Profiler 与 VCS | `rich_previewer` 渲染、UI 布局树检查、CPU/Heap 火焰图、FaultLog 反解、Git / 本地历史与项目模板 | `preview`, `profiler`, `ui` | 待开始 |
+| **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
+| **Phase 6** | 预览器、Inspector、Profiler 与 VCS | `rich_previewer` 渲染、UI 布局树检查、CPU/Heap 火焰图、FaultLog 反解、Git / 本地历史与项目模板 | `preview`, `profiler`, `ui` | **下一步** |
 
 ---
 
@@ -77,7 +77,7 @@
 
 ---
 
-### Phase 5：断点调试系统（`crates/dap`）
+### Phase 5：断点调试系统（`crates/dap` — 已完成）
 
 **目标**：实现 ArkTS 代码断点调试与 Native C++/Rust 调试能力。
 

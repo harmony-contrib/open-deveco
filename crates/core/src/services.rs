@@ -4,9 +4,10 @@ use std::sync::Arc;
 use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig,
-    DebugSessionHandle, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo, LanguageId, LaunchConfig,
-    LocationLink, LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, TextPosition, ToolchainSettings,
+    DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo,
+    LanguageId, LaunchConfig, LocationLink, LogRecordLevel, OutlineSymbol, PreviewState,
+    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+    SourceBreakpoint, TextPosition, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -129,6 +130,10 @@ pub trait DeviceService: Send + Sync {
         let _ = (device_id, local, remote);
         Err(crate::CoreError::NotImplemented("hdc fport"))
     }
+    fn resolve_pid(&self, device_id: &str, bundle_name: &str) -> CoreResult<Option<u32>> {
+        let _ = (device_id, bundle_name);
+        Ok(None)
+    }
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
         let _ = (device_id, pid_or_tag);
         Err(crate::CoreError::NotImplemented("hdc shell hilog"))
@@ -146,6 +151,43 @@ pub trait DapService: Send + Sync {
     fn name(&self) -> &'static str;
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle>;
     fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()>;
+    fn set_breakpoints(
+        &self,
+        _session_id: &str,
+        _file: &Path,
+        _lines: &[u32],
+    ) -> CoreResult<Vec<SourceBreakpoint>> {
+        Ok(Vec::new())
+    }
+    fn continue_execution(&self, _session_id: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn pause_execution(&self, _session_id: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn step_over(&self, _session_id: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn step_into(&self, _session_id: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn step_out(&self, _session_id: &str) -> CoreResult<()> {
+        Ok(())
+    }
+    fn select_frame(&self, _session_id: &str, _frame_id: i64) -> CoreResult<()> {
+        Ok(())
+    }
+    fn evaluate(
+        &self,
+        _session_id: &str,
+        _frame_id: Option<i64>,
+        _expression: &str,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("dap evaluate"))
+    }
+    fn snapshot(&self, _session_id: &str) -> Option<DebugSessionSnapshot> {
+        None
+    }
 }
 
 /// ArkUI Previewer 占位抽象接口（由 `crates/preview` 实现）。
