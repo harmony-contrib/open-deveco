@@ -5,13 +5,18 @@
 
 use std::time::Duration;
 
+use nsh_base::editor::{
+    Editor, EditorApi, EditorCompletionItem, EditorCompletionKind, EditorCompletionRequest,
+    EditorDefinitionRequest, EditorDefinitionTrigger, EditorDiagnostic, EditorDiagnosticSeverity,
+    EditorHoverEvent, EditorPosition, EditorRange, EditorSelection,
+};
 use nsh_base::{Terminal, TerminalApi, TerminalEvent, editor, input, terminal, theme, title_bar};
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    DeviceState, DiagnosticSeverity, HiLogLevel, LanguageId, LogRecordLevel,
+    CompletionKind, DeviceState, DiagnosticSeverity, HiLogLevel, LanguageId, LogRecordLevel,
 };
 
 use crate::controls::{
@@ -37,6 +42,9 @@ pub fn workspace_shell() -> impl IntoElement {
     }
     if nsh_core::desktop::Shortcut::parse("mod+s", apple).is_ok() {
         nsh_core::element::on_key_with("mod+s", always, |_| store::save_active_file());
+    }
+    if nsh_core::desktop::Shortcut::parse("ctrl+alt+l", apple).is_ok() {
+        nsh_core::element::on_key_with("ctrl+alt+l", always, |_| store::format_active_file());
     }
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
@@ -109,7 +117,11 @@ fn menu_bar_row() -> impl IntoElement {
                 ))
                 .child(top_menu(
                     tr("menu.code"),
-                    vec![menu_action(tr("menu.code_lint"), store::trigger_lint).into_element()],
+                    vec![
+                        menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
+                        menu_action(tr("menu.code_format"), store::format_active_file)
+                            .into_element(),
+                    ],
                 ))
                 .child(top_menu(
                     tr("menu.build"),
@@ -939,8 +951,64 @@ fn editor_pane() -> impl IntoElement {
         ))
 }
 
+fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<EditorDiagnostic> {
+    diags
+        .into_iter()
+        .map(|d| {
+            let line0 = d.line.saturating_sub(1);
+            let col0 = d.column.saturating_sub(1);
+            let mut ed = EditorDiagnostic::default();
+            ed.range = EditorRange::new(
+                EditorPosition::new(line0, col0),
+                EditorPosition::new(line0, col0.saturating_add(4)),
+            );
+            ed.severity = match d.severity {
+                DiagnosticSeverity::Error => EditorDiagnosticSeverity::Error,
+                DiagnosticSeverity::Warning => EditorDiagnosticSeverity::Warning,
+                DiagnosticSeverity::Information => EditorDiagnosticSeverity::Info,
+                DiagnosticSeverity::Hint => EditorDiagnosticSeverity::Hint,
+            };
+            ed.message = d.message.into();
+            ed.code = d.code.map(Into::into);
+            ed.source = Some("Open-DevEco LSP".into());
+            ed
+        })
+        .collect()
+}
+
+fn to_editor_completion_kind(kind: CompletionKind) -> EditorCompletionKind {
+    match kind {
+        CompletionKind::Keyword => EditorCompletionKind::Keyword,
+        CompletionKind::Function => EditorCompletionKind::Function,
+        CompletionKind::Method => EditorCompletionKind::Method,
+        CompletionKind::Class => EditorCompletionKind::Class,
+        CompletionKind::Struct => EditorCompletionKind::Struct,
+        CompletionKind::Interface => EditorCompletionKind::Interface,
+        CompletionKind::Property => EditorCompletionKind::Property,
+        CompletionKind::Variable => EditorCompletionKind::Variable,
+        CompletionKind::Snippet => EditorCompletionKind::Snippet,
+        CompletionKind::Text => EditorCompletionKind::Text,
+    }
+}
+
 fn primary_editor_view() -> impl IntoElement {
+    let editor_ref = component_ref::<Editor>();
+    let jump_ref = editor_ref.clone();
+    let _jump_poll = set_interval(Duration::from_millis(60), move || {
+        if let Some((line, col)) = store::take_pending_jump() {
+            if let Some(api) = jump_ref.api::<EditorApi>() {
+                api.scroll_to_line(line);
+                api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
+                api.focus();
+            }
+        }
+    });
+
+    let comp_ref = editor_ref.clone();
+    let def_ref = editor_ref.clone();
+
     editor()
+        .component_ref(&editor_ref)
         .flex_1()
         .w_full()
         .h_full()
@@ -948,9 +1016,52 @@ fn primary_editor_view() -> impl IntoElement {
         .min_h(px(0.0))
         .value(move || Some(store::active_content()))
         .language(move || Some(store::active_editor_language()))
+        .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
+        .completion(true)
+        .completion_trigger_characters(vec![
+            ".".into(),
+            "@".into(),
+            "$".into(),
+            "\"".into(),
+            ":".into(),
+        ])
         .accessibility_label(tr("editor.code_editor"))
         .on_change(move |next: &SharedString| {
             store::update_active_content(next.clone());
+        })
+        .on_completion_request(move |req: &EditorCompletionRequest| {
+            let items: Vec<EditorCompletionItem> =
+                store::request_completions(req.position.line, req.position.column)
+                    .into_iter()
+                    .map(|item| {
+                        let mut ed_item = EditorCompletionItem::new(item.label);
+                        ed_item.kind = Some(to_editor_completion_kind(item.kind));
+                        ed_item.detail = item.detail.map(Into::into);
+                        ed_item.documentation = item.documentation.map(Into::into);
+                        ed_item.insert_text = item.insert_text.map(Into::into);
+                        ed_item
+                    })
+                    .collect();
+            if let Some(api) = comp_ref.api::<EditorApi>() {
+                api.present_completions(req.id, items, Some(false));
+            }
+        })
+        .on_definition_request(move |req: &EditorDefinitionRequest| match req.trigger {
+            EditorDefinitionTrigger::Hover => {
+                if store::lookup_definition(req.position.line, req.position.column, false).is_some()
+                {
+                    if let Some(api) = def_ref.api::<EditorApi>() {
+                        api.present_definition_link(req.id, req.range);
+                    }
+                }
+            }
+            EditorDefinitionTrigger::Press | EditorDefinitionTrigger::Key => {
+                let _ = store::lookup_definition(req.position.line, req.position.column, true);
+            }
+        })
+        .on_hover(move |ev: &EditorHoverEvent| {
+            let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
+            let _ = store::request_hover(ev.position.line, ev.position.column, first_diag);
         })
 }
 

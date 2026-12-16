@@ -8,10 +8,10 @@ use std::sync::{Mutex, OnceLock};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildReport, BuildRequest, BuildTarget, DebugSessionConfig, DeviceInfo, DeviceState,
-    Diagnostic, HiLogEntry, HiLogLevel, LanguageId, LaunchConfig, LogRecordLevel, OutlineSymbol,
-    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, ToolchainSettings,
+    BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig, DeviceInfo,
+    DeviceState, Diagnostic, HiLogEntry, HiLogLevel, HoverInfo, LanguageId, LaunchConfig,
+    LocationLink, LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, TextPosition, ToolchainSettings,
 };
 
 use crate::i18n::{self, LanguageOption};
@@ -241,6 +241,7 @@ struct IdeState {
     status_message: StatusText,
     output_logs: Vec<SharedString>,
     diagnostics: Vec<Diagnostic>,
+    pending_jump: Option<(u32, u32)>,
 }
 
 enum BuildJobKind {
@@ -391,6 +392,7 @@ impl Default for IdeState {
             status_message: StatusText::Key("status.ready"),
             output_logs,
             diagnostics: Vec::new(),
+            pending_jump: None,
         }
     }
 }
@@ -631,6 +633,9 @@ pub fn import_and_open_project(folder: PathBuf) {
         }
     };
 
+    let toolchain = state().with(|s| s.toolchain.clone());
+    let _ = services.lsp.configure_workspace(&project.root, &toolchain);
+
     let db_err = services.project.save_recent_project(&project).err();
     let scanned = services.project.list_project_files(&project.root);
 
@@ -648,6 +653,7 @@ pub fn import_and_open_project(folder: PathBuf) {
     let initial_file_idx = pick_initial_file_index(&files);
     let mut open_tabs = Vec::new();
     let mut active_file_index = None;
+    let mut initial_diagnostics = Vec::new();
     let mut initial_log = format!(
         "[project] Opened {} ({} entries)",
         project.root.display(),
@@ -663,6 +669,10 @@ pub fn import_and_open_project(folder: PathBuf) {
                         entry.language,
                         &text,
                     );
+                    initial_diagnostics = services
+                        .lsp
+                        .lint_document(&entry.full_path, &text)
+                        .unwrap_or_default();
                     entry.content = Some(text.into());
                     open_tabs.push(idx);
                     active_file_index = Some(idx);
@@ -722,6 +732,8 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.rename_error = None;
         s.resources = resources;
         s.outline = initial_outline;
+        s.diagnostics = initial_diagnostics;
+        s.pending_jump = None;
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
         s.selected_module = module_label;
@@ -1436,6 +1448,10 @@ pub fn select_file(index: usize) {
         let _ = services
             .lsp
             .open_document(&full_path, language, loaded_text.as_str());
+        s.diagnostics = services
+            .lsp
+            .lint_document(&full_path, loaded_text.as_str())
+            .unwrap_or_default();
         s.outline = services
             .project
             .extract_outline(&full_path, loaded_text.as_str())
@@ -1468,9 +1484,11 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>) {
 }
 
 pub fn close_tab(index: usize) {
+    let services = app_services();
     state().update(|s| {
         if let Some(file) = s.files.get_mut(index) {
             file.pinned = false;
+            let _ = services.lsp.close_document(&file.full_path);
         }
         if let Some(pos) = s.open_tabs.iter().position(|&t| t == index) {
             s.open_tabs.remove(pos);
@@ -1824,7 +1842,7 @@ pub fn update_active_content(next: SharedString) {
         let Some(idx) = s.active_file_index else {
             return;
         };
-        let full_path = {
+        let (full_path, language) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
@@ -1833,8 +1851,14 @@ pub fn update_active_content(next: SharedString) {
             }
             file.content = Some(next.clone());
             file.dirty = true;
-            file.full_path.clone()
+            (file.full_path.clone(), file.language)
         };
+        let _ = services
+            .lsp
+            .change_document(&full_path, language, next.as_str());
+        if let Ok(diags) = services.lsp.lint_document(&full_path, next.as_str()) {
+            s.diagnostics = diags;
+        }
         s.outline = services
             .project
             .extract_outline(&full_path, next.as_str())
@@ -1861,24 +1885,28 @@ pub fn save_active_file() {
         let Some(idx) = s.active_file_index else {
             return;
         };
-        let (rel_path, write_res) = {
+        let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
             let Some(content) = file.content.as_ref() else {
                 return;
             };
+            let snapshot = content.clone();
             let res = services
                 .project
-                .write_project_file(&file.full_path, content.as_str());
+                .write_project_file(&file.full_path, snapshot.as_str());
             if res.is_ok() {
                 file.dirty = false;
             }
-            (file.path.clone(), res)
+            (file.full_path.clone(), file.path.clone(), snapshot, res)
         };
         match write_res {
             Ok(()) => {
                 log::info!("Saved active file {}", rel_path);
+                if let Ok(diags) = services.lsp.lint_document(&full_path, snapshot.as_str()) {
+                    s.diagnostics = diags;
+                }
                 s.status_message = StatusText::Custom(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
@@ -2276,6 +2304,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 s.open_tabs.push(idx);
             }
             s.active_file_index = Some(idx);
+            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
             s.status_message = StatusText::Custom(
                 format!("{}:{line}:{column}", file.display()).into(),
             );
@@ -2299,12 +2328,14 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                     path: rel.into(),
                     display_name: name.into(),
                     language,
-                    content: Some(text.into()),
+                    content: Some(text.clone().into()),
                     dirty: false,
                     pinned: false,
                 });
                 s.open_tabs.push(idx);
                 s.active_file_index = Some(idx);
+                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+                let _ = services.lsp.open_document(&file, language, &text);
                 s.status_message = StatusText::Custom(
                     format!("{}:{line}:{column}", file.display()).into(),
                 );
@@ -2826,6 +2857,8 @@ pub fn save_toolchain_modal() {
     match services.project.save_toolchain_settings(&draft) {
         Ok(()) => {
             services.device.configure_toolchain(&draft);
+            let root = state().with(|s| s.project.root.clone());
+            let _ = services.lsp.configure_workspace(&root, &draft);
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = false;
@@ -2915,4 +2948,163 @@ pub fn restart_terminal_session() {
 
 pub fn terminal_status() -> SharedString {
     state().with(|s| s.terminal_status.resolve())
+}
+
+/// 返回当前激活文件对应的诊断信息（供编辑器内联波浪线高亮）。
+pub fn active_file_diagnostics() -> Vec<Diagnostic> {
+    state().with(|s| {
+        let Some(idx) = s.active_file_index else {
+            return Vec::new();
+        };
+        let Some(file) = s.files.get(idx) else {
+            return Vec::new();
+        };
+        s.diagnostics
+            .iter()
+            .filter(|d| d.file == file.full_path || d.file.ends_with(file.path.as_str()))
+            .cloned()
+            .collect()
+    })
+}
+
+/// 读取并消费待跳转的光标行列位置（0-based）。
+pub fn take_pending_jump() -> Option<(u32, u32)> {
+    state().with(|s| s.pending_jump).and_then(|pos| {
+        state().update(|s| s.pending_jump = None);
+        Some(pos)
+    })
+}
+
+/// 使用 LSP / oxc_codegen 格式化当前打开的源码文件。
+pub fn format_active_file() {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let (full_path, rel_path, display_name, language, content) = {
+            let Some(file) = s.files.get(idx) else {
+                return;
+            };
+            (
+                file.full_path.clone(),
+                file.path.clone(),
+                file.display_name.clone(),
+                file.language,
+                file.content.clone().unwrap_or_default(),
+            )
+        };
+        match services.lsp.format_document(&full_path, content.as_str()) {
+            Ok(formatted) => {
+                if formatted != content.as_str() {
+                    if let Some(file) = s.files.get_mut(idx) {
+                        file.content = Some(formatted.clone().into());
+                        file.dirty = true;
+                    }
+                    let _ = services
+                        .lsp
+                        .change_document(&full_path, language, &formatted);
+                    s.outline = services
+                        .project
+                        .extract_outline(&full_path, &formatted)
+                        .unwrap_or_default();
+                    if let Ok(diags) = services.lsp.lint_document(&full_path, &formatted) {
+                        s.diagnostics = diags;
+                    }
+                }
+                s.status_message = StatusText::Custom(
+                    format!("{}{}", nsh_core::t!("status.formatted_file"), display_name).into(),
+                );
+                push_log(s, format!("[lsp] Formatted {rel_path}"));
+            }
+            Err(err) => {
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.format_failed"), format_err_detail(&err))
+                        .into(),
+                );
+                push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
+            }
+        }
+    });
+}
+
+/// 在当前激活文件中查询代码补全候选项（0-based 行列）。
+pub fn request_completions(line: u32, column: u32) -> Vec<CompletionItem> {
+    let services = app_services();
+    let Some((full_path, content)) = state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+    }) else {
+        return Vec::new();
+    };
+    services
+        .lsp
+        .complete(&full_path, content.as_str(), TextPosition { line, column })
+        .unwrap_or_default()
+}
+
+/// 查询当前位置悬浮提示并更新状态栏摘要（0-based 行列）。
+pub fn request_hover(line: u32, column: u32, inline_diag: Option<&str>) -> Option<HoverInfo> {
+    let services = app_services();
+    let (full_path, content) = state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+    })?;
+    let info = services
+        .lsp
+        .hover(&full_path, content.as_str(), TextPosition { line, column })
+        .ok()
+        .flatten();
+
+    let summary = inline_diag
+        .map(str::to_owned)
+        .or_else(|| {
+            info.as_ref().map(|h| {
+                h.contents
+                    .lines()
+                    .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
+                    .unwrap_or(h.contents.as_str())
+                    .trim()
+                    .to_owned()
+            })
+        });
+    if let Some(text) = summary {
+        state().update(|s| {
+            s.status_message = StatusText::Custom(
+                format!("{}{text}", nsh_core::t!("status.hover_prefix")).into(),
+            );
+        });
+    }
+    info
+}
+
+/// 查询符号定义位置（0-based 行列），并按需触发文件/光标跳转。
+pub fn lookup_definition(line: u32, column: u32, jump: bool) -> Option<LocationLink> {
+    let services = app_services();
+    let (full_path, content) = state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+    })?;
+    let found = services
+        .lsp
+        .goto_definition(&full_path, content.as_str(), TextPosition { line, column })
+        .ok()
+        .flatten();
+    if jump {
+        if let Some(ref loc) = found {
+            open_diagnostic_location(
+                loc.file.clone(),
+                loc.range.start.line + 1,
+                loc.range.start.column + 1,
+            );
+        } else {
+            state().update(|s| {
+                s.status_message = StatusText::Key("status.goto_def_not_found");
+            });
+        }
+    }
+    found
 }

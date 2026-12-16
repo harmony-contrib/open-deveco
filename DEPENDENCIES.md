@@ -59,7 +59,7 @@
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `oxc_*` crates) | `ohos-rs` | 极速 `.ets` / `.ts` 解析、Code Formatting、内置 `oxlint` ArkTS 规则检查 | 可直接集成（Rust 原生） |
+| **ArkTS 解析 / Lint / 格式化** | `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`, MIT，离线已集成)；`ohos-rs/oxc-ark` (`oxk`) 参考规则 | crates.io / `ohos-rs` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查（已于 `crates/lsp` 落地） | 已集成（Rust 原生） |
 | **ArkTS 完整 LSP 与语义检查** | `@arkts/language-server`、`packages/language-service`、`packages/language-plugin`、`packages/vfs` | `ohosvscode/arkTS` | 基于 **Volar** 架构的 LSP，处理补全、跳转定义（F12）、重命名、Hover、ArkUI DSL 虚拟代码映射 | Node.js 运行时依赖（需内置 Node/Bun Sidecar 拉起） |
 | **ArkTS 编译器前端** | `ohos-typescript`（OpenHarmony `third_party_typescript`） | OpenHarmony / `ohosvscode` | 提供 `ScriptKind.ETS`、ArkUI 装饰器（`@Component`、`@State` 等）与 SDK `.d.ts` 类型检查 | `@arkts/language-server` 核心依赖 |
 | **ArkTS 纯 Rust 类型推导** | `[占位: Rust ArkTS Semantic / Type Checker]` | 待定 / 未来替代 | 若要彻底摆脱 Node.js 版 `ohos-typescript`，需等待 `oxc` 类型检查器 + ArkTS 规则完善 | **`[占位 / 暂无成熟开源方案]`** |

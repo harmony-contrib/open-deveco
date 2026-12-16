@@ -4,7 +4,7 @@
 
 ---
 
-## 一、阶段里程碑文档（Phase 0 ~ Phase 3 已完成）
+## 一、阶段里程碑文档（Phase 0 ~ Phase 4 已完成）
 
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
@@ -12,6 +12,7 @@
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 4.1 经典界面、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm` / `hvigorw` / `hap-sign-tool` 异步构建签名与 `hdc` / `hilog` 全链路闭环 | 已完成 |
+| [phase-4-lsp-lint-format.md](./phase-4-lsp-lint-format.md) | **Phase 4** | `oxc_parser`/`oxc_codegen`、`json5` 校验、Stdio JSON-RPC Sidecar 与编辑器补全/诊断/跳转 | 已完成 |
 
 完整远期路线图见根目录 [../PLAN.md](../PLAN.md)。
 
@@ -33,7 +34,8 @@
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、`hilog` 实时采集、`portable-pty` 终端 | 可用（PTY 完整 / HDC 需 CLI） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、全局注入与三端应用图标 | 核心可用 |
-| [module-stubs-p4-p6.md](./module-stubs-p4-p6.md) | `lsp` / `dap` / `preview` / `profiler` | Phase 4~6 独立占位 Crate 与待对接协议说明 | 骨架 / 占位 |
+| [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | `oxc_parser`/`oxc_codegen`、JSON5 校验与 `@arkts/language-server`/`clangd` JSON-RPC 客户端 | 核心可用 |
+| [module-stubs-p4-p6.md](./module-stubs-p4-p6.md) | `dap` / `preview` / `profiler` | Phase 5~6 独立占位 Crate 与待对接协议说明 | 骨架 / 占位 |
 
 ---
 
@@ -47,6 +49,7 @@ cargo check --workspace -j 1
 
 # 单独测试某一功能模块（无需 GUI 环境）
 cargo test -p open-deveco-project -j 1
+cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 cargo test -p open-deveco-build -j 1
 cargo test -p open-deveco-device -j 1
 cargo test -p open-deveco-log -j 1 -- --test-threads=1

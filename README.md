@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），当前聚焦 **Windows / Linux / macOS** 桌面平台（`crates/desktop`），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，先落地桌面版同时为未来无缝适配鸿蒙版打好 UI 跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 3**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、YAML 四语言切换、三级文件日志、SQLite 项目与工具链配置持久化、DevEco 4.1 三栏工作区、工程深度解析、`$r()` 资源索引、`notify` 文件监听、`portable-pty` 终端、`ohpm` / `hvigorw` / `hap-sign-tool` 异步构建签名以及 `hdc` / `hilog` 闭环）。各阶段与独立模块协同说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 4**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、YAML 四语言切换、三级文件日志、SQLite 项目与工具链配置持久化、DevEco 4.1 三栏工作区、工程深度解析、`$r()` 资源索引、`notify` 文件监听、`portable-pty` 终端、`ohpm` / `hvigorw` / `hap-sign-tool` 异步构建签名、`hdc` / `hilog` 闭环，以及基于 `oxc_parser`/`oxc_codegen`/`json5` 与 `@arkts/language-server`/`clangd` JSON-RPC 2.0 客户端的多语言诊断、补全、悬浮提示、定义跳转与格式化）。各阶段与独立模块协同说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 

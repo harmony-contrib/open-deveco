@@ -1,21 +1,6 @@
-# 模块文档：Phase 4~6 独立扩展/占位模块（`lsp` / `dap` / `preview` / `profiler`）
+# 模块文档：Phase 5~6 独立扩展/占位模块（`dap` / `preview` / `profiler`）
 
-以下 4 个 Crate 已按 [../AGENTS.md](../AGENTS.md) 拆分为独立 Workspace 成员并完成 `core` Trait 骨架与基础 `log` 埋点，协作者可在不修改其他模块内部实现的前提下并行认领开发：
-
----
-
-## 1. `open-deveco-lsp`（[../crates/lsp/](../crates/lsp/) — Phase 4）
-
-- **当前实现**：`LspManager` 实现 `LspService`（`open_document` / `format_document` / `lint_document`）。
-- **协同规划（见 [../PLAN.md](../PLAN.md) Phase 4 & [../DEPENDENCIES.md](../DEPENDENCIES.md)）**：
-  1. 嵌入 `ohos-rs/oxc-ark` 提供 `.ets` / `.ts` 快速语法解析、Code Linter 与格式化；
-  2. 基于 JSON-RPC 2.0 Stdio 客户端托管 `@arkts/language-server`（Node Sidecar + `ohos-typescript`）实现补全、Hover、跳转定义、重命名；
-  3. 集成 `json5` + JSON Schema 校验与 NDK `clangd`（`compile_commands.json`）。
-- **测试命令**：`cargo test -p open-deveco-lsp -j 1`
-
----
-
-## 2. `open-deveco-dap`（[../crates/dap/](../crates/dap/) — Phase 5）
+以下 3 个 Crate 已按 [../AGENTS.md](../AGENTS.md) 拆分为独立 Workspace 成员并完成 `core` Trait 骨架与基础 `log` 埋点，协作者可在不修改其他模块内部实现的前提下并行认领开发（原在此文档中的 `open-deveco-lsp` 已于 Phase 4 完成落地，独立文档见 [./module-lsp.md](./module-lsp.md)）：
 
 - **当前实现**：`DapManager` 实现 `DapService`（`start_session` / `stop_session`）。
 - **协同规划（见 [../PLAN.md](../PLAN.md) Phase 5）**：

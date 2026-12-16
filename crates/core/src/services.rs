@@ -3,18 +3,52 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, DebugSessionConfig,
-    DebugSessionHandle, DeviceInfo, Diagnostic, HiLogEntry, LanguageId, LaunchConfig,
-    LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig,
+    DebugSessionHandle, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo, LanguageId, LaunchConfig,
+    LocationLink, LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, TextPosition, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
     fn name(&self) -> &'static str;
+    fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()>;
+    fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
+        self.open_document(path, language, content)
+    }
+    fn close_document(&self, _path: &Path) -> CoreResult<()> {
+        Ok(())
+    }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
+    fn complete(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<CompletionItem>> {
+        Ok(Vec::new())
+    }
+    fn hover(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Option<HoverInfo>> {
+        Ok(None)
+    }
+    fn goto_definition(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Option<LocationLink>> {
+        Ok(None)
+    }
+    fn shutdown(&self) -> CoreResult<()> {
+        Ok(())
+    }
 }
 
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。

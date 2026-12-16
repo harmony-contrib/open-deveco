@@ -229,7 +229,7 @@ mod tests {
     fn desktop_assembles_all_independent_modules() {
         let services = assemble_services();
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
-        assert_eq!(state.lsp_backend, "lsp-manager(stub)");
+        assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.preview_backend, "preview-service(placeholder)");
     }
 
