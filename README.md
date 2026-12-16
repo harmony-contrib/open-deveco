@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），当前聚焦 **Windows / Linux / macOS** 桌面平台（`crates/desktop`），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，先落地桌面版同时为未来无缝适配鸿蒙版打好 UI 跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 2**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、SQLite 最近项目与 SDK/工具链配置持久化、DevEco 三栏工作区、多标签拆分/固定/右键管理、`build-profile.json5`/`module.json5` 深度解析、`$r()` 资源索引、文件结构大纲、`notify` 磁盘监听及 `portable-pty` 交互式内置终端）。下一步按 [PLAN.md](./PLAN.md) 推进 **Phase 3（构建签名流水线与 HDC/HiLog 闭环）**。
+> **当前状态**：已完成 **Phase 0 ~ Phase 3**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、YAML 四语言切换、三级文件日志、SQLite 项目与工具链配置持久化、DevEco 4.1 三栏工作区、工程深度解析、`$r()` 资源索引、`notify` 文件监听、`portable-pty` 终端、`ohpm` / `hvigorw` / `hap-sign-tool` 异步构建签名以及 `hdc` / `hilog` 闭环）。各阶段与独立模块协同说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
@@ -39,8 +39,9 @@ open-deveco/
     ├── lsp/           # 多语言 LSP、oxc-ark 集成、格式化与 Lint
     ├── project/       # Hvigor 工程模型、配置解析与资源索引
     ├── build/         # hvigorw / ohpm / 签名构建流水线
-    ├── device/        # hdc 通信、设备与模拟器管理、hilog 采集
+    ├── device/        # hdc 通信、设备与模拟器管理、hilog 采集、PTY 终端
     ├── dap/           # ArkTS / Native 调试会话管理
+    ├── log/           # 三级文件日志（Info/Warning/Error）与轮转管理
     ├── preview/       # [占位] ArkUI Previewer 适配层
     ├── profiler/      # [占位] 性能与内存分析适配层
     └── desktop/       # 桌面版宿主入口（Windows / Linux / macOS，统一基于 nsh-platform-gpui）
@@ -50,7 +51,8 @@ open-deveco/
 
 ## 相关文档
 
-- [PLAN.md](./PLAN.md) — 分阶段开发计划与路线图（UI/GPUI 基线已定，后续 Phase 2~6 推进规划）
+- [docs/README.md](./docs/README.md) — **协同开发文档中心（按 Phase 与按 Crate 拆分）**
+- [PLAN.md](./PLAN.md) — 分阶段开发计划与路线图（Phase 0~6）
 - [DEPENDENCIES.md](./DEPENDENCIES.md) — 所需开源库、工具链依赖及闭源缺口占位清单
 - [AGENTS.md](./AGENTS.md) — 模块边界规则、GPL-3.0 协议规范与开发约定
 

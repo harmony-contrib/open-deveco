@@ -12,7 +12,7 @@ use std::sync::Arc;
 use nsh_core::platform::Appearance;
 use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
-use open_deveco_core::{AppServices, LogRecordLevel, ProjectService};
+use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectService};
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
 use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
@@ -61,11 +61,16 @@ fn assemble_services() -> AppServices {
         })
     });
 
+    let device = Arc::new(DeviceManager::new());
+    if let Ok(toolchain) = project.load_toolchain_settings() {
+        device.configure_toolchain(&toolchain);
+    }
+
     AppServices {
         lsp: Arc::new(LspManager::new()),
         project,
         build: Arc::new(BuildRunner::new()),
-        device: Arc::new(DeviceManager::new()),
+        device,
         dap: Arc::new(DapManager::new()),
         preview: Arc::new(PlaceholderPreviewService::new()),
         profiler: Arc::new(PlaceholderProfilerService::new()),

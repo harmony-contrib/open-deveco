@@ -130,6 +130,97 @@ pub struct BuildArtifact {
     pub signed: bool,
 }
 
+/// `build-profile.json5` 中的签名配置项（用于 `hap-sign-tool.jar` 本地签名）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SigningConfig {
+    pub name: String,
+    pub material_type: Option<String>,
+    pub store_file: Option<PathBuf>,
+    pub store_password: Option<String>,
+    pub key_alias: Option<String>,
+    pub key_password: Option<String>,
+    pub sign_alg: Option<String>,
+    pub profile: Option<PathBuf>,
+    pub certpath: Option<PathBuf>,
+}
+
+/// 构建任务请求参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildRequest {
+    pub workspace_root: PathBuf,
+    pub module_name: String,
+    pub product_name: String,
+    pub target: Option<BuildTarget>,
+    pub sign: bool,
+    pub toolchain: ToolchainSettings,
+}
+
+/// 同步或构建流水线执行结果报告。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildReport {
+    pub success: bool,
+    pub artifact: Option<BuildArtifact>,
+    pub logs: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub elapsed_ms: u64,
+}
+
+/// HiLog 日志等级（D/I/W/E/F）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum HiLogLevel {
+    Debug = 0,
+    #[default]
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+    Fatal = 4,
+}
+
+impl HiLogLevel {
+    pub const fn as_char(self) -> char {
+        match self {
+            Self::Debug => 'D',
+            Self::Info => 'I',
+            Self::Warn => 'W',
+            Self::Error => 'E',
+            Self::Fatal => 'F',
+        }
+    }
+
+    pub fn parse_char(ch: char) -> Option<Self> {
+        match ch.to_ascii_uppercase() {
+            'D' => Some(Self::Debug),
+            'I' => Some(Self::Info),
+            'W' => Some(Self::Warn),
+            'E' => Some(Self::Error),
+            'F' => Some(Self::Fatal),
+            _ => None,
+        }
+    }
+}
+
+/// 结构化 HiLog 单行记录（来自 `hdc shell hilog`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiLogEntry {
+    pub timestamp: String,
+    pub pid: u32,
+    pub tid: u32,
+    pub level: HiLogLevel,
+    pub domain: String,
+    pub tag: String,
+    pub message: String,
+    pub raw: String,
+}
+
+/// 拉起设备端 Ability 参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchConfig {
+    pub device_id: String,
+    pub bundle_name: String,
+    pub ability_name: String,
+    pub module_name: Option<String>,
+}
+
 /// 设备连接状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceState {

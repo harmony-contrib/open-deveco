@@ -1,0 +1,228 @@
+//! 跨平台异步/流式子进程调度器（支持实时输出采集、超时控制与取消令牌）。
+
+use std::env;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use open_deveco_core::{CoreError, CoreResult, ToolchainSettings};
+
+#[derive(Debug, Clone)]
+pub(crate) struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub extra_env: Vec<(String, String)>,
+    pub extra_path_dirs: Vec<PathBuf>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CommandOutput {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub lines: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        !self.timed_out && !self.cancelled && self.exit_code == Some(0)
+    }
+}
+
+pub(crate) fn push_stream_line(buf: &Arc<Mutex<Vec<String>>>, line: impl Into<String>) {
+    let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+    guard.push(line.into());
+    if guard.len() > 2000 {
+        let drop_len = guard.len() - 2000;
+        guard.drain(0..drop_len);
+    }
+}
+
+pub(crate) fn toolchain_env_and_paths(
+    toolchain: &ToolchainSettings,
+) -> (Vec<(String, String)>, Vec<PathBuf>) {
+    let mut env_pairs = Vec::new();
+    let mut path_dirs = Vec::new();
+
+    if let Some(sdk) = toolchain.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
+        env_pairs.push(("DEVECO_SDK_HOME".to_owned(), sdk.to_owned()));
+        env_pairs.push(("OHOS_SDK_HOME".to_owned(), sdk.to_owned()));
+        let sdk_path = Path::new(sdk);
+        path_dirs.push(sdk_path.join("toolchains"));
+        path_dirs.push(sdk_path.join("default").join("openharmony").join("toolchains"));
+        path_dirs.push(sdk_path.join("default").join("hms").join("toolchains"));
+    }
+
+    if let Some(java) = toolchain.java_home.as_deref().filter(|s| !s.trim().is_empty()) {
+        env_pairs.push(("JAVA_HOME".to_owned(), java.to_owned()));
+        path_dirs.push(Path::new(java).join("bin"));
+    }
+
+    for tool_opt in [&toolchain.node_path, &toolchain.ohpm_path, &toolchain.hvigorw_path] {
+        if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(parent) = Path::new(tool).parent() {
+                if !parent.as_os_str().is_empty() {
+                    path_dirs.push(parent.to_path_buf());
+                }
+            }
+        }
+    }
+
+    (env_pairs, path_dirs)
+}
+
+pub(crate) fn resolve_executable(
+    explicit: Option<&str>,
+    names: &[&str],
+    extra_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(path_str) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(path_str);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    for dir in extra_dirs {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn run_streaming_command(
+    spec: &CommandSpec,
+    stream_buf: &Arc<Mutex<Vec<String>>>,
+    cancel_flag: &Arc<AtomicBool>,
+) -> CoreResult<CommandOutput> {
+    let start = Instant::now();
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .current_dir(&spec.cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    for (k, v) in &spec.extra_env {
+        cmd.env(k, v);
+    }
+
+    if !spec.extra_path_dirs.is_empty() {
+        let existing = env::var_os("PATH").unwrap_or_default();
+        let mut combined = spec.extra_path_dirs.clone();
+        combined.extend(env::split_paths(&existing));
+        if let Ok(joined) = env::join_paths(combined) {
+            cmd.env("PATH", joined);
+        }
+    }
+
+    let header = format!("$ {} {}", spec.program.display(), spec.args.join(" "));
+    push_stream_line(stream_buf, header);
+
+    let mut child = cmd.spawn().map_err(|err| {
+        CoreError::ProcessFailed(format!(
+            "failed to spawn {}: {err}",
+            spec.program.display()
+        ))
+    })?;
+
+    let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let stdout_handle = child.stdout.take().map(|out| {
+        let stream = Arc::clone(stream_buf);
+        let all = Arc::clone(&collected);
+        thread::spawn(move || {
+            let reader = BufReader::new(out);
+            for line in reader.lines().map_while(Result::ok) {
+                push_stream_line(&stream, line.clone());
+                all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+            }
+        })
+    });
+
+    let stderr_handle = child.stderr.take().map(|err_pipe| {
+        let stream = Arc::clone(stream_buf);
+        let all = Arc::clone(&collected);
+        thread::spawn(move || {
+            let reader = BufReader::new(err_pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                push_stream_line(&stream, line.clone());
+                all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+            }
+        })
+    });
+
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let mut exit_code = None;
+
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            cancelled = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            push_stream_line(stream_buf, "[build] Process cancelled by user");
+            break;
+        }
+        if start.elapsed() >= spec.timeout {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            push_stream_line(
+                stream_buf,
+                format!("[build] Process timed out after {}s", spec.timeout.as_secs()),
+            );
+            break;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_code = status.code();
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(err) => {
+                let _ = child.kill();
+                return Err(CoreError::ProcessFailed(format!(
+                    "failed waiting on {}: {err}",
+                    spec.program.display()
+                )));
+            }
+        }
+    }
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    let lines = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Ok(CommandOutput {
+        exit_code,
+        timed_out,
+        cancelled,
+        lines,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}

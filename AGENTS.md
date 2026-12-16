@@ -24,14 +24,17 @@ open-deveco/
 ├── LICENSE                    # GPL-3.0 版权文件
 ├── AGENTS.md                  # 本规范文件
 ├── DEPENDENCIES.md            # 依赖调研与占位清单
+├── PLAN.md                    # 分阶段开发计划与路线图
+├── docs/                      # 协同开发文档中心（按 Phase 与按独立 Crate 一一对应拆分）
 └── crates/
     ├── core/                  # 公共抽象层：领域模型、通用 Trait、事件/消息总线、错误类型（极薄，不含具体实现）
     ├── ui/                    # 【独立模块】基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 界面、编辑器视图、面板与控件库（只依赖 core 抽象，不直接绑定平台后端）
     ├── lsp/                   # 【独立模块】多语言 LSP 管理、oxc-ark (oxk) 集成、@arkts/language-server、clangd 调度
-    ├── project/               # 【独立模块】Hvigor 工程识别、oh-package.json5 / module.json5 解析、$r() 资源索引
+    ├── project/               # 【独立模块】Hvigor 工程识别、oh-package.json5 / module.json5 解析、$r() 资源索引、SQLite 与磁盘监听
     ├── build/                 # 【独立模块】hvigorw / ohpm / restool / hap-sign-tool 构建与签名流水线
-    ├── device/                # 【独立模块】hdc_rs / hdc CLI 通信、设备管理、hilog 采集、QEMU 模拟器管理
+    ├── device/                # 【独立模块】hdc_rs / hdc CLI 通信、设备管理、hilog 采集、QEMU 模拟器管理、PTY 终端
     ├── dap/                   # 【独立模块】arkts-dap / CDP 桥接、lldb-dap Native 调试会话管理
+    ├── log/                   # 【独立模块】三级文件日志（Info/Warning/Error）与轮转记录模块
     ├── preview/               # 【独立模块 / 占位】ArkUI Previewer 抽象接口与后端适配（预留热重载 / PC 预览实现）
     ├── profiler/              # 【独立模块 / 占位】CPU/Heap 采样解析、Trace 采集与分析数据适配
     └── desktop/               # 桌面版宿主入口（Windows / Linux / macOS，统一基于 nsh-platform-gpui 装配并启动各独立模块；未来鸿蒙版可独立新增 harmonyos 宿主入口）
@@ -41,7 +44,7 @@ open-deveco/
 
 1. **单向依赖、禁止循环依赖**：
    - `core` 不得依赖任何业务模块（`ui`、`lsp`、`build`、`device` 等）。
-   - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
+   - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
 2. **UI 与底层能力彻底分离**：
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw` 子进程、解析 AST 或直接处理底层 socket/LSP 协议细节。
    - `ui` 统一基于 **NSH（`nsh-core` + `nsh-base`）** 构建，不直接依赖具体平台的 `nsh-platform-*` crate；只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，从而做到：
@@ -61,4 +64,5 @@ open-deveco/
 
 - **先查清单再引库**：新增依赖前请先对照 [DEPENDENCIES.md](./DEPENDENCIES.md)，优先复用已规划的组件（如 `ohos-rs/oxc-ark`、`hdc_rs`、`ohosvscode/arkts-dap` 等），并在引入后同步更新 `DEPENDENCIES.md`。
 - **外部进程隔离**：调用 `hvigorw`、`ohpm`、`hdc`、`hap-sign-tool.jar`、`@arkts/language-server` 等外部 CLI / Sidecar 时，统一收口在各自模块的 runner 封装中，做好超时、取消（Cancellation）、标准输出/错误流解析与跨平台路径处理。
+- **分阶段与分模块同步沉淀文档（`docs/`）**：每完成一个阶段（Phase）或新增/重构一个独立模块（Crate），必须在 [docs/](./docs/README.md) 目录下按「一阶段一个 `.md` 文件（`phase-<N>-*.md`）、一模块一个 `.md` 文件（`module-<name>.md`）」的原则新增或更新对应文档，并同步维护 [docs/README.md](./docs/README.md) 与 [PLAN.md](./PLAN.md)，明确模块职责边界、核心接口、目录文件说明、占位/扩展点及独立验证命令，方便多人协同开发。
 - **构建与测试并发限制**：在本地执行 `cargo build`、`cargo check`、`cargo test`、`cargo clippy` 等命令时，默认附加 `-j 1` 以避免并发编译导致内存溢出。

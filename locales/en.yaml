@@ -195,6 +195,14 @@ panels:
   refresh_devices: "Refresh Devices"
   problems_empty: "No problems detected in active workspace."
   hilog_waiting: "HiLog stream waiting for connected HarmonyOS / OpenHarmony device..."
+  hilog_start: "Start HiLog"
+  hilog_stop: "Stop HiLog"
+  hilog_clear: "Clear"
+  hilog_filter_placeholder: "Filter by Tag / PID / keyword"
+  hilog_all: "All"
+  device_none: "No connected device detected. Connect a device or start an emulator, then refresh."
+  build_cancel: "Stop"
+  build_clear: "Clear"
 
 status:
   ready: "Ready"

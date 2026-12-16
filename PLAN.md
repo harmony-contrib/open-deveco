@@ -11,8 +11,8 @@
 | **Phase 0** | 架构规范与多 Crate 空壳 | GPL-3.0 协议、10 个独立 Workspace Crate、接口 Trait 抽象与依赖调研 | 全部 10 个 crate | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成（UI 已敲定）** |
 | **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
-| **Phase 3** | 构建、签名与设备日志闭环 | `ohpm` / `hvigorw` / `hap-sign-tool` 流水线 + `hdc_rs`/`hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui` | **下一步** |
-| **Phase 4** | 多语言 LSP、Lint 与格式化 | 集成 `oxc-ark`（极速 Parse/Format/Lint）、`@arkts/language-server` Sidecar、JSON5 Schema、`clangd` | `lsp`, `core`, `ui` | 待开始 |
+| **Phase 3** | 构建、签名与设备日志闭环 | `ohpm` / `hvigorw` / `hap-sign-tool` 流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 4** | 多语言 LSP、Lint 与格式化 | 集成 `oxc-ark`（极速 Parse/Format/Lint）、`@arkts/language-server` Sidecar、JSON5 Schema、`clangd` | `lsp`, `core`, `ui` | **下一步** |
 | **Phase 5** | ArkTS & Native 断点调试 | 集成 `arkts-dap`（DAP ↔ CDP）与 `lldb-dap`，实现断点、调用栈、变量监视与混合调试 | `dap`, `device`, `core`, `ui` | 待开始 |
 | **Phase 6** | 预览器、Inspector、Profiler 与 VCS | `rich_previewer` 渲染、UI 布局树检查、CPU/Heap 火焰图、FaultLog 反解、Git / 本地历史与项目模板 | `preview`, `profiler`, `ui` | 待开始 |
 
@@ -43,7 +43,7 @@
 
 ---
 
-### Phase 3：构建、签名与设备/日志全链路闭环（`crates/build` + `crates/device`）
+### Phase 3：构建、签名与设备/日志全链路闭环（已完成）
 
 **目标**：实现从源代码一键 Sync → Build → Sign → Install → Launch → 查看 HiLog 的完整开发调试前置闭环。
 

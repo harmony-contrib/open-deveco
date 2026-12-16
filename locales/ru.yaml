@@ -195,6 +195,14 @@ panels:
   refresh_devices: "Обновить устройства"
   problems_empty: "В текущем проекте проблем не обнаружено."
   hilog_waiting: "Ожидание потока HiLog от подключённого устройства HarmonyOS / OpenHarmony..."
+  hilog_start: "Запустить HiLog"
+  hilog_stop: "Остановить"
+  hilog_clear: "Очистить"
+  hilog_filter_placeholder: "Фильтр по Tag / PID / тексту"
+  hilog_all: "Все"
+  device_none: "Устройства не обнаружены. Подключите устройство или эмулятор и обновите список."
+  build_cancel: "Остановить"
+  build_clear: "Очистить"
 
 status:
   ready: "Готово"

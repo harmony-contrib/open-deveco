@@ -1,0 +1,40 @@
+# 模块文档：`open-deveco-core`（`crates/core`）
+
+- **路径**：[../crates/core/](../crates/core/)
+- **定位**：全工作区唯一共享抽象层，**不得依赖任何业务模块**。
+- **外部依赖**：无（纯 Rust 标准库）。
+
+---
+
+## 1. 文件结构
+
+| 文件 | 职责 |
+| :--- | :--- |
+| [../crates/core/src/lib.rs](../crates/core/src/lib.rs) | 导出错误类型、领域模型 DTO 与全部服务 Trait |
+| [../crates/core/src/error.rs](../crates/core/src/error.rs) | 统一错误枚举 `CoreError`（`NotImplemented` / `InvalidInput` / `ProcessFailed` / `Internal`）与 `CoreResult<T>` |
+| [../crates/core/src/model.rs](../crates/core/src/model.rs) | 跨模块数据 DTO 定义 |
+| [../crates/core/src/services.rs](../crates/core/src/services.rs) | 跨模块服务接口 Trait 与聚合容器 `AppServices` |
+
+---
+
+## 2. 核心 Trait 与服务容器
+
+`AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs#L130-L141)）持有 9 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
+
+- `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint
+- `project: Arc<dyn ProjectService>` — 工程解析、文件 CRUD、`$r()` 索引、大纲、SQLite 历史与设置、磁盘监听
+- `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `drain_output` / `cancel_active`
+- `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `start_hilog` / `drain_hilog` / `stop_hilog`
+- `dap: Arc<dyn DapService>` — 调试会话启停（Phase 5）
+- `preview: Arc<dyn PreviewService>` — 预览器状态与启停（Phase 6）
+- `profiler: Arc<dyn ProfilerService>` — 性能采样启停（Phase 6）
+- `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
+- `log: Arc<dyn LogService>` — 日志记录等级切换、目录查询与文件日志读写
+
+---
+
+## 3. 协同修改约定
+
+- **只放契约，不放实现**：禁止在 `crates/core` 中引入文件解析库、数据库驱动或子进程调用。
+- **演进 Trait 时优先提供默认方法或同步更新所有实现方**：修改 Trait 签名后需检查 `crates/ui/src/services.rs` 中的 `FallbackStub` 以及对应业务 Crate。
+- **测试命令**：`cargo test -p open-deveco-core -j 1`

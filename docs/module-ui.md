@@ -1,0 +1,34 @@
+# 模块文档：`open-deveco-ui`（`crates/ui`）
+
+- **路径**：[../crates/ui/](../crates/ui/)
+- **定位**：基于 **NSH（`nsh-core` + `nsh-base` 0.9.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
+- **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
+
+---
+
+## 1. 文件结构
+
+| 文件 | 职责 |
+| :--- | :--- |
+| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`TitleBarStyle::Hidden` 窗口属性设置、字体/主题/i18n 初始化及无头 UI 测试 |
+| [../crates/ui/src/store.rs](../crates/ui/src/store.rs) | `IdeState` 全局响应式信号仓库：工程树、多标签/拆分/固定、构建线程与流轮询、HiLog 过滤、设置读写 |
+| [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
+| [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、语言与日志等级卡片） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区（菜单标题栏、配置条、左/右工具条、多标签编辑器、Build/Problems/HiLog/Terminal、弹窗） |
+| [../crates/ui/src/settings.rs](../crates/ui/src/settings.rs) | SDK 与工具链路径设置弹窗（自动探测与 SQLite 保存） |
+| [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
+| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
+| [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 内嵌 `assets/lucide.woff2` 码点常量与 `assets/icon.svg` |
+| [../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) | 多语言 YAML 加载器（[../locales/](../locales/) 下 `zh-CN.yaml` / `zh-TW.yaml` / `en.yaml` / `ru.yaml`）与响应式 `tr` / `tr_string` |
+
+---
+
+## 2. 协作者开发指南
+
+1. **NSH 响应式规则**：
+   - 组件与 `each()` 闭包只执行一次；凡需随语言、主题或状态热更新的文本、颜色、可见性，必须传响应式闭包（如 `tr("key")` 或 `move || ...`），不要传一次性静态 `&str`。
+   - 凡调用 `global::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
+2. **新增界面文案**：
+   - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
+   - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
+3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面与 4 语种实时切换测试）。

@@ -195,6 +195,14 @@ panels:
   refresh_devices: "刷新设备"
   problems_empty: "当前工作区未检测到问题。"
   hilog_waiting: "正在等待已连接的 HarmonyOS / OpenHarmony 设备输出 HiLog..."
+  hilog_start: "开始采集 HiLog"
+  hilog_stop: "停止 HiLog"
+  hilog_clear: "清空"
+  hilog_filter_placeholder: "过滤 Tag / PID / 关键字"
+  hilog_all: "全部"
+  device_none: "未检测到在线设备，请连接真机或启动模拟器后点击刷新"
+  build_cancel: "停止"
+  build_clear: "清空日志"
 
 status:
   ready: "就绪"

@@ -2,11 +2,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, OnceLock};
 
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildTarget, DebugSessionConfig, Diagnostic, LanguageId, LogRecordLevel, OutlineSymbol,
+    BuildReport, BuildRequest, BuildTarget, DebugSessionConfig, DeviceInfo, DeviceState,
+    Diagnostic, HiLogEntry, HiLogLevel, LanguageId, LaunchConfig, LogRecordLevel, OutlineSymbol,
     PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
     ResourceEntry, ToolchainSettings,
 };
@@ -203,10 +206,41 @@ struct IdeState {
     show_bottom_panel: bool,
     selected_module: SharedString,
     selected_target: BuildTarget,
+    devices: Vec<DeviceInfo>,
+    selected_device_id: Option<String>,
     device_summary: SharedString,
+    hilog_entries: Vec<HiLogEntry>,
+    hilog_running: bool,
+    hilog_min_level: HiLogLevel,
+    hilog_filter: String,
+    build_busy: bool,
     status_message: SharedString,
     output_logs: Vec<SharedString>,
     diagnostics: Vec<Diagnostic>,
+}
+
+enum BuildJobKind {
+    Sync,
+    Build,
+    Run {
+        device_id: String,
+        bundle_name: String,
+        ability_name: String,
+        module_name: String,
+    },
+}
+
+struct BuildJobOutcome {
+    kind: BuildJobKind,
+    report: Result<BuildReport, String>,
+    deploy_note: Option<Result<String, String>>,
+    started_hilog: bool,
+}
+
+static PENDING_BUILD_RX: OnceLock<Mutex<Option<Receiver<BuildJobOutcome>>>> = OnceLock::new();
+
+fn build_rx_slot() -> &'static Mutex<Option<Receiver<BuildJobOutcome>>> {
+    PENDING_BUILD_RX.get_or_init(|| Mutex::new(None))
 }
 
 impl Default for IdeState {
@@ -229,16 +263,30 @@ impl Default for IdeState {
             }
         };
 
-        let device_summary: SharedString = match services.device.list_devices() {
-            Ok(devices) if !devices.is_empty() => format!("{} device(s)", devices.len()).into(),
-            Ok(_) => "No Device".into(),
-            Err(err) => format!("Device Err: {err}").into(),
-        };
-
         let toolchain = match services.project.load_toolchain_settings() {
             Ok(saved) => saved,
             Err(_) => ToolchainSettings::default(),
         };
+        services.device.configure_toolchain(&toolchain);
+
+        let (devices, selected_device_id, device_summary): (
+            Vec<DeviceInfo>,
+            Option<String>,
+            SharedString,
+        ) = match services.device.list_devices() {
+            Ok(list) if !list.is_empty() => {
+                let first_online = list
+                    .iter()
+                    .find(|d| d.state == DeviceState::Online)
+                    .or_else(|| list.first())
+                    .map(|d| d.id.clone());
+                let summary = format_device_summary(&list, first_online.as_deref());
+                (list, first_online, summary)
+            }
+            Ok(_) => (Vec::new(), None, "No Device".into()),
+            Err(err) => (Vec::new(), None, format!("Device Err: {err}").into()),
+        };
+
         let ui_language = services
             .project
             .load_ui_locale()
@@ -308,12 +356,31 @@ impl Default for IdeState {
             show_bottom_panel: true,
             selected_module: "entry | default".into(),
             selected_target: BuildTarget::Hap,
+            devices,
+            selected_device_id,
             device_summary,
+            hilog_entries: Vec::new(),
+            hilog_running: false,
+            hilog_min_level: HiLogLevel::Debug,
+            hilog_filter: String::new(),
+            build_busy: false,
             status_message: "Ready".into(),
             output_logs,
             diagnostics: Vec::new(),
         }
     }
+}
+
+fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<&str>) -> SharedString {
+    if devices.is_empty() {
+        return "No Device".into();
+    }
+    if let Some(id) = selected_id {
+        if let Some(dev) = devices.iter().find(|d| d.id == id) {
+            return format!("{} ({})", dev.id, devices.len()).into();
+        }
+    }
+    format!("{} device(s)", devices.len()).into()
 }
 
 fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
@@ -1051,13 +1118,31 @@ pub fn cycle_build_target() {
 
 pub fn refresh_devices() {
     let services = app_services();
+    let toolchain = state().with(|s| s.toolchain.clone());
+    services.device.configure_toolchain(&toolchain);
+
     state().update(|s| match services.device.list_devices() {
-        Ok(devices) if !devices.is_empty() => {
-            s.device_summary = format!("{} device(s)", devices.len()).into();
-            s.status_message = format!("Detected {} HDC device(s)", devices.len()).into();
-            push_log(s, format!("[hdc] Found {} device(s)", devices.len()));
+        Ok(list) if !list.is_empty() => {
+            let keep = s
+                .selected_device_id
+                .as_deref()
+                .filter(|id| list.iter().any(|d| d.id == *id))
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    list.iter()
+                        .find(|d| d.state == DeviceState::Online)
+                        .or_else(|| list.first())
+                        .map(|d| d.id.clone())
+                });
+            s.selected_device_id = keep.clone();
+            s.device_summary = format_device_summary(&list, keep.as_deref());
+            s.devices = list;
+            s.status_message = format!("Detected {} HDC device(s)", s.devices.len()).into();
+            push_log(s, format!("[hdc] Found {} device(s)", s.devices.len()));
         }
         Ok(_) => {
+            s.devices.clear();
+            s.selected_device_id = None;
             s.device_summary = "No Device".into();
             s.status_message = "No HDC device connected".into();
             push_log(s, "[hdc] No connected device found");
@@ -1066,6 +1151,122 @@ pub fn refresh_devices() {
             s.status_message = format!("HDC: {err}").into();
             push_log(s, format!("[hdc] Device refresh failed: {err}"));
         }
+    });
+}
+
+pub fn devices() -> Vec<DeviceInfo> {
+    state().with(|s| s.devices.clone())
+}
+
+pub fn selected_device_id() -> Option<String> {
+    state().with(|s| s.selected_device_id.clone())
+}
+
+pub fn select_device(device_id: String) {
+    state().update(|s| {
+        s.selected_device_id = Some(device_id.clone());
+        s.device_summary = format_device_summary(&s.devices, Some(&device_id));
+        s.status_message = format!("Target device: {device_id}").into();
+    });
+}
+
+pub fn hilog_running() -> bool {
+    state().with(|s| s.hilog_running)
+}
+
+pub fn hilog_min_level() -> HiLogLevel {
+    state().with(|s| s.hilog_min_level)
+}
+
+pub fn set_hilog_min_level(level: HiLogLevel) {
+    state().update(|s| s.hilog_min_level = level);
+}
+
+pub fn hilog_filter() -> String {
+    state().with(|s| s.hilog_filter.clone())
+}
+
+pub fn set_hilog_filter(filter: String) {
+    state().update(|s| s.hilog_filter = filter);
+}
+
+pub fn clear_hilog() {
+    state().update(|s| s.hilog_entries.clear());
+}
+
+pub fn filtered_hilog_entries() -> Vec<HiLogEntry> {
+    state().with(|s| {
+        let min_lvl = s.hilog_min_level;
+        let query = s.hilog_filter.trim().to_ascii_lowercase();
+        s.hilog_entries
+            .iter()
+            .filter(|entry| {
+                if (entry.level as u8) < (min_lvl as u8) {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                entry.tag.to_ascii_lowercase().contains(&query)
+                    || entry.domain.to_ascii_lowercase().contains(&query)
+                    || entry.message.to_ascii_lowercase().contains(&query)
+                    || entry.pid.to_string().contains(&query)
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+pub fn toggle_hilog() {
+    let services = app_services();
+    let (running, dev_id, toolchain) = state().with(|s| {
+        (
+            s.hilog_running,
+            s.selected_device_id.clone().unwrap_or_default(),
+            s.toolchain.clone(),
+        )
+    });
+    if running {
+        let _ = services.device.stop_hilog();
+        state().update(|s| {
+            s.hilog_running = false;
+            s.status_message = "HiLog stopped".into();
+        });
+        return;
+    }
+
+    services.device.configure_toolchain(&toolchain);
+    match services.device.start_hilog(&dev_id, None) {
+        Ok(()) => {
+            state().update(|s| {
+                s.hilog_running = true;
+                s.show_bottom_panel = true;
+                s.active_bottom_tab = BottomTab::HiLog;
+                s.status_message = format!("HiLog streaming ({})", if dev_id.is_empty() { "default" } else { &dev_id }).into();
+            });
+        }
+        Err(err) => {
+            state().update(|s| {
+                s.hilog_running = false;
+                s.status_message = format!("HiLog: {err}").into();
+                push_log(s, format!("[hilog] Start failed: {err}"));
+            });
+        }
+    }
+}
+
+pub fn build_busy() -> bool {
+    state().with(|s| s.build_busy)
+}
+
+pub fn clear_output_logs() {
+    state().update(|s| s.output_logs.clear());
+}
+
+pub fn cancel_active_build() {
+    let _ = app_services().build.cancel_active();
+    state().update(|s| {
+        s.status_message = "Cancelling active build task...".into();
     });
 }
 
@@ -1610,61 +1811,379 @@ pub fn save_active_file() {
 
 pub fn trigger_sync() {
     let services = app_services();
+    let (busy, root, toolchain) = state().with(|s| {
+        (s.build_busy, s.project.root.clone(), s.toolchain.clone())
+    });
+    if busy {
+        return;
+    }
+
     state().update(|s| {
+        s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        match services.build.sync_project(&s.project.root) {
-            Ok(()) => {
-                s.status_message = "Project synced".into();
-                push_log(s, "[build] Project sync completed.");
-            }
-            Err(err) => {
-                s.status_message = format!("Sync: {err}").into();
-                push_log(s, format!("[build] Sync pending: {err}"));
-            }
-        }
+        s.status_message = "Syncing Hvigor project...".into();
+        push_log(s, format!("[sync] Starting project sync at {}", root.display()));
     });
+
+    let (tx, rx) = mpsc::channel();
+    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        let report = services
+            .build
+            .run_sync(&root, &toolchain)
+            .map_err(|e| e.to_string());
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Sync,
+            report,
+            deploy_note: None,
+            started_hilog: false,
+        });
+    });
+}
+
+fn active_module_name(selected_module: &str) -> String {
+    selected_module
+        .split('|')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("entry")
+        .to_owned()
 }
 
 pub fn trigger_build() {
     let services = app_services();
+    let (busy, root, selected_module, target, toolchain) = state().with(|s| {
+        (
+            s.build_busy,
+            s.project.root.clone(),
+            s.selected_module.to_string(),
+            s.selected_target,
+            s.toolchain.clone(),
+        )
+    });
+    if busy {
+        return;
+    }
+
+    let module_name = active_module_name(&selected_module);
     state().update(|s| {
+        s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        match services
-            .build
-            .build(&s.project.root, s.selected_target, false)
-        {
-            Ok(artifact) => {
-                s.status_message = format!("Built {}", artifact.output_path.display()).into();
-                push_log(
-                    s,
-                    format!("[build] Artifact ready: {}", artifact.output_path.display()),
-                );
-            }
-            Err(err) => {
-                s.status_message = format!("Build: {err}").into();
-                push_log(s, format!("[build] Build pending: {err}"));
-            }
-        }
+        s.status_message = format!("Building {module_name} ({target:?})...").into();
+        push_log(s, format!("[build] Starting {target:?} build for module '{module_name}'"));
+    });
+
+    let (tx, rx) = mpsc::channel();
+    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        let req = BuildRequest {
+            workspace_root: root,
+            module_name,
+            product_name: "default".to_owned(),
+            target: Some(target),
+            sign: false,
+            toolchain,
+        };
+        let report = services.build.run_build(&req).map_err(|e| e.to_string());
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Build,
+            report,
+            deploy_note: None,
+            started_hilog: false,
+        });
     });
 }
 
 pub fn trigger_run() {
     let services = app_services();
+    let (busy, root, selected_module, target, toolchain, device_id, bundle_name, ability_name) =
+        state().with(|s| {
+            let module_name = active_module_name(s.selected_module.as_str());
+            let ability = s
+                .project
+                .modules
+                .iter()
+                .find(|m| m.name == module_name)
+                .and_then(|m| m.abilities.first().cloned())
+                .unwrap_or_else(|| "EntryAbility".to_owned());
+            let bundle = s
+                .project
+                .bundle_name
+                .clone()
+                .unwrap_or_else(|| "com.opendeveco.sample".to_owned());
+            (
+                s.build_busy,
+                s.project.root.clone(),
+                module_name,
+                s.selected_target,
+                s.toolchain.clone(),
+                s.selected_device_id.clone().unwrap_or_default(),
+                bundle,
+                ability,
+            )
+        });
+    if busy {
+        return;
+    }
+
     state().update(|s| {
+        s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        let target = s.selected_target;
-        match services.build.build(&s.project.root, target, true) {
-            Ok(artifact) => {
-                let msg = format!("Running {}", artifact.output_path.display());
-                s.status_message = msg.clone().into();
-                push_log(s, format!("[run] {msg}"));
+        s.status_message = format!("Building, signing & deploying {selected_module}...").into();
+        push_log(
+            s,
+            format!("[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"),
+        );
+    });
+
+    let (tx, rx) = mpsc::channel();
+    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        services.device.configure_toolchain(&toolchain);
+        let req = BuildRequest {
+            workspace_root: root,
+            module_name: selected_module.clone(),
+            product_name: "default".to_owned(),
+            target: Some(target),
+            sign: true,
+            toolchain,
+        };
+        let report = services.build.run_build(&req).map_err(|e| e.to_string());
+        let mut deploy_note = None;
+        let mut started_hilog = false;
+
+        if let Ok(ref rep) = report {
+            if rep.success {
+                if let Some(ref artifact) = rep.artifact {
+                    let install_res = services
+                        .device
+                        .install_package(&device_id, &artifact.output_path);
+                    match install_res {
+                        Ok(()) => {
+                            let launch_res = services.device.launch_ability(&LaunchConfig {
+                                device_id: device_id.clone(),
+                                bundle_name: bundle_name.clone(),
+                                ability_name: ability_name.clone(),
+                                module_name: Some(selected_module.clone()),
+                            });
+                            match launch_res {
+                                Ok(_) => {
+                                    started_hilog = services
+                                        .device
+                                        .start_hilog(&device_id, None)
+                                        .is_ok();
+                                    deploy_note = Some(Ok(format!(
+                                        "Installed & launched {bundle_name}/{ability_name}"
+                                    )));
+                                }
+                                Err(err) => {
+                                    deploy_note = Some(Err(format!("Launch failed: {err}")));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            deploy_note = Some(Err(format!("Install failed: {err}")));
+                        }
+                    }
+                } else {
+                    deploy_note = Some(Err("No artifact found to install".to_owned()));
+                }
             }
-            Err(err) => {
-                s.status_message = format!("Run: {err}").into();
-                push_log(s, format!("[run] Build & deploy pending: {err}"));
+        }
+
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Run {
+                device_id,
+                bundle_name,
+                ability_name,
+                module_name: selected_module,
+            },
+            report,
+            deploy_note,
+            started_hilog,
+        });
+    });
+}
+
+/// 轮询后台构建流、HiLog 流与异步任务完成状态（UI 线程定时调用）。
+pub fn poll_runtime_streams() {
+    let services = app_services();
+    let streamed = services.build.drain_output();
+    let hilogs = services.device.drain_hilog();
+
+    let finished = {
+        let mut guard = build_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    *guard = None;
+                    Some(outcome)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    };
+
+    if streamed.is_empty() && hilogs.is_empty() && finished.is_none() {
+        return;
+    }
+
+    state().update(|s| {
+        for line in streamed {
+            push_log(s, line);
+        }
+        if !hilogs.is_empty() {
+            s.hilog_entries.extend(hilogs);
+            if s.hilog_entries.len() > 2000 {
+                let overflow = s.hilog_entries.len() - 2000;
+                s.hilog_entries.drain(0..overflow);
+            }
+        }
+        if let Some(outcome) = finished {
+            s.build_busy = false;
+            match outcome.report {
+                Ok(rep) => {
+                    if !rep.diagnostics.is_empty() || !rep.success {
+                        s.diagnostics = rep.diagnostics;
+                    }
+                    match outcome.kind {
+                        BuildJobKind::Sync => {
+                            if rep.success {
+                                s.status_message =
+                                    format!("Sync completed ({} ms)", rep.elapsed_ms).into();
+                                push_log(
+                                    s,
+                                    format!("[sync] Completed in {} ms", rep.elapsed_ms),
+                                );
+                            } else {
+                                s.status_message = "Sync failed".into();
+                                if !s.diagnostics.is_empty() {
+                                    s.active_bottom_tab = BottomTab::Problems;
+                                }
+                            }
+                        }
+                        BuildJobKind::Build => {
+                            if rep.success {
+                                if let Some(art) = rep.artifact {
+                                    s.status_message =
+                                        format!("Built {}", art.output_path.display()).into();
+                                    push_log(
+                                        s,
+                                        format!(
+                                            "[build] Artifact ready (signed={}): {}",
+                                            art.signed,
+                                            art.output_path.display()
+                                        ),
+                                    );
+                                } else {
+                                    s.status_message =
+                                        format!("Build finished ({} ms)", rep.elapsed_ms).into();
+                                }
+                            } else {
+                                s.status_message = "Build failed".into();
+                                if !s.diagnostics.is_empty() {
+                                    s.active_bottom_tab = BottomTab::Problems;
+                                }
+                            }
+                        }
+                        BuildJobKind::Run {
+                            device_id,
+                            bundle_name,
+                            ability_name,
+                            module_name,
+                        } => {
+                            let _ = (device_id, module_name);
+                            match outcome.deploy_note {
+                                Some(Ok(msg)) => {
+                                    s.status_message = msg.clone().into();
+                                    push_log(s, format!("[run] {msg}"));
+                                    if outcome.started_hilog {
+                                        s.hilog_running = true;
+                                        s.active_bottom_tab = BottomTab::HiLog;
+                                    }
+                                }
+                                Some(Err(err)) => {
+                                    s.status_message = err.clone().into();
+                                    push_log(s, format!("[run] {err}"));
+                                }
+                                None => {
+                                    s.status_message =
+                                        format!("Run aborted for {bundle_name}/{ability_name}")
+                                            .into();
+                                    if !s.diagnostics.is_empty() {
+                                        s.active_bottom_tab = BottomTab::Problems;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    s.status_message = format!("Pipeline error: {err}").into();
+                    push_log(s, format!("[build] Error: {err}"));
+                }
+            }
+        }
+    });
+}
+
+pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
+    let services = app_services();
+    state().update(|s| {
+        let canon = file.canonicalize().unwrap_or_else(|_| file.clone());
+        if let Some(idx) = s.files.iter().position(|f| {
+            f.full_path == file
+                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
+        }) {
+            if let Some(entry) = s.files.get_mut(idx) {
+                if entry.content.is_none() {
+                    if let Ok(text) = services.project.read_project_file(&entry.full_path) {
+                        entry.content = Some(text.into());
+                    }
+                }
+            }
+            if !s.open_tabs.contains(&idx) {
+                s.open_tabs.push(idx);
+            }
+            s.active_file_index = Some(idx);
+            s.status_message = format!("{}:{line}:{column}", file.display()).into();
+            return;
+        }
+        if file.is_file() {
+            if let Ok(text) = services.project.read_project_file(&file) {
+                let rel = file
+                    .strip_prefix(&s.project.root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| file.to_string_lossy().to_string());
+                let name = file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_owned();
+                let language = infer_language_from_name(&name).unwrap_or(LanguageId::ArkTs);
+                let idx = s.files.len();
+                s.files.push(FileEntry {
+                    full_path: file.clone(),
+                    path: rel.into(),
+                    display_name: name.into(),
+                    language,
+                    content: Some(text.into()),
+                    dirty: false,
+                    pinned: false,
+                });
+                s.open_tabs.push(idx);
+                s.active_file_index = Some(idx);
+                s.status_message = format!("{}:{line}:{column}", file.display()).into();
             }
         }
     });
@@ -2149,12 +2668,14 @@ pub fn save_toolchain_modal() {
     let draft = state().with(|s| s.toolchain_draft.clone());
     match services.project.save_toolchain_settings(&draft) {
         Ok(()) => {
+            services.device.configure_toolchain(&draft);
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = false;
                 s.status_message = nsh_core::t!("status.saved_toolchain").into();
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
+            refresh_devices();
         }
         Err(err) => {
             log::error!("Failed to save toolchain settings modal: {err}");

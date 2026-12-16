@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, Diagnostic,
-    LanguageId, LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, DebugSessionConfig,
+    DebugSessionHandle, DeviceInfo, Diagnostic, HiLogEntry, LanguageId, LaunchConfig,
+    LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -52,13 +53,58 @@ pub trait BuildService: Send + Sync {
     fn name(&self) -> &'static str;
     fn sync_project(&self, workspace_root: &Path) -> CoreResult<()>;
     fn build(&self, workspace_root: &Path, target: BuildTarget, sign: bool) -> CoreResult<BuildArtifact>;
+    fn run_sync(&self, workspace_root: &Path, toolchain: &ToolchainSettings) -> CoreResult<BuildReport> {
+        let _ = toolchain;
+        self.sync_project(workspace_root)?;
+        Ok(BuildReport {
+            success: true,
+            ..BuildReport::default()
+        })
+    }
+    fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        let artifact = self.build(
+            &req.workspace_root,
+            req.target.unwrap_or(BuildTarget::Hap),
+            req.sign,
+        )?;
+        Ok(BuildReport {
+            success: true,
+            artifact: Some(artifact),
+            ..BuildReport::default()
+        })
+    }
+    fn drain_output(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn cancel_active(&self) -> CoreResult<()> {
+        Ok(())
+    }
 }
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
     fn name(&self) -> &'static str;
+    fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()>;
+    fn launch_ability(&self, config: &LaunchConfig) -> CoreResult<String> {
+        let _ = config;
+        Err(crate::CoreError::NotImplemented("hdc aa start"))
+    }
+    fn port_forward(&self, device_id: &str, local: &str, remote: &str) -> CoreResult<()> {
+        let _ = (device_id, local, remote);
+        Err(crate::CoreError::NotImplemented("hdc fport"))
+    }
+    fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
+        let _ = (device_id, pid_or_tag);
+        Err(crate::CoreError::NotImplemented("hdc shell hilog"))
+    }
+    fn drain_hilog(&self) -> Vec<HiLogEntry> {
+        Vec::new()
+    }
+    fn stop_hilog(&self) -> CoreResult<()> {
+        Ok(())
+    }
 }
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。

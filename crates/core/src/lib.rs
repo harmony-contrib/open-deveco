@@ -8,10 +8,11 @@ pub mod services;
 
 pub use error::{CoreError, CoreResult};
 pub use model::{
-    BuildArtifact, BuildTarget, DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceState,
-    Diagnostic, DiagnosticSeverity, IdeEvent, LanguageId, LogRecordLevel, ModuleInfo, ModuleKind,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, DebugSessionConfig,
+    DebugSessionHandle, DeviceInfo, DeviceState, Diagnostic, DiagnosticSeverity, HiLogEntry,
+    HiLogLevel, IdeEvent, LanguageId, LaunchConfig, LogRecordLevel, ModuleInfo, ModuleKind,
     OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    RecentProjectRecord, ResourceEntry, SigningConfig, ToolchainSettings,
 };
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LogService, LspService, PreviewService,

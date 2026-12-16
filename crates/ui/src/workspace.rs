@@ -10,7 +10,9 @@ use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
-use open_deveco_core::{LanguageId, LogRecordLevel};
+use open_deveco_core::{
+    DeviceState, DiagnosticSeverity, HiLogLevel, LanguageId, LogRecordLevel,
+};
 
 use crate::controls::{
     bottom_stripe_button, config_chip, context_menu_action, context_submenu, icon_button,
@@ -37,6 +39,7 @@ pub fn workspace_shell() -> impl IntoElement {
         nsh_core::element::on_key_with("mod+s", always, |_| store::save_active_file());
     }
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
+    let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
     view()
         .relative()
@@ -1437,48 +1440,300 @@ fn bottom_dock() -> impl IntoElement {
 }
 
 fn logs_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_h(px(0.0)).child(
-        view().w_full().p_3().flex_col().gap_1().child(each(
-            move || {
-                store::output_logs()
-                    .into_iter()
-                    .enumerate()
-                    .collect::<Vec<_>>()
-            },
-            |(idx, _)| *idx,
-            |item, _| {
-                text(move || item.get().1)
-                    .text_size(px(12.5))
-                    .line_height(LineHeight::Normal)
-                    .text_color(move || theme().muted_foreground)
-            },
-        )),
-    )
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(
+            view()
+                .h(px(28.0))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap_1p5()
+                .bg(move || theme().card)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(when(store::build_busy, || {
+                    secondary_button(tr("panels.build_cancel"), store::cancel_active_build)
+                }))
+                .child(secondary_button(
+                    tr("panels.build_clear"),
+                    store::clear_output_logs,
+                )),
+        )
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
+                view().w_full().p_3().flex_col().gap_1().child(each(
+                    move || {
+                        store::output_logs()
+                            .into_iter()
+                            .enumerate()
+                            .collect::<Vec<_>>()
+                    },
+                    |(idx, _)| *idx,
+                    |item, _| {
+                        text(move || item.get().1)
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground)
+                    },
+                )),
+            ),
+        )
 }
 
 fn problems_panel() -> impl IntoElement {
     scroll().flex_1().w_full().min_h(px(0.0)).child(
-        view().w_full().p_3().child(when(
-            move || store::diagnostics().is_empty(),
-            || {
-                text(tr("panels.problems_empty"))
-                    .text_size(px(12.5))
-                    .line_height(LineHeight::Normal)
-                    .text_color(move || theme().foreground)
-            },
-        )),
+        view()
+            .w_full()
+            .p_3()
+            .flex_col()
+            .gap_1()
+            .child(when(
+                move || store::diagnostics().is_empty(),
+                || {
+                    text(tr("panels.problems_empty"))
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().foreground)
+                },
+            ))
+            .child(each(
+                move || {
+                    store::diagnostics()
+                        .into_iter()
+                        .enumerate()
+                        .collect::<Vec<_>>()
+                },
+                |(idx, d)| format!("{}:{}:{}:{}", idx, d.file.display(), d.line, d.column),
+                |item, _| {
+                    let (_, diag) = item.get_untracked();
+                    let sev_label = match diag.severity {
+                        DiagnosticSeverity::Error => "ERR",
+                        DiagnosticSeverity::Warning => "WARN",
+                        DiagnosticSeverity::Information => "INFO",
+                        DiagnosticSeverity::Hint => "HINT",
+                    };
+                    let is_err = diag.severity == DiagnosticSeverity::Error;
+                    let is_warn = diag.severity == DiagnosticSeverity::Warning;
+                    let loc_text = format!(
+                        "{}:{}:{}",
+                        diag.file.display(),
+                        diag.line,
+                        diag.column
+                    );
+                    let msg_text = diag.message.clone();
+                    let file_jump = diag.file.clone();
+                    let line_jump = diag.line;
+                    let col_jump = diag.column;
+
+                    nsh_base::button()
+                        .on_press(move || {
+                            store::open_diagnostic_location(
+                                file_jump.clone(),
+                                line_jump,
+                                col_jump,
+                            )
+                        })
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .hover(|s| s.bg(move || theme().accent))
+                        .child(
+                            text(sev_label)
+                                .text_size(px(11.0))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || {
+                                    if is_err {
+                                        color(theme().destructive)
+                                    } else if is_warn {
+                                        hsla(0.11, 0.72, 0.62, 1.0)
+                                    } else {
+                                        color(theme().ring)
+                                    }
+                                }),
+                        )
+                        .child(
+                            text(msg_text)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(loc_text)
+                                .truncate()
+                                .text_size(px(11.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                },
+            )),
     )
 }
 
 fn hilog_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_h(px(0.0)).child(
-        view().w_full().p_3().child(
-            text(tr("panels.hilog_waiting"))
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
-        ),
-    )
+    let mut level_buttons = view().flex_row().items_center().gap_1();
+    for (lvl, label_txt) in [
+        (HiLogLevel::Debug, "All"),
+        (HiLogLevel::Info, "I"),
+        (HiLogLevel::Warn, "W"),
+        (HiLogLevel::Error, "E"),
+        (HiLogLevel::Fatal, "F"),
+    ] {
+        let selected = move || store::hilog_min_level() == lvl;
+        level_buttons = level_buttons.child(
+            nsh_base::button()
+                .selected(selected)
+                .on_press(move || store::set_hilog_min_level(lvl))
+                .h(px(22.0))
+                .px_1p5()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .bg(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .hover(|s| s.bg(move || theme().accent))
+                .child(
+                    text(label_txt)
+                        .text_size(px(11.0))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || {
+                            if selected() {
+                                theme().primary_foreground
+                            } else {
+                                theme().secondary_foreground
+                            }
+                        }),
+                ),
+        );
+    }
+
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(
+            view()
+                .h(px(30.0))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .bg(move || theme().card)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .child(secondary_button(
+                            move || -> SharedString {
+                                if store::hilog_running() {
+                                    nsh_core::t!("panels.hilog_stop").into()
+                                } else {
+                                    nsh_core::t!("panels.hilog_start").into()
+                                }
+                            },
+                            store::toggle_hilog,
+                        ))
+                        .child(level_buttons)
+                        .child(secondary_button(tr("panels.hilog_clear"), store::clear_hilog)),
+                )
+                .child(
+                    input()
+                        .w(px(210.0))
+                        .h(px(22.0))
+                        .px_2()
+                        .rounded(px(3.0))
+                        .bg(move || theme().background)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .value(store::hilog_filter)
+                        .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
+                        .placeholder(tr_string("panels.hilog_filter_placeholder"))
+                        .placeholder_color(|| color(theme().muted_foreground))
+                        .caret_color(|| color(theme().primary))
+                        .text_size(px(11.5))
+                        .text_color(move || theme().foreground),
+                ),
+        )
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
+                view()
+                    .w_full()
+                    .p_2p5()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(when(
+                        move || store::filtered_hilog_entries().is_empty(),
+                        || {
+                            text(tr("panels.hilog_waiting"))
+                                .text_size(px(12.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground)
+                        },
+                    ))
+                    .child(each(
+                        move || {
+                            store::filtered_hilog_entries()
+                                .into_iter()
+                                .enumerate()
+                                .collect::<Vec<_>>()
+                        },
+                        |(idx, entry)| format!("{}:{}", idx, entry.raw),
+                        |item, _| {
+                            let (_, entry) = item.get_untracked();
+                            let lvl = entry.level;
+                            let line_str = if entry.timestamp.is_empty() {
+                                entry.raw
+                            } else {
+                                format!(
+                                    "{} {} [{}] {}/{}: {}",
+                                    entry.timestamp,
+                                    lvl.as_char(),
+                                    entry.pid,
+                                    entry.domain,
+                                    entry.tag,
+                                    entry.message
+                                )
+                            };
+                            text(line_str)
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || match lvl {
+                                    HiLogLevel::Error | HiLogLevel::Fatal => {
+                                        color(theme().destructive)
+                                    }
+                                    HiLogLevel::Warn => hsla(0.11, 0.72, 0.62, 1.0),
+                                    HiLogLevel::Info => color(theme().foreground),
+                                    HiLogLevel::Debug => color(theme().muted_foreground),
+                                })
+                        },
+                    )),
+            ),
+        )
 }
 
 fn terminal_panel() -> impl IntoElement {
@@ -1749,10 +2004,116 @@ fn device_body() -> impl IntoElement {
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
         )
-        .child(secondary_icon_button(
-            icons::REFRESH_CW,
-            tr("panels.refresh_devices"),
-            store::refresh_devices,
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(secondary_icon_button(
+                    icons::REFRESH_CW,
+                    tr("panels.refresh_devices"),
+                    store::refresh_devices,
+                ))
+                .child(secondary_icon_button(
+                    icons::ACTIVITY,
+                    move || -> SharedString {
+                        if store::hilog_running() {
+                            nsh_core::t!("panels.hilog_stop").into()
+                        } else {
+                            nsh_core::t!("panels.hilog_start").into()
+                        }
+                    },
+                    store::toggle_hilog,
+                )),
+        )
+        .child(when(
+            move || store::devices().is_empty(),
+            || {
+                text(tr("panels.device_none"))
+                    .text_size(px(12.0))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground)
+            },
+        ))
+        .child(each(
+            store::devices,
+            |d| d.id.clone(),
+            |item, _| {
+                let dev = item.get_untracked();
+                let id_match = dev.id.clone();
+                let id_press = dev.id.clone();
+                let state_str = match dev.state {
+                    DeviceState::Online => "Online",
+                    DeviceState::Offline => "Offline",
+                    DeviceState::Unauthorized => "Unauthorized",
+                };
+                let selected = move || {
+                    store::selected_device_id().as_deref() == Some(id_match.as_str())
+                };
+                let sel_prop = selected.clone();
+                let sel_bg = selected.clone();
+                let sel_hover = selected.clone();
+                let sel_fg1 = selected.clone();
+                let sel_fg2 = selected;
+                nsh_base::button()
+                    .selected(sel_prop)
+                    .on_press(move || store::select_device(id_press.clone()))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_2()
+                    .rounded(px(4.0))
+                    .bg(move || {
+                        if sel_bg() {
+                            theme().primary
+                        } else {
+                            theme().background
+                        }
+                    })
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .hover(|s| {
+                        s.bg(move || {
+                            if sel_hover() {
+                                theme().primary
+                            } else {
+                                theme().accent
+                            }
+                        })
+                    })
+                    .flex_col()
+                    .items_start()
+                    .gap_0p5()
+                    .child(
+                        text(dev.name.clone())
+                            .w_full()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || {
+                                if sel_fg1() {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
+                    )
+                    .child(
+                        text(format!("{} · {}", dev.id, state_str))
+                            .w_full()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || {
+                                if sel_fg2() {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    )
+            },
         ))
 }
 
