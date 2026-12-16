@@ -61,6 +61,12 @@ open-deveco/
 
 ---
 
+## 开发者
+
+- [Ding](https://github.com/michael-eddy)
+
+---
+
 ## 开源协议
 
 本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 协议开源，完整条款请参见 [LICENSE](./LICENSE)。
