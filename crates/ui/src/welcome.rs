@@ -3,14 +3,13 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use nsh_base::{button, theme, title_bar};
-use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
 
 use crate::controls::{
-    badge_pill, field_frame, inline_input, item_background, lucide_icon, primary_icon_button,
-    scope_chip, secondary_icon_button, section_header, version_badge,
+    app_icon, badge_pill, field_frame, inline_input, item_background, lucide_icon,
+    primary_icon_button, scope_chip, secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons;
@@ -125,11 +124,7 @@ fn brand_header() -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_3()
-        .child(
-            svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
-                .w(px(36.0))
-                .h(px(36.0)),
-        )
+        .child(app_icon(36.0))
         .child(
             view()
                 .flex_col()

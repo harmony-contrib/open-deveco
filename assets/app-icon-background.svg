@@ -1,16 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg-grad" x1="20%" y1="0%" x2="80%" y2="100%">
-      <stop offset="0%" stop-color="#4798F5"/>
-      <stop offset="45%" stop-color="#1F6BE6"/>
-      <stop offset="100%" stop-color="#1045B8"/>
+    <linearGradient id="base" x1="28%" y1="0%" x2="67%" y2="100%">
+      <stop offset="0%" stop-color="#188AFA"/>
+      <stop offset="48%" stop-color="#1265EB"/>
+      <stop offset="100%" stop-color="#1136B7"/>
     </linearGradient>
-    <radialGradient id="top-glow" cx="50%" cy="14%" r="64%" fx="50%" fy="8%">
-      <stop offset="0%" stop-color="#A8D4FF" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#A8D4FF" stop-opacity="0"/>
+    <radialGradient id="sky" cx="14%" cy="0%" r="86%">
+      <stop offset="0%" stop-color="#7AF1FF" stop-opacity="0.76"/>
+      <stop offset="45%" stop-color="#2ECFFF" stop-opacity="0.31"/>
+      <stop offset="100%" stop-color="#079CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="twilight" cx="96%" cy="100%" r="73%">
+      <stop offset="0%" stop-color="#6543FF" stop-opacity="0.54"/>
+      <stop offset="63%" stop-color="#5235FC" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#512BFA" stop-opacity="0"/>
     </radialGradient>
   </defs>
 
-  <rect x="0" y="0" width="1024" height="1024" fill="url(#bg-grad)"/>
-  <rect x="0" y="0" width="1024" height="1024" fill="url(#top-glow)"/>
+  <rect width="1024" height="1024" fill="url(#base)"/>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <rect width="1024" height="1024" fill="url(#twilight)"/>
 </svg>

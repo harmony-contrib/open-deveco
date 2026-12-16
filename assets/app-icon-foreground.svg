@@ -1,31 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <radialGradient id="ring-halo" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#0A3294" stop-opacity="0.09"/>
-      <stop offset="36%" stop-color="#0A3294" stop-opacity="0.03"/>
-      <stop offset="48%" stop-color="#A6D2FF" stop-opacity="0.11"/>
-      <stop offset="62%" stop-color="#C4E2FF" stop-opacity="0.18"/>
-      <stop offset="78%" stop-color="#6BB0FF" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#4798F5" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="bracket-grad" x1="512" y1="392" x2="512" y2="632" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
-      <stop offset="100%" stop-color="#DCEBFF" stop-opacity="0.88"/>
-    </linearGradient>
-    <linearGradient id="harmony-ring-grad" x1="380" y1="365" x2="644" y2="659" gradientUnits="userSpaceOnUse">
+    <linearGradient id="brackets" gradientUnits="userSpaceOnUse" x1="0" y1="-132" x2="0" y2="132">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#F2F7FF"/>
-      <stop offset="100%" stop-color="#CFE4FF"/>
+      <stop offset="47%" stop-color="#F6FCFF"/>
+      <stop offset="100%" stop-color="#C3E6FF"/>
     </linearGradient>
-    <filter id="emblem-shadow" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="10" stdDeviation="13" flood-color="#08277A" flood-opacity="0.18"/>
-    </filter>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="-98" y1="-132" x2="94" y2="162">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#FAFFFF"/>
+      <stop offset="100%" stop-color="#DEF6FF"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="0" y1="-166" x2="0" y2="166">
+      <stop offset="0%" stop-color="#9CEAFF"/>
+      <stop offset="40%" stop-color="#CAFCFF"/>
+      <stop offset="74%" stop-color="#86F1FF"/>
+      <stop offset="100%" stop-color="#58BFFF"/>
+    </linearGradient>
+    <path id="chevrons" d="M -200 -112 L -282 0 L -200 112 M 200 -112 L 282 0 L 200 112" stroke-width="56"/>
+    <circle id="orbit" r="134" stroke-width="64"/>
   </defs>
 
-  <circle cx="512" cy="512" r="250" fill="url(#ring-halo)"/>
-  <g filter="url(#emblem-shadow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 316 416 L 230 512 L 316 608" stroke="url(#bracket-grad)" stroke-width="48"/>
-    <path d="M 708 416 L 794 512 L 708 608" stroke="url(#bracket-grad)" stroke-width="48"/>
-    <circle cx="512" cy="512" r="130" stroke="url(#harmony-ring-grad)" stroke-width="56"/>
+  <g transform="translate(512 512)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 5)" stroke="#68AEFF">
+      <use xlink:href="#chevrons"/>
+      <use xlink:href="#orbit"/>
+    </g>
+    <use xlink:href="#chevrons" stroke="url(#brackets)"/>
+    <use xlink:href="#orbit" stroke="url(#ring)"/>
+    <path transform="rotate(-50)" fill="url(#fold)"
+          d="M 0 -166 Q 74 -166 60 -82.49 A 102 102 0 0 0 -60 82.49 Q -74 166 0 166 A 166 166 0 0 1 0 -166 Z"/>
   </g>
 </svg>

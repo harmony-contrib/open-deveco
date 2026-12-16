@@ -6,15 +6,15 @@
 use std::time::Duration;
 
 use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
-use nsh_core::element::{ImageSrc, KeyOptions};
+use nsh_core::element::KeyOptions;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
-    bottom_stripe_button, config_chip, context_submenu, icon_button, lucide_icon, menu_action,
-    menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
+    app_icon, bottom_stripe_button, config_chip, context_submenu, icon_button, lucide_icon,
+    menu_action, menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -123,11 +123,7 @@ fn menu_bar_row() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(
-                    svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
-                        .w(px(18.0))
-                        .h(px(18.0)),
-                )
+                .child(app_icon(18.0))
                 .child(top_menu(
                     tr("menu.file"),
                     vec![
