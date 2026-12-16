@@ -1,0 +1,109 @@
+use std::path::PathBuf;
+
+use open_deveco_core::{CompletionKind, TextPosition, TextRange};
+
+use super::text::take_ident;
+
+pub(super) struct WorkspaceSymbol {
+    pub(super) name: String,
+    pub(super) kind: CompletionKind,
+    pub(super) signature: String,
+    pub(super) file: PathBuf,
+    pub(super) range: TextRange,
+}
+
+pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<WorkspaceSymbol> {
+    let mut out = Vec::new();
+    for (path, content) in docs {
+        for (idx, raw) in content.lines().enumerate() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                continue;
+            }
+            let decl_prefixes = [
+                ("export declare struct ", CompletionKind::Struct),
+                ("export declare class ", CompletionKind::Class),
+                ("export declare interface ", CompletionKind::Interface),
+                ("export declare function ", CompletionKind::Function),
+                ("export declare enum ", CompletionKind::Class),
+                ("export declare const ", CompletionKind::Variable),
+                ("export declare type ", CompletionKind::Interface),
+                ("declare struct ", CompletionKind::Struct),
+                ("declare class ", CompletionKind::Class),
+                ("declare interface ", CompletionKind::Interface),
+                ("declare function ", CompletionKind::Function),
+                ("declare enum ", CompletionKind::Class),
+                ("declare const ", CompletionKind::Variable),
+                ("declare type ", CompletionKind::Interface),
+                ("export struct ", CompletionKind::Struct),
+                ("struct ", CompletionKind::Struct),
+                ("export class ", CompletionKind::Class),
+                ("class ", CompletionKind::Class),
+                ("export interface ", CompletionKind::Interface),
+                ("interface ", CompletionKind::Interface),
+                ("export function ", CompletionKind::Function),
+                ("function ", CompletionKind::Function),
+                ("export enum ", CompletionKind::Class),
+                ("enum ", CompletionKind::Class),
+                ("export type ", CompletionKind::Interface),
+                ("type ", CompletionKind::Interface),
+                ("export const ", CompletionKind::Variable),
+                ("const ", CompletionKind::Variable),
+                ("let ", CompletionKind::Variable),
+            ];
+            for (prefix, kind) in decl_prefixes {
+                if let Some(rest) = trimmed.strip_prefix(prefix) {
+                    if let Some(ident) = take_ident(rest) {
+                        let col = raw.find(ident).unwrap_or(0) as u32;
+                        out.push(WorkspaceSymbol {
+                            name: ident.to_owned(),
+                            kind,
+                            signature: trimmed.to_owned(),
+                            file: path.clone(),
+                            range: TextRange {
+                                start: TextPosition {
+                                    line: idx as u32,
+                                    column: col,
+                                },
+                                end: TextPosition {
+                                    line: idx as u32,
+                                    column: col + ident.len() as u32,
+                                },
+                            },
+                        });
+                    }
+                    break;
+                }
+            }
+            // Also detect `@State propName: ...` / `@Prop propName: ...` / `methodName(...) {`
+            if let Some(rest) = trimmed
+                .strip_prefix("@State ")
+                .or_else(|| trimmed.strip_prefix("@Prop "))
+                .or_else(|| trimmed.strip_prefix("@Link "))
+                .or_else(|| trimmed.strip_prefix("@Provide "))
+                .or_else(|| trimmed.strip_prefix("@Consume "))
+            {
+                if let Some(ident) = take_ident(rest) {
+                    let col = raw.find(ident).unwrap_or(0) as u32;
+                    out.push(WorkspaceSymbol {
+                        name: ident.to_owned(),
+                        kind: CompletionKind::Property,
+                        signature: trimmed.to_owned(),
+                        file: path.clone(),
+                        range: TextRange {
+                            start: TextPosition {
+                                line: idx as u32,
+                                column: col,
+                            },
+                            end: TextPosition {
+                                line: idx as u32,
+                                column: col + ident.len() as u32,
+                            },
+                        },
+                    });
+                }
+            }
+        }
+    }
+    out
+}

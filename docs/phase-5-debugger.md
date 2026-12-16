@@ -25,7 +25,7 @@ Phase 5 打通了「断点切换 → 构建签名部署 → `aa start -D` 调试
 ## 2. 关键实现细节
 
 1. **核心抽象与设备支撑（[../crates/core/](../crates/core/) & [../crates/device/](../crates/device/)）**：
-   - `model.rs` 新增 `DebugBackendKind`、`SourceBreakpoint`、`DebugStackFrame`、`DebugScope`、`DebugVariable`、`DebugSessionStatus`、`DebugSessionSnapshot`；`LaunchConfig` 新增 `debug_mode` 字段。
+   - `model/` 新增 `DebugBackendKind`、`SourceBreakpoint`、`DebugStackFrame`、`DebugScope`、`DebugVariable`、`DebugSessionStatus`、`DebugSessionSnapshot`；`LaunchConfig` 新增 `debug_mode` 字段。
    - `services.rs` 扩展 `DapService`（断点、继续/暂停/单步、栈帧选择、求值与快照）与 `DeviceService::resolve_pid`。
    - `crates/device/src/hdc.rs` 支持 `aa start -D` 与 `hdc shell pidof <bundle>`。
 2. **双模式调试引擎（[../crates/dap/](../crates/dap/)）**：

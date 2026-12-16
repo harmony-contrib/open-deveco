@@ -10,7 +10,9 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/build/src/lib.rs](../crates/build/src/lib.rs) | `BuildRunner` 实现 `run_sync`、`run_build`、`run_ohpm_install`、`drain_output`、`cancel_active` |
+| [../crates/build/src/lib.rs](../crates/build/src/lib.rs) | 模块声明与 `BuildRunner` 重导出，并包含 `parser` / `signing` 集成测试 |
+| [../crates/build/src/build_runner.rs](../crates/build/src/build_runner.rs) | `BuildRunner` 结构体定义与固有方法（`new`、`resolve_hvigorw`、`resolve_ohpm`） |
+| [../crates/build/src/service.rs](../crates/build/src/service.rs) | `impl BuildService for BuildRunner`，实现 `run_sync`、`run_build`、`run_ohpm_install`、`drain_output`、`cancel_active` |
 | [../crates/build/src/runner.rs](../crates/build/src/runner.rs) | 跨平台流式命令调度器 `run_streaming_command`、超时与取消信号控制、环境变量与工具链 `PATH` 注入 |
 | [../crates/build/src/parser.rs](../crates/build/src/parser.rs) | `parse_diagnostics` 解析 Hvigor/ArkTS/TS 报错为 `Diagnostic`，`discover_artifact` 检索 `.hap`/`.hsp`/`.app` |
 | [../crates/build/src/signing.rs](../crates/build/src/signing.rs) | `parse_signing_configs` 解析 `build-profile.json5`，`sign_artifact` 使用纯 Rust `hapsigner`（`FileSigningMaterial` + `HapSigner`）执行 V2/V3 与 `fs-verity` 本地签名 |

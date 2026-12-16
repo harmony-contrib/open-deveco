@@ -1,0 +1,24 @@
+//! 真实磁盘工程解析、目录树扫描与文件读写。
+
+mod detect;
+mod files;
+mod outline;
+mod resources;
+
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+
+pub use detect::detect_project;
+pub use files::{
+    create_project_entry, delete_project_entry, list_project_files, read_project_file,
+    rename_project_file, write_project_file,
+};
+pub use outline::extract_outline;
+pub use resources::{index_resources, resolve_resource};
+
+fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let raw = fs::read_to_string(path).ok()?;
+    json5::from_str(&raw).ok()
+}

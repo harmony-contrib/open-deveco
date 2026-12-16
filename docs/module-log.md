@@ -10,7 +10,11 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/log/src/lib.rs](../crates/log/src/lib.rs) | `LogLevel`、`LogConfig`、`FileLogger`、`LogService` 实现与 `init_global_logger` / `set_global_level` |
+| [../crates/log/src/lib.rs](../crates/log/src/lib.rs) | 模块声明与公开项重导出（`FileLogger`、`LogConfig`、`LogLevel`、`parse_level`、`default_log_dir`、`init_global_logger`、`global_logger`、`set_global_level`、`global_level`）及原有集成测试 |
+| [../crates/log/src/level.rs](../crates/log/src/level.rs) | `LogLevel` 枚举（`impl` / `Display` / `FromStr`）与 `parse_level` |
+| [../crates/log/src/config.rs](../crates/log/src/config.rs) | 日志配置 `LogConfig`（含 `Default`）与默认日志目录 `default_log_dir` |
+| [../crates/log/src/file_logger.rs](../crates/log/src/file_logger.rs) | `FileLogger`（`Debug` 与固有实现）、`LogService` 实现、`ActiveWriter` / `LoggerInner` 与按天/按体积轮转写入（`open_append_writer` / `rotate_log_files` / `write_line_to_file`） |
+| [../crates/log/src/global.rs](../crates/log/src/global.rs) | 全局日志器 `GLOBAL_LOGGER`、`GlobalLogAdapter` 标准 `log` 桥接与 `init_global_logger` / `global_logger` / `set_global_level` / `global_level` |
 | [../crates/log/src/time.rs](../crates/log/src/time.rs) | 零外部依赖 UTC 日期与毫秒级时间戳格式化（`UtcTimestamp`） |
 
 ---
