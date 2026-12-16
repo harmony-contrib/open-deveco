@@ -1,6 +1,7 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
 mod db;
+mod git;
 mod ohpm;
 mod scanner;
 mod toolchain;
@@ -9,8 +10,9 @@ mod watcher;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreResult, LogRecordLevel, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo,
-    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig, OhpmDepScope,
+    OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, ToolchainSettings, WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -255,24 +257,187 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<OhpmSearchResult> {
         ohpm::search_ohpm_registry(custom_host, keywords, page)
     }
+
+    fn update_ohpm_dependency_scoped(
+        &self,
+        oh_package_path: &Path,
+        scope: OhpmDepScope,
+        package_name: &str,
+        version: Option<&str>,
+    ) -> CoreResult<PathBuf> {
+        ohpm::update_ohpm_dependency_scoped(oh_package_path, scope, package_name, version)
+    }
+
+    fn load_ohpm_custom_host(&self) -> CoreResult<Option<String>> {
+        self.db.load_ohpm_custom_host().inspect_err(|err| {
+            log::warn!("Failed to load ohpm.custom_host from SQLite: {err}");
+        })
+    }
+
+    fn save_ohpm_custom_host(&self, host: Option<&str>) -> CoreResult<()> {
+        log::info!("Persisting ohpm.custom_host setting");
+        self.db.save_ohpm_custom_host(host).inspect_err(|err| {
+            log::error!("Failed to save ohpm.custom_host: {err}");
+        })
+    }
+
+    fn remove_recent_project(&self, root: &Path) -> CoreResult<()> {
+        log::info!("Removing recent project from SQLite: {}", root.display());
+        self.db.remove_recent_project(root).inspect_err(|err| {
+            log::error!("Failed to remove recent project {}: {err}", root.display());
+        })
+    }
+
+    fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
+        log::info!(
+            "Creating project '{}' ({:?}) under {}",
+            config.project_name,
+            config.template,
+            config.parent_dir.display()
+        );
+        let info = scanner::create_project(config).inspect_err(|err| {
+            log::error!("Failed to create project '{}': {err}", config.project_name);
+        })?;
+        self.db.upsert_project(&info).inspect_err(|err| {
+            log::error!(
+                "Failed to persist newly created project '{}' to SQLite: {err}",
+                info.name
+            );
+        })?;
+        Ok(info)
+    }
+
+    fn search_workspace_text(
+        &self,
+        workspace_root: &Path,
+        query: &str,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        scanner::search_workspace_text(workspace_root, query, case_sensitive, limit).inspect_err(
+            |err| {
+                log::error!(
+                    "Workspace text search failed under {}: {err}",
+                    workspace_root.display()
+                );
+            },
+        )
+    }
+
+    fn save_local_history(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &str,
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        self.db
+            .save_local_history(workspace_root, relative_path, content, label)
+            .inspect_err(|err| {
+                log::error!("Failed to save local history for '{relative_path}': {err}");
+            })
+    }
+
+    fn list_local_history(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+    ) -> CoreResult<Vec<LocalHistoryEntry>> {
+        self.db
+            .list_local_history(workspace_root, relative_path)
+            .inspect_err(|err| {
+                log::error!("Failed to list local history for '{relative_path}': {err}");
+            })
+    }
+
+    fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
+        git::git_branch(workspace_root)
+    }
+
+    fn git_clone(&self, repo_url: &str, target_dir: &Path) -> CoreResult<()> {
+        log::info!("Cloning git repository to {}", target_dir.display());
+        git::git_clone(repo_url, target_dir).inspect_err(|err| {
+            log::error!("git clone failed: {err}");
+        })
+    }
+
+    fn git_file_history(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<GitCommitEntry>> {
+        git::git_file_history(workspace_root, relative_path, limit)
+    }
+
+    fn git_diff_file(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        commit: Option<&str>,
+    ) -> CoreResult<String> {
+        git::git_diff_file(workspace_root, relative_path, commit)
+    }
+
+    fn git_show_file_at_commit(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        commit: &str,
+    ) -> CoreResult<String> {
+        git::git_show_file_at_commit(workspace_root, relative_path, commit)
+    }
+
+    fn git_rollback_file(&self, workspace_root: &Path, relative_path: &str) -> CoreResult<()> {
+        log::warn!("Rolling back '{}' via git checkout", relative_path);
+        git::git_rollback_file(workspace_root, relative_path).inspect_err(|err| {
+            log::error!("git rollback failed for '{relative_path}': {err}");
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use open_deveco_core::ModuleKind;
+    use open_deveco_core::{CoreError, ModuleKind, ProjectTemplateKind};
 
     use super::*;
 
-    #[test]
-    fn saves_recent_project_to_sqlite_and_scans_real_files() {
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
         let uniq = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let temp_root = std::env::temp_dir().join(format!("open_deveco_proj_test_{uniq}"));
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("open_deveco_proj_{tag}_{uniq}_{seq}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run_git_test_cmd(cwd: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("git must be available for unit tests");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: stdout={}, stderr={}",
+            args,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn saves_recent_project_to_sqlite_and_scans_real_files() {
+        let temp_root = temp_test_dir("recent");
         let project_dir = temp_root.join("MyHarmonyApp");
         let db_file = temp_root.join("db").join("history.db");
 
@@ -323,6 +488,520 @@ mod tests {
             .read_project_file(&project_dir.join("entry/src/main/ets/pages/Index.ets"))
             .unwrap();
         assert_eq!(content, "struct Index {}");
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn manages_scoped_ohpm_deps_custom_host_and_removes_recent_projects() {
+        let temp_root = temp_test_dir("ohpm_db");
+        let db_file = temp_root.join("db").join("state.db");
+        let pm = ProjectManager::with_db_path(db_file);
+
+        // 1. ohpm.custom_host persistence
+        assert_eq!(pm.load_ohpm_custom_host().unwrap(), None);
+        pm.save_ohpm_custom_host(Some("  https://ohpm.corp.local/  "))
+            .unwrap();
+        assert_eq!(
+            pm.load_ohpm_custom_host().unwrap().as_deref(),
+            Some("https://ohpm.corp.local/")
+        );
+        pm.save_ohpm_custom_host(None).unwrap();
+        assert_eq!(pm.load_ohpm_custom_host().unwrap(), None);
+
+        // 2. create two projects and test remove_recent_project
+        let proj_a = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "AlphaApp".to_owned(),
+                bundle_name: "com.example.alpha".to_owned(),
+                template: ProjectTemplateKind::EmptyAbility,
+            })
+            .unwrap();
+        let proj_b = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "BetaApp".to_owned(),
+                bundle_name: "com.example.beta".to_owned(),
+                template: ProjectTemplateKind::EmptyAbility,
+            })
+            .unwrap();
+        assert_eq!(pm.list_recent_projects().unwrap().len(), 2);
+
+        pm.remove_recent_project(&proj_a.root).unwrap();
+        let remaining = pm.list_recent_projects().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].root, proj_b.root);
+
+        // 3. scoped ohpm dependencies via ProjectService
+        let root_pkg = proj_b.root.join("oh-package.json5");
+        pm.update_ohpm_dependency_scoped(
+            &root_pkg,
+            OhpmDepScope::Dependencies,
+            "@ohos/axios",
+            Some("^2.2.4"),
+        )
+        .unwrap();
+        pm.update_ohpm_dependency_scoped(
+            &root_pkg,
+            OhpmDepScope::DevDependencies,
+            "@ohos/hamock",
+            Some("^1.0.0"),
+        )
+        .unwrap();
+        pm.update_ohpm_dependency_scoped(
+            &root_pkg,
+            OhpmDepScope::DynamicDependencies,
+            "feature_har",
+            Some("file:./feature"),
+        )
+        .unwrap();
+
+        let modules = pm.list_ohpm_modules(&proj_b.root).unwrap();
+        let root_mod = modules.iter().find(|m| m.module_name == "BetaApp").unwrap();
+        assert_eq!(
+            root_mod.dependencies,
+            vec![("@ohos/axios".to_owned(), "^2.2.4".to_owned())]
+        );
+        assert_eq!(
+            root_mod.dev_dependencies,
+            vec![
+                ("@ohos/hamock".to_owned(), "^1.0.0".to_owned()),
+                ("@ohos/hypium".to_owned(), "1.0.19".to_owned()),
+            ]
+        );
+        assert_eq!(
+            root_mod.dynamic_dependencies,
+            vec![("feature_har".to_owned(), "file:./feature".to_owned())]
+        );
+
+        pm.update_ohpm_dependency_scoped(
+            &root_pkg,
+            OhpmDepScope::DynamicDependencies,
+            "feature_har",
+            None,
+        )
+        .unwrap();
+        let after = pm.list_ohpm_modules(&proj_b.root).unwrap();
+        let root_after = after.iter().find(|m| m.module_name == "BetaApp").unwrap();
+        assert!(root_after.dynamic_dependencies.is_empty());
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn saves_and_prunes_local_history_to_latest_50_snapshots() {
+        let temp_root = temp_test_dir("local_history");
+        let ws = temp_root.join("App");
+        fs::create_dir_all(&ws).unwrap();
+        let pm = ProjectManager::with_db_path(temp_root.join("db/history.db"));
+
+        for i in 1..=55 {
+            let content = format!("snapshot-{i:02}");
+            let label = (i % 10 == 0).then(|| format!("checkpoint-{i}"));
+            pm.save_local_history(
+                &ws,
+                "entry/src/main/ets/pages/Index.ets",
+                &content,
+                label.as_deref(),
+            )
+            .unwrap();
+        }
+        pm.save_local_history(&ws, "oh-package.json5", "{\"name\":\"app\"}", Some("init"))
+            .unwrap();
+
+        let entries = pm
+            .list_local_history(&ws, "entry/src/main/ets/pages/Index.ets")
+            .unwrap();
+        assert_eq!(entries.len(), 50);
+        assert_eq!(entries[0].content, "snapshot-55");
+        assert_eq!(entries[0].byte_len, "snapshot-55".len());
+        assert_eq!(entries[5].label.as_deref(), Some("checkpoint-50"));
+        assert_eq!(entries[49].content, "snapshot-06");
+
+        let other = pm.list_local_history(&ws, "oh-package.json5").unwrap();
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].label.as_deref(), Some("init"));
+
+        let empty_err = pm.save_local_history(&ws, "   ", "bad", None);
+        assert!(matches!(empty_err, Err(CoreError::InvalidInput(_))));
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn creates_all_five_project_templates_and_validates_inputs() {
+        let temp_root = temp_test_dir("templates");
+        let pm = ProjectManager::with_db_path(temp_root.join("db/projects.db"));
+
+        // 1. Validation checks
+        for bad_name in ["", "  ", ".", "..", "../escape", "a/b", "a\\b"] {
+            let err = pm
+                .create_project(&NewProjectConfig {
+                    parent_dir: temp_root.clone(),
+                    project_name: bad_name.to_owned(),
+                    bundle_name: "com.example.valid".to_owned(),
+                    template: ProjectTemplateKind::EmptyAbility,
+                })
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
+
+        for bad_bundle in ["", "nodot", "com..app", ".com.app", "com.bad app"] {
+            let err = pm
+                .create_project(&NewProjectConfig {
+                    parent_dir: temp_root.clone(),
+                    project_name: "ValidName".to_owned(),
+                    bundle_name: bad_bundle.to_owned(),
+                    template: ProjectTemplateKind::EmptyAbility,
+                })
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
+
+        // Non-empty target directory must error
+        let occupied = temp_root.join("OccupiedApp");
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(occupied.join("existing.txt"), "keep").unwrap();
+        let occupied_err = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "OccupiedApp".to_owned(),
+                bundle_name: "com.example.occupied".to_owned(),
+                template: ProjectTemplateKind::EmptyAbility,
+            })
+            .unwrap_err();
+        assert!(matches!(occupied_err, CoreError::InvalidInput(_)));
+
+        // Empty existing target directory should succeed
+        let empty_existing = temp_root.join("EmptyPrecreated");
+        fs::create_dir_all(&empty_existing).unwrap();
+        let pre = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "EmptyPrecreated".to_owned(),
+                bundle_name: "com.example.precreated".to_owned(),
+                template: ProjectTemplateKind::EmptyAbility,
+            })
+            .unwrap();
+        assert_eq!(pre.name, "EmptyPrecreated");
+
+        // 2. EmptyAbility
+        let empty_info = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "TplEmpty".to_owned(),
+                bundle_name: "com.example.empty".to_owned(),
+                template: ProjectTemplateKind::EmptyAbility,
+            })
+            .unwrap();
+        assert_eq!(empty_info.bundle_name.as_deref(), Some("com.example.empty"));
+        assert!(empty_info
+            .root
+            .join("entry/src/main/ets/pages/Index.ets")
+            .is_file());
+
+        // 3. AtomicService
+        let atomic_info = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "TplAtomic".to_owned(),
+                bundle_name: "com.example.atomic".to_owned(),
+                template: ProjectTemplateKind::AtomicService,
+            })
+            .unwrap();
+        let atomic_app_json =
+            fs::read_to_string(atomic_info.root.join("AppScope/app.json5")).unwrap();
+        assert!(atomic_app_json.contains("\"bundleType\": \"atomicService\""));
+        assert!(atomic_info
+            .root
+            .join("entry/src/main/ets/entryformability/EntryFormAbility.ets")
+            .is_file());
+        assert!(atomic_info
+            .root
+            .join("entry/src/main/resources/base/profile/form_config.json")
+            .is_file());
+
+        // 4. NativeCpp
+        let cpp_info = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "TplCpp".to_owned(),
+                bundle_name: "com.example.cpp".to_owned(),
+                template: ProjectTemplateKind::NativeCpp,
+            })
+            .unwrap();
+        assert!(cpp_info
+            .root
+            .join("entry/src/main/cpp/CMakeLists.txt")
+            .is_file());
+        assert!(cpp_info
+            .root
+            .join("entry/src/main/cpp/napi_init.cpp")
+            .is_file());
+        assert!(cpp_info
+            .root
+            .join("entry/src/main/cpp/types/libentry/index.d.ts")
+            .is_file());
+        let cpp_index =
+            fs::read_to_string(cpp_info.root.join("entry/src/main/ets/pages/Index.ets")).unwrap();
+        assert!(cpp_index.contains("testNapi.add"));
+
+        // 5. RustNative
+        let rs_info = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "TplRust".to_owned(),
+                bundle_name: "com.example.rust".to_owned(),
+                template: ProjectTemplateKind::RustNative,
+            })
+            .unwrap();
+        assert!(rs_info.root.join("native/Cargo.toml").is_file());
+        assert!(rs_info.root.join("native/src/lib.rs").is_file());
+        assert!(rs_info
+            .root
+            .join("entry/src/main/ets/pages/Index.ets")
+            .is_file());
+
+        // 6. CangjieInterop
+        let cj_info = pm
+            .create_project(&NewProjectConfig {
+                parent_dir: temp_root.clone(),
+                project_name: "TplCangjie".to_owned(),
+                bundle_name: "com.example.cangjie".to_owned(),
+                template: ProjectTemplateKind::CangjieInterop,
+            })
+            .unwrap();
+        assert!(cj_info
+            .root
+            .join("entry/src/main/cangjie/cjpm.toml")
+            .is_file());
+        assert!(cj_info
+            .root
+            .join("entry/src/main/cangjie/main.cj")
+            .is_file());
+        assert!(cj_info
+            .root
+            .join("entry/src/main/ets/pages/Index.ets")
+            .is_file());
+
+        // Generated templates integrate cleanly with scanner/ohpm APIs
+        assert!(!pm.index_resources(&atomic_info.root).unwrap().is_empty());
+        let cpp_files = pm.list_project_files(&cpp_info.root).unwrap();
+        assert!(cpp_files.iter().any(|f| f.name == "CMakeLists.txt"));
+        let cpp_ohpm = pm.list_ohpm_modules(&cpp_info.root).unwrap();
+        let cpp_entry_ohpm = cpp_ohpm.iter().find(|m| m.module_name == "entry").unwrap();
+        assert_eq!(
+            cpp_entry_ohpm.dependencies,
+            vec![(
+                "libentry.so".to_owned(),
+                "file:./src/main/cpp/types/libentry".to_owned()
+            )]
+        );
+
+        // create_project also persists to recent_projects
+        assert_eq!(pm.list_recent_projects().unwrap().len(), 6);
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn searches_workspace_text_skipping_caches_and_binaries() {
+        let temp_root = temp_test_dir("search");
+        let pm = ProjectManager::with_db_path(temp_root.join("db/search.db"));
+
+        let ws = temp_root.join("SearchApp");
+        fs::create_dir_all(ws.join("entry/src/main/ets/pages")).unwrap();
+        fs::write(
+            ws.join("entry/src/main/ets/pages/Index.ets"),
+            "import hilog from '@ohos.hilog';\nconst greeting = 'Hello Needle World';\nconst second = 'needle lowercase';\n",
+        )
+        .unwrap();
+
+        let long_line = format!(
+            "{}NEEDLE_CENTER{}",
+            "a".repeat(120),
+            "b".repeat(120)
+        );
+        fs::write(ws.join("entry/src/main/ets/pages/Long.ets"), &long_line).unwrap();
+        fs::write(
+            ws.join("entry/src/main/ets/pages/Unicode.ets"),
+            "// 中文注释：NeedleCase\n",
+        )
+        .unwrap();
+
+        // Ignored directories
+        for skipped_dir in ["oh_modules", "build", ".hvigor", ".git", "target", "node_modules"] {
+            let d = ws.join(skipped_dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("ignored.ets"), "Needle inside ignored dir").unwrap();
+        }
+
+        // Binary files & >2MB oversized file
+        fs::write(ws.join("entry/icon.png"), b"\x89PNG\r\n\x1a\nNeedle").unwrap();
+        fs::write(ws.join("entry/blob.dat"), b"Needle\x00binary").unwrap();
+        let big_payload = format!("Needle {}", "x".repeat(2 * 1024 * 1024 + 64));
+        fs::write(ws.join("entry/huge.txt"), big_payload).unwrap();
+
+        // Case-sensitive search
+        let cs = pm
+            .search_workspace_text(&ws, "Needle", true, 50)
+            .unwrap();
+        assert_eq!(cs.len(), 2);
+        let idx_hit = cs
+            .iter()
+            .find(|m| m.relative_path == "entry/src/main/ets/pages/Index.ets")
+            .unwrap();
+        assert_eq!(idx_hit.line, 2);
+        assert_eq!(idx_hit.column, 25);
+        assert_eq!(idx_hit.preview, "const greeting = 'Hello Needle World';");
+        let unicode_hit = cs
+            .iter()
+            .find(|m| m.relative_path == "entry/src/main/ets/pages/Unicode.ets")
+            .unwrap();
+        assert_eq!(unicode_hit.line, 1);
+        assert_eq!(unicode_hit.column, 9);
+
+        // Case-insensitive search
+        let ci = pm
+            .search_workspace_text(&ws, "needle", false, 50)
+            .unwrap();
+        assert_eq!(ci.len(), 4);
+        let long_hit = ci
+            .iter()
+            .find(|m| m.relative_path == "entry/src/main/ets/pages/Long.ets")
+            .unwrap();
+        assert!(long_hit.preview.contains("NEEDLE_CENTER"));
+        assert!(long_hit.preview.len() <= 170);
+
+        // Limit cap
+        let limited = pm
+            .search_workspace_text(&ws, "needle", false, 2)
+            .unwrap();
+        assert_eq!(limited.len(), 2);
+
+        // Empty query returns empty vec
+        assert!(pm.search_workspace_text(&ws, "", false, 10).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn executes_git_operations_and_enforces_security_boundaries() {
+        let temp_root = temp_test_dir("git");
+        let pm = ProjectManager::with_db_path(temp_root.join("db/git.db"));
+
+        // Non-git folder
+        let plain_dir = temp_root.join("plain");
+        fs::create_dir_all(&plain_dir).unwrap();
+        assert_eq!(pm.git_branch(&plain_dir).unwrap(), None);
+        assert!(pm.git_file_history(&plain_dir, "a.txt", 10).unwrap().is_empty());
+
+        // Real git repository in temp dir (including unborn branch before first commit)
+        let repo = temp_root.join("repo");
+        fs::create_dir_all(repo.join("entry/src")).unwrap();
+        run_git_test_cmd(&repo, &["init", "-b", "main"]);
+        run_git_test_cmd(&repo, &["config", "user.name", "OpenDevEco Test"]);
+        run_git_test_cmd(&repo, &["config", "user.email", "test@opendeveco.local"]);
+        assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));
+        assert!(
+            pm.git_file_history(&repo, "entry/src/Index.ets", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let file_rel = "entry/src/Index.ets";
+        let file_abs = repo.join(file_rel);
+        fs::write(&file_abs, "line1\nversion1\n").unwrap();
+        run_git_test_cmd(&repo, &["add", "."]);
+        run_git_test_cmd(&repo, &["commit", "-m", "initial commit"]);
+
+        fs::write(&file_abs, "line1\nversion2\n").unwrap();
+        run_git_test_cmd(&repo, &["add", "."]);
+        run_git_test_cmd(&repo, &["commit", "-m", "update to v2"]);
+
+        assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));
+
+        let history = pm.git_file_history(&repo, file_rel, 10).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].message, "update to v2");
+        assert_eq!(history[1].message, "initial commit");
+        assert_eq!(history[0].author, "OpenDevEco Test");
+        assert!(!history[0].short_hash.is_empty());
+
+        let first_content = pm
+            .git_show_file_at_commit(&repo, file_rel, &history[1].hash)
+            .unwrap();
+        assert_eq!(first_content, "line1\nversion1\n");
+
+        // Modify working tree and verify diff + rollback
+        fs::write(&file_abs, "line1\nworking-dirty\n").unwrap();
+        let head_diff = pm.git_diff_file(&repo, file_rel, None).unwrap();
+        assert!(head_diff.contains("-version2"));
+        assert!(head_diff.contains("+working-dirty"));
+
+        let old_diff = pm
+            .git_diff_file(&repo, file_rel, Some(&history[1].hash))
+            .unwrap();
+        assert!(old_diff.contains("-version1"));
+        assert!(old_diff.contains("+working-dirty"));
+
+        pm.git_rollback_file(&repo, file_rel).unwrap();
+        assert_eq!(fs::read_to_string(&file_abs).unwrap(), "line1\nversion2\n");
+
+        // Clone local repository
+        let cloned_dir = temp_root.join("cloned_repo");
+        pm.git_clone(repo.to_str().unwrap(), &cloned_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(cloned_dir.join(file_rel)).unwrap(),
+            "line1\nversion2\n"
+        );
+        assert_eq!(pm.git_branch(&cloned_dir).unwrap().as_deref(), Some("main"));
+
+        // Security boundary rejections
+        for bad_url in [
+            "",
+            "--upload-pack=touch /tmp/pwn",
+            "-u origin",
+            "ext::sh -c echo pwn",
+            "fd::1",
+            "ftp://example.com/repo.git",
+        ] {
+            let err = pm
+                .git_clone(bad_url, &temp_root.join("should_not_exist"))
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
+
+        for bad_rel in ["", "../secret.txt", "/etc/passwd", "entry/../../escape"] {
+            assert!(matches!(
+                pm.git_file_history(&repo, bad_rel, 5),
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                pm.git_diff_file(&repo, bad_rel, None),
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                pm.git_show_file_at_commit(&repo, bad_rel, "HEAD"),
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                pm.git_rollback_file(&repo, bad_rel),
+                Err(CoreError::InvalidInput(_))
+            ));
+        }
+
+        for bad_commit in ["", "-p", "HEAD:other", "a..b", "HEAD --option"] {
+            assert!(matches!(
+                pm.git_diff_file(&repo, file_rel, Some(bad_commit)),
+                Err(CoreError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                pm.git_show_file_at_commit(&repo, file_rel, bad_commit),
+                Err(CoreError::InvalidInput(_))
+            ));
+        }
 
         let _ = fs::remove_dir_all(&temp_root);
     }

@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use open_deveco_core::{CoreError, CoreResult, LanguageId, ProjectTreeItem};
 
-const MAX_SCAN_DEPTH: usize = 10;
+pub(super) const MAX_SCAN_DEPTH: usize = 10;
 const MAX_SCAN_ENTRIES: usize = 2500;
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -221,7 +221,7 @@ fn scan_dir(
     Ok(())
 }
 
-fn should_skip_entry(name: &str, is_dir: bool) -> bool {
+pub(super) fn should_skip_entry(name: &str, is_dir: bool) -> bool {
     if is_dir {
         matches!(
             name,

@@ -71,3 +71,26 @@ pub struct DeviceInfo {
     pub is_emulator: bool,
     pub state: DeviceState,
 }
+
+/// ArkUI Inspector 布局树节点。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiInspectorNode {
+    pub id: String,
+    pub widget_type: String,
+    pub text: String,
+    pub bounds: String,
+    pub clickable: bool,
+    pub visible: bool,
+    pub depth: usize,
+    pub attributes: Vec<(String, String)>,
+}
+
+/// 设备侧 FaultLog 崩溃/冻屏日志摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FaultLogSummary {
+    pub name: String,
+    pub kind: String,
+    pub timestamp: String,
+    pub summary: String,
+    pub raw_excerpt: String,
+}

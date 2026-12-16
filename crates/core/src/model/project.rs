@@ -100,13 +100,119 @@ pub struct LanguageToolchainReport {
     pub notes: String,
 }
 
+/// OHPM 依赖分组作用域（对应 `oh-package.json5` 中的字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OhpmDepScope {
+    #[default]
+    Dependencies,
+    DevDependencies,
+    DynamicDependencies,
+}
+
+impl OhpmDepScope {
+    pub const ALL: [Self; 3] = [
+        Self::Dependencies,
+        Self::DevDependencies,
+        Self::DynamicDependencies,
+    ];
+
+    pub const fn json_key(self) -> &'static str {
+        match self {
+            Self::Dependencies => "dependencies",
+            Self::DevDependencies => "devDependencies",
+            Self::DynamicDependencies => "dynamicDependencies",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Dependencies => "dependencies",
+            Self::DevDependencies => "devDependencies",
+            Self::DynamicDependencies => "dynamicDependencies",
+        }
+    }
+}
+
 /// 工程中单个模块/根目录的 `oh-package.json5` 依赖摘要。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OhpmModuleDeps {
     pub module_name: String,
     pub oh_package_path: PathBuf,
     pub package_dir: PathBuf,
     pub dependencies: Vec<(String, String)>,
+    pub dev_dependencies: Vec<(String, String)>,
+    pub dynamic_dependencies: Vec<(String, String)>,
+}
+
+/// 新建工程支持的模板类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ProjectTemplateKind {
+    #[default]
+    EmptyAbility,
+    AtomicService,
+    NativeCpp,
+    RustNative,
+    CangjieInterop,
+}
+
+impl ProjectTemplateKind {
+    pub const ALL: [Self; 5] = [
+        Self::EmptyAbility,
+        Self::AtomicService,
+        Self::NativeCpp,
+        Self::RustNative,
+        Self::CangjieInterop,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::EmptyAbility => "empty_ability",
+            Self::AtomicService => "atomic_service",
+            Self::NativeCpp => "native_cpp",
+            Self::RustNative => "rust_native",
+            Self::CangjieInterop => "cangjie_interop",
+        }
+    }
+}
+
+/// 新建工程配置参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProjectConfig {
+    pub parent_dir: PathBuf,
+    pub project_name: String,
+    pub bundle_name: String,
+    pub template: ProjectTemplateKind,
+}
+
+/// 工作区全文检索匹配条目（1-based 行列）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSearchMatch {
+    pub relative_path: String,
+    pub full_path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+    pub preview: String,
+}
+
+/// 本地历史记录快照条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalHistoryEntry {
+    pub id: i64,
+    pub file_path: String,
+    pub timestamp_ms: i64,
+    pub label: Option<String>,
+    pub byte_len: usize,
+    pub content: String,
+}
+
+/// Git 单文件提交记录条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommitEntry {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub date: String,
+    pub message: String,
 }
 
 /// OHPM 在线仓库返回的单个包条目（兼容官方与自建私服）。

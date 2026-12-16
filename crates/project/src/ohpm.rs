@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use open_deveco_core::{
-    CoreError, CoreResult, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
+    CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
 };
 use serde_json::{Map, Value};
 
@@ -26,6 +26,20 @@ fn percent_encode_component(raw: &str) -> String {
     out
 }
 
+fn extract_deps_map(val: &Value, key: &str) -> Vec<(String, String)> {
+    let mut deps: Vec<(String, String)> = val
+        .get(key)
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    deps.sort_by(|a, b| a.0.cmp(&b.0));
+    deps
+}
+
 fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModuleDeps> {
     let raw = fs::read_to_string(path).ok()?;
     let val: Value = json5::from_str(&raw).ok()?;
@@ -36,23 +50,20 @@ fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModule
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_name)
         .to_owned();
-    let mut deps: Vec<(String, String)> = val
-        .get("dependencies")
-        .and_then(Value::as_object)
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
-    deps.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let dependencies = extract_deps_map(&val, OhpmDepScope::Dependencies.json_key());
+    let dev_dependencies = extract_deps_map(&val, OhpmDepScope::DevDependencies.json_key());
+    let dynamic_dependencies =
+        extract_deps_map(&val, OhpmDepScope::DynamicDependencies.json_key());
 
     let package_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
     Some(OhpmModuleDeps {
         module_name: pkg_name,
         oh_package_path: path.to_path_buf(),
         package_dir,
-        dependencies: deps,
+        dependencies,
+        dev_dependencies,
+        dynamic_dependencies,
     })
 }
 
@@ -119,7 +130,19 @@ pub fn update_ohpm_dependency(
     package_name: &str,
     version: Option<&str>,
 ) -> CoreResult<PathBuf> {
-    if package_name.trim().is_empty() {
+    update_ohpm_dependency_scoped(oh_package_path, OhpmDepScope::Dependencies, package_name, version)
+}
+
+/// 按指定依赖作用域（`dependencies` / `devDependencies` / `dynamicDependencies`）
+/// 添加、更新或移除 `oh-package.json5` 中的依赖条目，并返回所在模块目录。
+pub fn update_ohpm_dependency_scoped(
+    oh_package_path: &Path,
+    scope: OhpmDepScope,
+    package_name: &str,
+    version: Option<&str>,
+) -> CoreResult<PathBuf> {
+    let clean_name = package_name.trim();
+    if clean_name.is_empty() {
         return Err(CoreError::InvalidInput("package name cannot be empty".to_owned()));
     }
     let raw = fs::read_to_string(oh_package_path).map_err(|err| {
@@ -133,20 +156,26 @@ pub fn update_ohpm_dependency(
         CoreError::InvalidInput(format!("{} root must be an object", oh_package_path.display()))
     })?;
 
+    let field_key = scope.json_key();
     match version {
         Some(ver) => {
+            let clean_ver = ver.trim();
+            if clean_ver.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "dependency version cannot be empty".to_owned(),
+                ));
+            }
             let deps_val = root_obj
-                .entry("dependencies".to_owned())
+                .entry(field_key.to_owned())
                 .or_insert_with(|| Value::Object(Map::new()));
             let deps_obj = deps_val.as_object_mut().ok_or_else(|| {
-                CoreError::InvalidInput("dependencies field is not an object".to_owned())
+                CoreError::InvalidInput(format!("{field_key} field is not an object"))
             })?;
-            deps_obj.insert(package_name.trim().to_owned(), Value::String(ver.to_owned()));
+            deps_obj.insert(clean_name.to_owned(), Value::String(clean_ver.to_owned()));
         }
         None => {
-            if let Some(deps_obj) = root_obj.get_mut("dependencies").and_then(Value::as_object_mut)
-            {
-                deps_obj.remove(package_name.trim());
+            if let Some(deps_obj) = root_obj.get_mut(field_key).and_then(Value::as_object_mut) {
+                deps_obj.remove(clean_name);
             }
         }
     }
@@ -415,5 +444,70 @@ mod tests {
         assert_eq!(cust.total, 1);
         assert_eq!(cust.rows[0].name, "@corp/ui-kit");
         assert_eq!(cust.rows[0].latest_version, "1.3.0");
+    }
+
+    #[test]
+    fn reads_and_updates_dev_and_dynamic_dependencies_scoped() {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("open_deveco_ohpm_scoped_{uniq}"));
+        let entry_dir = root.join("entry");
+        fs::create_dir_all(&entry_dir).unwrap();
+        let pkg_path = entry_dir.join("oh-package.json5");
+        fs::write(
+            &pkg_path,
+            r#"{
+                "name": "entry",
+                "version": "1.0.0",
+                "dependencies": { "@ohos/lottie": "^2.0.0" },
+                "devDependencies": { "@ohos/hypium": "1.0.19" },
+                "dynamicDependencies": { "shared_har": "file:../shared" }
+            }"#,
+        )
+        .unwrap();
+
+        let modules = list_ohpm_modules(&root).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(
+            modules[0].dependencies,
+            vec![("@ohos/lottie".to_owned(), "^2.0.0".to_owned())]
+        );
+        assert_eq!(
+            modules[0].dev_dependencies,
+            vec![("@ohos/hypium".to_owned(), "1.0.19".to_owned())]
+        );
+        assert_eq!(
+            modules[0].dynamic_dependencies,
+            vec![("shared_har".to_owned(), "file:../shared".to_owned())]
+        );
+
+        update_ohpm_dependency_scoped(
+            &pkg_path,
+            OhpmDepScope::DevDependencies,
+            "@ohos/hamock",
+            Some("1.0.0"),
+        )
+        .unwrap();
+        update_ohpm_dependency_scoped(
+            &pkg_path,
+            OhpmDepScope::DynamicDependencies,
+            "shared_har",
+            None,
+        )
+        .unwrap();
+
+        let updated = list_ohpm_modules(&root).unwrap();
+        assert_eq!(
+            updated[0].dev_dependencies,
+            vec![
+                ("@ohos/hamock".to_owned(), "1.0.0".to_owned()),
+                ("@ohos/hypium".to_owned(), "1.0.19".to_owned()),
+            ]
+        );
+        assert!(updated[0].dynamic_dependencies.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

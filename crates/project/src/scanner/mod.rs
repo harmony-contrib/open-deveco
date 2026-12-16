@@ -4,6 +4,8 @@ mod detect;
 mod files;
 mod outline;
 mod resources;
+mod search;
+mod templates;
 
 use std::fs;
 use std::path::Path;
@@ -17,6 +19,8 @@ pub use files::{
 };
 pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
+pub use search::search_workspace_text;
+pub use templates::create_project;
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-/// 实时预览器状态（占位模型）。
+/// 实时预览器状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewState {
     Stopped,
@@ -8,12 +8,53 @@ pub enum PreviewState {
     Running,
 }
 
-/// 性能采样类型（占位模型）。
+/// ArkUI Previewer 结构化组件节点。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreviewNode {
+    pub kind: String,
+    pub label: String,
+    pub depth: usize,
+    pub props: Vec<(String, String)>,
+}
+
+/// ArkUI Previewer 实时解析快照。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PreviewSnapshot {
+    pub entry_file: PathBuf,
+    pub component_name: String,
+    pub state_vars: Vec<(String, String)>,
+    pub nodes: Vec<PreviewNode>,
+    pub rich_previewer_path: Option<PathBuf>,
+    pub notes: String,
+}
+
+/// 性能采样类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileSampleKind {
     Cpu,
     Heap,
     Trace,
+}
+
+/// Profiler 热点函数统计。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileHotspot {
+    pub symbol: String,
+    pub module_name: String,
+    pub self_ms: f64,
+    pub total_ms: f64,
+    pub percent: f32,
+}
+
+/// Profiler 采集/分析结果报告。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileReport {
+    pub kind: Option<ProfileSampleKind>,
+    pub device_id: String,
+    pub duration_ms: u64,
+    pub memory_mb: f64,
+    pub hotspots: Vec<ProfileHotspot>,
+    pub summary: String,
 }
 
 /// 跨模块日志记录等级（默认 `Error`，支持运行期设置切换）。
