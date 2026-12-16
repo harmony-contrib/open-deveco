@@ -1,25 +1,65 @@
 # Open-DevEco
 
-一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），当前聚焦 **Windows / Linux / macOS** 桌面平台（`crates/desktop`），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，先落地桌面版同时为未来无缝适配鸿蒙版打好 UI 跨端基础。
+一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 5**（NSH + `nsh-platform-gpui` 桌面端可运行；包含欢迎页、YAML 四语言切换、三级文件日志、SQLite 项目与工具链配置持久化、DevEco 4.1 三栏工作区、工程深度解析、`$r()` 资源索引、`notify` 文件监听、`portable-pty` 终端、`ohpm` / `hvigorw` / `hap-sign-tool` 异步构建签名、`hdc` / `hilog` 闭环、多语言 LSP/Lint/格式化，以及基于标准 DAP + 内置 ArkJS CDP WebSocket 的断点调试、调用栈、作用域变量与表达式求值系统）。各阶段与独立模块协同说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **14** 个独立 Crate，通过 `cargo test --workspace -j 1` 无头测试与 `./target/debug/open-deveco --headless` 12 服务装配自检）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`hvigorw` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
-## 核心特性规划
+## 平台支持（Platforms）
 
-- **多语言智能编辑（LSP）**
-  - ArkTS / `.ets` 语法解析、极速格式化与 Lint（基于 [`ohos-rs/oxc-ark`](https://github.com/ohos-rs/oxc-ark)）
-  - 完整语义补全、跳转定义与诊断（集成 `@arkts/language-server` / `ohos-typescript`）
-  - JSON5 配置校验（`app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5`）与 NDK C/C++（`clangd`）支持
-- **工程与构建流水线**
-  - Hvigor 工程识别与 `$r()` 资源索引（参考 `ohosvscode/project-detector`）
-  - 封装 `ohpm`、`hvigorw`、`restool`、`hap-sign-tool` 实现依赖管理、编译打包与签名
-- **设备管理与调试**
-  - 基于 `hdc_rs` 与 `hdc` CLI 的真机/模拟器连接、`hilog` 实时日志与镜像管理
-  - 基于 `ohosvscode/arkts-dap`（DAP ↔ Ark CDP 桥接）与 `lldb-dap` 的 ArkTS / Native 断点调试
-- **可扩展占位能力**
-  - 为 ArkUI 实时预览器（Previewer）、UI 布局检查器（Inspector）、性能与内存分析（Profiler）及闭源 SDK 适配预留独立模块与 Trait 接口
+| 平台 | 渲染后端 | 宿主 Crate | 状态 |
+| :--- | :--- | :--- | :--- |
+| **macOS** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
+| **Windows** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
+| **Linux** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
+| **HarmonyOS** | `nsh-platform-harmonyos` | `crates/harmonyos` | 规划中（Phase 7） |
+
+---
+
+## 核心特性
+
+### 已落地能力（Phase 0 ~ Phase 6）
+
+- **多语言智能编辑与深度 LSP（`crates/lsp`）**
+  - **第一层（Rust 原生离线引擎）**：基于 [`oxc_parser` / `oxc_codegen`](https://github.com/oxc-project/oxc) 与 [`tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts) 提供 `.ets` / `.ts` 解析诊断、ArkTS Code Linter、语法折叠范围、格式化、`$r()` / `$rawfile()` 资源与 ArkUI Live Templates 补全、查找引用、跨文档重命名、Code Actions / Auto-Import、签名帮助、Inlay Hints 与工作区符号索引；基于 `json5` 校验 `app.json5` / `module.json5` / `build-profile.json5` / `oh-package.json5`。
+  - **第二层（LSP 3.17 JSON-RPC Sidecar）**：按需托管 `@arkts/language-server` 与 NDK `clangd`，未安装或失败时平滑回退第一层本地引擎。
+  - **多语言工具链探测**：覆盖仓颉（`crates/cj`）、鸿蒙 Rust（`crates/rs`）与 Native C/C++（`crates/cpp`）。
+- **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
+  - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
+  - 异步执行 `ohpm` / `ohpm-rs` 与 `./hvigorw` Sync/Build 并提取诊断；本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
+- **设备管理、终端与调试（`crates/device` + `crates/dap`）**
+  - 基于 `hdc` CLI 实现设备枚举、端口转发、安装启动、`hilog` 实时日志流过滤着色与 `portable-pty` 内置终端。
+  - 支持标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 双模式断点调试，支持行号槽断点、调用栈、作用域变量与表达式求值。
+- **预览、UI 检查与性能分析（`crates/preview` + `crates/profiler` + `crates/device::inspector`）**
+  - **ArkUI 结构化预览**：解析 `@Entry` / `@Component` / `@State` / `build()` 声明式节点树并自动探测 SDK `rich_previewer` / `lite_previewer`。
+  - **UI Inspector**：通过 `hdc shell uitest dumpLayout` 抓取真实布局树并支持节点检索与属性查看。
+  - **Profiler & FaultLog**：支持采样生命周期管理、`.cpuprofile`（含 CDP 包装格式）热点聚合适配以及设备 `/data/log/faultlog/faultlogger` 崩溃日志拉取与摘要解析。
+
+### 后续演进（Phase 7 对标路线）
+
+- `rich_previewer` 真实像素帧渲染与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
+
+---
+
+## 快速开始（Quick Start）
+
+> **注意**：为避免并发编译导致本地内存溢出，所有 `cargo` 命令请默认附加 `-j 1`；如磁盘空间紧张，可附带 `CARGO_PROFILE_DEV_DEBUG=0`。
+
+```bash
+# 1. 全工作区静态检查（含测试目标）
+cargo check --workspace --tests -j 1
+
+# 2. 运行全部 14 个独立 Crate 单元测试（含 NSH 无头 UI 测试）
+cargo test --workspace -j 1 -- --test-threads=1
+
+# 3. 构建并执行桌面端无头 12 服务装配自检
+cargo build -p open-deveco-desktop -j 1
+./target/debug/open-deveco --headless
+
+# 4. 启动桌面端 IDE
+cargo run -p open-deveco-desktop -j 1
+```
 
 ---
 
@@ -29,41 +69,61 @@
 
 ```text
 open-deveco/
-├── LICENSE            # GNU GPL-3.0 许可证
-├── PLAN.md            # 分阶段开发计划与路线图（Phase 0~6）
-├── AGENTS.md          # 工程架构约束与协作规范
-├── DEPENDENCIES.md    # 技术栈选型、开源库清单与缺口占位分析
-└── crates/            # 按功能域隔离的独立模块
-    ├── core/          # 公共领域模型、Trait 抽象、事件/消息总线
-    ├── ui/            # 基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图与控件库
-    ├── lsp/           # 多语言 LSP、oxc_parser/oxc_codegen 集成、格式化与 Lint
-    ├── cj/            # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
-    ├── rs/            # 鸿蒙 Rust 原生工具链（ohrs / cargo-ohos / rust-analyzer）适配
-    ├── cpp/           # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
-    ├── project/       # Hvigor 工程模型、配置解析与资源索引
-    ├── build/         # hvigorw / ohpm / 签名构建流水线
-    ├── device/        # hdc 通信、设备与模拟器管理、hilog 采集、PTY 终端
-    ├── dap/           # ArkTS / Native 调试会话管理
-    ├── log/           # 三级文件日志（Info/Warning/Error）与轮转管理
-    ├── preview/       # [占位] ArkUI Previewer 适配层
-    ├── profiler/      # [占位] 性能与内存分析适配层
-    └── desktop/       # 桌面版宿主入口（Windows / Linux / macOS，统一基于 nsh-platform-gpui）
+├── .github/
+│   └── pull_request_template.md  # Pull Request 模板（对齐 NSH 规范）
+├── LICENSE                       # GNU GPL-3.0 许可证
+├── AGENTS.md                     # 工程架构约束、验证与 PR/Commit 协作规范
+├── CONTRIBUTING.md               # 贡献指南与 PR 提交流程说明
+├── PLAN.md                       # 分阶段开发计划与路线图（Phase 0~7）
+├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
+├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
+├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
+└── crates/                       # 按功能域隔离的 14 个独立模块
+    ├── core/                     # 公共领域模型 DTO、CoreError、12 个后端 Service Trait
+    ├── ui/                       # 基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图、窗口与状态管理
+    ├── lsp/                      # 多语言 LSP：oxc 引擎、tree-sitter-arkts 折叠、json5 校验与 LSP 3.17 Sidecar
+    ├── cj/                       # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
+    ├── rs/                       # 鸿蒙 Rust 原生工具链（ohrs / cargo-ohos / rust-analyzer）适配
+    ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
+    ├── project/                  # Hvigor 工程模型、5 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
+    ├── build/                    # hvigorw / ohpm / ohpm-rs 与纯 Rust hapsigner 签名流水线
+    ├── device/                   # hdc 设备管理、hilog 采集、uitest dumpLayout、FaultLog 拉取与 PTY 终端
+    ├── dap/                      # 标准 DAP 与内置 ArkJS CDP WebSocket 调试引擎
+    ├── log/                      # 三级文件日志（Info/Warning/Error）与轮转管理
+    ├── preview/                  # ArkUI 声明式 AST 结构化预览与 SDK previewer 探测
+    ├── profiler/                 # 采样生命周期、.cpuprofile 热点聚合与 FaultLog 摘要解析
+    └── desktop/                  # 桌面版宿主入口（macOS / Windows / Linux，基于 nsh-platform-gpui）
 ```
+
+---
+
+## 参与贡献与 PR 规范
+
+欢迎提交 Issue 或 Pull Request！本项目的工作流、Commit 与 PR 格式规范**对齐 [NSH (Native Shell)](https://github.com/longbridge/nsh)**，具体细节请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)：
+
+1. **主题分支 + PR 协作**：所有变更（代码、文档、CI 修复）均通过主题分支提交 PR 合入 `main`（采用 Squash Merge），避免直接向 `main` 推送；**一个 PR 只解决一个问题**。
+2. **标题与 Commit 规范**：统一使用 `<area>: <What the change does>`（单小写领域名 + 英文祈使句、首字母大写、无末尾句号、总长约 72 字符内；**不使用** `feat:` / `fix:` / `chore:` 等前缀，如 `lsp: Add folding ranges powered by tree-sitter-arkts`）。
+3. **完整的 PR 描述**：使用 [PR 模板](./.github/pull_request_template.md)；UI 变更需附 Before/After 截图或录屏；公开 API 或结构变更需列出 `## Public API`（及 `## Breaking Changes`）。
+4. **贡献前自检**：确保通过 `cargo check --workspace --tests -j 1`、`cargo test --workspace -j 1 -- --test-threads=1` 与 `--headless` 自检，并在改动 UI 文案时同步更新全部 4 个 `locales/*.yaml`。
 
 ---
 
 ## 相关文档
 
 - [docs/README.md](./docs/README.md) — **协同开发文档中心（按 Phase 与按 Crate 拆分）**
-- [PLAN.md](./PLAN.md) — 分阶段开发计划与路线图（Phase 0~6）
+- [PLAN.md](./PLAN.md) — 分阶段开发计划与路线图（Phase 0~7）
 - [DEPENDENCIES.md](./DEPENDENCIES.md) — 所需开源库、工具链依赖及闭源缺口占位清单
-- [AGENTS.md](./AGENTS.md) — 模块边界规则、GPL-3.0 协议规范与开发约定
+- [AGENTS.md](./AGENTS.md) — 模块边界规则、GPL-3.0 协议、验证规范与 PR/Commit 格式约定
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — 贡献指南、公开 API 规范与评审顺序
+- [.github/pull_request_template.md](./.github/pull_request_template.md) — Pull Request 标准模板
+- [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25) — DevEco Studio 能力对标总览与任务跟踪
 
 ---
 
 ## 开发者
 
 - [Ding](https://github.com/michael-eddy)
+- [Richerfu](https://github.com/richerfu)
 
 ---
 
