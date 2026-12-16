@@ -5,14 +5,17 @@
 //! - 桌面端由 `crates/desktop` 通过 `nsh-platform-*` 驱动；未来鸿蒙版可通过 `nsh-platform-harmonyos` 直接复用本 crate。
 
 mod controls;
+mod editor;
 mod highlighter;
 mod i18n;
 mod icons;
+mod modals;
+mod panels;
 mod services;
-mod settings;
 mod store;
 mod theme;
 mod welcome;
+mod windows;
 mod workspace;
 
 use nsh_base::theme;
@@ -69,7 +72,9 @@ pub fn App() -> impl IntoElement {
             move || store::current_screen() == AppScreen::Workspace,
             workspace::workspace_shell,
         ))
-        .child(when(store::show_settings_modal, settings::settings_modal))
+        .child(windows::ohpm_window())
+        .child(windows::device_window())
+        .child(windows::settings_window())
 }
 
 #[cfg(test)]
@@ -123,6 +128,17 @@ mod tests {
 
         app.press("简体中文")?;
         app.wait_for("外观与主题")?;
+        Ok(())
+    }
+
+    #[test]
+    fn detached_settings_window_opens_from_customize() -> Result<(), String> {
+        let mut app = start_headless();
+        app.wait_for("Open-DevEco")?;
+        app.press("自定义")?;
+        app.press("SDK 与工具链")?;
+        app.wait_for("自动探测")?;
+        app.press("取消")?;
         Ok(())
     }
 }

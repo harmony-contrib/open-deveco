@@ -1,0 +1,851 @@
+use std::path::{Path, PathBuf};
+
+use crate::services::app_services;
+
+use super::*;
+
+pub fn tab_language(idx: usize) -> Option<LanguageId> {
+    state().with(|s| s.files.get(idx).map(|f| f.language))
+}
+
+pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
+    state().with(|s| {
+        let mut out: Vec<(SharedString, bool)> = vec![(s.project.name.clone().into(), false)];
+        if let Some(rel) = s
+            .active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.path.as_str())
+        {
+            let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+            let last = parts.len().saturating_sub(1);
+            for (i, part) in parts.into_iter().enumerate() {
+                out.push((part.to_owned().into(), i == last));
+            }
+        }
+        out
+    })
+}
+
+pub fn open_tabs() -> Vec<(usize, SharedString)> {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .filter_map(|&idx| s.files.get(idx).map(|f| (idx, format_tab_title(f))))
+            .collect()
+    })
+}
+
+pub(super) fn format_tab_title(f: &FileEntry) -> SharedString {
+    if f.dirty {
+        format!("{} *", f.display_name).into()
+    } else {
+        f.display_name.clone()
+    }
+}
+
+pub fn tab_label(idx: usize) -> SharedString {
+    state().with(|s| {
+        s.files
+            .get(idx)
+            .map(format_tab_title)
+            .unwrap_or_else(|| "Unknown".into())
+    })
+}
+
+pub fn is_tab_pinned(idx: usize) -> bool {
+    state().with(|s| s.files.get(idx).is_some_and(|f| f.pinned))
+}
+
+pub fn can_close_other_tabs(idx: usize) -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&other| other != idx && s.files.get(other).is_some_and(|f| !f.pinned))
+    })
+}
+
+pub fn can_close_all_tabs() -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&idx| s.files.get(idx).is_some_and(|f| !f.pinned))
+    })
+}
+
+pub fn can_close_unmodified_tabs() -> bool {
+    state().with(|s| {
+        s.open_tabs
+            .iter()
+            .any(|&idx| s.files.get(idx).is_some_and(|f| !f.dirty && !f.pinned))
+    })
+}
+
+pub fn active_file_index() -> Option<usize> {
+    state().with(|s| s.active_file_index)
+}
+
+pub fn active_content() -> SharedString {
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .and_then(|f| f.content.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub(super) fn language_for_editor(lang: LanguageId) -> SharedString {
+    match lang {
+        LanguageId::ArkTs => "arkts",
+        LanguageId::TypeScript => "typescript",
+        LanguageId::Json5 => "json",
+        LanguageId::Cpp => "cpp",
+        LanguageId::Cangjie | LanguageId::Rust => "rust",
+    }
+    .into()
+}
+
+pub fn active_editor_language() -> SharedString {
+    state().with(|s| {
+        let lang = s
+            .active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.language)
+            .unwrap_or(LanguageId::ArkTs);
+        language_for_editor(lang)
+    })
+}
+
+pub fn split_mode() -> Option<SplitDirection> {
+    state().with(|s| s.split_mode)
+}
+
+pub fn split_file_title() -> SharedString {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(format_tab_title)
+            .unwrap_or_else(|| "Split".into())
+    })
+}
+
+pub fn split_content() -> SharedString {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .and_then(|f| f.content.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub fn split_editor_language() -> SharedString {
+    state().with(|s| {
+        let lang = s
+            .split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.language)
+            .unwrap_or(LanguageId::ArkTs);
+        language_for_editor(lang)
+    })
+}
+
+pub fn rename_target() -> Option<usize> {
+    state().with(|s| s.rename_target)
+}
+
+pub fn rename_draft() -> String {
+    state().with(|s| s.rename_draft.clone())
+}
+
+pub fn rename_error() -> Option<SharedString> {
+    state().with(|s| s.rename_error.clone())
+}
+
+pub fn rename_target_rel_path() -> SharedString {
+    state().with(|s| {
+        s.rename_target
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.path.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub fn active_language_label() -> SharedString {
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| match f.language {
+                LanguageId::ArkTs => "ArkTS",
+                LanguageId::TypeScript => "TypeScript",
+                LanguageId::Json5 => "JSON5",
+                LanguageId::Cpp => "C++",
+                LanguageId::Cangjie => "Cangjie",
+                LanguageId::Rust => "Rust",
+            })
+            .unwrap_or("Plain")
+            .into()
+    })
+}
+
+pub fn show_left_sidebar() -> bool {
+    state().with(|s| s.show_left_sidebar)
+}
+
+pub fn show_right_panel() -> bool {
+    state().with(|s| s.show_right_panel)
+}
+
+pub fn show_bottom_panel() -> bool {
+    state().with(|s| s.show_bottom_panel)
+}
+
+pub fn active_left_tab() -> LeftToolTab {
+    state().with(|s| s.active_left_tab)
+}
+
+pub fn active_bottom_tab() -> BottomTab {
+    state().with(|s| s.active_bottom_tab)
+}
+
+pub fn active_right_tab() -> RightPanelTab {
+    state().with(|s| s.active_right_tab)
+}
+
+pub fn toggle_left_sidebar() {
+    state().update(|s| s.show_left_sidebar = !s.show_left_sidebar);
+}
+
+pub fn toggle_right_panel() {
+    state().update(|s| s.show_right_panel = !s.show_right_panel);
+}
+
+pub fn toggle_bottom_panel() {
+    state().update(|s| s.show_bottom_panel = !s.show_bottom_panel);
+}
+
+pub fn select_left_stripe_tab(tab: LeftToolTab) {
+    state().update(|s| {
+        if s.show_left_sidebar && s.active_left_tab == tab {
+            s.show_left_sidebar = false;
+        } else {
+            s.active_left_tab = tab;
+            s.show_left_sidebar = true;
+        }
+    });
+}
+
+pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    state().update(|s| {
+        if s.show_right_panel && s.active_right_tab == tab {
+            s.show_right_panel = false;
+        } else {
+            s.active_right_tab = tab;
+            s.show_right_panel = true;
+        }
+    });
+}
+
+pub fn select_bottom_stripe_tab(tab: BottomTab) {
+    state().update(|s| {
+        if s.show_bottom_panel && s.active_bottom_tab == tab {
+            s.show_bottom_panel = false;
+        } else {
+            s.active_bottom_tab = tab;
+            s.show_bottom_panel = true;
+        }
+    });
+}
+
+pub fn select_file(index: usize) {
+    let services = app_services();
+    state().update(|s| {
+        let (full_path, rel_path, language, loaded_text) = {
+            let Some(entry) = s.files.get_mut(index) else {
+                return;
+            };
+            if entry.content.is_none() {
+                match services.project.read_project_file(&entry.full_path) {
+                    Ok(text) => {
+                        entry.content = Some(text.into());
+                    }
+                    Err(err) => {
+                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        s.status_message = StatusText::Custom(msg.clone().into());
+                        push_log(s, format!("[fs] {msg}"));
+                        return;
+                    }
+                }
+            }
+            (
+                entry.full_path.clone(),
+                entry.path.clone(),
+                entry.language,
+                entry.content.clone().unwrap_or_default(),
+            )
+        };
+
+        if !s.open_tabs.contains(&index) {
+            s.open_tabs.push(index);
+        }
+        s.active_file_index = Some(index);
+        let _ = services
+            .lsp
+            .open_document(&full_path, language, loaded_text.as_str());
+        s.diagnostics = services
+            .lsp
+            .lint_document(&full_path, loaded_text.as_str())
+            .unwrap_or_default();
+        s.outline = services
+            .project
+            .extract_outline(&full_path, loaded_text.as_str())
+            .unwrap_or_default();
+        s.status_message = StatusText::Custom(
+            format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into(),
+        );
+    });
+}
+
+pub(super) fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>) {
+    if let Some(active) = s.active_file_index {
+        if !s.open_tabs.contains(&active) {
+            s.active_file_index = if s.open_tabs.is_empty() {
+                None
+            } else {
+                let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
+                Some(s.open_tabs[pos])
+            };
+        }
+    }
+    if let Some(split_idx) = s.split_file_index {
+        if !s.open_tabs.contains(&split_idx) {
+            s.split_file_index = s.active_file_index;
+            if s.split_file_index.is_none() {
+                s.split_mode = None;
+            }
+        }
+    }
+}
+
+pub fn close_tab(index: usize) {
+    let services = app_services();
+    state().update(|s| {
+        if let Some(file) = s.files.get_mut(index) {
+            file.pinned = false;
+            let _ = services.lsp.close_document(&file.full_path);
+        }
+        if let Some(pos) = s.open_tabs.iter().position(|&t| t == index) {
+            s.open_tabs.remove(pos);
+            reconcile_open_tabs(s, Some(pos));
+        }
+    });
+}
+
+pub fn close_active_tab() {
+    if let Some(idx) = active_file_index() {
+        close_tab(idx);
+    }
+}
+
+pub fn close_other_tabs(keep_index: usize) {
+    state().update(|s| {
+        s.open_tabs
+            .retain(|&idx| idx == keep_index || s.files.get(idx).is_some_and(|f| f.pinned));
+        if s.open_tabs.contains(&keep_index) {
+            s.active_file_index = Some(keep_index);
+        }
+        reconcile_open_tabs(s, None);
+        s.status_message = StatusText::Key("status.closed_other_tabs");
+    });
+}
+
+pub fn close_all_tabs() {
+    state().update(|s| {
+        s.open_tabs
+            .retain(|&idx| s.files.get(idx).is_some_and(|f| f.pinned));
+        reconcile_open_tabs(s, None);
+        s.status_message = StatusText::Key("status.closed_all_tabs");
+    });
+}
+
+pub fn close_unmodified_tabs() {
+    state().update(|s| {
+        let mut closed = 0usize;
+        s.open_tabs.retain(|&idx| {
+            let keep = s
+                .files
+                .get(idx)
+                .is_some_and(|f| f.pinned || f.dirty);
+            if !keep {
+                closed += 1;
+            }
+            keep
+        });
+        reconcile_open_tabs(s, None);
+        s.status_message = StatusText::Custom(
+            format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs")).into(),
+        );
+    });
+}
+
+pub fn toggle_pin_tab(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get_mut(index) else {
+            return;
+        };
+        file.pinned = !file.pinned;
+        let now_pinned = file.pinned;
+        let name = file.display_name.clone();
+
+        // 将已固定标签页前置，未固定标签页按原顺序保留在右侧
+        let mut pinned_tabs = Vec::new();
+        let mut regular_tabs = Vec::new();
+        for &tab_idx in &s.open_tabs {
+            if s.files.get(tab_idx).is_some_and(|f| f.pinned) {
+                pinned_tabs.push(tab_idx);
+            } else {
+                regular_tabs.push(tab_idx);
+            }
+        }
+        pinned_tabs.extend(regular_tabs);
+        s.open_tabs = pinned_tabs;
+
+        s.status_message = StatusText::Custom(
+            if now_pinned {
+                format!("{}{name}", nsh_core::t!("status.tab_pinned"))
+            } else {
+                format!("{}{name}", nsh_core::t!("status.tab_unpinned"))
+            }
+            .into(),
+        );
+    });
+}
+
+pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let (value, label) = match kind {
+            CopyPathKind::Absolute => (file.full_path.display().to_string(), nsh_core::t!("status.copy_abs")),
+            CopyPathKind::Relative => (file.path.to_string(), nsh_core::t!("status.copy_rel")),
+            CopyPathKind::FileName => (file.display_name.to_string(), nsh_core::t!("status.copy_name")),
+        };
+        let _ = set_clipboard_text(value.clone());
+        s.status_message = StatusText::Custom(
+            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
+        );
+        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+    });
+}
+
+pub fn split_tab(index: usize, dir: SplitDirection) {
+    let services = app_services();
+    state().update(|s| {
+        let (display_name, rel_path) = {
+            let Some(entry) = s.files.get_mut(index) else {
+                return;
+            };
+            if entry.content.is_none() {
+                match services.project.read_project_file(&entry.full_path) {
+                    Ok(text) => entry.content = Some(text.into()),
+                    Err(err) => {
+                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        s.status_message = StatusText::Custom(msg.clone().into());
+                        push_log(s, format!("[fs] {msg}"));
+                        return;
+                    }
+                }
+            }
+            (entry.display_name.clone(), entry.path.clone())
+        };
+        if !s.open_tabs.contains(&index) {
+            s.open_tabs.push(index);
+        }
+        s.split_mode = Some(dir);
+        s.split_file_index = Some(index);
+        let dir_key = match dir {
+            SplitDirection::Right => "status.split_right_done",
+            SplitDirection::Down => "status.split_down_done",
+        };
+        s.status_message = StatusText::Custom(
+            format!("{}{display_name}", nsh_core::t!(dir_key)).into(),
+        );
+        push_log(s, format!("[editor] Split -> {rel_path}"));
+    });
+}
+
+pub fn close_split() {
+    state().update(|s| {
+        s.split_mode = None;
+        s.split_file_index = None;
+        s.status_message = StatusText::Key("status.split_closed");
+    });
+}
+
+pub fn open_in_file_manager(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let _ = nsh_core::element::reveal_path(&file.full_path);
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
+        );
+        push_log(s, format!("[os] Reveal path: {}", file.full_path.display()));
+    });
+}
+
+pub fn open_in_system_app(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let _ = nsh_core::element::open_path(&file.full_path);
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.opened_in_app"), file.display_name).into(),
+        );
+        push_log(s, format!("[os] Open path: {}", file.full_path.display()));
+    });
+}
+
+pub fn open_in_terminal(index: usize) {
+    let services = app_services();
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        let parent = file
+            .full_path
+            .parent()
+            .unwrap_or(&s.project.root)
+            .display()
+            .to_string();
+        let escaped = parent.replace('\'', "'\\''");
+        let cmd = format!("cd '{escaped}'\r");
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Terminal;
+        if let Some(sid) = s.terminal_session_id {
+            let _ = services.terminal.write_input(sid, cmd.as_bytes());
+        } else {
+            s.pending_terminal_cd = Some(cmd);
+        }
+        s.status_message = StatusText::Custom(
+            format!("{}{parent}", nsh_core::t!("status.located_in_terminal")).into(),
+        );
+        push_log(s, format!("[terminal] cd {parent}"));
+    });
+}
+
+pub fn open_local_history_stub(index: usize, action: &'static str) {
+    state().update(|s| {
+        let target = s
+            .files
+            .get(index)
+            .map(|f| f.path.as_str())
+            .unwrap_or("<unknown>");
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Custom(
+            format!("{} ({action}): {target}", nsh_core::t!("status.local_history_stub")).into(),
+        );
+        push_log(s, format!("[history] Local History ({action}) -> {target}"));
+    });
+}
+
+pub fn open_git_stub(index: usize, action: &'static str) {
+    state().update(|s| {
+        let target = s
+            .files
+            .get(index)
+            .map(|f| f.path.as_str())
+            .unwrap_or("<unknown>");
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Custom(
+            format!("{} ({action}): {target}", nsh_core::t!("status.git_stub")).into(),
+        );
+        push_log(s, format!("[git] Git ({action}) -> {target}"));
+    });
+}
+
+pub fn begin_rename_tab(index: usize) {
+    state().update(|s| {
+        let Some(file) = s.files.get(index) else {
+            return;
+        };
+        s.rename_target = Some(index);
+        s.rename_draft = file.display_name.to_string();
+        s.rename_error = None;
+    });
+}
+
+pub fn set_rename_draft(next: String) {
+    state().update(|s| {
+        s.rename_draft = next;
+        s.rename_error = None;
+    });
+}
+
+pub fn cancel_rename_tab() {
+    state().update(|s| {
+        s.rename_target = None;
+        s.rename_draft.clear();
+        s.rename_error = None;
+    });
+}
+
+pub fn commit_rename_tab() {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.rename_target else {
+            return;
+        };
+        let new_name = s.rename_draft.trim().to_owned();
+        if new_name.is_empty() || new_name == "." || new_name == ".." {
+            s.rename_error = Some(nsh_core::t!("status.err_empty_name").into());
+            return;
+        }
+        if new_name.contains('/') || new_name.contains('\\') {
+            s.rename_error = Some(nsh_core::t!("status.err_rename_sep").into());
+            return;
+        }
+        let Some(file) = s.files.get(idx).cloned() else {
+            s.rename_target = None;
+            return;
+        };
+        if new_name == file.display_name.as_str() {
+            s.rename_target = None;
+            s.rename_draft.clear();
+            s.rename_error = None;
+            return;
+        }
+        let Some(parent_dir) = file.full_path.parent() else {
+            s.rename_error = Some(nsh_core::t!("status.err_resolve_parent").into());
+            return;
+        };
+        let new_full_path = parent_dir.join(&new_name);
+        if let Err(err) = services
+            .project
+            .rename_project_file(&file.full_path, &new_full_path)
+        {
+            s.rename_error = Some(format!("{}: {err}", nsh_core::t!("status.err_rename_failed")).into());
+            return;
+        }
+
+        let old_rel = file.path.clone();
+        let new_rel: SharedString = match old_rel.rsplit_once('/') {
+            Some((dir_prefix, _)) => format!("{dir_prefix}/{new_name}").into(),
+            None => new_name.clone().into(),
+        };
+        let new_lang = infer_language_from_name(&new_name);
+
+        if let Some(entry) = s.files.get_mut(idx) {
+            entry.full_path = new_full_path;
+            entry.path = new_rel.clone();
+            entry.display_name = new_name.clone().into();
+            if let Some(lang) = new_lang {
+                entry.language = lang;
+            }
+        }
+        for node in &mut s.tree_nodes {
+            if node.file_index == Some(idx) {
+                node.id = new_rel.clone();
+                node.name = new_name.clone().into();
+                if let Some(lang) = new_lang {
+                    node.language = Some(lang);
+                }
+            }
+        }
+
+        s.rename_target = None;
+        s.rename_draft.clear();
+        s.rename_error = None;
+        s.status_message = StatusText::Custom(
+            format!("{}{} -> {}", nsh_core::t!("status.renamed_file"), old_rel, new_rel).into(),
+        );
+        push_log(s, format!("[fs] Renamed {} -> {}", old_rel, new_rel));
+    });
+}
+
+pub(super) fn infer_language_from_name(name: &str) -> Option<LanguageId> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "ets" => Some(LanguageId::ArkTs),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(LanguageId::TypeScript),
+        "json5" | "json" => Some(LanguageId::Json5),
+        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
+        "cj" => Some(LanguageId::Cangjie),
+        "rs" => Some(LanguageId::Rust),
+        _ => None,
+    }
+}
+
+pub fn update_active_content(next: SharedString) {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let (full_path, language) = {
+            let Some(file) = s.files.get_mut(idx) else {
+                return;
+            };
+            if file.content.as_ref() == Some(&next) {
+                return;
+            }
+            file.content = Some(next.clone());
+            file.dirty = true;
+            (file.full_path.clone(), file.language)
+        };
+        let _ = services
+            .lsp
+            .change_document(&full_path, language, next.as_str());
+        if let Ok(diags) = services.lsp.lint_document(&full_path, next.as_str()) {
+            s.diagnostics = diags;
+        }
+        s.outline = services
+            .project
+            .extract_outline(&full_path, next.as_str())
+            .unwrap_or_default();
+    });
+}
+
+pub fn update_split_content(next: SharedString) {
+    state().update(|s| {
+        if let Some(idx) = s.split_file_index {
+            if let Some(file) = s.files.get_mut(idx) {
+                if file.content.as_ref() != Some(&next) {
+                    file.content = Some(next);
+                    file.dirty = true;
+                }
+            }
+        }
+    });
+}
+
+pub fn save_active_file() {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let (full_path, rel_path, snapshot, write_res) = {
+            let Some(file) = s.files.get_mut(idx) else {
+                return;
+            };
+            let Some(content) = file.content.as_ref() else {
+                return;
+            };
+            let snapshot = content.clone();
+            let res = services
+                .project
+                .write_project_file(&file.full_path, snapshot.as_str());
+            if res.is_ok() {
+                file.dirty = false;
+            }
+            (file.full_path.clone(), file.path.clone(), snapshot, res)
+        };
+        match write_res {
+            Ok(()) => {
+                log::info!("Saved active file {}", rel_path);
+                if let Ok(diags) = services.lsp.lint_document(&full_path, snapshot.as_str()) {
+                    s.diagnostics = diags;
+                }
+                s.status_message = StatusText::Custom(
+                    format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
+                );
+                push_log(s, format!("[fs] Saved {rel_path}"));
+            }
+            Err(err) => {
+                log::error!("Failed to save active file {rel_path}: {err}");
+                s.status_message = StatusText::Custom(
+                    format!("{}: {err}", nsh_core::t!("status.save_file_failed")).into(),
+                );
+                push_log(s, format!("[fs] Save failed {rel_path}: {err}"));
+            }
+        }
+    });
+}
+
+pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
+    let services = app_services();
+    state().update(|s| {
+        let canon = file.canonicalize().unwrap_or_else(|_| file.clone());
+        if let Some(idx) = s.files.iter().position(|f| {
+            f.full_path == file
+                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
+        }) {
+            if let Some(entry) = s.files.get_mut(idx) {
+                if entry.content.is_none() {
+                    if let Ok(text) = services.project.read_project_file(&entry.full_path) {
+                        entry.content = Some(text.into());
+                    }
+                }
+            }
+            if !s.open_tabs.contains(&idx) {
+                s.open_tabs.push(idx);
+            }
+            s.active_file_index = Some(idx);
+            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            s.status_message = StatusText::Custom(
+                format!("{}:{line}:{column}", file.display()).into(),
+            );
+            return;
+        }
+        if file.is_file() {
+            if let Ok(text) = services.project.read_project_file(&file) {
+                let rel = file
+                    .strip_prefix(&s.project.root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| file.to_string_lossy().to_string());
+                let name = file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_owned();
+                let language = infer_language_from_name(&name).unwrap_or(LanguageId::ArkTs);
+                let idx = s.files.len();
+                s.files.push(FileEntry {
+                    full_path: file.clone(),
+                    path: rel.into(),
+                    display_name: name.into(),
+                    language,
+                    content: Some(text.clone().into()),
+                    dirty: false,
+                    pinned: false,
+                });
+                s.open_tabs.push(idx);
+                s.active_file_index = Some(idx);
+                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+                let _ = services.lsp.open_document(&file, language, &text);
+                s.status_message = StatusText::Custom(
+                    format!("{}:{line}:{column}", file.display()).into(),
+                );
+            }
+        }
+    });
+}
+
+/// 返回当前激活文件对应的诊断信息（供编辑器内联波浪线高亮）。
+pub fn active_file_diagnostics() -> Vec<Diagnostic> {
+    state().with(|s| {
+        let Some(idx) = s.active_file_index else {
+            return Vec::new();
+        };
+        let Some(file) = s.files.get(idx) else {
+            return Vec::new();
+        };
+        s.diagnostics
+            .iter()
+            .filter(|d| d.file == file.full_path || d.file.ends_with(file.path.as_str()))
+            .cloned()
+            .collect()
+    })
+}
+
+/// 读取并消费待跳转的光标行列位置（0-based）。
+pub fn take_pending_jump() -> Option<(u32, u32)> {
+    state().with(|s| s.pending_jump).and_then(|pos| {
+        state().update(|s| s.pending_jump = None);
+        Some(pos)
+    })
+}

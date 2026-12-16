@@ -1,0 +1,439 @@
+//! 多标签主/分屏代码编辑器及 LSP 诊断、补全、Hover 与断点装饰适配。
+
+use std::time::Duration;
+
+use nsh_base::editor::{
+    Editor, EditorApi, EditorCompletionItem, EditorCompletionKind, EditorCompletionRequest,
+    EditorDecoration, EditorDefinitionRequest, EditorDefinitionTrigger, EditorDiagnostic,
+    EditorDiagnosticSeverity, EditorGutterMark, EditorGutterPlacement, EditorHoverEvent,
+    EditorOverviewRulerLane, EditorOverviewRulerMark, EditorPosition, EditorRange, EditorSelection,
+};
+use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
+use nsh_core::LineHeight;
+use nsh_core::geometry::Axis;
+use nsh_core::prelude::*;
+use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId};
+
+use crate::controls::{icon_button, lucide_icon, with_context_menu};
+use crate::i18n::tr;
+use crate::icons;
+use crate::store::{self, SplitDirection};
+
+use super::tab_menu::tab_context_menu_items;
+
+pub fn editor_pane() -> impl IntoElement {
+    let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
+        view().flex_row().items_center().child(each(
+            store::open_tabs,
+            |(idx, _)| *idx,
+            |item, _| {
+                let (idx, _) = item.get_untracked();
+                let selected = move || store::active_file_index() == Some(idx);
+                let file_glyph = match store::tab_language(idx) {
+                    Some(LanguageId::Json5) => icons::BRACES,
+                    _ => icons::FILE_CODE,
+                };
+                let tab_pill = view()
+                    .relative()
+                    .h(px(32.0))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .bg(move || {
+                        if selected() {
+                            theme().accent
+                        } else {
+                            theme().card
+                        }
+                    })
+                    .border_r_1()
+                    .border_color(move || theme().border)
+                    .hover(|s| s.bg(move || theme().accent))
+                    .child(when(
+                        move || store::is_tab_pinned(idx),
+                        || lucide_icon(icons::PIN, 11.0, move || color(theme().ring)),
+                    ))
+                    .child(lucide_icon(file_glyph, 12.5, move || {
+                        if selected() {
+                            color(theme().foreground)
+                        } else {
+                            color(theme().muted_foreground)
+                        }
+                    }))
+                    .child(
+                        nsh_base::button()
+                            .on_press(move || store::select_file(idx))
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                text(move || store::tab_label(idx))
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || {
+                                        if selected() {
+                                            theme().foreground
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    }),
+                            ),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .accessibility_label(tr("editor.close_tab"))
+                            .on_press(move || store::close_tab(idx))
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().secondary))
+                            .child(lucide_icon(icons::X, 10.5, move || {
+                                color(theme().muted_foreground)
+                            })),
+                    )
+                    .child(when(selected, || {
+                        view()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(2.0))
+                            .bg(move || theme().ring)
+                    }));
+
+                with_context_menu(tab_pill, tab_context_menu_items(idx))
+            },
+        )),
+    );
+
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .child(
+            view()
+                .h(px(32.0))
+                .w_full()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .bg(move || theme().card)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(tab_bar)
+                .child(when(
+                    move || store::active_file_index().is_some(),
+                    || {
+                        view()
+                            .px_1p5()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(icon_button(
+                                icons::COLUMNS_2,
+                                tr("editor.split_right"),
+                                || store::split_mode() == Some(SplitDirection::Right),
+                                || {
+                                    if let Some(idx) = store::active_file_index() {
+                                        store::split_tab(idx, SplitDirection::Right);
+                                    }
+                                },
+                            ))
+                            .child(icon_button(
+                                icons::ROWS_2,
+                                tr("editor.split_down"),
+                                || store::split_mode() == Some(SplitDirection::Down),
+                                || {
+                                    if let Some(idx) = store::active_file_index() {
+                                        store::split_tab(idx, SplitDirection::Down);
+                                    }
+                                },
+                            ))
+                    },
+                )),
+        )
+        .child(when(
+            move || store::active_file_index().is_some(),
+            || {
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(
+                        resizable_panel_group()
+                            .axis(move || {
+                                if store::split_mode() == Some(SplitDirection::Right) {
+                                    Axis::Horizontal
+                                } else {
+                                    Axis::Vertical
+                                }
+                            })
+                            .handle_class(
+                                "bg-border group-hover:bg-primary group-active:bg-primary",
+                            )
+                            .child(
+                                resizable_panel()
+                                    .min_size(px(140.0))
+                                    .child(primary_editor_view()),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(move || store::split_mode().is_some())
+                                    .min_size(px(140.0))
+                                    .child(split_editor_view()),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
+            move || store::active_file_index().is_none(),
+            || {
+                view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        text(tr("editor.no_open_file"))
+                            .text_size(px(14.0))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        text(tr("editor.no_open_file_hint"))
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground),
+                    )
+            },
+        ))
+}
+
+fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<EditorDiagnostic> {
+    diags
+        .into_iter()
+        .map(|d| {
+            let line0 = d.line.saturating_sub(1);
+            let col0 = d.column.saturating_sub(1);
+            let mut ed = EditorDiagnostic::default();
+            ed.range = EditorRange::new(
+                EditorPosition::new(line0, col0),
+                EditorPosition::new(line0, col0.saturating_add(4)),
+            );
+            ed.severity = match d.severity {
+                DiagnosticSeverity::Error => EditorDiagnosticSeverity::Error,
+                DiagnosticSeverity::Warning => EditorDiagnosticSeverity::Warning,
+                DiagnosticSeverity::Information => EditorDiagnosticSeverity::Info,
+                DiagnosticSeverity::Hint => EditorDiagnosticSeverity::Hint,
+            };
+            ed.message = d.message.into();
+            ed.code = d.code.map(Into::into);
+            ed.source = Some("Open-DevEco LSP".into());
+            ed
+        })
+        .collect()
+}
+
+fn to_editor_completion_kind(kind: CompletionKind) -> EditorCompletionKind {
+    match kind {
+        CompletionKind::Keyword => EditorCompletionKind::Keyword,
+        CompletionKind::Function => EditorCompletionKind::Function,
+        CompletionKind::Method => EditorCompletionKind::Method,
+        CompletionKind::Class => EditorCompletionKind::Class,
+        CompletionKind::Struct => EditorCompletionKind::Struct,
+        CompletionKind::Interface => EditorCompletionKind::Interface,
+        CompletionKind::Property => EditorCompletionKind::Property,
+        CompletionKind::Variable => EditorCompletionKind::Variable,
+        CompletionKind::Snippet => EditorCompletionKind::Snippet,
+        CompletionKind::Text => EditorCompletionKind::Text,
+    }
+}
+
+fn to_editor_decorations(breakpoints: Vec<u32>, paused_line: Option<u32>) -> Vec<EditorDecoration> {
+    let mut decos = Vec::new();
+    for line1 in breakpoints {
+        let line0 = line1.saturating_sub(1);
+        let pos = EditorPosition::new(line0, 0);
+        let mut gutter = EditorGutterMark::default();
+        gutter.placement = EditorGutterPlacement::Lines;
+        gutter.class = Some("bg-red-500".into());
+
+        let mut ruler = EditorOverviewRulerMark::default();
+        ruler.lane = EditorOverviewRulerLane::Left;
+        ruler.class = Some("bg-red-500".into());
+
+        let mut dec = EditorDecoration::default();
+        dec.range = EditorRange::new(pos, pos);
+        dec.gutter = Some(gutter);
+        dec.overview_ruler = Some(ruler);
+        decos.push(dec);
+    }
+    if let Some(line1) = paused_line {
+        let line0 = line1.saturating_sub(1);
+        let pos = EditorPosition::new(line0, 0);
+        let mut gutter = EditorGutterMark::default();
+        gutter.placement = EditorGutterPlacement::Lines;
+        gutter.class = Some("bg-amber-400".into());
+
+        let mut dec = EditorDecoration::default();
+        dec.range = EditorRange::new(pos, pos);
+        dec.line_class = Some("bg-amber-500/20".into());
+        dec.gutter = Some(gutter);
+        decos.push(dec);
+    }
+    decos
+}
+
+fn primary_editor_view() -> impl IntoElement {
+    let editor_ref = component_ref::<Editor>();
+    let jump_ref = editor_ref.clone();
+    let _jump_poll = set_interval(Duration::from_millis(60), move || {
+        if let Some((line, col)) = store::take_pending_jump() {
+            if let Some(api) = jump_ref.api::<EditorApi>() {
+                api.scroll_to_line(line);
+                api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
+                api.focus();
+            }
+        }
+    });
+    let comp_ref = editor_ref.clone();
+    let def_ref = editor_ref.clone();
+
+    editor()
+        .component_ref(&editor_ref)
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .value(move || Some(store::active_content()))
+        .language(move || Some(store::active_editor_language()))
+        .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
+        .decorations(move || {
+            to_editor_decorations(store::active_file_breakpoints(), store::active_debug_paused_line())
+        })
+        .completion(true)
+        .completion_trigger_characters(vec![
+            ".".into(),
+            "@".into(),
+            "$".into(),
+            "\"".into(),
+            ":".into(),
+        ])
+        .accessibility_label(tr("editor.code_editor"))
+        .on_change(move |next: &SharedString| {
+            store::update_active_content(next.clone());
+        })
+        .on_completion_request(move |req: &EditorCompletionRequest| {
+            let items: Vec<EditorCompletionItem> =
+                store::request_completions(req.position.line, req.position.column)
+                    .into_iter()
+                    .map(|item| {
+                        let mut ed_item = EditorCompletionItem::new(item.label);
+                        ed_item.kind = Some(to_editor_completion_kind(item.kind));
+                        ed_item.detail = item.detail.map(Into::into);
+                        ed_item.documentation = item.documentation.map(Into::into);
+                        ed_item.insert_text = item.insert_text.map(Into::into);
+                        ed_item
+                    })
+                    .collect();
+            if let Some(api) = comp_ref.api::<EditorApi>() {
+                api.present_completions(req.id, items, Some(false));
+            }
+        })
+        .on_definition_request(move |req: &EditorDefinitionRequest| match req.trigger {
+            EditorDefinitionTrigger::Hover => {
+                if store::lookup_definition(req.position.line, req.position.column, false).is_some()
+                {
+                    if let Some(api) = def_ref.api::<EditorApi>() {
+                        api.present_definition_link(req.id, req.range);
+                    }
+                }
+            }
+            EditorDefinitionTrigger::Press | EditorDefinitionTrigger::Key => {
+                let _ = store::lookup_definition(req.position.line, req.position.column, true);
+            }
+        })
+        .on_hover(move |ev: &EditorHoverEvent| {
+            let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
+            let _ = store::request_hover(ev.position.line, ev.position.column, first_diag);
+        })
+        .on_line_number_press(move |line0: &u32| {
+            store::toggle_breakpoint_at_line(*line0);
+        })
+}
+
+fn split_editor_view() -> impl IntoElement {
+    view()
+        .flex_1()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .flex_col()
+        .style_when(
+            move || store::split_mode() == Some(SplitDirection::Right),
+            |s| s.border_l_1().border_color(move || theme().border),
+        )
+        .style_when(
+            move || store::split_mode() == Some(SplitDirection::Down),
+            |s| s.border_t_1().border_color(move || theme().border),
+        )
+        .child(
+            view()
+                .h(px(28.0))
+                .w_full()
+                .min_w(px(0.0))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .bg(move || theme().card)
+                .border_b_1()
+                .border_color(move || theme().border)
+                .child(
+                    text(move || store::split_file_title())
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    nsh_base::button()
+                        .accessibility_label(tr("editor.close_split"))
+                        .on_press(store::close_split)
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.0))
+                        .hover(|s| s.bg(move || theme().accent))
+                        .child(lucide_icon(icons::X, 11.0, move || {
+                            color(theme().muted_foreground)
+                        })),
+                ),
+        )
+        .child(
+            editor()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .value(move || Some(store::split_content()))
+                .language(move || Some(store::split_editor_language()))
+                .accessibility_label(tr("editor.split_code_editor"))
+                .on_change(move |next: &SharedString| {
+                    store::update_split_content(next.clone());
+                }),
+        )
+}

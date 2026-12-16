@@ -12,11 +12,14 @@
 | :--- | :--- |
 | [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`TitleBarStyle::Hidden` 窗口属性设置、字体/主题/ArkTS 语言高亮/i18n 初始化及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（通过 `register_language` / `register_highlighter` 覆盖 `import`/`from`/`as`、包名字符串、装饰器与 ArkTS 类型关键字） |
-| [../crates/ui/src/store.rs](../crates/ui/src/store.rs) | `IdeState` 全局响应式信号仓库：工程树、多标签/拆分/固定、构建线程与流轮询、HiLog 过滤、设置读写 |
+| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `settings`，由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、语言与日志等级卡片） |
-| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区（菜单标题栏、配置条、左/右工具条、多标签编辑器、右侧 OHPM 包管理面板、Build/Problems/HiLog/Terminal、弹窗） |
-| [../crates/ui/src/settings.rs](../crates/ui/src/settings.rs) | SDK 与工具链路径设置弹窗（自动探测与 SQLite 保存） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区骨架装配（菜单标题栏、配置条、左/右工具条与底栏容器） |
+| [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`previewer`、`inspector`、`profiler`） |
+| [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`）与标签右键菜单（`tab_menu.rs`） |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区文件操作弹窗（`entry.rs`：重命名、新建、删除确认） |
+| [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs`、`device.rs`、`settings.rs`，基于 `nsh_core::element::desktop::window` 解耦右栏逼仄） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 内嵌 `assets/lucide.woff2` 码点常量与 `assets/icon.svg` |

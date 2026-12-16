@@ -1,0 +1,524 @@
+//! NSH 响应式应用状态仓库（按领域拆分子模块）。
+
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Mutex, OnceLock};
+
+use nsh_core::prelude::*;
+use open_deveco_core::{
+    BuildReport, BuildTarget, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
+    HiLogEntry, HiLogLevel, LanguageId, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry,
+    SourceBreakpoint, ToolchainSettings,
+};
+
+use crate::i18n::LanguageOption;
+use crate::services::app_services;
+
+mod build;
+mod debug;
+mod device;
+mod editor;
+mod lsp;
+mod ohpm;
+mod project;
+mod settings;
+
+pub use build::*;
+pub use debug::*;
+pub use device::*;
+pub use editor::*;
+pub use lsp::*;
+pub use ohpm::*;
+pub use project::*;
+pub use settings::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppScreen {
+    Welcome,
+    Workspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WelcomeTab {
+    Projects,
+    Customize,
+    Diagnose,
+    Learn,
+}
+
+impl WelcomeTab {
+    pub const ALL: [Self; 4] = [Self::Projects, Self::Customize, Self::Diagnose, Self::Learn];
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Projects => "welcome.projects",
+            Self::Customize => "welcome.customize",
+            Self::Diagnose => "welcome.diagnose",
+            Self::Learn => "welcome.learn",
+        }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentProject {
+    pub name: SharedString,
+    pub path: SharedString,
+    pub badge_letter: SharedString,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftToolTab {
+    Project,
+    Resource,
+    Structure,
+}
+
+impl LeftToolTab {
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Project => "tabs.project",
+            Self::Resource => "tabs.resource",
+            Self::Structure => "tabs.structure",
+        }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomTab {
+    BuildOutput,
+    Problems,
+    HiLog,
+    Debug,
+    Terminal,
+}
+
+impl BottomTab {
+    pub const ALL: [Self; 5] = [
+        Self::BuildOutput,
+        Self::Problems,
+        Self::HiLog,
+        Self::Debug,
+        Self::Terminal,
+    ];
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::BuildOutput => "tabs.build",
+            Self::Problems => "tabs.problems",
+            Self::HiLog => "tabs.hilog",
+            Self::Debug => "tabs.debug",
+            Self::Terminal => "tabs.terminal",
+        }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightPanelTab {
+    Previewer,
+    Inspector,
+    Profiler,
+}
+
+impl RightPanelTab {
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Previewer => "tabs.previewer",
+            Self::Inspector => "tabs.inspector",
+            Self::Profiler => "tabs.profiler",
+        }
+    }
+
+    pub fn label(self) -> SharedString {
+        nsh_core::t!(self.i18n_key()).into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectTreeNode {
+    pub id: SharedString,
+    pub name: SharedString,
+    pub parent_id: Option<SharedString>,
+    pub depth: usize,
+    pub is_dir: bool,
+    pub file_index: Option<usize>,
+    pub language: Option<LanguageId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDirection {
+    Right,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPathKind {
+    Absolute,
+    Relative,
+    FileName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub full_path: PathBuf,
+    pub path: SharedString,
+    pub display_name: SharedString,
+    pub language: LanguageId,
+    pub content: Option<SharedString>,
+    pub dirty: bool,
+    pub pinned: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum StatusText {
+    Key(&'static str),
+    Custom(SharedString),
+}
+
+impl StatusText {
+    fn resolve(&self) -> SharedString {
+        match self {
+            Self::Key(k) => nsh_core::t!(k).into(),
+            Self::Custom(s) => s.clone(),
+        }
+    }
+}
+
+pub(super) fn format_err_detail(err: &dyn std::fmt::Display) -> String {
+    let raw = err.to_string();
+    if let Some(feature) = raw.strip_prefix("feature not implemented: ") {
+        format!("{} ({feature})", nsh_core::t!("status.not_impl_prefix"))
+    } else {
+        raw
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct IdeState {
+    ui_language: LanguageOption,
+    log_level: LogRecordLevel,
+    screen: AppScreen,
+    welcome_tab: WelcomeTab,
+    search_query: String,
+    recent_projects: Vec<RecentProject>,
+    welcome_notice: Option<SharedString>,
+    project: ProjectInfo,
+    tree_nodes: Vec<ProjectTreeNode>,
+    collapsed_dirs: Vec<SharedString>,
+    files: Vec<FileEntry>,
+    open_tabs: Vec<usize>,
+    active_file_index: Option<usize>,
+    split_mode: Option<SplitDirection>,
+    split_file_index: Option<usize>,
+    rename_target: Option<usize>,
+    rename_draft: String,
+    rename_error: Option<SharedString>,
+    resources: Vec<ResourceEntry>,
+    outline: Vec<OutlineSymbol>,
+    toolchain: ToolchainSettings,
+    toolchain_draft: ToolchainSettings,
+    show_settings_modal: bool,
+    show_ohpm_window: bool,
+    show_device_window: bool,
+    show_new_entry_modal: bool,
+    new_entry_parent_dir: String,
+    new_entry_is_dir: bool,
+    new_entry_draft: String,
+    new_entry_error: Option<SharedString>,
+    delete_target_rel: Option<String>,
+    terminal_session_id: Option<u64>,
+    terminal_status: StatusText,
+    pending_terminal_cd: Option<String>,
+    active_left_tab: LeftToolTab,
+    active_bottom_tab: BottomTab,
+    active_right_tab: RightPanelTab,
+    show_left_sidebar: bool,
+    show_right_panel: bool,
+    show_bottom_panel: bool,
+    selected_module: SharedString,
+    selected_target: BuildTarget,
+    devices: Vec<DeviceInfo>,
+    selected_device_id: Option<String>,
+    device_summary: SharedString,
+    hilog_entries: Vec<HiLogEntry>,
+    hilog_running: bool,
+    hilog_min_level: HiLogLevel,
+    hilog_filter: String,
+    build_busy: bool,
+    status_message: StatusText,
+    output_logs: Vec<SharedString>,
+    diagnostics: Vec<Diagnostic>,
+    pending_jump: Option<(u32, u32)>,
+    breakpoints: Vec<SourceBreakpoint>,
+    debug_session_id: Option<String>,
+    debug_snapshot: Option<DebugSessionSnapshot>,
+    debug_eval_input: String,
+    debug_eval_result: Option<SharedString>,
+    debug_console_logs: Vec<SharedString>,
+    last_paused_location: Option<(Option<PathBuf>, u32)>,
+    ohpm_modules: Vec<OhpmModuleDeps>,
+    ohpm_selected_module: usize,
+    ohpm_search_query: String,
+    ohpm_use_custom_host: bool,
+    ohpm_custom_host: String,
+    ohpm_page: u32,
+    ohpm_pages: usize,
+    ohpm_total: usize,
+    ohpm_results: Vec<OhpmRegistryPackage>,
+    ohpm_busy: bool,
+    ohpm_notice: Option<SharedString>,
+}
+
+pub(super) enum BuildJobKind {
+    Sync,
+    Build,
+    Run {
+        device_id: String,
+        bundle_name: String,
+        ability_name: String,
+        module_name: String,
+    },
+    Debug {
+        device_id: String,
+        bundle_name: String,
+        ability_name: String,
+        module_name: String,
+    },
+}
+
+pub(super) struct BuildJobOutcome {
+    kind: BuildJobKind,
+    report: Result<BuildReport, String>,
+    deploy_note: Option<Result<String, String>>,
+    started_hilog: bool,
+    debug_session: Option<Result<DebugSessionSnapshot, String>>,
+}
+
+static PENDING_BUILD_RX: OnceLock<Mutex<Option<Receiver<BuildJobOutcome>>>> = OnceLock::new();
+
+pub(super) fn build_rx_slot() -> &'static Mutex<Option<Receiver<BuildJobOutcome>>> {
+    PENDING_BUILD_RX.get_or_init(|| Mutex::new(None))
+}
+
+pub(super) struct OhpmSearchOutcome {
+    append: bool,
+    result: Result<OhpmSearchResult, String>,
+}
+
+pub(super) struct OhpmOpOutcome {
+    pkg_name: String,
+    report: Result<BuildReport, String>,
+}
+
+static PENDING_OHPM_SEARCH_RX: OnceLock<Mutex<Option<Receiver<OhpmSearchOutcome>>>> =
+    OnceLock::new();
+static PENDING_OHPM_OP_RX: OnceLock<Mutex<Option<Receiver<OhpmOpOutcome>>>> = OnceLock::new();
+
+pub(super) fn ohpm_search_rx_slot() -> &'static Mutex<Option<Receiver<OhpmSearchOutcome>>> {
+    PENDING_OHPM_SEARCH_RX.get_or_init(|| Mutex::new(None))
+}
+
+pub(super) fn ohpm_op_rx_slot() -> &'static Mutex<Option<Receiver<OhpmOpOutcome>>> {
+    PENDING_OHPM_OP_RX.get_or_init(|| Mutex::new(None))
+}
+
+impl Default for IdeState {
+    fn default() -> Self {
+        let services = app_services();
+        let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let project = ProjectInfo {
+            name: "open-deveco".into(),
+            root: workspace_root,
+            bundle_name: None,
+            modules: Vec::new(),
+        };
+
+        let mut notice: Option<SharedString> = None;
+        let recent_projects = match services.project.list_recent_projects() {
+            Ok(records) => records.into_iter().map(record_to_recent).collect(),
+            Err(err) => {
+                notice = Some(format!("读取历史项目数据库失败: {err}").into());
+                Vec::new()
+            }
+        };
+
+        let toolchain = match services.project.load_toolchain_settings() {
+            Ok(saved) => saved,
+            Err(_) => ToolchainSettings::default(),
+        };
+        services.device.configure_toolchain(&toolchain);
+
+        let (devices, selected_device_id, device_summary): (
+            Vec<DeviceInfo>,
+            Option<String>,
+            SharedString,
+        ) = match services.device.list_devices() {
+            Ok(list) if !list.is_empty() => {
+                let first_online = list
+                    .iter()
+                    .find(|d| d.state == DeviceState::Online)
+                    .or_else(|| list.first())
+                    .map(|d| d.id.clone());
+                let summary = format_device_summary(&list, first_online.as_deref());
+                (list, first_online, summary)
+            }
+            Ok(_) => (Vec::new(), None, "No Device".into()),
+            Err(err) => (Vec::new(), None, format!("Device Err: {err}").into()),
+        };
+
+        let ui_language = services
+            .project
+            .load_ui_locale()
+            .ok()
+            .flatten()
+            .and_then(|tag| LanguageOption::from_tag(&tag))
+            .unwrap_or(LanguageOption::ZhCn);
+        let log_level = services
+            .project
+            .load_log_level()
+            .ok()
+            .flatten()
+            .and_then(|raw| LogRecordLevel::parse_str(&raw))
+            .unwrap_or_else(|| services.log.level());
+        services.log.set_level(log_level);
+
+        let output_logs: Vec<SharedString> = vec![
+            format!("[project] Backend: {}", services.project.name()).into(),
+            format!("[lsp] Backend: {}", services.lsp.name()).into(),
+            format!("[build] Backend: {}", services.build.name()).into(),
+            format!("[device] Backend: {}", services.device.name()).into(),
+            format!("[dap] Backend: {}", services.dap.name()).into(),
+            format!("[preview] Backend: {}", services.preview.name()).into(),
+            format!("[profiler] Backend: {}", services.profiler.name()).into(),
+            format!("[terminal] Backend: {}", services.terminal.name()).into(),
+            format!("[log] Backend: {}", services.log.name()).into(),
+        ];
+
+        Self {
+            ui_language,
+            log_level,
+            screen: AppScreen::Welcome,
+            welcome_tab: WelcomeTab::Projects,
+            search_query: String::new(),
+            recent_projects,
+            welcome_notice: notice,
+            project,
+            tree_nodes: Vec::new(),
+            collapsed_dirs: Vec::new(),
+            files: Vec::new(),
+            open_tabs: Vec::new(),
+            active_file_index: None,
+            split_mode: None,
+            split_file_index: None,
+            rename_target: None,
+            rename_draft: String::new(),
+            rename_error: None,
+            resources: Vec::new(),
+            outline: Vec::new(),
+            toolchain_draft: toolchain.clone(),
+            toolchain,
+            show_settings_modal: false,
+            show_ohpm_window: false,
+            show_device_window: false,
+            show_new_entry_modal: false,
+            new_entry_parent_dir: String::new(),
+            new_entry_is_dir: false,
+            new_entry_draft: String::new(),
+            new_entry_error: None,
+            delete_target_rel: None,
+            terminal_session_id: None,
+            terminal_status: StatusText::Key("status.terminal_idle"),
+            pending_terminal_cd: None,
+            active_left_tab: LeftToolTab::Project,
+            active_bottom_tab: BottomTab::BuildOutput,
+            active_right_tab: RightPanelTab::Previewer,
+            show_left_sidebar: true,
+            show_right_panel: true,
+            show_bottom_panel: true,
+            selected_module: "entry | default".into(),
+            selected_target: BuildTarget::Hap,
+            devices,
+            selected_device_id,
+            device_summary,
+            hilog_entries: Vec::new(),
+            hilog_running: false,
+            hilog_min_level: HiLogLevel::Debug,
+            hilog_filter: String::new(),
+            build_busy: false,
+            status_message: StatusText::Key("status.ready"),
+            output_logs,
+            diagnostics: Vec::new(),
+            pending_jump: None,
+            breakpoints: Vec::new(),
+            debug_session_id: None,
+            debug_snapshot: None,
+            debug_eval_input: String::new(),
+            debug_eval_result: None,
+            debug_console_logs: Vec::new(),
+            last_paused_location: None,
+            ohpm_modules: Vec::new(),
+            ohpm_selected_module: 0,
+            ohpm_search_query: String::new(),
+            ohpm_use_custom_host: false,
+            ohpm_custom_host: String::new(),
+            ohpm_page: 1,
+            ohpm_pages: 1,
+            ohpm_total: 0,
+            ohpm_results: Vec::new(),
+            ohpm_busy: false,
+            ohpm_notice: None,
+        }
+    }
+}
+
+pub(super) fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<&str>) -> SharedString {
+    if devices.is_empty() {
+        return nsh_core::t!("status.no_device").into();
+    }
+    if let Some(id) = selected_id {
+        if let Some(dev) = devices.iter().find(|d| d.id == id) {
+            return format!("{} ({})", dev.id, devices.len()).into();
+        }
+    }
+    format!("{} ({})", devices.len(), devices.len()).into()
+}
+
+pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
+    let badge_letter: SharedString = rec
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "P".to_owned())
+        .into();
+    RecentProject {
+        name: rec.name.into(),
+        path: rec.root.display().to_string().into(),
+        badge_letter,
+    }
+}
+
+pub(super) fn state() -> Signal<IdeState> {
+    global::<IdeState>()
+}
+
+pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
+    s.output_logs.push(line.into());
+    if s.output_logs.len() > 200 {
+        let overflow = s.output_logs.len() - 200;
+        s.output_logs.drain(0..overflow);
+    }
+}
+
