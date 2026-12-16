@@ -1,114 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- Windows 11 Fluent rounded square inside 56..968 (912x912 body, rx=196) -->
-    <clipPath id="win-clip">
-      <rect x="56" y="56" width="912" height="912" rx="196" ry="196"/>
-    </clipPath>
-
-    <linearGradient id="bg-grad" x1="90" y1="56" x2="934" y2="968" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1F4ED8"/>
-      <stop offset="48%" stop-color="#152E6E"/>
-      <stop offset="100%" stop-color="#09132B"/>
+    <linearGradient id="bg-grad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#4798F5"/>
+      <stop offset="45%" stop-color="#1F6BE6"/>
+      <stop offset="100%" stop-color="#1045B8"/>
     </linearGradient>
-
-    <radialGradient id="top-glow" cx="380" cy="200" r="610" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.30"/>
-      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#040B1A" stop-opacity="0.22"/>
+    <radialGradient id="top-glow" cx="50%" cy="14%" r="64%" fx="50%" fy="8%">
+      <stop offset="0%" stop-color="#A8D4FF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#A8D4FF" stop-opacity="0"/>
     </radialGradient>
-
-    <radialGradient id="bottom-glow" cx="740" cy="820" r="500" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.18"/>
-      <stop offset="65%" stop-color="#06B6D4" stop-opacity="0.0"/>
+    <linearGradient id="rim-grad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="ring-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0A3294" stop-opacity="0.16"/>
+      <stop offset="36%" stop-color="#0A3294" stop-opacity="0.06"/>
+      <stop offset="48%" stop-color="#A6D2FF" stop-opacity="0.16"/>
+      <stop offset="62%" stop-color="#C4E2FF" stop-opacity="0.26"/>
+      <stop offset="78%" stop-color="#6BB0FF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#4798F5" stop-opacity="0"/>
     </radialGradient>
-
-    <linearGradient id="rim-grad" x1="512" y1="56" x2="512" y2="968" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.40"/>
-      <stop offset="25%" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="80%" stop-color="#000000" stop-opacity="0.0"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.26"/>
+    <linearGradient id="bracket-grad" x1="512" y1="392" x2="512" y2="632" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#DCEBFF" stop-opacity="0.88"/>
     </linearGradient>
-
-    <linearGradient id="ring-grad" x1="242" y1="216" x2="782" y2="808" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7DD3FC"/>
-      <stop offset="50%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#22D3EE"/>
-    </linearGradient>
-
-    <linearGradient id="bracket-grad" x1="512" y1="360" x2="512" y2="664" gradientUnits="userSpaceOnUse">
+    <linearGradient id="harmony-ring-grad" x1="380" y1="365" x2="644" y2="659" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0F2FE"/>
+      <stop offset="55%" stop-color="#F2F7FF"/>
+      <stop offset="100%" stop-color="#CFE4FF"/>
     </linearGradient>
-
-    <linearGradient id="core-left" x1="418" y1="388" x2="512" y2="636" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#7DD3FC"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
-    </linearGradient>
-
-    <linearGradient id="core-right" x1="512" y1="388" x2="606" y2="636" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#0284C7"/>
-    </linearGradient>
-
-    <linearGradient id="core-inner" x1="512" y1="450" x2="512" y2="574" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0F2FE"/>
-    </linearGradient>
-
-    <filter id="win-shadow" x="12" y="18" width="1000" height="1000" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#020612" flood-opacity="0.28"/>
+    <filter id="win-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#071D5C" flood-opacity="0.22"/>
     </filter>
-
-    <filter id="emblem-shadow" x="110" y="110" width="804" height="804" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#030816" flood-opacity="0.44"/>
+    <filter id="emblem-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#08277A" flood-opacity="0.24"/>
     </filter>
   </defs>
 
-  <g filter="url(#win-shadow)">
-    <g clip-path="url(#win-clip)">
-      <rect x="56" y="56" width="912" height="912" fill="url(#bg-grad)"/>
-      <rect x="56" y="56" width="912" height="912" fill="url(#top-glow)"/>
-      <rect x="56" y="56" width="912" height="912" fill="url(#bottom-glow)"/>
+  <rect x="56" y="56" width="912" height="912" rx="196" ry="196" fill="url(#bg-grad)" filter="url(#win-shadow)"/>
+  <rect x="56" y="56" width="912" height="912" rx="196" ry="196" fill="url(#top-glow)"/>
+  <rect x="59" y="59" width="906" height="906" rx="193" ry="193" fill="none" stroke="url(#rim-grad)" stroke-width="6"/>
 
-      <circle cx="512" cy="512" r="382" stroke="#7DD3FC" stroke-opacity="0.08" stroke-width="4"/>
-
-      <!-- Scaled 1.10x for crisp 16px-32px Windows taskbar and Explorer rendering -->
-      <g filter="url(#emblem-shadow)" transform="translate(512 512) scale(1.10) translate(-512 -512)">
-        <path
-          d="M 241.6 391.6 A 296 296 0 0 1 782.4 391.6"
-          stroke="url(#ring-grad)"
-          stroke-width="18"
-          stroke-linecap="round"
-        />
-        <path
-          d="M 782.4 632.4 A 296 296 0 0 1 241.6 632.4"
-          stroke="url(#ring-grad)"
-          stroke-width="18"
-          stroke-linecap="round"
-        />
-
-        <path
-          d="M 402 384 L 274 512 L 402 640"
-          stroke="url(#bracket-grad)"
-          stroke-width="58"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-        <path
-          d="M 622 384 L 750 512 L 622 640"
-          stroke="url(#bracket-grad)"
-          stroke-width="58"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-
-        <path d="M 512 388 L 418 512 L 512 636 Z" fill="url(#core-left)"/>
-        <path d="M 512 388 L 606 512 L 512 636 Z" fill="url(#core-right)"/>
-        <path d="M 512 388 L 606 512 L 512 636 L 418 512 Z" stroke="#E0F2FE" stroke-opacity="0.45" stroke-width="3"/>
-        <path d="M 512 450 L 558 512 L 512 574 L 466 512 Z" fill="url(#core-inner)"/>
-      </g>
+  <g transform="translate(512 512) scale(1.10) translate(-512 -512)">
+    <circle cx="512" cy="512" r="250" fill="url(#ring-halo)"/>
+    <g filter="url(#emblem-shadow)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 316 416 L 230 512 L 316 608" stroke="url(#bracket-grad)" stroke-width="48"/>
+      <path d="M 708 416 L 794 512 L 708 608" stroke="url(#bracket-grad)" stroke-width="48"/>
+      <circle cx="512" cy="512" r="130" stroke="url(#harmony-ring-grad)" stroke-width="56"/>
     </g>
-
-    <rect x="59" y="59" width="906" height="906" rx="193" ry="193" stroke="url(#rim-grad)" stroke-width="6"/>
   </g>
 </svg>

@@ -1,40 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <!-- Android Monochrome Themed Icon (pure #FFFFFF alpha silhouette strictly inside r<=313px safe circle) -->
-  <g transform="translate(512 512) scale(0.94) translate(-512 -512)">
-    <path
-      d="M 241.6 391.6 A 296 296 0 0 1 782.4 391.6"
-      stroke="#FFFFFF"
-      stroke-width="18"
-      stroke-linecap="round"
-    />
-    <path
-      d="M 782.4 632.4 A 296 296 0 0 1 241.6 632.4"
-      stroke="#FFFFFF"
-      stroke-width="18"
-      stroke-linecap="round"
-    />
-
-    <path
-      d="M 402 384 L 274 512 L 402 640"
-      stroke="#FFFFFF"
-      stroke-width="58"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-    <path
-      d="M 622 384 L 750 512 L 622 640"
-      stroke="#FFFFFF"
-      stroke-width="58"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-
-    <!-- Nested faceted crystal diamond silhouette using evenodd fill rule -->
-    <path
-      fill="#FFFFFF"
-      fill-rule="evenodd"
-      d="M 512 388 L 606 512 L 512 636 L 418 512 Z M 512 426 L 574 512 L 512 598 L 450 512 Z"
-    />
-    <path d="M 512 456 L 552 512 L 512 568 L 472 512 Z" fill="#FFFFFF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 316 416 L 230 512 L 316 608" stroke-width="48"/>
+    <path d="M 708 416 L 794 512 L 708 608" stroke-width="48"/>
+    <circle cx="512" cy="512" r="130" stroke-width="56"/>
   </g>
 </svg>
