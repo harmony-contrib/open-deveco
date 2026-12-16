@@ -2,7 +2,7 @@
 
 > **目标**：搭建一个当前面向 **Windows / Linux / macOS** 桌面平台（`crates/desktop`）、功能与 **DevEco Studio** 相当的开源 IDE（`open-deveco`），覆盖鸿蒙应用工程管理、ArkTS/ArkUI（及 C++/Cangjie）编辑与 LSP、构建打包、签名、设备连接、断点调试、UI 预览与性能分析等全链路能力。UI 层采用 **NSH（Native Shell, `https://nsh.dev/docs/`）** 编写，先落地桌面版，同时为未来通过 `nsh-platform-harmonyos` 适配鸿蒙版保留平滑路径。
 >
-> **说明**：本文档基于对 `github.com/ohos-rs`、`github.com/richerfu` 及其紧密关联的鸿蒙开源工具链社区（如 `ohosvscode` / Arkcode、OpenHarmony 官方工具链）的调研整理。受限于网络检索粒度（例如 `ohos-rs` 下约 30 个仓库未能逐一全量拉取源码核验），**尚未确认细节、暂无开源实现或属于官方闭源的部分均已标注 `[占位 / 待核验]`**。
+> **说明**：本文档基于对 `github.com/ohos-rs`、`github.com/richerfu`、`github.com/harmony-contrib` 及其紧密关联的鸿蒙开源工具链社区（如 `ohosvscode` / Arkcode、OpenHarmony 官方工具链）的调研整理。受限于网络检索粒度（例如 `ohos-rs` 下约 30 个仓库未能逐一全量拉取源码核验），**尚未确认细节、暂无开源实现或属于官方闭源的部分均已标注 `[占位 / 待核验]`**。
 
 ---
 
@@ -30,6 +30,18 @@
 | **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心复用依赖**；完整语义类型检查与全量 LSP 能力待核验 |
 | **用户侧 Rust-ArkTS 模板参考（非 IDE 本体依赖）** | `ohos-rs/ohos-rs`（`ohrs` CLI、`napi-ohos` 等）、`ohos-rs/example` | `ohos-rs` / `richerfu` | Fork 自 `napi-rs`，供**鸿蒙应用开发者**使用 Rust 编写 `.so` 原生模块并暴露给 ArkTS | 仅在未来扩展“Rust 鸿蒙原生工程模板”时参考，非 IDE 自身运行依赖 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有适用于桌面宿主机的 `hdc`、LSP Wrapper、脚手架等独立仓库 | **`[占位 / 待核验]`** |
+
+### 2.1 来自 `github.com/harmony-contrib` 的核心补充与备份库
+
+[`harmony-contrib`](https://github.com/harmony-contrib) 提供了与 `Open-DevEco` 高度互补的 ArkTS 语法、QEMU 模拟器及 Rust Ability 底座能力，已纳入技术备份与远期扩展清单：
+
+| 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
+| :--- | :--- | :--- | :--- |
+| **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **`crates/build` 核心替换依赖**：直接填补 `PLACEHOLDER-06` 纯 Rust 签名空白，彻底摆脱对 `JAVA_HOME` 与 `hap-sign-tool.jar` 的强依赖 |
+| **`harmony-contrib/ohpm-rs`** | `harmony-contrib` | 纯 Rust 重写的 OpenHarmony 包管理器（包含 `ohpm-core` crate），支持环境变量免交互认证发布与 `cache_hardlink` 硬链接缓存 | **`crates/build` 替换 / 备份官方 `ohpm`**：无需依赖 Node.js 版官方 `ohpm`，也可直接复用 `ohpm-core` 做图形化包搜索与安装 |
+| **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/lsp` & 编辑器语法折叠/大纲备份**：补充或备份当前 `oxc_parser` 预处理方案，用于增量代码高亮、精确结构大纲与 `EditorFoldRange` 折叠计算 |
+| **`harmony-contrib/ohos-qemu`** | `harmony-contrib` | OpenHarmony 标准系统 QEMU 虚拟机镜像与宿主机启动配置 | **`crates/device` 开源模拟器主用参考 / 闭源模拟器备份**：填补 `PLACEHOLDER-03` 中桌面无真机调试的模拟器运行空白（启动后通过 `hdc` 连接） |
+| **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配，以及 `PLACEHOLDER-08` 中 Rust+ArkTS 混合应用工程模板 |
 
 ---
 
@@ -59,7 +71,7 @@
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化** | `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`, MIT，离线已集成)；`ohos-rs/oxc-ark` (`oxk`) 参考规则 | crates.io / `ohos-rs` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查（已于 `crates/lsp` 落地） | 已集成（Rust 原生） |
+| **ArkTS 解析 / Lint / 格式化** | `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`, MIT，离线已集成)；`ohos-rs/oxc-ark` (`oxk`) 参考规则；**备份：`harmony-contrib/tree-sitter-arkts`** | crates.io / `ohos-rs` / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查（已于 `crates/lsp` 落地）；`tree-sitter-arkts` 可作为 ArkUI DSL 精确增量折叠与高亮备份 | 已集成（Rust 原生 / 备份已登记） |
 | **ArkTS 完整 LSP 与语义检查** | `@arkts/language-server`、`packages/language-service`、`packages/language-plugin`、`packages/vfs` | `ohosvscode/arkTS` | 基于 **Volar** 架构的 LSP，处理补全、跳转定义（F12）、重命名、Hover、ArkUI DSL 虚拟代码映射 | Node.js 运行时依赖（需内置 Node/Bun Sidecar 拉起） |
 | **ArkTS 编译器前端** | `ohos-typescript`（OpenHarmony `third_party_typescript`） | OpenHarmony / `ohosvscode` | 提供 `ScriptKind.ETS`、ArkUI 装饰器（`@Component`、`@State` 等）与 SDK `.d.ts` 类型检查 | `@arkts/language-server` 核心依赖 |
 | **ArkTS 纯 Rust 类型推导** | `[占位: Rust ArkTS Semantic / Type Checker]` | 待定 / 未来替代 | 若要彻底摆脱 Node.js 版 `ohos-typescript`，需等待 `oxc` 类型检查器 + ArkTS 规则完善 | **`[占位 / 暂无成熟开源方案]`** |
@@ -79,7 +91,7 @@ DevEco Studio 能识别多 Module（Entry/Feature/HAR/HSP）、解析 `$r('app.s
 | **工程结构探测** | `ohosvscode/project-detector`（`@arkts/project-detector`） | `ohosvscode`（Rust + NAPI） | 扫描工作区、解析 `build-profile.json5`、识别 Hvigor 模块与资源目录、支持 `$r` 资源索引定位 | Rust 编写，可直接抽取其 Rust Core crate 复用 |
 | **配置文件类型定义** | `@arkts/types`（`packages/types`）+ 自研 Rust Structs | `ohosvscode/arkTS` | `AppScope/app.json5`、`module.json5`、`hvigorfile.ts`、`oh-package.json5` 强类型模型 | Rust 端需配合 `serde` + `json5` 反序列化 |
 | **资源映射与 `$r` 跳转** | `[占位: HarmonyOS Resource Indexer (Rust)]` | 需自研或从 `project-detector` 扩展 | 解析 `resources/`（base、zh_CN、en_US、dark 等限定符目录）并生成虚拟符号供 LSP 跳转/补全 | **`[占位 / 需补强]`** |
-| **包管理集成（OHPM）** | `ohpm` CLI 封装 + `[占位: ohpm-registry-client]` | Huawei Command Line Tools | 执行 `ohpm install/update/publish`，并在 IDE 内提供图形化依赖搜索与版本升级 | CLI 可直接调用，图形化搜索需对接 OHPM Registry API |
+| **包管理集成（OHPM）** | `harmony-contrib/ohpm-rs`（`ohpm-rs` CLI / `ohpm-core` crate）或官方 `ohpm` CLI 封装 | `harmony-contrib` / Huawei Command Line Tools | 执行 `ohpm install/update/publish`，`ohpm-rs` 可作为**纯 Rust 替代方案**去除对 Node.js 版官方 `ohpm` 的强依赖，并复用 `ohpm-core` 实现图形化依赖搜索、Registry 交互与硬链接缓存 | 优先 CLI 调用，后续可直连 `ohpm-core` |
 
 ---
 
@@ -94,7 +106,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | **Hvigor Sync 模型解析** | `[占位: hvigor-sync-adapter]` | 需逆向/适配 Hvigor 模型输出 | 解析 Hvigor daemon/tooling 输出的模块依赖图、编译产物路径、NDK CMake 参数 | **`[占位 / 待确认具体协议]`** |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Hvigor 内部自动调用，IDE 预览/索引时可能直接调用） | SDK 自带二进制 |
 | **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Hvigor 内部调用） | SDK 自带二进制 |
-| **应用签名工具** | `hap-sign-tool.jar`（依赖 JRE）或 `[占位: hap-sign-rs]` | OpenHarmony SDK (`toolchains/lib/`) | 使用 `.p12`、`.cer`、`.p7b` 对 `.hap` / `.hsp` / `.app` 进行本地签名 | 官方为 Java 工具；若不想强制依赖 JRE，可列为 Rust 重写占位 |
+| **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，CLI `hap-sign`）或官方 `hap-sign-tool.jar` | `harmony-contrib` / OpenHarmony SDK (`toolchains/lib/`) | 使用 `.p12` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.hqf` / HAR 及 `.abc`/`.so` 执行 V2/V3 签名与 `fs-verity` 代码签名，并通过 `ExternalSigner` 对接远端签名 | 当前 `crates/build` 已跑通 `hap-sign-tool.jar`；接入 `hapsigner-rs` 后可免去 JRE 依赖 |
 | **密钥与证书生成** | `openssl`（或 Rust `rcgen` / `p12` / `x509-cert`）+ `keytool` | 开源密码学库 / JDK | 生成本地调试用的 `.p12` 密钥库与 `.csr` 请求文件 | 可用纯 Rust 密码学库替代 `keytool` |
 
 ---
@@ -106,7 +118,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | **HDC 设备通信（Rust 原生）** | `hdc_rs` | Rust 社区 / crates.io | 纯 Rust 实现的 HDC 异步/阻塞客户端：设备枚举、端口转发（`fport`）、文件推送、包安装、Shell 执行 | 需确认其对最新 HarmonyOS NEXT `hdc` 协议版本的兼容性 |
 | **HDC 官方二进制兜底** | `hdc` CLI（`toolchains/hdc`）+ Wrapper | OpenHarmony SDK | 当遇到加密认证（如鸿蒙设备公钥配对）或新特性时作为兜底 CLI 调用 | 建议保留 `hdc` CLI 与 `hdc_rs` 双模式 |
 | **实时日志查看器（HiLog）** | 基于 `hdc hilog` 流解析 + `[占位: hilog-parser-rs]` | 自研 / 基于 `hdc_rs` | 解析日志级别（D/I/W/E/F）、PID/TID、Domain、Tag，提供类似 DevEco Log 面板的高性能过滤与高亮 | **`[占位 / 需自研解析器]`** |
-| **模拟器镜像与启动管理** | `@arkts/image-manager`（或 Rust 移植版 + QEMU） | `ohosvscode` | 下载、创建、删除、配置、启动/停止 OpenHarmony QEMU 模拟器镜像 | OpenHarmony 镜像可行；HarmonyOS NEXT 闭源模拟器见第 4 节占位 |
+| **模拟器镜像与启动管理** | `harmony-contrib/ohos-qemu` + `@arkts/image-manager`（或 Rust 移植版 + QEMU） | `harmony-contrib` / `ohosvscode` | 提供 OpenHarmony QEMU 虚拟机镜像及下载、创建、启动/停止控制，配合 `hdc` 连接调试 | OpenHarmony 镜像可用；HarmonyOS NEXT 闭源模拟器见第 4 节占位 |
 | **设备屏幕投屏与控制** | 参考 `hdckit`（`ohosvscode/arkTS` 集成，支持 screen snapshot）+ `[占位: ohos-screen-mirror-rs]` | `ohosvscode` / `@liriliri` / 自研 | 在 IDE 侧边栏展示设备屏幕快照或实时投屏并发送触摸/按键事件（基于 `hdc` + `screenrecord` / `uitest`） | 已有开源协议参考（`hdckit`），需在 Rust 中对接或复刻 |
 
 ---
@@ -146,7 +158,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 预留 SDK Provider 抽象，支持用户手动指向本地已安装的 DevEco Studio SDK / 模拟器路径（如 `ets.sdkPath`） |
 | **`PLACEHOLDER-04`** | **ArkTS 纯 Rust 语义分析与类型推导** | `oxc-ark` 强项在解析/Lint/格式化，尚不能独立覆盖完整 ArkTS 1.0/1.1/1.2 类型系统 | 预留 `LanguageService` 接口：初期内置 Node Sidecar 运行 `@arkts/language-server` (`ohos-typescript`)，后续逐步将能力下沉至 `oxc-ark` |
 | **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 先通过解析 `build-profile.json5` + `hvigorw` 命令行标准输出构建工程模型，再按需适配 Hvigor Tooling Model |
-| **`PLACEHOLDER-06`** | **AGC 云端服务与自动签名** | 涉及华为 AppGallery Connect 登录、OAuth、云测及自动申请 Debug/Release 证书 | 预留 `SigningProvider` 接口：初期支持本地 `hap-sign-tool.jar` 手动证书配置与 `connect-api-cli` 外部调用 |
+| **`PLACEHOLDER-06`** | **AGC 云端服务与无 JRE 自动签名** | 涉及华为 AppGallery Connect 登录、OAuth、云测及自动申请 Debug/Release 证书 | 预留 `SigningProvider` 接口：本地签名可用 [`harmony-contrib/hapsigner-rs`](https://github.com/harmony-contrib/hapsigner-rs)（支持 `ExternalSigner` 远端回调）替换 `hap-sign-tool.jar`，云端流程对接 `connect-api-cli` 外部调用 |
 | **`PLACEHOLDER-07`** | **ArkUI Inspector & Profiler 可视化面板** | 布局/快照抓取可参考 `hdckit`，采样文件可由 `arkts-dap` 获取，但缺少 NSH 可视化时间轴与树形检查器 UI | 在 Rust 中参考 `hdckit` + `uitest dumpLayout` + `hilog` 采集数据，结合 NSH `tree` / `canvas` / `plot` 绘制布局树、火焰图与时间轴面板 |
 | **`PLACEHOLDER-08`** | **工程模板库与代码片段（Templates）** | DevEco 自带丰富的 Empty Ability / 元服务 / NDK / AtomicService 模板 | 需单独建立开源模板仓库（类似 `ohos-rs/example` + OpenHarmony 官方 Samples 裁剪） |
 

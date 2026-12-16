@@ -23,5 +23,5 @@
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 已做统一检测拦截。
 - **后续扩展**：
   - 可在 `hdc.rs` 下引入 `hdc_rs` 原生协议客户端作为 `hdc` CLI 的同级传输后端；
-  - 预留扫描与启停 OpenHarmony QEMU 模拟器（`@arkts/image-manager` 对接）。
+  - 预留扫描与启停 OpenHarmony QEMU 模拟器（可结合 [`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib) 开源镜像方案与 `@arkts/image-manager` 启停管理）。
 - **测试命令**：`cargo test -p open-deveco-device -j 1`

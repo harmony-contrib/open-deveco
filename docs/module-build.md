@@ -20,12 +20,13 @@
 ## 2. 工具链解析优先级
 
 1. **`hvigorw`**：优先使用工程根目录下的 `./hvigorw`（Windows 为 `hvigorw.bat` / `hvigorw.cmd`），其次读取 `ToolchainSettings::hvigorw_path`，最后回退到系统 `PATH`。
-2. **`ohpm`**：优先使用 `ToolchainSettings::ohpm_path`，其次 SDK `toolchains` 与系统 `PATH`；若工程无 `oh-package.json5` 或未找到 `ohpm` 会记录告警并跳过安装步骤。
+2. **`ohpm`**：优先使用 `ToolchainSettings::ohpm_path`（可指向官方 `ohpm` 或纯 Rust 替代实现 [`harmony-contrib/ohpm-rs`](https://github.com/harmony-contrib/ohpm-rs)），其次 SDK `toolchains` 与系统 `PATH`；若工程无 `oh-package.json5` 或未找到可执行文件会记录告警并跳过安装步骤。
 3. **环境变量注入**：自动根据 `ToolchainSettings` 设置 `DEVECO_SDK_HOME`、`OHOS_SDK_HOME`、`JAVA_HOME` 并前置 `node` / `ohpm` / `java/bin` / `toolchains` 到子进程 `PATH`。
 
 ---
 
 ## 3. 占位与后续扩展
 
-- **`PLACEHOLDER-06`（签名）**：目前通过外部 `java -jar hap-sign-tool.jar sign-app -mode localSign` 签名；后续可在 `signing.rs` 扩展纯 Rust 签名（`hap-sign-rs`）或 AGC 云签名流程。
+- **`PLACEHOLDER-06`（签名）**：目前通过外部 `java -jar hap-sign-tool.jar sign-app -mode localSign` 签名；后续可在 `signing.rs` 直接集成纯 Rust 零 JRE 方案 [`harmony-contrib/hapsigner-rs`](https://github.com/harmony-contrib/hapsigner-rs)（支持 HAP V2/V3、`fs-verity` 代码签名与 `ExternalSigner` 远端/AGC 云签名扩展）。
+- **`ohpm-rs` 纯 Rust 替换**：后续可直接内嵌 [`harmony-contrib/ohpm-rs`](https://github.com/harmony-contrib/ohpm-rs) 的 `ohpm-core` crate 或调用 `ohpm-rs` CLI 替代 Node.js 版官方 `ohpm`（支持硬链接缓存与免交互环境变量认证发布）。
 - **测试命令**：`cargo test -p open-deveco-build -j 1`

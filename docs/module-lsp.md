@@ -20,7 +20,7 @@
 ## 2. 双层运行与容错设计
 
 1. **第一层（毫秒级本地离线能力）**：
-   - `.ets` / `.ts` / `.js`：对 ArkTS `@Entry` / `struct` 与尾随 UI 闭包块做等字节偏移预处理后交由 `oxc_parser` 解析（行列精确映射，不改变字符位置），并叠加 ArkTS Code Linter 规则（`arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`）。
+   - `.ets` / `.ts` / `.js`：对 ArkTS `@Entry` / `struct` 与尾随 UI 闭包块做等字节偏移预处理后交由 `oxc_parser` 解析（行列精确映射，不改变字符位置），并叠加 ArkTS Code Linter 规则（`arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`）；备份方案可引入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib) 承担增量结构大纲与代码折叠范围计算。
    - `.json5`：基于 `json5` 校验语法错误行列，并对 `module.json5` / `app.json5` / `build-profile.json5` / `oh-package.json5` 执行必需字段检查及属性补全。
 2. **第二层（JSON-RPC 2.0 Sidecar 增强）**：
    - `configure_workspace` 配置工程根目录与 `ToolchainSettings`（如 `node_path` / `sdk_root`）；按需惰性探测 `arkts-language-server` / `@arkts/language-server` 与 SDK NDK `clangd`（仅当存在 `compile_commands.json` 或检测到对应二进制时启动）。
