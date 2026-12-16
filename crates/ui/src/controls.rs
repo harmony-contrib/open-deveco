@@ -2,11 +2,12 @@
 
 #![allow(dead_code)]
 
-use std::rc::Rc;
-
-use nsh_base::{button, context_menu, menu, menu_item, menu_separator, submenu, tab, theme};
+use nsh_base::{
+    ButtonElement, button, context_menu, input, menu, menu_item, menu_separator, submenu, tab,
+    theme,
+};
 use nsh_core::LineHeight;
-use nsh_core::element::{IntoChild, IntoProp};
+use nsh_core::element::{Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
 
 use crate::icons;
@@ -25,120 +26,136 @@ pub fn lucide_icon(
         .text_color(tint)
 }
 
-/// 主动作按钮（如 Build HAP）。
+/// 主次动作共用尺寸和焦点样式。实心主色只用于强调主要操作。
+fn action_button(
+    glyph: Option<&'static str>,
+    label: impl IntoReactive<SharedString>,
+    primary: bool,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let foreground = move || {
+        if primary {
+            theme().primary_foreground
+        } else {
+            theme().secondary_foreground
+        }
+    };
+    let mut action = button()
+        .on_press(on_press)
+        .h(px(28.0))
+        .px_2p5()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .rounded(move || theme().radius)
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
+    action = if primary {
+        action.bg(move || theme().primary).hover(|s| s.opacity(0.9))
+    } else {
+        action
+            .bg(move || theme().secondary)
+            .border_1()
+            .border_color(move || theme().input)
+            .hover(|s| s.bg(move || theme().accent))
+    };
+    if let Some(glyph) = glyph {
+        action = action.child(lucide_icon(glyph, 13.5, move || color(foreground())));
+    }
+    action.child(
+        text(label)
+            .text_size(px(12.5))
+            .line_height(LineHeight::Normal)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(foreground),
+    )
+}
+
 pub fn primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_3()
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
-        )
+) -> ButtonElement {
+    action_button(None, label, true, on_press)
 }
 
-/// 带 Lucide 图标的主动作按钮。
 pub fn primary_icon_button(
     glyph: &'static str,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_2p5()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 13.5, move || {
-            color(theme().primary_foreground)
-        }))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
-        )
+) -> ButtonElement {
+    action_button(Some(glyph), label, true, on_press)
 }
 
-/// 次级动作按钮。
 pub fn secondary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_3()
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || theme().secondary)
-        .border_1()
-        .border_color(move || theme().border)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().secondary_foreground),
-        )
+) -> ButtonElement {
+    action_button(None, label, false, on_press)
 }
 
-/// 带 Lucide 图标的次级动作按钮。
 pub fn secondary_icon_button(
     glyph: &'static str,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_2p5()
+) -> ButtonElement {
+    action_button(Some(glyph), label, false, on_press)
+}
+
+/// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
+pub(crate) fn inline_input() -> Input {
+    input()
+        .min_w(px(0.0))
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .text_size(px(12.5))
+        .text_color(move || theme().foreground)
+}
+
+pub(crate) fn field_frame() -> View {
+    view()
+        .min_w(px(0.0))
+        .h(px(30.0))
+        .px_2()
         .flex_row()
         .items_center()
-        .justify_center()
         .gap_1p5()
         .rounded(move || theme().radius)
-        .bg(move || theme().secondary)
+        .bg(move || theme().background)
         .border_1()
-        .border_color(move || theme().border)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 13.5, move || {
-            color(theme().secondary_foreground)
-        }))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().secondary_foreground),
-        )
+        .border_color(move || theme().input)
+        .focus_within(|s| s.border_color(move || theme().ring))
+}
+
+pub(crate) fn text_field() -> Input {
+    inline_input()
+        .h(px(30.0))
+        .px_2()
+        .rounded(move || theme().radius)
+        .bg(move || theme().background)
+        .border_1()
+        .border_color(move || theme().input)
+        .focus(|s| s.border_color(move || theme().ring))
+}
+
+/// 工具条、导航与列表共享选中态，鼠标经过时保留选中反馈。
+pub(crate) fn item_background(selected: bool, hovered: bool) -> AdaptiveColor {
+    if selected {
+        theme().sidebar_primary
+    } else if hovered {
+        theme().accent
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
+pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
+    if selected {
+        theme().sidebar_primary_foreground
+    } else {
+        theme().muted_foreground
+    }
 }
 
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
@@ -148,72 +165,41 @@ pub fn icon_button<M>(
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .accessibility_label(label)
-        .selected(active)
-        .on_press(on_press)
-        .w(px(26.0))
-        .h(px(26.0))
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || {
-            if active() {
-                theme().accent
-            } else {
-                theme().card
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.8))
-        .child(lucide_icon(glyph, 14.5, move || {
-            if active() {
-                color(theme().accent_foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
-        }))
+    tool_button(glyph, label, active, on_press, 26.0, 14.5)
 }
 
-/// 侧边竖向工具窗口按钮条项（Left/Right Tool Window Stripe）。
 pub fn stripe_button<M>(
     glyph: &'static str,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    tool_button(glyph, label, active, on_press, 32.0, 16.0)
+}
+
+fn tool_button<M>(
+    glyph: &'static str,
+    label: impl IntoProp<Option<SharedString>, M>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    size: f32,
+    icon_size: f32,
+) -> ButtonElement {
     button()
         .accessibility_label(label)
         .selected(active)
         .on_press(on_press)
-        .w(px(30.0))
-        .h(px(30.0))
+        .w(px(size))
+        .h(px(size))
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || {
-            if active() {
-                theme().primary
-            } else {
-                theme().sidebar
-            }
-        })
-        .hover(|s| {
-            s.bg(move || {
-                if active() {
-                    theme().primary
-                } else {
-                    theme().sidebar_accent
-                }
-            })
-        })
-        .active(|s| s.opacity(0.82))
-        .child(lucide_icon(glyph, 16.0, move || {
-            if active() {
-                color(theme().primary_foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
+        .bg(move || item_background(active(), false))
+        .hover(|s| s.bg(move || item_background(active(), true)))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(lucide_icon(glyph, icon_size, move || {
+            color(item_color(active()))
         }))
 }
 
@@ -231,45 +217,36 @@ pub fn tab_item(
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || {
-            if selected() {
-                theme().background
-            } else {
-                theme().muted
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
+        .bg(move || item_background(selected(), false))
+        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .active(|s| s.opacity(0.82))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
-                .text_color(move || {
-                    if selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
+                .text_color(move || item_color(selected())),
         )
 }
 
 /// 可点击配置胶囊（如 Target / Device）。
 pub fn config_chip(
     glyph: &'static str,
-    label: impl IntoReactive<SharedString>,
+    label: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
         .on_press(on_press)
         .h(px(28.0))
-        .px_2p5()
+        .px_2()
+        .max_w(px(164.0))
+        .tooltip(nsh_base::tooltip().child(text(label)))
         .flex_row()
         .items_center()
         .gap_1p5()
         .rounded(move || theme().radius)
         .bg(move || theme().muted)
-        .border_1()
-        .border_color(move || theme().border)
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.opacity(0.82))
         .child(lucide_icon(glyph, 13.0, move || {
@@ -277,6 +254,8 @@ pub fn config_chip(
         }))
         .child(
             text(label)
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().foreground),
@@ -368,39 +347,24 @@ pub fn bottom_stripe_button(
     button()
         .selected(selected)
         .on_press(on_press)
-        .h(px(22.0))
+        .h(px(25.0))
         .px_2()
         .flex_row()
         .items_center()
         .gap_1p5()
-        .rounded(px(3.0))
-        .bg(move || {
-            if selected() {
-                theme().accent
-            } else {
-                theme().sidebar
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.85))
-        .child(lucide_icon(glyph, 12.0, move || {
-            if selected() {
-                color(theme().foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
+        .rounded(move || theme().radius)
+        .bg(move || item_background(selected(), false))
+        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .active(|s| s.opacity(0.82))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(lucide_icon(glyph, 13.0, move || {
+            color(item_color(selected()))
         }))
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .line_height(LineHeight::Normal)
-                .text_color(move || {
-                    if selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
+                .text_color(move || item_color(selected())),
         )
 }
 
@@ -535,10 +499,10 @@ pub fn context_submenu(
         .children(items)
 }
 
-/// 紧凑高亮徽章胶囊（自定义背景色，消费主题前景色 Token）。
+/// 只读徽章以语义色显示文字，并用同色浅底区别于可点击操作。
 pub fn badge_pill(
     label: impl IntoReactive<SharedString>,
-    accent_bg: impl IntoReactive<AdaptiveColor>,
+    tint: impl Fn() -> AdaptiveColor + Copy + 'static,
 ) -> impl IntoElement {
     view()
         .h(px(20.0))
@@ -547,13 +511,13 @@ pub fn badge_pill(
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(accent_bg)
+        .bg(move || tint().opacity(0.12))
         .child(
             text(label)
                 .text_size(px(11.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
+                .text_color(tint),
         )
 }
 
@@ -583,61 +547,40 @@ pub fn scope_chip(
     label: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let active = Rc::new(active);
-    let active_sel = active.clone();
-    let active_bg = active.clone();
-    let active_border = active.clone();
-    let active_hover = active.clone();
-    let active_text = active;
-
+) -> ButtonElement {
+    let active = computed(active);
     button()
-        .selected(move || active_sel())
+        .selected(move || active.get())
         .on_press(on_press)
         .h(px(24.0))
         .px_2p5()
-        .flex_row()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(move || theme().radius)
         .bg(move || {
-            if active_bg() {
-                theme().primary
+            if active.get() {
+                theme().sidebar_primary
             } else {
                 theme().muted
             }
         })
         .border_1()
         .border_color(move || {
-            if active_border() {
-                theme().primary
+            if active.get() {
+                theme().ring
             } else {
                 theme().border
             }
         })
-        .hover(move |s| {
-            s.bg(move || {
-                if active_hover() {
-                    theme().primary
-                } else {
-                    theme().accent
-                }
-            })
-        })
+        .hover(|s| s.bg(move || item_background(active.get(), true)))
         .active(|s| s.opacity(0.84))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if active_text() {
-                        theme().primary_foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
+                .text_color(move || item_color(active.get())),
         )
 }
 
@@ -675,15 +618,18 @@ pub fn progress_bar(
 
 /// 统一模态弹窗全屏半透明遮罩层（居中承载 `modal_shell`，并预留小屏安全边距）。
 pub fn modal_backdrop(content: impl IntoElement) -> View {
+    modal_layer(120).child(content)
+}
+
+pub(crate) fn modal_layer(z_index: i32) -> View {
     view()
         .absolute()
         .inset_0()
-        .z_index(120)
+        .z_index(z_index)
         .p_4()
         .items_center()
         .justify_center()
-        .bg(|| hsla(0.0, 0.0, 0.0, 0.58))
-        .child(content)
+        .bg(|| hsla(0.62, 0.42, 0.055, 0.56))
 }
 
 /// 统一圆角、边框与阴影的模态弹窗容器外框（默认纵向布局，支持链式追加内容或覆盖内边距）。
@@ -695,10 +641,10 @@ pub fn modal_shell(width_px: f32) -> View {
         .p_5()
         .flex_col()
         .gap_3()
-        .rounded(move || theme().radius)
+        .rounded(px(12.0))
         .bg(move || theme().popover)
         .border_1()
-        .border_color(move || theme().border)
+        .border_color(move || theme().input)
         .shadow_lg()
 }
 
@@ -811,15 +757,18 @@ mod tests {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(badge_pill("Beta", move || theme().primary))
-                    .child(scope_chip(
-                        "devDependencies",
-                        move || scope_active.get(),
-                        move || {
-                            scope_active.update(|v| *v = !*v);
-                            pct.set(90.0);
-                        },
-                    ))
+                    .child(badge_pill("Beta", move || theme().ring))
+                    .child(
+                        scope_chip(
+                            "devDependencies",
+                            move || scope_active.get(),
+                            move || {
+                                scope_active.update(|v| *v = !*v);
+                                pct.set(90.0);
+                            },
+                        )
+                        .test_id("scope"),
+                    )
                     .child(text(move || {
                         if scope_active.get() {
                             "Scope: On"
@@ -827,7 +776,10 @@ mod tests {
                             "Scope: Off"
                         }
                     }))
-                    .child(primary_button("Open Modal", move || show_modal.set(true))),
+                    .child(
+                        primary_button("Open Modal", move || show_modal.set(true))
+                            .test_id("primary"),
+                    ),
             )
             .child(progress_bar(move || pct.get(), move || theme().primary))
             .child(empty_state_card(
@@ -839,6 +791,39 @@ mod tests {
                 move || show_modal.get(),
                 || modal_backdrop(modal_shell(420.0).child(text("Modal Inside Shell"))),
             ))
+    }
+
+    #[test]
+    fn selected_chip_stays_distinct_from_hover_and_primary_action() -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ControlsShowcase>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).expect("start controls showcase");
+            let chip = "id:scope";
+            app.wait_for(chip)?;
+            let background = |app: &Headless, label: &str| {
+                app.screen()
+                    .view_style(label)
+                    .unwrap()
+                    .unwrap()
+                    .background_color
+            };
+            let idle = background(&app, chip);
+            app.hover(chip)?;
+            let hovered = background(&app, chip);
+            app.press(chip)?;
+            app.wait_for("Scope: On")?;
+            let selected = background(&app, chip);
+            assert_ne!(idle, hovered);
+            assert_ne!(selected, hovered);
+            assert_ne!(selected, background(&app, "id:primary"));
+            app.hover("Open Modal")?;
+            assert_eq!(selected, background(&app, chip));
+        }
+        Ok(())
     }
 
     #[test]

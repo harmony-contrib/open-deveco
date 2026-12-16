@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
-use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, KeyOptions};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
@@ -113,13 +113,13 @@ fn menu_bar_row() -> impl IntoElement {
         .h(px(34.0))
         .w_full()
         .min_w(px(0.0))
-        .px_2p5()
         .justify_between()
         .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         .child(
             view()
+                .px_2p5()
                 .flex_row()
                 .items_center()
                 .gap_1()
@@ -244,10 +244,109 @@ fn menu_bar_row() -> impl IntoElement {
         )
 }
 
-/// 顶部第二行：DevEco 4.1 经典导航面包屑 + 运行配置（模块 / 产物 / 设备）+ 运行调试按钮组。
-fn run_toolbar() -> impl IntoElement {
+/// 紧凑窗口保留主操作的文字，其余动作通过图标和提示显示。
+fn toolbar_action(
+    compact: Signal<bool>,
+    glyph: &'static str,
+    key: &'static str,
+    on_press: fn(),
+) -> impl IntoElement {
+    when(
+        move || compact.get(),
+        move || {
+            nsh_base::button()
+                .accessibility_label(tr(key))
+                .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                .on_press(on_press)
+                .w(px(30.0))
+                .h(px(28.0))
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(lucide_icon(glyph, 15.0, || color(theme().foreground)))
+        },
+    )
+    .otherwise(move || secondary_icon_button(glyph, tr(key), on_press))
+}
+
+/// 路径中段可省略，始终为当前文件保留空间。
+fn breadcrumbs() -> impl IntoElement {
+    let path = computed(|| {
+        let mut segments = store::breadcrumb_segments();
+        let file = if segments.last().is_some_and(|(_, file)| *file) {
+            segments.pop().map(|(name, _)| name)
+        } else {
+            None
+        };
+        let directories = segments
+            .into_iter()
+            .map(|(part, _)| part)
+            .collect::<Vec<_>>()
+            .join("  ›  ");
+        (directories, file)
+    });
     view()
-        .h(px(36.0))
+        .tooltip(nsh_base::tooltip().child(text(move || {
+            let (dirs, file) = path.get();
+            match file {
+                Some(name) => format!("{dirs}  ›  {name}"),
+                None => dirs,
+            }
+        })))
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(lucide_icon(icons::FOLDER_ROOT, 14.0, || {
+            color(theme().ring)
+        }))
+        .child(
+            text(move || path.get().0)
+                .min_w(px(0.0))
+                .flex_shrink(1.0)
+                .number_of_lines(1u32)
+                .text_overflow(EllipsizeMode::Middle)
+                .text_size(px(12.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(when(
+            move || path.get().1.is_some(),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .max_w(relative(0.55))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(lucide_icon(icons::CHEVRON_RIGHT, 12.0, || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(move || path.get().1.unwrap_or_default())
+                            .min_w(px(0.0))
+                            .flex_shrink(1.0)
+                            .number_of_lines(1u32)
+                            .text_overflow(EllipsizeMode::Middle)
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || theme().foreground),
+                    )
+            },
+        ))
+}
+
+/// 顶部第二行：导航面包屑、运行配置与构建调试操作。
+fn run_toolbar() -> impl IntoElement {
+    let compact = signal(false);
+    view()
+        .on_layout(move |bounds: &Bounds<Points>| compact.set(bounds.size.width < px(1060.0)))
+        .h(px(42.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
@@ -258,69 +357,10 @@ fn run_toolbar() -> impl IntoElement {
         .bg(move || theme().card)
         .border_b_1()
         .border_color(move || theme().border)
-        .child(
-            scroll().horizontal().flex_1().min_w(px(0.0)).child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(each(
-                        store::breadcrumb_segments,
-                        |(seg, is_file)| format!("{}:{}", is_file, seg),
-                        |item, index| {
-                            let (seg, is_file) = item.get_untracked();
-                            let idx = index.get_untracked();
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(when(
-                                    move || idx > 0,
-                                    || {
-                                        lucide_icon(icons::CHEVRON_RIGHT, 11.5, move || {
-                                            color(theme().muted_foreground)
-                                        })
-                                    },
-                                ))
-                                .child(when(
-                                    move || idx == 0,
-                                    || {
-                                        lucide_icon(icons::FOLDER_ROOT, 12.5, move || {
-                                            color(theme().muted_foreground)
-                                        })
-                                    },
-                                ))
-                                .child(when(
-                                    move || idx > 0 && is_file,
-                                    || {
-                                        lucide_icon(icons::FILE_CODE, 12.0, move || {
-                                            color(theme().foreground)
-                                        })
-                                    },
-                                ))
-                                .child(
-                                    text(seg)
-                                        .text_size(px(12.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(if idx == 0 || is_file {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(move || {
-                                            if idx == 0 || is_file {
-                                                theme().foreground
-                                            } else {
-                                                theme().muted_foreground
-                                            }
-                                        }),
-                                )
-                        },
-                    )),
-            ),
-        )
+        .child(breadcrumbs())
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
@@ -339,15 +379,23 @@ fn run_toolbar() -> impl IntoElement {
                     store::device_summary,
                     store::open_device_window,
                 ))
-                .child(view().w(px(1.0)).h(px(18.0)).mx_1().bg(move || theme().border))
-                .child(secondary_icon_button(
+                .child(
+                    view()
+                        .w(px(1.0))
+                        .h(px(18.0))
+                        .mx_1()
+                        .bg(move || theme().border),
+                )
+                .child(toolbar_action(
+                    compact,
                     icons::REFRESH_CW,
-                    tr("toolbar.sync"),
+                    "toolbar.sync",
                     store::trigger_sync,
                 ))
-                .child(secondary_icon_button(
+                .child(toolbar_action(
+                    compact,
                     icons::HAMMER,
-                    tr("toolbar.build"),
+                    "toolbar.build",
                     store::trigger_build,
                 ))
                 .child(primary_icon_button(
@@ -355,14 +403,16 @@ fn run_toolbar() -> impl IntoElement {
                     tr("toolbar.run"),
                     store::trigger_run,
                 ))
-                .child(secondary_icon_button(
+                .child(toolbar_action(
+                    compact,
                     icons::BUG,
-                    tr("toolbar.debug"),
+                    "toolbar.debug",
                     store::trigger_debug,
                 ))
-                .child(secondary_icon_button(
+                .child(toolbar_action(
+                    compact,
                     icons::CHECK_CIRCLE,
-                    tr("toolbar.lint"),
+                    "toolbar.lint",
                     store::trigger_lint,
                 )),
         )
@@ -370,6 +420,10 @@ fn run_toolbar() -> impl IntoElement {
 
 /// 主工作区横向行：左竖条 + 可拖拽三栏（左工程树 / 中编辑器+底栏 / 右辅助栏）+ 右竖条。
 fn main_workspace_row() -> impl IntoElement {
+    // 两侧固定面板的常规宽度加上编辑器最小宽度为 812pt，另留两条分隔线。
+    let constrained = signal(false);
+    let compact =
+        move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
     view()
         .flex_1()
         .w_full()
@@ -383,6 +437,9 @@ fn main_workspace_row() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    constrained.set(bounds.size.width < px(814.0));
+                })
                 .child(
                     h_resizable()
                         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
@@ -391,20 +448,18 @@ fn main_workspace_row() -> impl IntoElement {
                                 .visible(store::show_left_sidebar)
                                 .fixed(true)
                                 .size(px(252.0))
-                                .size_range(px(180.0)..px(480.0))
+                                .min_size(px(210.0))
+                                .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
                                 .child(left_explorer_panel()),
                         )
-                        .child(
-                            resizable_panel()
-                                .min_size(px(260.0))
-                                .child(center_column()),
-                        )
+                        .child(resizable_panel().min_size(px(260.0)).child(center_column()))
                         .child(
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
                                 .size(px(300.0))
-                                .size_range(px(220.0)..px(560.0))
+                                .min_size(px(220.0))
+                                .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
                                 .child(right_auxiliary_panel()),
                         ),
                 ),
@@ -414,7 +469,7 @@ fn main_workspace_row() -> impl IntoElement {
 
 fn left_tool_stripe() -> impl IntoElement {
     view()
-        .w(px(38.0))
+        .w(px(42.0))
         .h_full()
         .py_2()
         .flex_col()
@@ -522,7 +577,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
         .bg(move || theme().card)
         .child(
             view()
-                .h(px(34.0))
+                .h(px(36.0))
                 .px_3()
                 .flex_row()
                 .items_center()
@@ -571,7 +626,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
 
 fn right_tool_stripe() -> impl IntoElement {
     view()
-        .w(px(38.0))
+        .w(px(42.0))
         .h_full()
         .py_2()
         .flex_col()
@@ -616,7 +671,7 @@ fn right_tool_stripe() -> impl IntoElement {
 /// 底部工具窗口切换条（DevEco 4.1 经典带图标与文字名称切换条，点击激活/再次点击关闭）。
 fn bottom_tool_window_bar() -> impl IntoElement {
     view()
-        .h(px(26.0))
+        .h(px(33.0))
         .w_full()
         .min_w(px(0.0))
         .px_2()
@@ -667,7 +722,7 @@ fn bottom_tool_window_bar() -> impl IntoElement {
 /// 最底部状态栏：显示 Git 分支、问题诊断计数、后台任务状态、光标行列、语言快速切换与文件编码/行尾/协议。
 fn status_bar() -> impl IntoElement {
     view()
-        .h(px(24.0))
+        .h(px(26.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
@@ -710,6 +765,8 @@ fn status_bar() -> impl IntoElement {
                             }))
                             .child(
                                 text(move || store::git_branch().unwrap_or_default())
+                                    .max_w(px(164.0))
+                                    .truncate()
                                     .text_size(px(11.5))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || theme().foreground),
@@ -763,7 +820,7 @@ fn status_bar() -> impl IntoElement {
                                 .child(lucide_icon(icons::ALERT_TRIANGLE, 11.5, move || {
                                     let (_, warns) = store::diagnostics_counts();
                                     if warns > 0 {
-                                        hsla(0.11, 0.72, 0.62, 1.0)
+                                        color(crate::theme::WARNING)
                                     } else {
                                         color(theme().muted_foreground)
                                     }
@@ -775,7 +832,7 @@ fn status_bar() -> impl IntoElement {
                                         .text_color(move || {
                                             let (_, warns) = store::diagnostics_counts();
                                             if warns > 0 {
-                                                hsla(0.11, 0.72, 0.62, 1.0)
+                                                color(crate::theme::WARNING)
                                             } else {
                                                 color(theme().muted_foreground)
                                             }
@@ -848,4 +905,54 @@ fn status_bar() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ToolbarHarness() -> impl IntoElement {
+        drop(register_font(icons::LUCIDE_FONT));
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view().w_full().flex_col().child(run_toolbar())
+    }
+
+    #[test]
+    fn toolbar_adapts_to_resizing_and_keeps_each_action_accessible() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.0), px(560.0));
+        let mut app = Headless::start(config).expect("start toolbar");
+        app.wait_for("同步")?;
+        for width in [1160.0, 840.0, 1160.0] {
+            app.set_viewport(Size::new(px(width), px(560.0)))?;
+            app.wait_for("运行")?;
+            let mut right = px(0.0);
+            for label in ["同步", "构建", "运行", "调试", "检查"] {
+                let layout = app
+                    .screen()
+                    .layout(label)?
+                    .ok_or_else(|| format!("{label} has no layout at {width}"))?;
+                assert!(!layout.clipped, "{label} clipped at {width}");
+                assert!(
+                    layout.bounds.origin.x >= right,
+                    "{label} overlaps at {width}"
+                );
+                right = layout.bounds.origin.x + layout.bounds.size.width;
+                assert!(right <= px(width), "{label} outside the toolbar at {width}");
+            }
+            let labels_visible = app.screen().layout_nodes().iter().any(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|layout| layout.text.text == "同步")
+            });
+            assert_eq!(labels_visible, width > 840.0);
+        }
+        Ok(())
+    }
 }

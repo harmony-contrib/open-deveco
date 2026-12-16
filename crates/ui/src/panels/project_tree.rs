@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 use open_deveco_core::LanguageId;
 
 use crate::controls::{
-    context_menu_action, icon_button, lucide_icon, menu_divider, with_context_menu,
+    context_menu_action, icon_button, item_background, lucide_icon, menu_divider, with_context_menu,
 };
 use crate::i18n::tr;
 use crate::icons;
@@ -26,8 +26,8 @@ pub fn left_explorer_panel() -> impl IntoElement {
         .bg(move || theme().sidebar)
         .child(
             view()
-                .h(px(34.0))
-                .px_3()
+                .h(px(36.0))
+                .px_2()
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -35,6 +35,8 @@ pub fn left_explorer_panel() -> impl IntoElement {
                 .border_color(move || theme().sidebar_border)
                 .child(
                     text(move || store::active_left_tab().label())
+                        .min_w(px(0.0))
+                        .truncate()
                         .text_size(px(12.5))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -157,30 +159,17 @@ fn project_tree_body() -> impl IntoElement {
                     })
                     .w_full()
                     .min_w(px(0.0))
-                    .h(px(26.0))
+                    .h(px(27.0))
                     .pl(indent)
                     .pr_2()
                     .flex_row()
                     .items_center()
                     .justify_start()
                     .gap_1p5()
-                    .rounded(px(4.0))
-                    .bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().sidebar
-                        }
-                    })
-                    .hover(|s| {
-                        s.bg(move || {
-                            if selected() {
-                                theme().primary
-                            } else {
-                                theme().sidebar_accent
-                            }
-                        })
-                    })
+                    .rounded(move || theme().radius)
+                    .bg(move || item_background(selected(), false))
+                    .hover(|s| s.bg(move || item_background(selected(), true)))
+                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                     .child(
                         when(
                             move || is_dir,
@@ -220,7 +209,11 @@ fn project_tree_body() -> impl IntoElement {
                         13.5,
                         move || {
                             if selected() {
-                                color(theme().primary_foreground)
+                                color(theme().sidebar_primary_foreground)
+                            } else if is_dir {
+                                color(theme().ring)
+                            } else if file_glyph == icons::BRACES {
+                                color(crate::theme::WARNING)
                             } else {
                                 color(theme().muted_foreground)
                             }
@@ -236,7 +229,7 @@ fn project_tree_body() -> impl IntoElement {
                             .line_height(LineHeight::Normal)
                             .text_color(move || {
                                 if selected() {
-                                    theme().primary_foreground
+                                    theme().sidebar_primary_foreground
                                 } else {
                                     theme().sidebar_foreground
                                 }

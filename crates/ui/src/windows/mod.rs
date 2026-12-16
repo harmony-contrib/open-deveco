@@ -63,7 +63,6 @@ pub fn window_title_bar(
         .h(px(34.0))
         .w_full()
         .min_w(px(0.0))
-        .px_3()
         .items_center()
         .justify_between()
         .bg(move || theme().sidebar)
@@ -71,10 +70,12 @@ pub fn window_title_bar(
         .border_color(move || theme().border)
         .child(
             view()
+                .px_3()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(lucide_icon(glyph, 14.0, move || color(theme().foreground)))
+                .child(lucide_icon(glyph, 14.0, move || color(theme().ring)))
                 .child(
                     text(title)
                         .text_size(px(12.5))
@@ -93,6 +94,7 @@ pub fn window_title_bar(
                             .map(|f| f())
                             .unwrap_or_default();
                         text(sub)
+                            .min_w(px(0.0))
                             .truncate()
                             .text_size(px(11.5))
                             .line_height(LineHeight::Normal)

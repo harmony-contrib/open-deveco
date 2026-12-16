@@ -1,11 +1,11 @@
 //! 底部面板：HiLog 实时设备日志与级别/关键字过滤。
 
-use nsh_base::{input, theme};
+use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::HiLogLevel;
 
-use crate::controls::secondary_button;
+use crate::controls::{scope_chip, secondary_button, text_field};
 use crate::i18n::{tr, tr_string};
 use crate::store;
 
@@ -20,39 +20,17 @@ pub fn hilog_panel() -> impl IntoElement {
     ] {
         let selected = move || store::hilog_min_level() == lvl;
         level_buttons = level_buttons.child(
-            nsh_base::button()
-                .selected(selected)
-                .on_press(move || store::set_hilog_min_level(lvl))
-                .h(px(22.0))
-                .px_1p5()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.0))
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
+            scope_chip(
+                move || -> SharedString {
+                    match label_key {
+                        Some(k) => nsh_core::t!(k).into(),
+                        None => fixed_txt.into(),
                     }
-                })
-                .hover(|s| s.bg(move || theme().accent))
-                .child(
-                    text(move || -> SharedString {
-                        match label_key {
-                            Some(k) => nsh_core::t!(k).into(),
-                            None => fixed_txt.into(),
-                        }
-                    })
-                        .text_size(px(11.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+                },
+                selected,
+                move || store::set_hilog_min_level(lvl),
+            )
+            .px_1p5(),
         );
     }
 
@@ -63,19 +41,13 @@ pub fn hilog_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .h(px(30.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
+            super::panel_toolbar()
                 .child(
                     view()
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .gap_1p5()
                         .child(secondary_button(
@@ -92,21 +64,13 @@ pub fn hilog_panel() -> impl IntoElement {
                         .child(secondary_button(tr("panels.hilog_clear"), store::clear_hilog)),
                 )
                 .child(
-                    input()
-                        .w(px(210.0))
-                        .h(px(22.0))
-                        .px_2()
-                        .rounded(px(3.0))
-                        .bg(move || theme().background)
-                        .border_1()
-                        .border_color(move || theme().border)
+                    text_field()
+                        .flex_1()
+                        .min_w(px(116.0))
+                        .max_w(px(210.0))
                         .value(store::hilog_filter)
                         .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
-                        .placeholder(tr_string("panels.hilog_filter_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(11.5))
-                        .text_color(move || theme().foreground),
+                        .placeholder(tr_string("panels.hilog_filter_placeholder")),
                 ),
         )
         .child(
@@ -156,7 +120,7 @@ pub fn hilog_panel() -> impl IntoElement {
                                     HiLogLevel::Error | HiLogLevel::Fatal => {
                                         color(theme().destructive)
                                     }
-                                    HiLogLevel::Warn => hsla(0.11, 0.72, 0.62, 1.0),
+                                    HiLogLevel::Warn => color(crate::theme::WARNING),
                                     HiLogLevel::Info => color(theme().foreground),
                                     HiLogLevel::Debug => color(theme().muted_foreground),
                                 })

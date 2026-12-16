@@ -5,12 +5,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use nsh_base::{button, input, theme};
+use nsh_base::{button, theme};
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::WorkspaceSearchMatch;
 
-use crate::controls::{empty_state_card, lucide_icon, version_badge};
+use crate::controls::{
+    empty_state_card, lucide_icon, primary_icon_button, scope_chip, text_field, version_badge,
+};
 use crate::i18n::{tr, tr_string};
 use crate::icons;
 use crate::services::app_services;
@@ -192,15 +194,9 @@ pub fn search_panel_body() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(
-                            input()
+                            text_field()
                                 .flex_1()
-                                .min_w(px(0.0))
                                 .h(px(28.0))
-                                .px_2()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().background)
-                                .border_1()
-                                .border_color(move || theme().border)
                                 .value(move || search_state().with(|s| s.query.clone()))
                                 .on_change(move |val: &str| {
                                     search_state().update(|s| {
@@ -209,64 +205,15 @@ pub fn search_panel_body() -> impl IntoElement {
                                     });
                                 })
                                 .on_submit(move |_: &str| trigger_search())
-                                .placeholder(tr_string("panels.search_placeholder"))
-                                .placeholder_color(|| color(theme().muted_foreground))
-                                .caret_color(|| color(theme().primary))
-                                .text_size(px(12.0))
-                                .text_color(move || theme().foreground),
+                                .placeholder(tr_string("panels.search_placeholder")),
                         )
                         .child(
-                            button()
+                            scope_chip("Aa", case_active, toggle_case_sensitive)
                                 .accessibility_label(tr("panels.search_case"))
-                                .selected(case_active)
-                                .on_press(toggle_case_sensitive)
                                 .w(px(28.0))
                                 .h(px(28.0))
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_center()
-                                .rounded(move || theme().radius)
-                                .bg(move || {
-                                    if case_active() {
-                                        theme().primary
-                                    } else {
-                                        theme().secondary
-                                    }
-                                })
-                                .border_1()
-                                .border_color(move || {
-                                    if case_active() {
-                                        theme().ring
-                                    } else {
-                                        theme().border
-                                    }
-                                })
-                                .hover(move |s| {
-                                    s.bg(move || {
-                                        if case_active() {
-                                            theme().primary
-                                        } else {
-                                            theme().accent
-                                        }
-                                    })
-                                })
-                                .active(|s| s.opacity(0.82))
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .child(
-                                    text("Aa")
-                                        .text_size(px(11.5))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            if case_active() {
-                                                theme().primary_foreground
-                                            } else {
-                                                theme().secondary_foreground
-                                            }
-                                        }),
-                                ),
+                                .px_0()
+                                .flex_shrink_0(),
                         ),
                 )
                 .child(
@@ -278,35 +225,12 @@ pub fn search_panel_body() -> impl IntoElement {
                         .justify_between()
                         .gap_1p5()
                         .child(
-                            button()
+                            primary_icon_button(icons::SEARCH, tr("panels.search_btn"), trigger_search)
                                 .disabled(move || search_state().with(|s| s.busy))
-                                .on_press(trigger_search)
                                 .h(px(26.0))
-                                .px_2p5()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .gap_1p5()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().primary)
-                                .hover(|s| s.opacity(0.9))
-                                .active(|s| s.opacity(0.8))
                                 .style_when(
                                     move || search_state().with(|s| s.busy),
                                     |s| s.opacity(0.6),
-                                )
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .child(lucide_icon(icons::SEARCH, 12.5, move || {
-                                    color(theme().primary_foreground)
-                                }))
-                                .child(
-                                    text(tr("panels.search_btn"))
-                                        .text_size(px(12.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme().primary_foreground),
                                 ),
                         )
                         .child(when(
@@ -418,7 +342,7 @@ pub fn search_panel_body() -> impl IntoElement {
                                         .items_center()
                                         .gap_1()
                                         .child(lucide_icon(icons::FILE_CODE, 11.5, move || {
-                                            color(theme().primary)
+                                            color(theme().ring)
                                         }))
                                         .child(
                                             text(loc_label)

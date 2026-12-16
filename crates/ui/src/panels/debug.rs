@@ -1,11 +1,11 @@
 //! 底部面板：断点调试（步进控制、调用栈、变量/断点列表、表达式求值与调试控制台）。
 
-use nsh_base::{h_resizable, input, resizable_panel, theme};
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::{DebugBackendKind, DebugSessionStatus};
 
-use crate::controls::{icon_button, secondary_button};
+use crate::controls::{icon_button, secondary_button, text_field};
 use crate::i18n::{tr, tr_string};
 use crate::icons;
 use crate::store;
@@ -18,18 +18,11 @@ pub fn debug_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .h(px(30.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
+            super::panel_toolbar()
                 .child(
                     view()
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -92,6 +85,8 @@ pub fn debug_panel() -> impl IntoElement {
                                     None => nsh_core::t!("panels.debug_idle").into(),
                                 }
                             })
+                            .min_w(px(0.0))
+                            .truncate()
                             .px_2()
                             .text_size(px(11.5))
                             .line_height(LineHeight::Normal)
@@ -100,18 +95,14 @@ pub fn debug_panel() -> impl IntoElement {
                 )
                 .child(
                     view()
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
                         .flex_row()
                         .items_center()
                         .gap_1p5()
                         .child(
-                            input()
-                                .w(px(210.0))
-                                .h(px(22.0))
-                                .px_2()
-                                .rounded(px(3.0))
-                                .bg(move || theme().background)
-                                .border_1()
-                                .border_color(move || theme().border)
+                            text_field()
+                                .w(px(168.0))
                                 .value(store::debug_eval_input)
                                 .on_change(move |val: &str| store::set_debug_eval_input(val.to_owned()))
                                 .placeholder(tr_string("panels.debug_eval_placeholder")),
@@ -133,9 +124,7 @@ pub fn debug_panel() -> impl IntoElement {
                         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                         .child(
                             resizable_panel()
-                                .fixed(true)
-                                .size(px(230.0))
-                                .size_range(px(140.0)..px(420.0))
+                                .min_size(px(80.0))
                                 .child(
                                     view()
                                         .w_full()
@@ -144,6 +133,8 @@ pub fn debug_panel() -> impl IntoElement {
                                         .flex_col()
                                         .child(
                                             text(tr("panels.debug_frames"))
+                                                .w_full()
+                                                .truncate()
                                                 .px_2p5()
                                                 .py_1()
                                                 .text_size(px(11.5))
@@ -213,9 +204,7 @@ pub fn debug_panel() -> impl IntoElement {
                         )
                         .child(
                             resizable_panel()
-                                .fixed(true)
-                                .size(px(260.0))
-                                .size_range(px(160.0)..px(480.0))
+                                .min_size(px(80.0))
                                 .child(
                                     view()
                                         .w_full()
@@ -224,6 +213,8 @@ pub fn debug_panel() -> impl IntoElement {
                                         .flex_col()
                                         .child(
                                             text(tr("panels.debug_variables"))
+                                                .w_full()
+                                                .truncate()
                                                 .px_2p5()
                                                 .py_1()
                                                 .text_size(px(11.5))
@@ -246,7 +237,7 @@ pub fn debug_panel() -> impl IntoElement {
                                                             })
                                                             .text_size(px(11.5))
                                                             .line_height(LineHeight::Normal)
-                                                            .text_color(hsla(0.38, 0.65, 0.55, 1.0))
+                                                            .text_color(crate::theme::SUCCESS)
                                                         },
                                                     ))
                                                     .child(each(
@@ -305,7 +296,7 @@ pub fn debug_panel() -> impl IntoElement {
                                                                     text(label)
                                                                         .text_size(px(11.5))
                                                                         .line_height(LineHeight::Normal)
-                                                                        .text_color(hsla(0.0, 0.72, 0.60, 1.0)),
+                                                                        .text_color(move || theme().destructive),
                                                                 )
                                                         },
                                                     )),
@@ -314,7 +305,7 @@ pub fn debug_panel() -> impl IntoElement {
                                 ),
                         )
                         .child(
-                            resizable_panel().min_size(px(160.0)).child(
+                            resizable_panel().min_size(px(80.0)).child(
                                 view()
                                     .w_full()
                                     .h_full()
@@ -323,6 +314,8 @@ pub fn debug_panel() -> impl IntoElement {
                                     .flex_col()
                                     .child(
                                         text(tr("panels.debug_console"))
+                                            .w_full()
+                                            .truncate()
                                             .px_2p5()
                                             .py_1()
                                             .text_size(px(11.5))

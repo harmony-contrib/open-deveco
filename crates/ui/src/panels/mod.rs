@@ -41,13 +41,32 @@ pub(super) fn hash_str(text: &str) -> u64 {
     hasher.finish()
 }
 
+/// 底部停靠面板共用的工具栏。编辑区较窄时，筛选或求值输入框换到下一行。
+fn panel_toolbar() -> View {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(38.0))
+        .flex_shrink_0()
+        .px_2p5()
+        .py_1()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_1p5()
+        .bg(move || theme().card)
+        .border_b_1()
+        .border_color(move || theme().border)
+}
+
 pub(super) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
         .p_2()
         .rounded(move || theme().radius)
-        .bg(hsla(0.0, 0.55, 0.24, 0.45))
+        .bg(move || theme().destructive.opacity(0.10))
         .border_1()
         .border_color(move || theme().destructive)
         .flex_row()
