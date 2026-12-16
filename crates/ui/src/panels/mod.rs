@@ -33,7 +33,7 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
 use crate::controls::lucide_icon;
-use crate::icons;
+use crate::icons::Lucide;
 
 pub(super) fn hash_str(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -72,7 +72,7 @@ pub(super) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl
         .flex_row()
         .items_start()
         .gap_1p5()
-        .child(lucide_icon(icons::ALERT_TRIANGLE, 13.0, move || {
+        .child(lucide_icon(Lucide::TriangleExclamationPoint, 13.0, move || {
             color(theme().destructive)
         }))
         .child(

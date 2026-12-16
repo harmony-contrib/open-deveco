@@ -119,9 +119,7 @@ fn main() -> ExitCode {
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     platform::run_app(
-        platform::AppSource::Rust(
-            platform::Root::of::<open_deveco_ui::App>().font(open_deveco_ui::LUCIDE_FONT),
-        ),
+        platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
         platform::AppOptions {
             title: "欢迎访问 Open-DevEco".to_owned(),
             app_id: APP_ID.to_owned(),

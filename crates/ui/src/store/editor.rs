@@ -26,30 +26,27 @@ pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
     })
 }
 
-pub fn open_tabs() -> Vec<(usize, SharedString)> {
+pub fn open_tabs() -> Vec<usize> {
     state().with(|s| {
         s.open_tabs
             .iter()
-            .filter_map(|&idx| s.files.get(idx).map(|f| (idx, format_tab_title(f))))
+            .copied()
+            .filter(|&idx| idx < s.files.len())
             .collect()
     })
-}
-
-pub(super) fn format_tab_title(f: &FileEntry) -> SharedString {
-    if f.dirty {
-        format!("{} *", f.display_name).into()
-    } else {
-        f.display_name.clone()
-    }
 }
 
 pub fn tab_label(idx: usize) -> SharedString {
     state().with(|s| {
         s.files
             .get(idx)
-            .map(format_tab_title)
+            .map(|file| file.display_name.clone())
             .unwrap_or_else(|| "Unknown".into())
     })
+}
+
+pub fn is_tab_dirty(idx: usize) -> bool {
+    state().with(|s| s.files.get(idx).is_some_and(|file| file.dirty))
 }
 
 pub fn is_tab_pinned(idx: usize) -> bool {
@@ -123,8 +120,16 @@ pub fn split_file_title() -> SharedString {
     state().with(|s| {
         s.split_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(format_tab_title)
+            .map(|file| file.display_name.clone())
             .unwrap_or_else(|| "Split".into())
+    })
+}
+
+pub fn is_split_file_dirty() -> bool {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .is_some_and(|file| file.dirty)
     })
 }
 

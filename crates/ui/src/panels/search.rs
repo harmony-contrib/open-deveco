@@ -11,10 +11,10 @@ use nsh_core::prelude::*;
 use open_deveco_core::WorkspaceSearchMatch;
 
 use crate::controls::{
-    empty_state_card, lucide_icon, primary_icon_button, scope_chip, text_field, version_badge,
+    empty_state_card, icon_button, lucide_icon, primary_icon_button, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
@@ -208,12 +208,16 @@ pub fn search_panel_body() -> impl IntoElement {
                                 .placeholder(tr_string("panels.search_placeholder")),
                         )
                         .child(
-                            scope_chip("Aa", case_active, toggle_case_sensitive)
-                                .accessibility_label(tr("panels.search_case"))
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .px_0()
-                                .flex_shrink_0(),
+                            icon_button(
+                                Lucide::CaseSensitive,
+                                tr("panels.search_case"),
+                                case_active,
+                                toggle_case_sensitive,
+                            )
+                            .tooltip(nsh_base::tooltip().child(text(tr("panels.search_case"))))
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex_shrink_0(),
                         ),
                 )
                 .child(
@@ -225,30 +229,32 @@ pub fn search_panel_body() -> impl IntoElement {
                         .justify_between()
                         .gap_1p5()
                         .child(
-                            primary_icon_button(icons::SEARCH, tr("panels.search_btn"), trigger_search)
-                                .disabled(move || search_state().with(|s| s.busy))
-                                .h(px(26.0))
-                                .style_when(
-                                    move || search_state().with(|s| s.busy),
-                                    |s| s.opacity(0.6),
-                                ),
+                            primary_icon_button(
+                                Lucide::Search,
+                                tr("panels.search_btn"),
+                                trigger_search,
+                            )
+                            .disabled(move || search_state().with(|s| s.busy))
+                            .h(px(26.0))
+                            .style_when(
+                                move || search_state().with(|s| s.busy),
+                                |s| s.opacity(0.6),
+                            ),
                         )
                         .child(when(
-                            move || {
-                                search_state().with(|s| s.busy || !s.results.is_empty())
-                            },
+                            || search_state().with(|s| s.busy),
+                            || lucide_icon(Lucide::LoaderCircle, 15.0, || color(theme().ring)),
+                        ))
+                        .child(when(
+                            || search_state().with(|s| !s.busy && !s.results.is_empty()),
                             || {
-                                version_badge(move || -> SharedString {
-                                    search_state().with(|s| {
-                                        if s.busy {
-                                            "...".to_owned()
-                                        } else if s.results.len() >= SEARCH_MATCH_LIMIT {
-                                            format!("{}+", s.results.len())
-                                        } else {
-                                            format!("{}", s.results.len())
-                                        }
-                                    })
-                                    .into()
+                                version_badge(|| {
+                                    let count = search_state().with(|s| s.results.len());
+                                    if count >= SEARCH_MATCH_LIMIT {
+                                        format!("{count}+")
+                                    } else {
+                                        count.to_string()
+                                    }
                                 })
                             },
                         )),
@@ -284,7 +290,7 @@ pub fn search_panel_body() -> impl IntoElement {
                         },
                         || {
                             empty_state_card(
-                                icons::FILE_SEARCH,
+                                Lucide::FileSearch,
                                 tr("panels.search_btn"),
                                 tr("panels.search_empty"),
                             )
@@ -298,7 +304,7 @@ pub fn search_panel_body() -> impl IntoElement {
                         },
                         || {
                             empty_state_card(
-                                icons::SEARCH_CODE,
+                                Lucide::SearchCode,
                                 tr("panels.search_no_matches"),
                                 move || search_state().with(|s| s.query.clone()),
                             )
@@ -341,7 +347,7 @@ pub fn search_panel_body() -> impl IntoElement {
                                         .flex_row()
                                         .items_center()
                                         .gap_1()
-                                        .child(lucide_icon(icons::FILE_CODE, 11.5, move || {
+                                        .child(lucide_icon(Lucide::FileCode, 11.5, move || {
                                             color(theme().ring)
                                         }))
                                         .child(
@@ -698,7 +704,7 @@ mod tests {
         .expect("headless search panel should start");
 
         app.wait_for("输入关键词在当前工作区源码与配置文件中全文检索。")?;
-        app.press("Aa")?;
+        app.press("区分大小写")?;
         app.type_text("在工作区中搜索文本...", "Harmony")?;
         app.press("搜索")?;
 

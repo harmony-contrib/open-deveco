@@ -27,7 +27,7 @@ use nsh_core::{
 };
 
 pub use i18n::LanguageOption;
-pub use icons::{APP_ICON_SVG, LUCIDE_FONT};
+pub use icons::APP_ICON_SVG;
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
 
@@ -40,7 +40,6 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件（在 NSH 0.9 窗口模型下显式声明桌面主窗口，默认进入欢迎启动页）。
 #[component]
 pub fn App() -> impl IntoElement {
-    drop(register_font(icons::LUCIDE_FONT));
     theme::apply_ide_theme();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());

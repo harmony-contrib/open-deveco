@@ -20,7 +20,7 @@ use crate::controls::{
     section_header, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
@@ -233,7 +233,7 @@ fn ohpm_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(icons::PACKAGE, tr("tabs.ohpm"), None))
+        .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
         .child(ohpm_top_toolbar())
         .child(status_notice_banner())
         .child(
@@ -262,16 +262,16 @@ fn ohpm_window_content() -> impl IntoElement {
 }
 
 fn compact_toolbar_button(
-    glyph: &'static str,
+    icon: Lucide,
     label_key: &'static str,
     primary: bool,
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let action = if primary {
-        primary_icon_button(glyph, tr(label_key), on_press)
+        primary_icon_button(icon, tr(label_key), on_press)
     } else {
-        secondary_icon_button(glyph, tr(label_key), on_press)
+        secondary_icon_button(icon, tr(label_key), on_press)
     };
     action
         .accessibility_label(tr(label_key))
@@ -317,7 +317,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                                     .flex_row()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(lucide_icon(icons::PACKAGE_X, 13.5, move || {
+                                    .child(lucide_icon(Lucide::PackageX, 13.5, move || {
                                         color(theme().muted_foreground)
                                     }))
                                     .child(
@@ -383,7 +383,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             },
                         ))
                         .child(icon_button(
-                            icons::REFRESH_CW,
+                            Lucide::RefreshCw,
                             tr("panels.ohpm_refresh"),
                             || false,
                             store::refresh_ohpm_modules,
@@ -396,14 +396,14 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(compact_toolbar_button(
-                            icons::FILE_TEXT,
+                            Lucide::FileText,
                             "panels.ohpm_open_manifest",
                             false,
                             || store::ohpm_active_module().is_none(),
                             open_active_manifest,
                         ))
                         .child(compact_toolbar_button(
-                            icons::DOWNLOAD,
+                            Lucide::Download,
                             "panels.ohpm_run_install",
                             true,
                             || store::ohpm_busy() || store::ohpm_active_module().is_none(),
@@ -430,7 +430,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(lucide_icon(icons::FILE_CODE, 12.0, move || {
+                            .child(lucide_icon(Lucide::FileCode, 12.0, move || {
                                 color(theme().muted_foreground)
                             }))
                             .child(
@@ -490,7 +490,7 @@ fn status_notice_banner() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(lucide_icon(icons::LOADER_2, 13.0, move || {
+                        .child(lucide_icon(Lucide::LoaderCircle, 13.0, move || {
                             color(theme().ring)
                         }))
                         .child(
@@ -522,7 +522,7 @@ fn status_notice_banner() -> impl IntoElement {
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .child(lucide_icon(icons::INFO, 12.5, move || {
+                    .child(lucide_icon(Lucide::Info, 12.5, move || {
                         color(theme().muted_foreground)
                     }))
                     .child(
@@ -592,7 +592,7 @@ fn ohpm_online_column() -> impl IntoElement {
                         .child(
                             field_frame()
                                 .flex_1()
-                                .child(lucide_icon(icons::SEARCH, 12.5, move || {
+                                .child(lucide_icon(Lucide::Search, 12.5, move || {
                                     color(theme().muted_foreground)
                                 }))
                                 .child(
@@ -626,7 +626,7 @@ fn ohpm_online_column() -> impl IntoElement {
                                             .rounded(px(3.0))
                                             .hover(|s| s.bg(move || theme().accent))
                                             .active(|s| s.opacity(0.8))
-                                            .child(lucide_icon(icons::X, 11.0, move || {
+                                            .child(lucide_icon(Lucide::X, 11.0, move || {
                                                 color(theme().muted_foreground)
                                             }))
                                     },
@@ -656,7 +656,7 @@ fn ohpm_online_column() -> impl IntoElement {
                             move || store::ohpm_results().is_empty() && store::ohpm_busy(),
                             || {
                                 empty_state_card(
-                                    icons::LOADER_2,
+                                    Lucide::LoaderCircle,
                                     tr("status.ohpm_searching"),
                                     move || {
                                         store::ohpm_notice().unwrap_or_else(|| {
@@ -670,7 +670,7 @@ fn ohpm_online_column() -> impl IntoElement {
                             move || store::ohpm_results().is_empty() && !store::ohpm_busy(),
                             || {
                                 empty_state_card(
-                                    icons::PACKAGE_SEARCH,
+                                    Lucide::PackageSearch,
                                     tr("panels.ohpm_empty_results"),
                                     tr("panels.ohpm_search_placeholder"),
                                 )
@@ -742,12 +742,12 @@ fn custom_host_section() -> impl IntoElement {
                             }
                         })
                         .child(when(store::ohpm_use_custom_host, || {
-                            lucide_icon(icons::CHECK, 10.0, move || {
+                            lucide_icon(Lucide::Check, 10.0, move || {
                                 color(theme().primary_foreground)
                             })
                         })),
                 )
-                .child(lucide_icon(icons::SERVER, 12.0, move || {
+                .child(lucide_icon(Lucide::Server, 12.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
@@ -849,13 +849,13 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(lucide_icon(
-                            move || -> SharedString {
+                            move || {
                                 if installed_version_in_scope(&name_icon, selected_scope())
                                     .is_some()
                                 {
-                                    icons::PACKAGE_CHECK.into()
+                                    Lucide::PackageCheck
                                 } else {
-                                    icons::PACKAGE.into()
+                                    Lucide::Package
                                 }
                             },
                             13.5,
@@ -958,7 +958,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(icons::HEART, 11.0, || {
+                        .child(lucide_icon(Lucide::Heart, 11.0, || {
                             hsla(0.96, 0.72, 0.64, 1.0)
                         }))
                         .child(
@@ -973,7 +973,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(icons::STAR, 11.0, || {
+                        .child(lucide_icon(Lucide::Star, 11.0, || {
                             hsla(0.11, 0.78, 0.60, 1.0)
                         }))
                         .child(
@@ -1018,7 +1018,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .bg(move || theme().muted)
                         .border_1()
                         .border_color(move || theme().border)
-                        .child(lucide_icon(icons::TAG, 9.5, move || {
+                        .child(lucide_icon(Lucide::Tag, 9.5, move || {
                             color(theme().muted_foreground)
                         }))
                         .child(
@@ -1070,7 +1070,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(secondary_icon_button(
-                    icons::EXTERNAL_LINK,
+                    Lucide::ExternalLink,
                     tr("panels.ohpm_view"),
                     move || {
                         store::ohpm_open_detail_url(name_for_view.clone(), pkg_id.clone());
@@ -1087,7 +1087,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                             let n2 = n.clone();
                             let v2 = v.clone();
                             primary_icon_button(
-                                icons::PACKAGE_PLUS,
+                                Lucide::PackagePlus,
                                 tr("panels.ohpm_install"),
                                 move || {
                                     store::ohpm_install_or_update_scoped(
@@ -1112,7 +1112,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                             let n2 = n.clone();
                             let v2 = v.clone();
                             primary_icon_button(
-                                icons::ARROW_UP,
+                                Lucide::ArrowUp,
                                 tr("panels.ohpm_update"),
                                 move || {
                                     store::ohpm_install_or_update_scoped(
@@ -1134,7 +1134,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         move || {
                             let n2 = n.clone();
                             secondary_icon_button(
-                                icons::TRASH_2,
+                                Lucide::Trash,
                                 tr("panels.ohpm_remove"),
                                 move || {
                                     store::ohpm_remove_dependency_scoped(
@@ -1178,7 +1178,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .hover(|s| s.bg(move || theme().accent))
                 .active(|s| s.opacity(0.82))
                 .style_when(prev_disabled, |s| s.opacity(0.45))
-                .child(lucide_icon(icons::CHEVRON_LEFT, 12.5, move || {
+                .child(lucide_icon(Lucide::ChevronLeft, 12.5, move || {
                     color(theme().secondary_foreground)
                 }))
                 .child(
@@ -1198,7 +1198,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .justify_center()
                 .gap_1()
                 .child(when(store::ohpm_busy, || {
-                    lucide_icon(icons::LOADER_2, 11.5, move || color(theme().ring))
+                    lucide_icon(Lucide::LoaderCircle, 11.5, move || color(theme().ring))
                 }))
                 .child(
                     text(store::ohpm_page_summary)
@@ -1232,7 +1232,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme().secondary_foreground),
                 )
-                .child(lucide_icon(icons::CHEVRON_RIGHT, 12.5, move || {
+                .child(lucide_icon(Lucide::ChevronRight, 12.5, move || {
                     color(theme().secondary_foreground)
                 })),
         )
@@ -1299,7 +1299,7 @@ fn ohpm_installed_column() -> impl IntoElement {
                             move || store::ohpm_active_module().is_none(),
                             || {
                                 empty_state_card(
-                                    icons::PACKAGE_X,
+                                    Lucide::PackageX,
                                     tr("panels.ohpm_no_modules"),
                                     tr("panels.ohpm_refresh"),
                                 )
@@ -1324,7 +1324,7 @@ fn ohpm_installed_column() -> impl IntoElement {
                                         },
                                         || {
                                             empty_state_card(
-                                                icons::PACKAGE,
+                                                Lucide::Package,
                                                 tr("panels.ohpm_no_deps"),
                                                 tr("panels.ohpm_manual_pkg_placeholder"),
                                             )
@@ -1407,7 +1407,7 @@ fn manual_add_form() -> impl IntoElement {
                         .placeholder(tr_string("panels.ohpm_manual_ver_placeholder")),
                 )
                 .child(primary_icon_button(
-                    icons::PLUS,
+                    Lucide::Plus,
                     tr("panels.ohpm_add_btn"),
                     submit_manual_add,
                 )),
@@ -1417,7 +1417,7 @@ fn manual_add_form() -> impl IntoElement {
 fn installed_filter_bar() -> impl IntoElement {
     field_frame()
         .w_full()
-        .child(lucide_icon(icons::LIST_FILTER, 12.5, move || {
+        .child(lucide_icon(Lucide::ListFilter, 12.5, move || {
             color(theme().muted_foreground)
         }))
         .child(
@@ -1449,7 +1449,7 @@ fn installed_filter_bar() -> impl IntoElement {
                     .rounded(px(3.0))
                     .hover(|s| s.bg(move || theme().accent))
                     .active(|s| s.opacity(0.8))
-                    .child(lucide_icon(icons::X, 11.0, move || {
+                    .child(lucide_icon(Lucide::X, 11.0, move || {
                         color(theme().muted_foreground)
                     }))
             },
@@ -1517,7 +1517,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                         })),
                 )
                 .child(icon_button(
-                    icons::FILE_CODE,
+                    Lucide::FileCode,
                     tr("panels.ohpm_open_manifest"),
                     || false,
                     open_active_manifest,
@@ -1582,7 +1582,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                             ),
                     )
                     .child(secondary_icon_button(
-                        icons::TRASH_2,
+                        Lucide::Trash,
                         tr("panels.ohpm_remove"),
                         move || {
                             store::ohpm_remove_dependency_scoped(scope, name_for_remove.clone());

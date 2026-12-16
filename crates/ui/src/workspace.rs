@@ -18,7 +18,7 @@ use crate::controls::{
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::modals::{
     code_actions_modal, delete_confirm_modal, git_modal, local_history_modal, new_entry_modal,
     rename_modal, rename_symbol_modal, workspace_symbol_modal,
@@ -202,7 +202,7 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_divider().into_element(),
                         context_submenu(
-                            Some(icons::SLIDERS_HORIZONTAL),
+                            Some(Lucide::SlidersHorizontal),
                             tr("menu.language"),
                             LanguageOption::ALL.into_iter().map(|lang| {
                                 menu_action(lang.native_name(), move || {
@@ -213,7 +213,7 @@ fn menu_bar_row() -> impl IntoElement {
                         )
                         .into_element(),
                         context_submenu(
-                            Some(icons::FILE_TEXT),
+                            Some(Lucide::FileText),
                             tr("menu.log_level"),
                             [
                                 (LogRecordLevel::Error, "welcome.log_error"),
@@ -243,7 +243,7 @@ fn menu_bar_row() -> impl IntoElement {
 /// 紧凑窗口保留主操作的文字，其余动作通过图标和提示显示。
 fn toolbar_action(
     compact: Signal<bool>,
-    glyph: &'static str,
+    icon: Lucide,
     key: &'static str,
     on_press: fn(),
 ) -> impl IntoElement {
@@ -261,35 +261,29 @@ fn toolbar_action(
                 .rounded(move || theme().radius)
                 .hover(|s| s.bg(move || theme().accent))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(lucide_icon(glyph, 15.0, || color(theme().foreground)))
+                .child(lucide_icon(icon, 15.0, || color(theme().foreground)))
         },
     )
-    .otherwise(move || secondary_icon_button(glyph, tr(key), on_press))
+    .otherwise(move || secondary_icon_button(icon, tr(key), on_press))
 }
 
 /// 路径中段可省略，始终为当前文件保留空间。
 fn breadcrumbs() -> impl IntoElement {
-    let path = computed(|| {
-        let mut segments = store::breadcrumb_segments();
-        let file = if segments.last().is_some_and(|(_, file)| *file) {
-            segments.pop().map(|(name, _)| name)
-        } else {
-            None
-        };
-        let directories = segments
-            .into_iter()
-            .map(|(part, _)| part)
-            .collect::<Vec<_>>()
-            .join("  ›  ");
-        (directories, file)
-    });
+    let path = computed(store::breadcrumb_segments);
+    let capacity = signal(3_usize);
     view()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            // 每段预留约 64 px，收起中间目录时保留项目名、省略图标和文件名。
+            capacity.set(((bounds.size.width.0 / 64.0) as usize).max(3));
+        })
         .tooltip(nsh_base::tooltip().child(text(move || {
-            let (dirs, file) = path.get();
-            match file {
-                Some(name) => format!("{dirs}  ›  {name}"),
-                None => dirs,
-            }
+            path.with(|parts| {
+                parts
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
         })))
         .flex_1()
         .min_w(px(0.0))
@@ -297,44 +291,53 @@ fn breadcrumbs() -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1p5()
-        .child(lucide_icon(icons::FOLDER_ROOT, 14.0, || {
+        .child(lucide_icon(Lucide::FolderRoot, 14.0, || {
             color(theme().ring)
         }))
-        .child(
-            text(move || path.get().0)
+        .child(dynamic(move || {
+            let mut parts = path.get();
+            let hidden = parts.len().saturating_sub(capacity.get());
+            if hidden > 0 {
+                parts.drain(2..2 + hidden);
+            }
+            let mut row = view()
+                .flex_1()
                 .min_w(px(0.0))
-                .flex_shrink(1.0)
-                .number_of_lines(1u32)
-                .text_overflow(EllipsizeMode::Middle)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(when(
-            move || path.get().1.is_some(),
-            move || {
-                view()
-                    .flex_shrink_0()
-                    .max_w(relative(0.55))
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .child(lucide_icon(icons::CHEVRON_RIGHT, 12.0, || {
+                .flex_row()
+                .items_center()
+                .gap_1p5();
+            for (i, (name, is_file)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    row = row.child(lucide_icon(Lucide::ChevronRight, 12.0, || {
                         color(theme().muted_foreground)
-                    }))
-                    .child(
-                        text(move || path.get().1.unwrap_or_default())
-                            .min_w(px(0.0))
-                            .flex_shrink(1.0)
-                            .number_of_lines(1u32)
-                            .text_overflow(EllipsizeMode::Middle)
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || theme().foreground),
-                    )
-            },
-        ))
+                    }));
+                }
+                if i == 1 && hidden > 0 {
+                    row = row.child(lucide_icon(Lucide::Ellipsis, 14.0, || {
+                        color(theme().muted_foreground)
+                    }));
+                    continue;
+                }
+                let label = text(name)
+                    .min_w(px(0.0))
+                    .number_of_lines(1u32)
+                    .text_overflow(EllipsizeMode::Middle)
+                    .text_size(px(12.5))
+                    .line_height(LineHeight::Normal);
+                row = row.child(if is_file {
+                    label
+                        .flex_shrink_0()
+                        .max_w(relative(0.55))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground)
+                } else {
+                    label
+                        .flex_shrink(1.0)
+                        .text_color(|| theme().muted_foreground)
+                });
+            }
+            row
+        }))
 }
 
 /// 顶部第二行：导航面包屑、运行配置与构建调试操作。
@@ -361,17 +364,17 @@ fn run_toolbar() -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(config_chip(
-                    icons::LAYERS,
+                    Lucide::Layers,
                     store::selected_module_label,
                     store::cycle_selected_module,
                 ))
                 .child(config_chip(
-                    icons::PACKAGE,
+                    Lucide::Package,
                     store::target_label,
                     store::cycle_build_target,
                 ))
                 .child(config_chip(
-                    icons::SMARTPHONE,
+                    Lucide::Smartphone,
                     store::device_summary,
                     store::open_device_window,
                 ))
@@ -384,30 +387,30 @@ fn run_toolbar() -> impl IntoElement {
                 )
                 .child(toolbar_action(
                     compact,
-                    icons::REFRESH_CW,
+                    Lucide::RefreshCw,
                     "toolbar.sync",
                     store::trigger_sync,
                 ))
                 .child(toolbar_action(
                     compact,
-                    icons::HAMMER,
+                    Lucide::Hammer,
                     "toolbar.build",
                     store::trigger_build,
                 ))
                 .child(primary_icon_button(
-                    icons::PLAY,
+                    Lucide::Play,
                     tr("toolbar.run"),
                     store::trigger_run,
                 ))
                 .child(toolbar_action(
                     compact,
-                    icons::BUG,
+                    Lucide::Bug,
                     "toolbar.debug",
                     store::trigger_debug,
                 ))
                 .child(toolbar_action(
                     compact,
-                    icons::CHECK_CIRCLE,
+                    Lucide::CircleCheckBig,
                     "toolbar.lint",
                     store::trigger_lint,
                 )),
@@ -475,25 +478,25 @@ fn left_tool_stripe() -> impl IntoElement {
         .border_r_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
-            icons::FOLDER_TREE,
+            Lucide::FolderTree,
             tr("tabs.project"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Project,
             move || store::select_left_stripe_tab(LeftToolTab::Project),
         ))
         .child(stripe_button(
-            icons::PACKAGE,
+            Lucide::Package,
             tr("tabs.resource"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Resource,
             move || store::select_left_stripe_tab(LeftToolTab::Resource),
         ))
         .child(stripe_button(
-            icons::LIST_TREE,
+            Lucide::ListTree,
             tr("tabs.structure"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure,
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
         ))
         .child(stripe_button(
-            icons::SEARCH,
+            Lucide::Search,
             tr("tabs.search"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Search,
             move || store::select_left_stripe_tab(LeftToolTab::Search),
@@ -588,7 +591,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
                         .text_color(move || theme().foreground),
                 )
                 .child(icon_button(
-                    icons::X,
+                    Lucide::X,
                     tr("explorer.hide_right_panel"),
                     || false,
                     store::toggle_right_panel,
@@ -632,32 +635,32 @@ fn right_tool_stripe() -> impl IntoElement {
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
-            icons::SMARTPHONE,
+            Lucide::Smartphone,
             tr("tabs.previewer"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Previewer,
             move || store::select_right_stripe_tab(RightPanelTab::Previewer),
         ))
         .child(stripe_button(
-            icons::LAYERS,
+            Lucide::Layers,
             tr("tabs.inspector"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Inspector,
             move || store::select_right_stripe_tab(RightPanelTab::Inspector),
         ))
         .child(stripe_button(
-            icons::ACTIVITY,
+            Lucide::Activity,
             tr("tabs.profiler"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Profiler,
             move || store::select_right_stripe_tab(RightPanelTab::Profiler),
         ))
         .child(view().w(px(20.0)).h(px(1.0)).my_1().bg(move || theme().border))
         .child(stripe_button(
-            icons::CPU,
+            Lucide::Cpu,
             tr("tabs.device"),
             store::show_device_window,
             store::toggle_device_window,
         ))
         .child(stripe_button(
-            icons::PACKAGE,
+            Lucide::Package,
             tr("tabs.ohpm"),
             store::show_ohpm_window,
             store::toggle_ohpm_window,
@@ -678,37 +681,37 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         .border_t_1()
         .border_color(move || theme().border)
         .child(bottom_stripe_button(
-            icons::HAMMER,
+            Lucide::Hammer,
             tr("tabs.build"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
             move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
         ))
         .child(bottom_stripe_button(
-            icons::CHECK_CIRCLE,
+            Lucide::CircleCheckBig,
             tr("tabs.problems"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
             move || store::select_bottom_stripe_tab(BottomTab::Problems),
         ))
         .child(bottom_stripe_button(
-            icons::ACTIVITY,
+            Lucide::Activity,
             tr("tabs.hilog"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
             move || store::select_bottom_stripe_tab(BottomTab::HiLog),
         ))
         .child(bottom_stripe_button(
-            icons::BUG,
+            Lucide::Bug,
             tr("tabs.debug"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Debug,
             move || store::select_bottom_stripe_tab(BottomTab::Debug),
         ))
         .child(bottom_stripe_button(
-            icons::TERMINAL,
+            Lucide::Terminal,
             tr("tabs.terminal"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
             move || store::select_bottom_stripe_tab(BottomTab::Terminal),
         ))
         .child(bottom_stripe_button(
-            icons::SEARCH,
+            Lucide::Search,
             tr("tabs.references"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References,
             move || store::select_bottom_stripe_tab(BottomTab::References),
@@ -756,7 +759,7 @@ fn status_bar() -> impl IntoElement {
                             .gap_1()
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().accent))
-                            .child(lucide_icon(icons::GIT_BRANCH, 11.5, move || {
+                            .child(lucide_icon(Lucide::GitBranch, 11.5, move || {
                                 color(theme().muted_foreground)
                             }))
                             .child(
@@ -786,7 +789,7 @@ fn status_bar() -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap_0p5()
-                                .child(lucide_icon(icons::X_CIRCLE, 11.5, move || {
+                                .child(lucide_icon(Lucide::CircleX, 11.5, move || {
                                     let (errs, _) = store::diagnostics_counts();
                                     if errs > 0 {
                                         color(theme().destructive)
@@ -813,7 +816,7 @@ fn status_bar() -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap_0p5()
-                                .child(lucide_icon(icons::ALERT_TRIANGLE, 11.5, move || {
+                                .child(lucide_icon(Lucide::TriangleExclamationPoint, 11.5, move || {
                                     let (_, warns) = store::diagnostics_counts();
                                     if warns > 0 {
                                         color(crate::theme::WARNING)
@@ -912,7 +915,6 @@ mod tests {
 
     #[component]
     fn ToolbarHarness() -> impl IntoElement {
-        drop(register_font(icons::LUCIDE_FONT));
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         view().w_full().flex_col().child(run_toolbar())

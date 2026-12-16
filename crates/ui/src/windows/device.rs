@@ -8,7 +8,7 @@ use open_deveco_core::DeviceState;
 
 use crate::controls::secondary_icon_button;
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
@@ -39,7 +39,7 @@ fn device_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(icons::CPU, tr("panels.device_title"), None))
+        .child(window_title_bar(Lucide::Cpu, tr("panels.device_title"), None))
         .child(
             view()
                 .w_full()
@@ -66,12 +66,12 @@ fn device_window_content() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(secondary_icon_button(
-                            icons::REFRESH_CW,
+                            Lucide::RefreshCw,
                             tr("panels.refresh_devices"),
                             store::refresh_devices,
                         ))
                         .child(secondary_icon_button(
-                            icons::ACTIVITY,
+                            Lucide::Activity,
                             move || -> SharedString {
                                 if store::hilog_running() {
                                     nsh_core::t!("panels.hilog_stop").into()
@@ -82,7 +82,7 @@ fn device_window_content() -> impl IntoElement {
                             store::toggle_hilog,
                         ))
                         .child(secondary_icon_button(
-                            icons::LIST_TREE,
+                            Lucide::ListTree,
                             tr("panels.open_hilog"),
                             store::focus_hilog_panel,
                         )),

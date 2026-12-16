@@ -124,6 +124,7 @@ tree_menu:
 
 editor:
   close_tab: "Закрыть вкладку"
+  unsaved: "Несохранённые изменения"
   split_right: "Разделить вправо"
   split_down: "Разделить вниз"
   close_split: "Закрыть разделение"
@@ -236,6 +237,7 @@ panels:
   inspector_title: "Дерево компонентов ArkUI (PLACEHOLDER-07)"
   inspector_desc: "Дерево макета и свойства компонентов будут отображаться через hdckit / uitest dumpLayout."
   profiler_title: "Профилировщик (PLACEHOLDER-07)"
+  profiler_recording: "Идёт запись"
   profiler_desc: "Конвейер CPU / Heap / HiTrace для интеграции arkts-dap и графиков NSH Canvas."
   capture_cpu: "Снять профиль CPU"
   device_title: "Менеджер устройств (HDC)"
@@ -248,6 +250,10 @@ panels:
   hilog_clear: "Очистить"
   hilog_filter_placeholder: "Фильтр по Tag / PID / тексту"
   hilog_all: "Все"
+  hilog_info: "Информация и выше"
+  hilog_warn: "Предупреждения и выше"
+  hilog_error: "Ошибки и выше"
+  hilog_fatal: "Только критические ошибки"
   device_none: "Устройства не обнаружены. Подключите устройство или эмулятор и обновите список."
   device_online: "Онлайн"
   device_offline: "Офлайн"

@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::icon_button;
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn terminal_panel() -> impl IntoElement {
@@ -48,7 +48,7 @@ pub fn terminal_panel() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(icon_button(
-                    icons::REFRESH_CW,
+                    Lucide::RefreshCw,
                     tr("explorer.restart_terminal"),
                     || false,
                     move || {

@@ -25,7 +25,7 @@
 
 - **抽象与隔离层（`crates/core`）**：零第三方依赖定义 12 个后端服务 Trait（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
-  - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与内嵌 Lucide 图标字体。
+  - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
   - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。
 - **工程、构建、语言与调试主干（`project` / `build` / `device` / `lsp` / `dap` / `log` / `cj` / `rs` / `cpp`）**：
   - 打通工程解析、5 套模板新建、Git CLI 隔离操作、工作区全文检索、SQLite 最近项目/配置/本地历史、OHPM 多作用域依赖管理、`hvigorw` 构建与零 JRE `hapsigner` 本地签名、`hdc` 设备管理与 `hilog` 流、`portable-pty` 终端、`oxc` + Sidecar 双层 LSP、标准 DAP + 内置 ArkJS CDP 调试以及三级文件日志。

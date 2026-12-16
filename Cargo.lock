@@ -3960,6 +3960,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lucide-static-svg"
+version = "1.92.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae8986588326103e47b5173c1e682bddfc3dd234e46be1d34850af47a399ea03"
+
+[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5233,7 +5239,9 @@ dependencies = [
 name = "open-deveco-ui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "log",
+ "lucide-static-svg",
  "nsh-base",
  "nsh-core",
  "nsh-engine",

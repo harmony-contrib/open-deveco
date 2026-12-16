@@ -13,12 +13,13 @@
 ```text
 crates/ui/
 ├── Cargo.toml
+├── build.rs                        # 生成具名 Lucide SVG 常量
 ├── README.md
 └── src/
     ├── lib.rs                      # App() 根组件、全局初始化、主窗口属性与独立窗口挂载
     ├── controls.rs                 # 通用 NSH 基础控件封装
     ├── theme.rs                    # DevEco 暗色语义主题
-    ├── icons.rs                    # 内嵌 Lucide 字体与 SVG 图标常量
+    ├── icons.rs                    # Lucide 图标类型与应用品牌标识
     ├── i18n.rs                     # 4 语种 YAML 加载与响应式翻译
     ├── highlighter.rs              # ArkTS / TypeScript 增量语法高亮器
     ├── services.rs                 # AppServices 注入点与 FallbackStub
@@ -71,15 +72,27 @@ crates/ui/
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [src/lib.rs](src/lib.rs) | `App()` 根组件：注册内嵌 Lucide 字体、应用 IDE 主题、注册 ArkTS 高亮器、初始化 i18n；通过 `desktop_window().id("main")` 设置隐藏系统标题栏（34px）、`min_size(840, 560)` 与 `QuitMode::LastWindowClosed`；按 `AppScreen` 在 `welcome_screen` 与 `workspace_shell` 之间切换；挂载新建项目/克隆仓库弹窗及独立窗口（`windows::{ohpm_window, device_window, settings_window}`）；提供 `native_module("open-deveco/ui")` 注册入口与无头界面测试。 |
+| [src/lib.rs](src/lib.rs) | `App()` 根组件：应用 IDE 主题、注册 ArkTS 高亮器、初始化 i18n；通过 `desktop_window().id("main")` 设置隐藏系统标题栏（34px）、`min_size(840, 560)` 与 `QuitMode::LastWindowClosed`；按 `AppScreen` 在 `welcome_screen` 与 `workspace_shell` 之间切换；挂载新建项目/克隆仓库弹窗及独立窗口（`windows::{ohpm_window, device_window, settings_window}`）；提供 `native_module("open-deveco/ui")` 注册入口与无头界面测试。 |
 | [src/controls.rs](src/controls.rs) | 复用 NSH 样式化控件封装：`lucide_icon`、`primary_button` / `secondary_button` / `icon_button`、`stripe_button` / `bottom_stripe_button`、`tab_item`、`config_chip`、`top_menu` / `menu_action` / `context_submenu`、`with_context_menu` 等。 |
 | [src/theme.rs](src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`），供全部视图与控件消费。 |
-| [src/icons.rs](src/icons.rs) | 内嵌 `assets/lucide.woff2`（`LUCIDE_FONT` / `LUCIDE_FAMILY`）与 `assets/icon.svg`，导出图标码点常量。 |
+| [src/icons.rs](src/icons.rs) | 提供 `Lucide` 类型并内嵌应用标识 `assets/icon.svg`。 |
 | [src/i18n.rs](src/i18n.rs) | 内嵌 `locales/{zh-CN,zh-TW,en,ru}.yaml` 解析、`LanguageOption`、响应式 `tr` / `tr_string`、`init_i18n` / `apply_locale`。 |
 | [src/highlighter.rs](src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（`import`/`from`/`as`、包名字符串、装饰器、ArkTS 类型关键字），通过 `register_ide_languages()` 注册。 |
 | [src/services.rs](src/services.rs) | `set_app_services` / `app_services` 全局注入点、`WorkspaceShellState` 后端状态快照与无头默认 `FallbackStub`。 |
 | [src/welcome.rs](src/welcome.rs) | 欢迎启动页 `welcome_screen()`：左侧导航 `Projects / Customize / Diagnose / Learn`，右侧对应内容区（新建/打开/克隆工程、最近项目搜索与移除、语言与日志等级、工具链入口、LSP 诊断、架构说明）。 |
 | [src/workspace.rs](src/workspace.rs) | 主工作区骨架装配 `workspace_shell()`：菜单标题栏（`menu_bar_row`）、面包屑与运行配置工具栏（`run_toolbar`）、左右工具竖条、`h_resizable` 左/中/右三栏、`v_resizable` 编辑区与底部面板、底部工具窗口切换条、状态栏（Git 分支、光标行列、诊断计数与状态提示）；挂载文件操作、本地历史与 Git 弹窗；注册快捷键（`Ctrl+F4` / `Mod+S` / `Ctrl+Alt+L`）与 500ms / 120ms 轮询定时器。 |
+
+### 使用具名图标
+
+在视图中导入 `crate::icons::Lucide`，将图标直接传给按钮或 `lucide_icon`。图标名采用 PascalCase，例如 `folder-open` 对应 `Lucide::FolderOpen`。
+
+```rust
+lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
+```
+
+需要随状态切换时，第一个参数可以传入 `move || if expanded() { Lucide::FolderOpen } else { Lucide::Folder }`。SVG 使用 `currentColor` 跟随控件配色。
+
+[build.rs](build.rs) 从工作区锁定的 `lucide-static-svg` 生成独立常量。新增调用只需引用名称，无需维护映射表。升级图集时更新根目录的依赖版本、锁文件和[许可说明](../../assets/lucide.LICENSE)，再运行 UI 测试检查图集。
 
 ### 工作区布局与可拖拽分栏
 

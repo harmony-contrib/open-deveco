@@ -20,7 +20,7 @@ use crate::controls::{
     secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
@@ -320,7 +320,13 @@ pub fn profiler_body() -> impl IntoElement {
             tr("panels.profiler_title"),
             Some(
                 when(profiler_capturing, || {
-                    badge_pill("REC", move || theme().destructive)
+                    view()
+                        .accessible(true)
+                        .label(tr("panels.profiler_recording"))
+                        .tooltip(nsh_base::tooltip().child(text(tr("panels.profiler_recording"))))
+                        .child(lucide_icon(Lucide::Disc, 16.0, || {
+                            color(theme().destructive)
+                        }))
                 })
                 .otherwise(|| {
                     version_badge(move || match profiler_kind() {
@@ -367,33 +373,33 @@ pub fn profiler_body() -> impl IntoElement {
                 .child(
                     when(profiler_capturing, || {
                         primary_icon_button(
-                            icons::SQUARE,
+                            Lucide::Square,
                             tr("panels.profiler_stop"),
                             toggle_profiler_capture,
                         )
                     })
                     .otherwise(|| {
                         primary_icon_button(
-                            icons::ACTIVITY,
+                            Lucide::Activity,
                             tr("panels.capture_cpu"),
                             toggle_profiler_capture,
                         )
                     }),
                 )
                 .child(secondary_icon_button(
-                    icons::UPLOAD,
+                    Lucide::Upload,
                     tr("panels.profiler_import"),
                     import_cpuprofile_dialog,
                 ))
                 .child(secondary_icon_button(
-                    icons::BUG,
-                    move || -> SharedString {
+                    || {
                         if faultlogs_busy() {
-                            format!("{}...", nsh_core::t!("panels.profiler_faultlog")).into()
+                            Lucide::LoaderCircle
                         } else {
-                            nsh_core::t!("panels.profiler_faultlog").into()
+                            Lucide::Bug
                         }
                     },
+                    tr("panels.profiler_faultlog"),
                     trigger_pull_faultlogs,
                 )),
         )
@@ -406,7 +412,7 @@ pub fn profiler_body() -> impl IntoElement {
             move || profiler_report().is_none(),
             || {
                 empty_state_card(
-                    icons::GAUGE,
+                    Lucide::Gauge,
                     tr("panels.profiler_title"),
                     tr("panels.profiler_no_report"),
                 )
@@ -434,7 +440,7 @@ fn profiler_report_section() -> impl IntoElement {
                 .flex_row()
                 .gap_2()
                 .child(metric_card(
-                    icons::CLOCK,
+                    Lucide::Clock,
                     "Duration",
                     move || -> SharedString {
                         profiler_report()
@@ -444,7 +450,7 @@ fn profiler_report_section() -> impl IntoElement {
                     },
                 ))
                 .child(metric_card(
-                    icons::MEMORY_STICK,
+                    Lucide::MemoryStick,
                     "Memory",
                     move || -> SharedString {
                         profiler_report()
@@ -594,7 +600,7 @@ fn profiler_report_section() -> impl IntoElement {
 }
 
 fn metric_card(
-    glyph: &'static str,
+    icon: Lucide,
     label: &'static str,
     value: impl Fn() -> SharedString + 'static,
 ) -> impl IntoElement {
@@ -613,7 +619,7 @@ fn metric_card(
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(lucide_icon(glyph, 12.0, move || {
+                .child(lucide_icon(icon, 12.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
@@ -758,11 +764,11 @@ fn faultlog_section() -> impl IntoElement {
                                                     }),
                                             )
                                             .child(lucide_icon(
-                                                move || -> SharedString {
+                                                move || {
                                                     if expanded() {
-                                                        icons::CHEVRON_DOWN.into()
+                                                        Lucide::ChevronDown
                                                     } else {
-                                                        icons::CHEVRON_RIGHT.into()
+                                                        Lucide::ChevronRight
                                                     }
                                                 },
                                                 12.5,

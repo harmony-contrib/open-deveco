@@ -124,6 +124,7 @@ tree_menu:
 
 editor:
   close_tab: "關閉分頁"
+  unsaved: "未儲存的變更"
   split_right: "向右分割"
   split_down: "向下分割"
   close_split: "關閉分割檢視"
@@ -236,6 +237,7 @@ panels:
   inspector_title: "ArkUI 元件樹 (PLACEHOLDER-07)"
   inspector_desc: "參考 hdckit / uitest dumpLayout 取得實機版面樹後於此繪製元件屬性與盒模型。"
   profiler_title: "效能分析器 (PLACEHOLDER-07)"
+  profiler_recording: "錄製中"
   profiler_desc: "CPU / Heap / HiTrace 取樣管線佔位，後續對接 arkts-dap 與 NSH Canvas 火焰圖。"
   capture_cpu: "擷取 CPU"
   device_title: "裝置管理 (HDC)"
@@ -248,6 +250,10 @@ panels:
   hilog_clear: "清空"
   hilog_filter_placeholder: "過濾 Tag / PID / 關鍵字"
   hilog_all: "全部"
+  hilog_info: "資訊及以上"
+  hilog_warn: "警告及以上"
+  hilog_error: "錯誤及以上"
+  hilog_fatal: "僅致命錯誤"
   device_none: "未偵測到線上裝置，請連線實機或啟動模擬器後點擊重新整理"
   device_online: "線上"
   device_offline: "離線"

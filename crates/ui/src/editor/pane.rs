@@ -17,22 +17,30 @@ use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, TextPosit
 
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store::{self, SplitDirection};
 
 use super::tab_menu::tab_context_menu_items;
+
+fn unsaved_indicator() -> impl IntoElement {
+    view()
+        .accessible(true)
+        .label(tr("editor.unsaved"))
+        .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
+        .child(lucide_icon(Lucide::Asterisk, 13.0, || color(theme().ring)))
+}
 
 pub fn editor_pane() -> impl IntoElement {
     let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
         view().flex_row().items_center().child(each(
             store::open_tabs,
-            |(idx, _)| *idx,
+            |idx| *idx,
             |item, _| {
-                let (idx, _) = item.get_untracked();
+                let idx = item.get_untracked();
                 let selected = move || store::active_file_index() == Some(idx);
-                let file_glyph = match store::tab_language(idx) {
-                    Some(LanguageId::Json5) => icons::BRACES,
-                    _ => icons::FILE_CODE,
+                let file_icon = match store::tab_language(idx) {
+                    Some(LanguageId::Json5) => Lucide::Braces,
+                    _ => Lucide::FileCode,
                 };
                 let tab_pill = view()
                     .relative()
@@ -61,10 +69,10 @@ pub fn editor_pane() -> impl IntoElement {
                     })
                     .child(when(
                         move || store::is_tab_pinned(idx),
-                        || lucide_icon(icons::PIN, 11.0, move || color(theme().ring)),
+                        || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
                     ))
-                    .child(lucide_icon(file_glyph, 13.5, move || {
-                        if file_glyph == icons::BRACES {
+                    .child(lucide_icon(file_icon, 13.5, move || {
+                        if file_icon == Lucide::Braces {
                             color(crate::theme::WARNING)
                         } else {
                             color(theme().ring)
@@ -93,6 +101,7 @@ pub fn editor_pane() -> impl IntoElement {
                                     }),
                             ),
                     )
+                    .child(when(move || store::is_tab_dirty(idx), unsaved_indicator))
                     .child(
                         nsh_base::button()
                             .accessibility_label(tr("editor.close_tab"))
@@ -106,7 +115,7 @@ pub fn editor_pane() -> impl IntoElement {
                             .justify_center()
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().secondary))
-                            .child(lucide_icon(icons::X, 12.0, move || {
+                            .child(lucide_icon(Lucide::X, 12.0, move || {
                                 color(theme().muted_foreground)
                             })),
                     )
@@ -152,7 +161,7 @@ pub fn editor_pane() -> impl IntoElement {
                             .items_center()
                             .gap_1()
                             .child(icon_button(
-                                icons::COLUMNS_2,
+                                Lucide::Columns2,
                                 tr("editor.split_right"),
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
@@ -162,7 +171,7 @@ pub fn editor_pane() -> impl IntoElement {
                                 },
                             ))
                             .child(icon_button(
-                                icons::ROWS_2,
+                                Lucide::Rows2,
                                 tr("editor.split_down"),
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
@@ -547,6 +556,7 @@ fn split_editor_view() -> impl IntoElement {
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().foreground),
                 )
+                .child(when(store::is_split_file_dirty, unsaved_indicator))
                 .child(
                     nsh_base::button()
                         .accessibility_label(tr("editor.close_split"))
@@ -557,7 +567,7 @@ fn split_editor_view() -> impl IntoElement {
                         .justify_center()
                         .rounded(px(3.0))
                         .hover(|s| s.bg(move || theme().accent))
-                        .child(lucide_icon(icons::X, 11.0, move || {
+                        .child(lucide_icon(Lucide::X, 11.0, move || {
                             color(theme().muted_foreground)
                         })),
                 ),
