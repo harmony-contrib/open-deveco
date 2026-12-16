@@ -124,6 +124,7 @@ tree_menu:
 
 editor:
   close_tab: "Close Tab"
+  unsaved: "Unsaved changes"
   split_right: "Split Right"
   split_down: "Split Down"
   close_split: "Close Split"
@@ -236,6 +237,7 @@ panels:
   inspector_title: "ArkUI Component Tree (PLACEHOLDER-07)"
   inspector_desc: "Component attributes and box model will render here using hdckit / uitest layout dumps."
   profiler_title: "Profiler (PLACEHOLDER-07)"
+  profiler_recording: "Recording"
   profiler_desc: "CPU / Heap / HiTrace sampling pipeline placeholder for arkts-dap and NSH Canvas flamegraphs."
   capture_cpu: "Capture CPU"
   device_title: "Device Manager (HDC)"
@@ -248,6 +250,10 @@ panels:
   hilog_clear: "Clear"
   hilog_filter_placeholder: "Filter by Tag / PID / keyword"
   hilog_all: "All"
+  hilog_info: "Info and above"
+  hilog_warn: "Warning and above"
+  hilog_error: "Error and above"
+  hilog_fatal: "Fatal only"
   device_none: "No connected device detected. Connect a device or start an emulator, then refresh."
   device_online: "Online"
   device_offline: "Offline"

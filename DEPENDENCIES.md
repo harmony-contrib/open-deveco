@@ -55,6 +55,7 @@
 | :--- | :--- | :--- | :--- |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.9.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.9.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Terminal`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **界面图标（仅构建期）** | `lucide-static-svg`（`1.92.0`，MIT AND ISC）、`base64`（`0.22`，MIT OR Apache-2.0） | [Lucide SVG](https://crates.io/crates/lucide-static-svg)、[base64](https://crates.io/crates/base64)、[图标许可](assets/lucide.LICENSE) | `crates/ui/build.rs` 生成独立的具名 SVG 数据 URI，NSH 按主题绘制 |
 | **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-gpui`（`0.9.0`, `gpui-fast` 后端） | `longbridge/nsh` / crates.io | 统一在 Windows / Linux / macOS 三大桌面平台通过 GPUI GPU 加速绘制 `crates/ui`，并处理多窗口、输入法与剪贴板 |
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
 | **无头 UI 测试框架** | `nsh-testing`（`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、多窗口、视图状态与布局 |

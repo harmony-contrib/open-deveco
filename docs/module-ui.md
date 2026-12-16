@@ -10,7 +10,7 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、字体/主题/ArkTS 语言高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
+| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/ArkTS 语言高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（通过 `register_language` / `register_highlighter` 覆盖 `import`/`from`/`as`、包名字符串、装饰器与 ArkTS 类型关键字） |
 | [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
@@ -22,7 +22,8 @@
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
-| [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 内嵌 `assets/lucide.woff2` 码点常量与 `assets/icon.svg` |
+| [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
+| [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
 | [../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) | 多语言 YAML 加载器（[../locales/](../locales/) 下 `zh-CN.yaml` / `zh-TW.yaml` / `en.yaml` / `ru.yaml`）与响应式 `tr` / `tr_string` |
 
 ---

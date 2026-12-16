@@ -4,7 +4,7 @@ use nsh_core::prelude::*;
 
 use crate::controls::{context_menu_action, context_submenu, menu_divider};
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store::{self, CopyPathKind, SplitDirection};
 
 pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
@@ -42,7 +42,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::COPY), tr("tab_menu.copy_path"), [
+        context_submenu(Some(Lucide::Copy), tr("tab_menu.copy_path"), [
             context_menu_action(None, tr("tab_menu.copy_abs"), None, || false, move || {
                 store::copy_tab_path(idx, CopyPathKind::Absolute);
             })
@@ -59,7 +59,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(
-            Some(icons::COLUMNS_2),
+            Some(Lucide::Columns2),
             tr("tab_menu.split_right"),
             None,
             || false,
@@ -67,7 +67,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         context_menu_action(
-            Some(icons::ROWS_2),
+            Some(Lucide::Rows2),
             tr("tab_menu.split_down"),
             None,
             || false,
@@ -76,7 +76,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(
-            Some(icons::PIN),
+            Some(Lucide::Pin),
             move || -> SharedString {
                 if store::is_tab_pinned(idx) {
                     nsh_core::t!("tab_menu.unpin_tab").into()
@@ -90,9 +90,9 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::FOLDER_OPEN), tr("tab_menu.open_in"), [
+        context_submenu(Some(Lucide::FolderOpen), tr("tab_menu.open_in"), [
             context_menu_action(
-                Some(icons::FOLDER_OPEN),
+                Some(Lucide::FolderOpen),
                 tr("tab_menu.open_file_manager"),
                 None,
                 || false,
@@ -100,7 +100,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             )
             .into_element(),
             context_menu_action(
-                Some(icons::FILE_TEXT),
+                Some(Lucide::FileText),
                 tr("tab_menu.open_system_app"),
                 None,
                 || false,
@@ -108,7 +108,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             )
             .into_element(),
             context_menu_action(
-                Some(icons::TERMINAL),
+                Some(Lucide::Terminal),
                 tr("tab_menu.open_terminal"),
                 None,
                 || false,
@@ -118,9 +118,9 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         ])
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(icons::HISTORY), tr("tab_menu.local_history"), [
+        context_submenu(Some(Lucide::RotateCcwClock), tr("tab_menu.local_history"), [
             context_menu_action(
-                Some(icons::HISTORY),
+                Some(Lucide::RotateCcwClock),
                 tr("tab_menu.show_local_history"),
                 None,
                 || false,
@@ -137,9 +137,9 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             .into_element(),
         ])
         .into_element(),
-        context_submenu(Some(icons::GIT_BRANCH), tr("tab_menu.git"), [
+        context_submenu(Some(Lucide::GitBranch), tr("tab_menu.git"), [
             context_menu_action(
-                Some(icons::GIT_BRANCH),
+                Some(Lucide::GitBranch),
                 tr("tab_menu.git_history"),
                 None,
                 || false,
@@ -166,7 +166,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(
-            Some(icons::PENCIL),
+            Some(Lucide::Pencil),
             tr("tab_menu.rename_file"),
             None,
             || false,

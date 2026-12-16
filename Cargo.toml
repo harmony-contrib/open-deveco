@@ -61,3 +61,7 @@ nsh-base = { version = "0.9.0", default-features = false, features = ["editor", 
 nsh-engine = { version = "0.9.0", default-features = false }
 nsh-testing = { version = "0.9.0", default-features = false }
 nsh-platform-gpui = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "term", "svg"] }
+
+# UI 构建时将 Lucide 图标编译为 NSH 可直接使用的 SVG 数据 URI。
+lucide-static-svg = "=1.92.0"
+base64 = "0.22"

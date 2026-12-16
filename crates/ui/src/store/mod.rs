@@ -69,7 +69,6 @@ impl WelcomeTab {
 pub struct RecentProject {
     pub name: SharedString,
     pub path: SharedString,
-    pub badge_letter: SharedString,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,17 +571,9 @@ pub(super) fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<
 }
 
 pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
-    let badge_letter: SharedString = rec
-        .name
-        .chars()
-        .next()
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "P".to_owned())
-        .into();
     RecentProject {
         name: rec.name.into(),
         path: rec.root.display().to_string().into(),
-        badge_letter,
     }
 }
 

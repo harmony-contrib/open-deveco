@@ -16,7 +16,7 @@ use crate::controls::{
     section_header, version_badge,
 };
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
@@ -304,12 +304,12 @@ pub fn previewer_body() -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .child(secondary_icon_button(
-                    icons::PLAY,
+                    Lucide::Play,
                     tr("panels.start_preview"),
                     start_preview_and_render,
                 ))
                 .child(primary_icon_button(
-                    icons::REFRESH_CW,
+                    Lucide::RefreshCw,
                     tr("panels.preview_refresh"),
                     refresh_preview_now,
                 )),
@@ -488,7 +488,7 @@ fn preview_device_frame() -> impl IntoElement {
                                     .items_center()
                                     .justify_center()
                                     .gap_2()
-                                    .child(lucide_icon(icons::SMARTPHONE, 26.0, || {
+                                    .child(lucide_icon(Lucide::Smartphone, 26.0, || {
                                         hsla(0.60, 0.15, 0.55, 1.0)
                                     }))
                                     .child(
@@ -580,12 +580,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             .py_0p5()
             .rounded(px(4.0))
             .bg(hsla(0.60, 0.12, 0.90, 1.0))
-            .child(
-                text("...")
-                    .text_size(px(10.0))
-                    .line_height(LineHeight::Normal)
-                    .text_color(hsla(0.58, 0.20, 0.40, 1.0)),
-            )
+            .child(lucide_icon(Lucide::Ellipsis, 14.0, || {
+                hsla(0.58, 0.20, 0.40, 1.0)
+            }))
             .into_element();
     }
 
@@ -703,7 +700,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .flex_row()
                 .gap_1p5()
                 .when(is_search, |v| {
-                    v.child(lucide_icon(icons::SEARCH, 11.5, || {
+                    v.child(lucide_icon(Lucide::Search, 11.5, || {
                         hsla(0.58, 0.16, 0.48, 1.0)
                     }))
                 })
@@ -829,9 +826,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .bg(active_bg)
                         .items_center()
                         .justify_center()
-                        .when(is_on, |v| {
-                            v.child(lucide_icon(icons::CHECK, 10.0, white))
-                        })
+                        .when(is_on, |v| v.child(lucide_icon(Lucide::Check, 10.0, white)))
                         .into_element()
                 })
                 .child(
@@ -858,7 +853,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .child(lucide_icon(icons::SPARKLES, 12.0, || {
+                .child(lucide_icon(Lucide::Sparkles, 12.0, || {
                     hsla(0.61, 0.72, 0.45, 1.0)
                 }))
                 .child(

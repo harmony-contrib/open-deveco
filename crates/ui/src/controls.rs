@@ -10,33 +10,32 @@ use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
 
-use crate::icons;
+use crate::icons::{APP_ICON_SVG, Lucide};
 
 /// 欢迎页与工作区共用的应用图标，窄窗口下保持正方形。
 pub(crate) fn app_icon(size_px: f32) -> impl IntoElement {
-    svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
+    svg(ImageSrc::svg_markup(APP_ICON_SVG))
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
 }
 
-/// 使用内嵌 Lucide 字体渲染单个矢量图标。
+/// SVG 使用 currentColor，图标和颜色均可随界面状态变化。
 pub fn lucide_icon(
-    glyph: impl IntoReactive<SharedString>,
+    icon: impl IntoReactive<Lucide>,
     size_px: f32,
     tint: impl Fn() -> Hsla + Copy + 'static,
 ) -> impl IntoElement {
-    text(glyph)
-        .font_family(icons::LUCIDE_FAMILY)
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(size_px))
-        .line_height(LineHeight::Points(px(size_px)))
+    svg(icon.into_reactive().map(Lucide::source))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
         .text_color(tint)
 }
 
 /// 主次动作共用尺寸和焦点样式。实心主色只用于强调主要操作。
 fn action_button(
-    glyph: Option<&'static str>,
+    icon: Option<Reactive<Lucide>>,
     label: impl IntoReactive<SharedString>,
     primary: bool,
     on_press: impl Fn() + 'static,
@@ -69,8 +68,8 @@ fn action_button(
             .border_color(move || theme().input)
             .hover(|s| s.bg(move || theme().accent))
     };
-    if let Some(glyph) = glyph {
-        action = action.child(lucide_icon(glyph, 13.5, move || color(foreground())));
+    if let Some(icon) = icon {
+        action = action.child(lucide_icon(icon, 13.5, move || color(foreground())));
     }
     action.child(
         text(label)
@@ -89,11 +88,11 @@ pub fn primary_button(
 }
 
 pub fn primary_icon_button(
-    glyph: &'static str,
+    icon: impl IntoReactive<Lucide>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(Some(glyph), label, true, on_press)
+    action_button(Some(icon.into_reactive()), label, true, on_press)
 }
 
 pub fn secondary_button(
@@ -104,11 +103,11 @@ pub fn secondary_button(
 }
 
 pub fn secondary_icon_button(
-    glyph: &'static str,
+    icon: impl IntoReactive<Lucide>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    action_button(Some(glyph), label, false, on_press)
+    action_button(Some(icon.into_reactive()), label, false, on_press)
 }
 
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
@@ -168,25 +167,25 @@ pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
 
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
 pub fn icon_button<M>(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    tool_button(glyph, label, active, on_press, 26.0, 14.5)
+) -> ButtonElement {
+    tool_button(icon, label, active, on_press, 26.0, 14.5)
 }
 
 pub fn stripe_button<M>(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    tool_button(glyph, label, active, on_press, 32.0, 16.0)
+    tool_button(icon, label, active, on_press, 32.0, 16.0)
 }
 
 fn tool_button<M>(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
@@ -206,7 +205,7 @@ fn tool_button<M>(
         .hover(|s| s.bg(move || item_background(active(), true)))
         .active(|s| s.opacity(0.8))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, icon_size, move || {
+        .child(lucide_icon(icon, icon_size, move || {
             color(item_color(active()))
         }))
 }
@@ -239,7 +238,7 @@ pub fn tab_item(
 
 /// 可点击配置胶囊（如 Target / Device）。
 pub fn config_chip(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -257,7 +256,7 @@ pub fn config_chip(
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.opacity(0.82))
-        .child(lucide_icon(glyph, 13.0, move || {
+        .child(lucide_icon(icon, 13.0, move || {
             color(theme().muted_foreground)
         }))
         .child(
@@ -347,7 +346,7 @@ pub fn menu_action(
 
 /// 底部工具窗口条切换按钮（DevEco 4.1 Classic 带图标+文字样式）。
 pub fn bottom_stripe_button(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
@@ -365,7 +364,7 @@ pub fn bottom_stripe_button(
         .hover(|s| s.bg(move || item_background(selected(), true)))
         .active(|s| s.opacity(0.82))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 13.0, move || {
+        .child(lucide_icon(icon, 13.0, move || {
             color(item_color(selected()))
         }))
         .child(
@@ -406,7 +405,7 @@ pub fn with_context_menu(
 
 /// 右键菜单动作项（支持左侧图标槽位、快捷键提示与禁用态）。
 pub fn context_menu_action(
-    glyph: Option<&'static str>,
+    icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,
     shortcut: Option<&'static str>,
     disabled: impl Fn() -> bool + Copy + 'static,
@@ -435,7 +434,7 @@ pub fn context_menu_action(
                         .h(px(15.0))
                         .items_center()
                         .justify_center()
-                        .when_some(glyph, |v, icon| {
+                        .when_some(icon, |v, icon| {
                             v.child(lucide_icon(icon, 13.0, move || {
                                 color(theme().muted_foreground)
                             }))
@@ -460,7 +459,7 @@ pub fn context_menu_action(
 
 /// 右键菜单子菜单入口（带右向箭头 `>`）。
 pub fn context_submenu(
-    glyph: Option<&'static str>,
+    icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
@@ -487,7 +486,7 @@ pub fn context_submenu(
                                 .h(px(15.0))
                                 .items_center()
                                 .justify_center()
-                                .when_some(glyph, |v, icon| {
+                                .when_some(icon, |v, icon| {
                                     v.child(lucide_icon(icon, 13.0, move || {
                                         color(theme().muted_foreground)
                                     }))
@@ -500,7 +499,7 @@ pub fn context_submenu(
                                 .text_color(move || theme().popover_foreground),
                         ),
                 )
-                .child(lucide_icon(icons::CHEVRON_RIGHT, 12.0, move || {
+                .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
                     color(theme().muted_foreground)
                 })),
         )
@@ -683,7 +682,7 @@ pub fn section_header<M>(
 
 /// 统一空状态占位卡片（Lucide 图标 + 标题 + 引导说明）。
 pub fn empty_state_card(
-    glyph: impl IntoReactive<SharedString>,
+    icon: Lucide,
     title: impl IntoReactive<SharedString>,
     desc: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
@@ -710,7 +709,7 @@ pub fn empty_state_card(
                 .border_color(move || theme().border)
                 .items_center()
                 .justify_center()
-                .child(lucide_icon(glyph, 17.0, move || {
+                .child(lucide_icon(icon, 17.0, move || {
                     color(theme().muted_foreground)
                 })),
         )
@@ -791,7 +790,7 @@ mod tests {
             )
             .child(progress_bar(move || pct.get(), move || theme().primary))
             .child(empty_state_card(
-                icons::PACKAGE_SEARCH,
+                Lucide::PackageSearch,
                 "No packages found",
                 "Try searching another OHPM keyword.",
             ))

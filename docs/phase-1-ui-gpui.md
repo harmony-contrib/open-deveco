@@ -17,7 +17,8 @@
 
 1. **主题与图标资产**：
    - [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs)：DevEco 4.1 Classic（Darcula）暗色语义主题 Token。
-   - [../assets/](../assets/)：内嵌 `lucide.woff2` 矢量图标字体与重新设计的 Open-DevEco 品牌图标套件（界面内矢量图标 `icon.svg` 与按平台适配的 `app-icon*.svg` / `app-icon*.png`）。
+   - [界面图标](../crates/ui/src/icons.rs) 通过 `Lucide::Search` 等具名常量使用 SVG，颜色随主题变化。
+   - [品牌资源](../assets/) 包含界面内标识 `icon.svg` 与按平台适配的 `app-icon*.svg` / `app-icon*.png`。
 2. **欢迎启动页（[../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs)）**：
    - 包含 `项目 / 自定义 / 诊断 / 学习` 四个页签。
    - 支持最近打开项目检索、原生目录选择器导入工程、克隆仓库占位入口、各模块后端诊断展示，以及「自定义」页中的界面语言切换、日志记录等级切换与 SDK/工具链设置入口。

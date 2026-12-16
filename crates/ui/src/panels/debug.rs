@@ -5,9 +5,9 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::{DebugBackendKind, DebugSessionStatus};
 
-use crate::controls::{icon_button, secondary_button, text_field};
+use crate::controls::{icon_button, lucide_icon, secondary_button, text_field};
 use crate::i18n::{tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn debug_panel() -> impl IntoElement {
@@ -27,37 +27,37 @@ pub fn debug_panel() -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .child(icon_button(
-                            icons::PLAY,
+                            Lucide::Play,
                             tr("panels.debug_continue"),
                             || false,
                             store::debug_continue,
                         ))
                         .child(icon_button(
-                            icons::PAUSE,
+                            Lucide::Pause,
                             tr("panels.debug_pause"),
                             || false,
                             store::debug_pause,
                         ))
                         .child(icon_button(
-                            icons::STEP_FORWARD,
+                            Lucide::StepForward,
                             tr("panels.debug_step_over"),
                             || false,
                             store::debug_step_over,
                         ))
                         .child(icon_button(
-                            icons::ARROW_DOWN_TO_LINE,
+                            Lucide::ArrowDownToLine,
                             tr("panels.debug_step_into"),
                             || false,
                             store::debug_step_into,
                         ))
                         .child(icon_button(
-                            icons::ARROW_UP_FROM_LINE,
+                            Lucide::ArrowUpFromLine,
                             tr("panels.debug_step_out"),
                             || false,
                             store::debug_step_out,
                         ))
                         .child(icon_button(
-                            icons::SQUARE,
+                            Lucide::Square,
                             tr("panels.debug_stop"),
                             || false,
                             store::debug_stop,
@@ -275,11 +275,14 @@ pub fn debug_panel() -> impl IntoElement {
                                                                 .and_then(|n| n.to_str())
                                                                 .unwrap_or("file")
                                                                 .to_owned();
-                                                            let label = format!("● {name}:{}", bp.line);
+                                                            let label = format!("{name}:{}", bp.line);
                                                             let path = bp.file.clone();
                                                             let line = bp.line;
                                                             nsh_base::button()
                                                                 .w_full()
+                                                                .flex_row()
+                                                                .items_center()
+                                                                .gap_1()
                                                                 .justify_start()
                                                                 .px_1()
                                                                 .py_0p5()
@@ -292,6 +295,9 @@ pub fn debug_panel() -> impl IntoElement {
                                                                         1,
                                                                     );
                                                                 })
+                                                                .child(lucide_icon(Lucide::CircleDot, 12.0, || {
+                                                                    color(theme().destructive)
+                                                                }))
                                                                 .child(
                                                                     text(label)
                                                                         .text_size(px(11.5))

@@ -12,7 +12,7 @@ use crate::controls::{
     primary_icon_button, scope_chip, secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
 
@@ -60,11 +60,11 @@ pub fn welcome_screen() -> impl IntoElement {
 fn welcome_sidebar() -> impl IntoElement {
     let mut nav = view().w_full().flex_col().gap_1().px_3().py_2();
     for tab in WelcomeTab::ALL {
-        let glyph = match tab {
-            WelcomeTab::Projects => icons::FOLDER_OPEN,
-            WelcomeTab::Customize => icons::SLIDERS_HORIZONTAL,
-            WelcomeTab::Diagnose => icons::ACTIVITY,
-            WelcomeTab::Learn => icons::BOOK_OPEN,
+        let icon = match tab {
+            WelcomeTab::Projects => Lucide::FolderOpen,
+            WelcomeTab::Customize => Lucide::SlidersHorizontal,
+            WelcomeTab::Diagnose => Lucide::Activity,
+            WelcomeTab::Learn => Lucide::BookOpen,
         };
         let selected = move || store::welcome_tab() == tab;
         let foreground = move || {
@@ -90,7 +90,7 @@ fn welcome_sidebar() -> impl IntoElement {
                 .hover(|s| s.bg(move || item_background(selected(), true)))
                 .active(|s| s.opacity(0.85))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                .child(lucide_icon(glyph, 16.0, move || color(foreground())))
+                .child(lucide_icon(icon, 16.0, move || color(foreground())))
                 .child(
                     text(move || tab.label())
                         .text_size(px(13.5))
@@ -162,7 +162,7 @@ fn sidebar_footer() -> impl IntoElement {
                 .justify_center()
                 .hover(|s| s.bg(move || theme().sidebar_accent))
                 .active(|s| s.opacity(0.8))
-                .child(lucide_icon(icons::SETTINGS, 16.0, move || {
+                .child(lucide_icon(Lucide::Settings, 16.0, move || {
                     color(theme().muted_foreground)
                 })),
         )
@@ -244,7 +244,7 @@ fn projects_top_bar() -> impl IntoElement {
                 .px_3()
                 .gap_2()
                 .bg(move || theme().card)
-                .child(lucide_icon(icons::SEARCH, 15.0, move || {
+                .child(lucide_icon(Lucide::Search, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
@@ -265,7 +265,7 @@ fn projects_top_bar() -> impl IntoElement {
                 .gap_2()
                 .child(
                     primary_icon_button(
-                        icons::PLUS,
+                        Lucide::Plus,
                         tr("welcome.new_project"),
                         store::create_project_stub,
                     )
@@ -273,7 +273,7 @@ fn projects_top_bar() -> impl IntoElement {
                 )
                 .child(
                     secondary_icon_button(
-                        icons::FOLDER_OPEN,
+                        Lucide::FolderOpen,
                         tr("welcome.open_project"),
                         store::open_project_dialog,
                     )
@@ -281,7 +281,7 @@ fn projects_top_bar() -> impl IntoElement {
                 )
                 .child(
                     secondary_icon_button(
-                        icons::GIT_BRANCH,
+                        Lucide::GitBranch,
                         tr("welcome.clone_repo"),
                         store::clone_repo_stub,
                     )
@@ -311,7 +311,7 @@ fn projects_body() -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .gap_2()
-                        .child(lucide_icon(icons::FOLDER_OPEN, 32.0, move || {
+                        .child(lucide_icon(Lucide::FolderOpen, 32.0, move || {
                             color(theme().muted_foreground)
                         }))
                         .child(
@@ -340,7 +340,6 @@ fn projects_body() -> impl IntoElement {
                     recent_project_row(
                         move || item.get().name,
                         path,
-                        move || item.get().badge_letter,
                         move || store::open_recent_project(open_path.as_str()),
                         move || store::remove_recent_project(remove_path.as_str()),
                     )
@@ -366,7 +365,6 @@ fn project_badge_color(path: &str) -> AdaptiveColor {
 fn recent_project_row(
     name: impl IntoReactive<SharedString>,
     path: SharedString,
-    badge_letter: impl IntoReactive<SharedString>,
     on_open: impl Fn() + 'static,
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -402,13 +400,9 @@ fn recent_project_row(
                         .bg(badge_color.opacity(0.13))
                         .items_center()
                         .justify_center()
-                        .child(
-                            text(badge_letter)
-                                .text_size(px(16.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(badge_color),
-                        ),
+                        .child(lucide_icon(Lucide::FolderCode, 20.0, move || {
+                            color(badge_color)
+                        })),
                 )
                 .child(
                     view()
@@ -458,7 +452,7 @@ fn recent_project_row(
                         .outline(px(2.0))
                         .outline_color(move || theme().ring)
                 })
-                .child(lucide_icon(icons::X, 14.0, move || {
+                .child(lucide_icon(Lucide::X, 14.0, move || {
                     color(theme().foreground)
                 })),
         )
@@ -626,17 +620,17 @@ fn customize_panel() -> impl IntoElement {
     )
 }
 
-fn diag_icon_for_key(key: &str) -> &'static str {
+fn diag_icon_for_key(key: &str) -> Lucide {
     match key {
-        "diag.lsp" => icons::CODE_2,
-        "diag.project" => icons::FOLDER_TREE,
-        "diag.build" => icons::HAMMER,
-        "diag.device" => icons::SMARTPHONE,
-        "diag.dap" => icons::BUG,
-        "diag.preview" => icons::SCAN_EYE,
-        "diag.profiler" => icons::ACTIVITY,
-        "diag.terminal" => icons::TERMINAL,
-        _ => icons::SERVER,
+        "diag.lsp" => Lucide::CodeXml,
+        "diag.project" => Lucide::FolderTree,
+        "diag.build" => Lucide::Hammer,
+        "diag.device" => Lucide::Smartphone,
+        "diag.dap" => Lucide::Bug,
+        "diag.preview" => Lucide::ScanEye,
+        "diag.profiler" => Lucide::Activity,
+        "diag.terminal" => Lucide::Terminal,
+        _ => Lucide::Server,
     }
 }
 
@@ -759,9 +753,9 @@ fn diagnose_panel() -> impl IntoElement {
     let cpp_report = services.cpp.detect_toolchain(None, &toolchain);
 
     let lang_entries = [
-        (icons::BLOCKS, "cj", cj_report),
-        (icons::WRENCH, "rs", rs_report),
-        (icons::CPU, "cpp", cpp_report),
+        (Lucide::Blocks, "cj", cj_report),
+        (Lucide::Wrench, "rs", rs_report),
+        (Lucide::Cpu, "cpp", cpp_report),
     ];
     let lang_ready_count = lang_entries.iter().filter(|(_, _, r)| r.available).count();
     let lang_total_count = lang_entries.len();
@@ -788,7 +782,7 @@ fn diagnose_panel() -> impl IntoElement {
         ));
     }
     core_list = core_list.child(diag_card(
-        icons::SCROLL_TEXT,
+        Lucide::ScrollText,
         diag_log_title,
         log_detail,
         log_ready,
@@ -802,11 +796,11 @@ fn diagnose_panel() -> impl IntoElement {
     ));
 
     let mut lang_list = view().w_full().min_w(px(0.0)).flex_col().gap_2();
-    for (glyph, lang_key, report) in lang_entries {
+    for (icon, lang_key, report) in lang_entries {
         let available = report.available;
         let detail = format_toolchain_diag_detail(&report);
         lang_list = lang_list.child(diag_card(
-            glyph,
+            icon,
             move || diag_lang_title(lang_key),
             detail,
             available,
@@ -850,7 +844,7 @@ fn diagnose_panel() -> impl IntoElement {
                             .child(version_badge(format!("{total_ready} / {total_modules}"))),
                     )
                     .child(secondary_icon_button(
-                        icons::WRENCH,
+                        Lucide::Wrench,
                         tr("welcome.configure_action"),
                         store::open_settings_modal,
                     )),
@@ -889,7 +883,7 @@ fn diagnose_panel() -> impl IntoElement {
 }
 
 fn diag_card(
-    glyph: &'static str,
+    icon: Lucide,
     title: impl IntoReactive<SharedString>,
     detail: impl IntoReactive<SharedString>,
     ready: bool,
@@ -931,7 +925,7 @@ fn diag_card(
                         .border_color(move || theme().border)
                         .items_center()
                         .justify_center()
-                        .child(lucide_icon(glyph, 15.0, move || {
+                        .child(lucide_icon(icon, 15.0, move || {
                             if ready {
                                 color(theme().ring)
                             } else {
@@ -1035,7 +1029,6 @@ mod tests {
 
     #[component]
     fn RecentProjectRowHarness() -> impl IntoElement {
-        drop(register_font(icons::LUCIDE_FONT));
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         let opened = signal(false);
@@ -1051,7 +1044,6 @@ mod tests {
             .child(recent_project_row(
                 "HarmonyDemo",
                 PROJECT_PATH.into(),
-                "H",
                 move || opened.set(true),
                 move || removed.set(true),
             ))

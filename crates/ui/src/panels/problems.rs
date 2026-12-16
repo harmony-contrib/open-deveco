@@ -5,7 +5,9 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::DiagnosticSeverity;
 
+use crate::controls::lucide_icon;
 use crate::i18n::tr;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn problems_panel() -> impl IntoElement {
@@ -34,14 +36,14 @@ pub fn problems_panel() -> impl IntoElement {
                 |(idx, d)| format!("{}:{}:{}:{}", idx, d.file.display(), d.line, d.column),
                 |item, _| {
                     let (_, diag) = item.get_untracked();
-                    let sev_key = match diag.severity {
-                        DiagnosticSeverity::Error => "panels.sev_err",
-                        DiagnosticSeverity::Warning => "panels.sev_warn",
-                        DiagnosticSeverity::Information => "panels.sev_info",
-                        DiagnosticSeverity::Hint => "panels.sev_hint",
+                    let (icon, sev_key) = match diag.severity {
+                        DiagnosticSeverity::Error => (Lucide::CircleX, "panels.sev_err"),
+                        DiagnosticSeverity::Warning => {
+                            (Lucide::TriangleExclamationPoint, "panels.sev_warn")
+                        }
+                        DiagnosticSeverity::Information => (Lucide::Info, "panels.sev_info"),
+                        DiagnosticSeverity::Hint => (Lucide::Lightbulb, "panels.sev_hint"),
                     };
-                    let is_err = diag.severity == DiagnosticSeverity::Error;
-                    let is_warn = diag.severity == DiagnosticSeverity::Warning;
                     let loc_text = format!(
                         "{}:{}:{}",
                         diag.file.display(),
@@ -71,19 +73,17 @@ pub fn problems_panel() -> impl IntoElement {
                         .gap_2()
                         .hover(|s| s.bg(move || theme().accent))
                         .child(
-                            text(tr(sev_key))
-                                .text_size(px(11.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || {
-                                    if is_err {
-                                        color(theme().destructive)
-                                    } else if is_warn {
-                                        color(crate::theme::WARNING)
-                                    } else {
-                                        color(theme().ring)
-                                    }
-                                }),
+                            view()
+                                .accessible(true)
+                                .label(tr(sev_key))
+                                .tooltip(nsh_base::tooltip().child(text(tr(sev_key))))
+                                .child(lucide_icon(icon, 14.0, move || {
+                                    color(match diag.severity {
+                                        DiagnosticSeverity::Error => theme().destructive,
+                                        DiagnosticSeverity::Warning => crate::theme::WARNING,
+                                        _ => theme().ring,
+                                    })
+                                })),
                         )
                         .child(
                             text(msg_text)

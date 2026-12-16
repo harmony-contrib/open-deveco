@@ -19,7 +19,7 @@ use crate::controls::{
     version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
@@ -260,16 +260,16 @@ fn submit_new_project() {
     }
 }
 
-fn template_meta(kind: ProjectTemplateKind) -> (&'static str, &'static str, &'static str) {
+fn template_meta(kind: ProjectTemplateKind) -> (&'static str, Lucide, &'static str) {
     match kind {
-        ProjectTemplateKind::EmptyAbility => ("modals.tpl_empty", icons::SMARTPHONE, "ArkTS Stage"),
+        ProjectTemplateKind::EmptyAbility => ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage"),
         ProjectTemplateKind::AtomicService => {
-            ("modals.tpl_atomic", icons::LAYOUT_GRID, "Service Card")
+            ("modals.tpl_atomic", Lucide::LayoutGrid, "Service Card")
         }
-        ProjectTemplateKind::NativeCpp => ("modals.tpl_cpp", icons::CPU, "C/C++ NAPI"),
-        ProjectTemplateKind::RustNative => ("modals.tpl_rust", icons::WRENCH, "ohrs / napi-ohos"),
+        ProjectTemplateKind::NativeCpp => ("modals.tpl_cpp", Lucide::Cpu, "C/C++ NAPI"),
+        ProjectTemplateKind::RustNative => ("modals.tpl_rust", Lucide::Wrench, "ohrs / napi-ohos"),
         ProjectTemplateKind::CangjieInterop => {
-            ("modals.tpl_cj", icons::SPARKLES, "@Interop[ArkTS]")
+            ("modals.tpl_cj", Lucide::Sparkles, "@Interop[ArkTS]")
         }
     }
 }
@@ -292,7 +292,7 @@ pub fn new_project_modal() -> impl IntoElement {
 
         let mut tpl_grid = view().w_full().min_w(px(0.0)).flex_row().flex_wrap().gap_2();
         for kind in ProjectTemplateKind::ALL {
-            let (label_key, glyph, tag) = template_meta(kind);
+            let (label_key, icon, tag) = template_meta(kind);
             let selected = move || new_project_state().with(|s| s.template == kind);
             tpl_grid = tpl_grid.child(
                 button()
@@ -342,7 +342,7 @@ pub fn new_project_modal() -> impl IntoElement {
                             .items_center()
                             .justify_between()
                             .gap_1p5()
-                            .child(lucide_icon(glyph, 14.5, move || {
+                            .child(lucide_icon(icon, 14.5, move || {
                                 if selected() {
                                     color(theme().sidebar_primary_foreground)
                                 } else {
@@ -415,7 +415,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                         .border_color(move || theme().border)
                                         .items_center()
                                         .justify_center()
-                                        .child(lucide_icon(icons::FOLDER_PLUS, 15.0, move || {
+                                        .child(lucide_icon(Lucide::FolderPlus, 15.0, move || {
                                             color(theme().ring)
                                         })),
                                 )
@@ -431,7 +431,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                 ),
                         )
                         .child(icon_button(
-                            icons::X,
+                            Lucide::X,
                             tr("modals.close"),
                             || false,
                             close_new_project,
@@ -555,7 +555,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                                     .flex_1(),
                                                 )
                                                 .child(secondary_icon_button(
-                                                    icons::FOLDER_OPEN,
+                                                    Lucide::FolderOpen,
                                                     tr("modals.browse"),
                                                     move || {
                                                         let current = new_project_state()
@@ -612,7 +612,7 @@ pub fn new_project_modal() -> impl IntoElement {
                         .border_color(move || theme().border)
                         .child(secondary_button(tr("modals.cancel"), close_new_project))
                         .child(primary_icon_button(
-                            icons::CHECK,
+                            Lucide::Check,
                             tr("modals.create"),
                             submit_new_project,
                         )),
@@ -879,7 +879,7 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                         .border_color(move || theme().border)
                                         .items_center()
                                         .justify_center()
-                                        .child(lucide_icon(icons::FOLDER_GIT_2, 15.0, move || {
+                                        .child(lucide_icon(Lucide::FolderGit2, 15.0, move || {
                                             color(theme().ring)
                                         })),
                                 )
@@ -895,7 +895,7 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                 ),
                         )
                         .child(icon_button(
-                            icons::X,
+                            Lucide::X,
                             tr("modals.close"),
                             || false,
                             close_clone_repo,
@@ -976,7 +976,7 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                                     .flex_1(),
                                                 )
                                                 .child(secondary_icon_button(
-                                                    icons::FOLDER_OPEN,
+                                                    Lucide::FolderOpen,
                                                     tr("modals.browse"),
                                                     move || {
                                                         if clone_state().with_untracked(|s| s.busy)
@@ -1089,11 +1089,11 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                     s.outline(px(2.0)).outline_color(move || theme().ring)
                                 })
                                 .child(lucide_icon(
-                                    move || -> SharedString {
+                                    move || {
                                         if clone_state().with(|s| s.busy) {
-                                            icons::LOADER_2.into()
+                                            Lucide::LoaderCircle
                                         } else {
-                                            icons::GIT_BRANCH.into()
+                                            Lucide::GitBranch
                                         }
                                     },
                                     13.5,
@@ -1350,7 +1350,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                             .border_color(move || theme().border)
                                             .items_center()
                                             .justify_center()
-                                            .child(lucide_icon(icons::HISTORY, 15.0, move || {
+                                            .child(lucide_icon(Lucide::RotateCcwClock, 15.0, move || {
                                                 color(theme().ring)
                                             })),
                                     )
@@ -1381,7 +1381,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                     ),
                             )
                             .child(icon_button(
-                                icons::X,
+                                Lucide::X,
                                 tr("modals.close"),
                                 || false,
                                 close_local_history,
@@ -1400,7 +1400,7 @@ pub fn local_history_modal() -> impl IntoElement {
                             .border_color(move || theme().border)
                             .child(label_input)
                             .child(primary_icon_button(
-                                icons::TAG,
+                                Lucide::Tag,
                                 tr("modals.history_save_label"),
                                 save_local_history_label,
                             )),
@@ -1418,7 +1418,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                     .items_center()
                                     .justify_center()
                                     .child(empty_state_card(
-                                        icons::HISTORY,
+                                        Lucide::RotateCcwClock,
                                         tr("modals.history_empty"),
                                         move || {
                                             local_history_state().with(|s| s.rel_path.clone())
@@ -1522,7 +1522,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                                                         .items_center()
                                                                         .gap_1()
                                                                         .child(lucide_icon(
-                                                                            icons::CLOCK,
+                                                                            Lucide::Clock,
                                                                             11.0,
                                                                             move || {
                                                                                 color(
@@ -1678,7 +1678,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                                 s.outline(px(2.0))
                                                     .outline_color(move || theme().ring)
                                             })
-                                            .child(lucide_icon(icons::ROTATE_CCW, 13.5, move || {
+                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
                                                 color(theme().primary_foreground)
                                             }))
                                             .child(
@@ -2068,7 +2068,7 @@ pub fn git_modal() -> impl IntoElement {
                                             .border_color(move || theme().border)
                                             .items_center()
                                             .justify_center()
-                                            .child(lucide_icon(icons::GIT_BRANCH, 15.0, move || {
+                                            .child(lucide_icon(Lucide::GitBranch, 15.0, move || {
                                                 color(theme().ring)
                                             })),
                                     )
@@ -2102,12 +2102,12 @@ pub fn git_modal() -> impl IntoElement {
                                     .items_center()
                                     .gap_2()
                                     .child(secondary_icon_button(
-                                        icons::GIT_COMPARE,
+                                        Lucide::GitCompare,
                                         tr("modals.git_compare_ws"),
                                         select_git_workspace_diff,
                                     ))
                                     .child(icon_button(
-                                        icons::X,
+                                        Lucide::X,
                                         tr("modals.close"),
                                         || false,
                                         close_git_modal,
@@ -2209,7 +2209,7 @@ pub fn git_modal() -> impl IntoElement {
                                                                     .items_center()
                                                                     .gap_1p5()
                                                                     .child(lucide_icon(
-                                                                        icons::GIT_COMMIT_HORIZONTAL,
+                                                                        Lucide::GitCommitHorizontal,
                                                                         12.0,
                                                                         move || {
                                                                             color(theme().ring)
@@ -2286,7 +2286,7 @@ pub fn git_modal() -> impl IntoElement {
                                                 .items_center()
                                                 .justify_center()
                                                 .child(empty_state_card(
-                                                    icons::GIT_BRANCH,
+                                                    Lucide::GitBranch,
                                                     tr("modals.git_empty"),
                                                     move || {
                                                         git_state().with(|s| s.rel_path.clone())
@@ -2412,7 +2412,7 @@ pub fn git_modal() -> impl IntoElement {
                                                 s.outline(px(2.0))
                                                     .outline_color(move || theme().ring)
                                             })
-                                            .child(lucide_icon(icons::ROTATE_CCW, 13.5, move || {
+                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
                                                 color(theme().primary_foreground)
                                             }))
                                             .child(

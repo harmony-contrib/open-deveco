@@ -124,6 +124,7 @@ tree_menu:
 
 editor:
   close_tab: "关闭标签"
+  unsaved: "未保存的更改"
   split_right: "向右拆分"
   split_down: "向下拆分"
   close_split: "关闭拆分视图"
@@ -236,6 +237,7 @@ panels:
   inspector_title: "ArkUI 组件树 (PLACEHOLDER-07)"
   inspector_desc: "参考 hdckit / uitest dumpLayout 获取真机布局树后在此渲染组件属性与盒模型。"
   profiler_title: "性能分析器 (PLACEHOLDER-07)"
+  profiler_recording: "正在录制"
   profiler_desc: "CPU / Heap / HiTrace 采样管道占位，后续对接 arkts-dap 与 NSH Canvas 火焰图。"
   capture_cpu: "采集 CPU"
   device_title: "设备管理 (HDC)"
@@ -248,6 +250,10 @@ panels:
   hilog_clear: "清空"
   hilog_filter_placeholder: "过滤 Tag / PID / 关键字"
   hilog_all: "全部"
+  hilog_info: "信息及以上"
+  hilog_warn: "警告及以上"
+  hilog_error: "错误及以上"
+  hilog_fatal: "仅致命错误"
   device_none: "未检测到在线设备，请连接真机或启动模拟器后点击刷新"
   device_online: "在线"
   device_offline: "离线"

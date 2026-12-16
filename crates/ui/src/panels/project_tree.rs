@@ -9,7 +9,7 @@ use crate::controls::{
     context_menu_action, icon_button, item_background, lucide_icon, menu_divider, with_context_menu,
 };
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store::{self, LeftToolTab};
 
 use super::resource_index::resource_index_body;
@@ -55,31 +55,31 @@ pub fn left_explorer_panel() -> impl IntoElement {
                                     .items_center()
                                     .gap_0p5()
                                     .child(icon_button(
-                                        icons::FILE_PLUS,
+                                        Lucide::FilePlus,
                                         tr("explorer.new_file"),
                                         || false,
                                         || store::begin_new_entry(String::new(), false),
                                     ))
                                     .child(icon_button(
-                                        icons::FOLDER_PLUS,
+                                        Lucide::FolderPlus,
                                         tr("explorer.new_folder"),
                                         || false,
                                         || store::begin_new_entry(String::new(), true),
                                     ))
                                     .child(icon_button(
-                                        icons::LOCATE_FIXED,
+                                        Lucide::LocateFixed,
                                         tr("explorer.locate_file"),
                                         || false,
                                         store::locate_active_file,
                                     ))
                                     .child(icon_button(
-                                        icons::CHEVRONS_DOWN_UP,
+                                        Lucide::ChevronsDownUp,
                                         tr("explorer.collapse_all"),
                                         || false,
                                         store::collapse_all_dirs,
                                     ))
                                     .child(icon_button(
-                                        icons::REFRESH_CW,
+                                        Lucide::RefreshCw,
                                         tr("explorer.refresh"),
                                         || false,
                                         store::refresh_workspace_tree,
@@ -87,7 +87,7 @@ pub fn left_explorer_panel() -> impl IntoElement {
                             },
                         ))
                         .child(icon_button(
-                            icons::X,
+                            Lucide::X,
                             tr("explorer.hide_panel"),
                             || false,
                             store::toggle_left_sidebar,
@@ -132,9 +132,9 @@ fn project_tree_body() -> impl IntoElement {
                     !is_dir && file_idx.is_some() && store::active_file_index() == file_idx
                 };
 
-                let file_glyph = match lang {
-                    Some(LanguageId::Json5) => icons::BRACES,
-                    _ => icons::FILE_CODE,
+                let file_icon = match lang {
+                    Some(LanguageId::Json5) => Lucide::Braces,
+                    _ => Lucide::FileCode,
                 };
 
                 let target_dir_for_menu = if is_dir {
@@ -187,7 +187,7 @@ fn project_tree_body() -> impl IntoElement {
                                             deg(90.0)
                                         }
                                     })
-                                    .child(lucide_icon(icons::CHEVRON_RIGHT, 12.0, move || {
+                                    .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
                                         color(theme().muted_foreground)
                                     }))
                             },
@@ -195,15 +195,15 @@ fn project_tree_body() -> impl IntoElement {
                         .otherwise(|| view().w(px(14.0)).h(px(14.0))),
                     )
                     .child(lucide_icon(
-                        move || -> SharedString {
+                        move || {
                             if is_dir {
                                 if store::is_dir_collapsed(&id_for_folder) {
-                                    icons::FOLDER.into()
+                                    Lucide::Folder
                                 } else {
-                                    icons::FOLDER_OPEN.into()
+                                    Lucide::FolderOpen
                                 }
                             } else {
-                                file_glyph.into()
+                                file_icon
                             }
                         },
                         13.5,
@@ -212,7 +212,7 @@ fn project_tree_body() -> impl IntoElement {
                                 color(theme().sidebar_primary_foreground)
                             } else if is_dir {
                                 color(theme().ring)
-                            } else if file_glyph == icons::BRACES {
+                            } else if file_icon == Lucide::Braces {
                                 color(crate::theme::WARNING)
                             } else {
                                 color(theme().muted_foreground)
@@ -238,7 +238,7 @@ fn project_tree_body() -> impl IntoElement {
 
                 let mut menu_items = vec![
                     context_menu_action(
-                        Some(icons::FILE_PLUS),
+                        Some(Lucide::FilePlus),
                         tr("tree_menu.new_file"),
                         None,
                         || false,
@@ -249,7 +249,7 @@ fn project_tree_body() -> impl IntoElement {
                     )
                     .into_element(),
                     context_menu_action(
-                        Some(icons::FOLDER_PLUS),
+                        Some(Lucide::FolderPlus),
                         tr("tree_menu.new_folder"),
                         None,
                         || false,
@@ -261,7 +261,7 @@ fn project_tree_body() -> impl IntoElement {
                     menu_items.push(menu_divider().into_element());
                     menu_items.push(
                         context_menu_action(
-                            Some(icons::PENCIL),
+                            Some(Lucide::Pencil),
                             tr("tree_menu.rename_file"),
                             None,
                             || false,
@@ -273,7 +273,7 @@ fn project_tree_body() -> impl IntoElement {
                 menu_items.push(menu_divider().into_element());
                 menu_items.push(
                     context_menu_action(
-                        Some(icons::TRASH_2),
+                        Some(Lucide::Trash),
                         tr("tree_menu.delete"),
                         None,
                         || false,

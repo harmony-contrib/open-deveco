@@ -13,7 +13,7 @@ use crate::controls::{
     section_header, text_field, version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
@@ -293,7 +293,11 @@ fn settings_window_content() -> impl IntoElement {
         .overflow_hidden()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(icons::SETTINGS, tr("settings.title"), None))
+        .child(window_title_bar(
+            Lucide::Settings,
+            tr("settings.title"),
+            None,
+        ))
         .child(settings_header())
         .child(
             scroll()
@@ -351,7 +355,7 @@ fn settings_header() -> impl IntoElement {
                                 .border_color(move || theme().border)
                                 .items_center()
                                 .justify_center()
-                                .child(lucide_icon(icons::WRENCH, 14.0, move || {
+                                .child(lucide_icon(Lucide::Wrench, 14.0, move || {
                                     color(theme().ring)
                                 })),
                         )
@@ -365,7 +369,7 @@ fn settings_header() -> impl IntoElement {
                         ),
                 )
                 .child(secondary_icon_button(
-                    icons::SPARKLES,
+                    Lucide::Sparkles,
                     tr("settings.auto_detect"),
                     store::detect_toolchain_draft,
                 )),
@@ -391,11 +395,11 @@ fn settings_header() -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(lucide_icon(
-                            move || -> SharedString {
+                            move || {
                                 if configured_counts().1 > 0 {
-                                    icons::CHECK_CIRCLE.into()
+                                    Lucide::CircleCheckBig
                                 } else {
-                                    icons::INFO.into()
+                                    Lucide::Info
                                 }
                             },
                             13.5,
@@ -457,7 +461,7 @@ fn sdk_toolchain_group() -> impl IntoElement {
                 .border_1()
                 .border_color(move || theme().border)
                 .child(field_row(
-                    icons::FOLDER,
+                    Lucide::Folder,
                     "settings.sdk_root",
                     tr_string("settings.sdk_placeholder"),
                     PathPickerKind::Folder,
@@ -465,7 +469,7 @@ fn sdk_toolchain_group() -> impl IntoElement {
                     store::set_draft_sdk_path,
                 ))
                 .child(field_row(
-                    icons::PACKAGE,
+                    Lucide::Package,
                     "settings.ohpm_label",
                     tr_string("settings.ohpm_placeholder"),
                     PathPickerKind::File,
@@ -473,7 +477,7 @@ fn sdk_toolchain_group() -> impl IntoElement {
                     store::set_draft_ohpm_path,
                 ))
                 .child(field_row(
-                    icons::HAMMER,
+                    Lucide::Hammer,
                     "settings.hvigorw_label",
                     tr_string("settings.hvigorw_placeholder"),
                     PathPickerKind::File,
@@ -505,7 +509,7 @@ fn runtime_toolchain_group() -> impl IntoElement {
                 .border_1()
                 .border_color(move || theme().border)
                 .child(field_row(
-                    icons::SMARTPHONE,
+                    Lucide::Smartphone,
                     "settings.hdc_label",
                     tr_string("settings.hdc_placeholder"),
                     PathPickerKind::File,
@@ -513,7 +517,7 @@ fn runtime_toolchain_group() -> impl IntoElement {
                     store::set_draft_hdc_path,
                 ))
                 .child(field_row(
-                    icons::CODE,
+                    Lucide::Code,
                     "settings.node_label",
                     tr_string("settings.node_placeholder"),
                     PathPickerKind::File,
@@ -521,7 +525,7 @@ fn runtime_toolchain_group() -> impl IntoElement {
                     store::set_draft_node_path,
                 ))
                 .child(field_row(
-                    icons::CPU,
+                    Lucide::Cpu,
                     "settings.java_label",
                     tr_string("settings.java_placeholder"),
                     PathPickerKind::Folder,
@@ -550,7 +554,7 @@ fn settings_footer() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .child(lucide_icon(icons::INFO, 12.0, move || {
+                .child(lucide_icon(Lucide::Info, 12.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
@@ -574,7 +578,7 @@ fn settings_footer() -> impl IntoElement {
                     store::close_settings_modal,
                 ))
                 .child(primary_icon_button(
-                    icons::CHECK,
+                    Lucide::Check,
                     tr("settings.save"),
                     store::save_toolchain_modal,
                 )),
@@ -582,7 +586,7 @@ fn settings_footer() -> impl IntoElement {
 }
 
 fn field_row(
-    glyph: &'static str,
+    icon: Lucide,
     label_key: &'static str,
     placeholder_text: impl IntoReactive<String>,
     picker_kind: PathPickerKind,
@@ -609,7 +613,7 @@ fn field_row(
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(lucide_icon(glyph, 12.5, move || {
+                        .child(lucide_icon(icon, 12.5, move || {
                             color(theme().muted_foreground)
                         }))
                         .child(
@@ -638,7 +642,7 @@ fn field_row(
                         .placeholder(placeholder_text),
                 )
                 .child(
-                    secondary_icon_button(icons::FOLDER_OPEN, browse_label, move || {
+                    secondary_icon_button(Lucide::FolderOpen, browse_label, move || {
                         open_field_picker(picker_kind, nsh_core::t!(label_key), get_val(), set_val);
                     })
                     .accessibility_label(move || {
@@ -671,13 +675,10 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
         .rounded_full()
         .bg(move || tint().opacity(0.12))
         .child(lucide_icon(
-            move || -> SharedString {
-                match status.get() {
-                    PathValidation::Empty => icons::CIRCLE_DOT,
-                    PathValidation::Ready | PathValidation::PathCommand => icons::CHECK,
-                    PathValidation::Missing => icons::ALERT_TRIANGLE,
-                }
-                .into()
+            move || match status.get() {
+                PathValidation::Empty => Lucide::CircleDot,
+                PathValidation::Ready | PathValidation::PathCommand => Lucide::Check,
+                PathValidation::Missing => Lucide::TriangleExclamationPoint,
             },
             10.5,
             move || color(tint()),

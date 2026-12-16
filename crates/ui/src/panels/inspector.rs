@@ -18,7 +18,7 @@ use crate::controls::{
     section_header, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
 
@@ -255,14 +255,14 @@ pub fn inspector_body() -> impl IntoElement {
                         .justify_between()
                         .gap_1p5()
                         .child(primary_icon_button(
-                            icons::SCAN_EYE,
-                            move || -> SharedString {
+                            || {
                                 if inspector_busy() {
-                                    format!("{}...", nsh_core::t!("panels.inspector_capture")).into()
+                                    Lucide::LoaderCircle
                                 } else {
-                                    nsh_core::t!("panels.inspector_capture").into()
+                                    Lucide::ScanEye
                                 }
                             },
+                            tr("panels.inspector_capture"),
                             trigger_inspector_capture,
                         ))
                         .child(when(
@@ -283,7 +283,7 @@ pub fn inspector_body() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(lucide_icon(icons::FILTER, 13.0, move || {
+                        .child(lucide_icon(Lucide::Funnel, 13.0, move || {
                             color(theme().muted_foreground)
                         }))
                         .child(
@@ -393,7 +393,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                         move || filtered_inspector_nodes().is_empty(),
                         || {
                             empty_state_card(
-                                icons::LAYERS,
+                                Lucide::Layers,
                                 tr("panels.inspector_tree_title"),
                                 tr("panels.inspector_empty"),
                             )
