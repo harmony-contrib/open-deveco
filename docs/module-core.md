@@ -22,8 +22,8 @@
 `AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs)）持有 12 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
 
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover 与定义跳转
-- `project: Arc<dyn ProjectService>` — 工程解析、文件 CRUD、`$r()` 索引、大纲、SQLite 历史与设置、磁盘监听
-- `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `drain_output` / `cancel_active`
+- `project: Arc<dyn ProjectService>` — 工程解析、文件 CRUD、`$r()` 索引、大纲、OHPM 模块与仓库搜索、SQLite 历史与设置、磁盘监听
+- `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_ohpm_install` / `drain_output` / `cancel_active`
 - `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
 - `preview: Arc<dyn PreviewService>` — 预览器状态与启停（Phase 6）

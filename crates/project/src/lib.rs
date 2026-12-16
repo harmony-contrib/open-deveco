@@ -1,6 +1,7 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
 mod db;
+mod ohpm;
 mod scanner;
 mod toolchain;
 mod watcher;
@@ -8,8 +9,8 @@ mod watcher;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreResult, LogRecordLevel, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ToolchainSettings,
+    CoreResult, LogRecordLevel, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo,
+    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, ToolchainSettings,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -231,6 +232,28 @@ impl ProjectService for ProjectManager {
         resource_expr: &str,
     ) -> CoreResult<Option<String>> {
         scanner::resolve_resource(workspace_root, resource_expr)
+    }
+
+    fn list_ohpm_modules(&self, workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
+        ohpm::list_ohpm_modules(workspace_root)
+    }
+
+    fn update_ohpm_dependency(
+        &self,
+        oh_package_path: &Path,
+        package_name: &str,
+        version: Option<&str>,
+    ) -> CoreResult<PathBuf> {
+        ohpm::update_ohpm_dependency(oh_package_path, package_name, version)
+    }
+
+    fn search_ohpm_registry(
+        &self,
+        custom_host: Option<&str>,
+        keywords: &str,
+        page: u32,
+    ) -> CoreResult<OhpmSearchResult> {
+        ohpm::search_ohpm_registry(custom_host, keywords, page)
     }
 }
 

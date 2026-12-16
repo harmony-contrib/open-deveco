@@ -467,3 +467,36 @@ pub enum IdeEvent {
         line: String,
     },
 }
+
+/// 工程中单个模块/根目录的 `oh-package.json5` 依赖摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OhpmModuleDeps {
+    pub module_name: String,
+    pub oh_package_path: PathBuf,
+    pub package_dir: PathBuf,
+    pub dependencies: Vec<(String, String)>,
+}
+
+/// OHPM 在线仓库返回的单个包条目（兼容官方与自建私服）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OhpmRegistryPackage {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub org: Option<String>,
+    pub author_name: String,
+    pub latest_version: String,
+    pub license: String,
+    pub keywords: Vec<String>,
+    pub likes: i64,
+    pub popularity: i64,
+}
+
+/// OHPM 仓库分页搜索结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OhpmSearchResult {
+    pub total: usize,
+    pub page: u32,
+    pub pages: usize,
+    pub rows: Vec<OhpmRegistryPackage>,
+}

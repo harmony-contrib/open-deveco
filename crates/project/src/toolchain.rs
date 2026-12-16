@@ -20,10 +20,21 @@ pub fn detect_toolchain_settings() -> ToolchainSettings {
     if let Some(java) = java_home.as_deref() {
         extra_bins.push(Path::new(java).join("bin"));
     }
+    if let Some(cargo_home) = env::var_os("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        extra_bins.push(cargo_home.join("bin"));
+    } else if let Some(home) = dirs::home_dir() {
+        extra_bins.push(home.join(".cargo/bin"));
+    }
 
     ToolchainSettings {
         sdk_path,
-        ohpm_path: find_executable(&["ohpm", "ohpm.bat", "ohpm.cmd"], &extra_bins),
+        ohpm_path: find_executable(
+            &["ohpm", "ohpm.bat", "ohpm.cmd", "ohpm-rs", "ohpm-rs.exe"],
+            &extra_bins,
+        ),
         hvigorw_path: find_executable(&["hvigorw", "hvigorw.bat", "hvigorw.cmd"], &extra_bins),
         hdc_path: find_executable(&["hdc", "hdc.exe"], &extra_bins),
         node_path: find_executable(&["node", "node.exe"], &extra_bins),

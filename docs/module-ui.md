@@ -14,7 +14,7 @@
 | [../crates/ui/src/store.rs](../crates/ui/src/store.rs) | `IdeState` 全局响应式信号仓库：工程树、多标签/拆分/固定、构建线程与流轮询、HiLog 过滤、设置读写 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、语言与日志等级卡片） |
-| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区（菜单标题栏、配置条、左/右工具条、多标签编辑器、Build/Problems/HiLog/Terminal、弹窗） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区（菜单标题栏、配置条、左/右工具条、多标签编辑器、右侧 OHPM 包管理面板、Build/Problems/HiLog/Terminal、弹窗） |
 | [../crates/ui/src/settings.rs](../crates/ui/src/settings.rs) | SDK 与工具链路径设置弹窗（自动探测与 SQLite 保存） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |

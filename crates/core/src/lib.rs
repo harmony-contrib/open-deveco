@@ -12,7 +12,8 @@ pub use model::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
     DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, LanguageId, LaunchConfig,
-    LocationLink, LogRecordLevel, LanguageToolchainReport, ModuleInfo, ModuleKind, OutlineSymbol, PreviewState,
+    LocationLink, LogRecordLevel, LanguageToolchainReport, ModuleInfo, ModuleKind, OhpmModuleDeps,
+    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PreviewState,
     ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
     SigningConfig, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
 };

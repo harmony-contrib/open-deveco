@@ -11,8 +11,9 @@ use open_deveco_core::{
     BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugBackendKind, DebugSessionConfig,
     DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus, DeviceInfo, DeviceState,
     Diagnostic, HiLogEntry, HiLogLevel, HoverInfo, LanguageId, LaunchConfig, LocationLink,
-    LogRecordLevel, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SourceBreakpoint, TextPosition, ToolchainSettings,
+    LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
+    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, SourceBreakpoint, TextPosition, ToolchainSettings,
 };
 
 use crate::i18n::{self, LanguageOption};
@@ -116,6 +117,7 @@ pub enum RightPanelTab {
     Inspector,
     Profiler,
     Device,
+    Ohpm,
 }
 
 impl RightPanelTab {
@@ -125,12 +127,19 @@ impl RightPanelTab {
             Self::Inspector => "tabs.inspector",
             Self::Profiler => "tabs.profiler",
             Self::Device => "tabs.device",
+            Self::Ohpm => "tabs.ohpm",
         }
     }
 
     pub fn label(self) -> SharedString {
         nsh_core::t!(self.i18n_key()).into()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OhpmTab {
+    Online,
+    Installed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +262,18 @@ struct IdeState {
     debug_eval_result: Option<SharedString>,
     debug_console_logs: Vec<SharedString>,
     last_paused_location: Option<(Option<PathBuf>, u32)>,
+    ohpm_tab: OhpmTab,
+    ohpm_modules: Vec<OhpmModuleDeps>,
+    ohpm_selected_module: usize,
+    ohpm_search_query: String,
+    ohpm_use_custom_host: bool,
+    ohpm_custom_host: String,
+    ohpm_page: u32,
+    ohpm_pages: usize,
+    ohpm_total: usize,
+    ohpm_results: Vec<OhpmRegistryPackage>,
+    ohpm_busy: bool,
+    ohpm_notice: Option<SharedString>,
 }
 
 enum BuildJobKind {
@@ -284,6 +305,28 @@ static PENDING_BUILD_RX: OnceLock<Mutex<Option<Receiver<BuildJobOutcome>>>> = On
 
 fn build_rx_slot() -> &'static Mutex<Option<Receiver<BuildJobOutcome>>> {
     PENDING_BUILD_RX.get_or_init(|| Mutex::new(None))
+}
+
+struct OhpmSearchOutcome {
+    append: bool,
+    result: Result<OhpmSearchResult, String>,
+}
+
+struct OhpmOpOutcome {
+    pkg_name: String,
+    report: Result<BuildReport, String>,
+}
+
+static PENDING_OHPM_SEARCH_RX: OnceLock<Mutex<Option<Receiver<OhpmSearchOutcome>>>> =
+    OnceLock::new();
+static PENDING_OHPM_OP_RX: OnceLock<Mutex<Option<Receiver<OhpmOpOutcome>>>> = OnceLock::new();
+
+fn ohpm_search_rx_slot() -> &'static Mutex<Option<Receiver<OhpmSearchOutcome>>> {
+    PENDING_OHPM_SEARCH_RX.get_or_init(|| Mutex::new(None))
+}
+
+fn ohpm_op_rx_slot() -> &'static Mutex<Option<Receiver<OhpmOpOutcome>>> {
+    PENDING_OHPM_OP_RX.get_or_init(|| Mutex::new(None))
 }
 
 impl Default for IdeState {
@@ -418,6 +461,18 @@ impl Default for IdeState {
             debug_eval_result: None,
             debug_console_logs: Vec::new(),
             last_paused_location: None,
+            ohpm_tab: OhpmTab::Online,
+            ohpm_modules: Vec::new(),
+            ohpm_selected_module: 0,
+            ohpm_search_query: String::new(),
+            ohpm_use_custom_host: false,
+            ohpm_custom_host: String::new(),
+            ohpm_page: 1,
+            ohpm_pages: 1,
+            ohpm_total: 0,
+            ohpm_results: Vec::new(),
+            ohpm_busy: false,
+            ohpm_notice: None,
         }
     }
 }
@@ -737,6 +792,10 @@ pub fn import_and_open_project(folder: PathBuf) {
         })
         .unwrap_or_default();
     let watch_err = services.project.watch_workspace(&project.root).err();
+    let ohpm_modules = services
+        .project
+        .list_ohpm_modules(&project.root)
+        .unwrap_or_default();
 
     let root_display = project.root.display().to_string();
 
@@ -759,6 +818,9 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.outline = initial_outline;
         s.diagnostics = initial_diagnostics;
         s.pending_jump = None;
+        s.ohpm_modules = ohpm_modules;
+        s.ohpm_selected_module = 0;
+        s.ohpm_notice = None;
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
         s.selected_module = module_label;
@@ -2194,13 +2256,57 @@ pub fn poll_runtime_streams() {
         }
     };
 
+    let ohpm_search_done = {
+        let mut guard = ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(out) => {
+                    *guard = None;
+                    Some(out)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    };
+
+    let ohpm_op_done = {
+        let mut guard = ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = guard.as_ref() {
+            match rx.try_recv() {
+                Ok(out) => {
+                    *guard = None;
+                    Some(out)
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *guard = None;
+                    None
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            }
+        } else {
+            None
+        }
+    };
+
     let debug_changed = match (&live_debug_snap, state().with(|s| s.debug_snapshot.clone())) {
         (Some(new_s), Some(old_s)) => new_s != &old_s,
         (Some(_), None) => true,
         _ => false,
     };
 
-    if streamed.is_empty() && hilogs.is_empty() && finished.is_none() && !debug_changed {
+    if streamed.is_empty()
+        && hilogs.is_empty()
+        && finished.is_none()
+        && ohpm_search_done.is_none()
+        && ohpm_op_done.is_none()
+        && !debug_changed
+    {
         return;
     }
 
@@ -2238,6 +2344,78 @@ pub fn poll_runtime_streams() {
                 s.last_paused_location = None;
             }
             s.debug_snapshot = Some(snap);
+        }
+        if let Some(search_out) = ohpm_search_done {
+            s.ohpm_busy = false;
+            match search_out.result {
+                Ok(res) => {
+                    s.ohpm_page = res.page;
+                    s.ohpm_pages = res.pages;
+                    s.ohpm_total = res.total;
+                    if search_out.append {
+                        for row in res.rows {
+                            if !s.ohpm_results.iter().any(|r| r.name == row.name) {
+                                s.ohpm_results.push(row);
+                            }
+                        }
+                    } else {
+                        s.ohpm_results = res.rows;
+                    }
+                    let msg = format!(
+                        "{}{} ({}/{})",
+                        nsh_core::t!("status.ohpm_search_done"),
+                        s.ohpm_total,
+                        s.ohpm_page,
+                        s.ohpm_pages
+                    );
+                    s.ohpm_notice = Some(msg.clone().into());
+                    s.status_message = StatusText::Custom(msg.into());
+                }
+                Err(err) => {
+                    s.ohpm_notice = Some(err.clone().into());
+                    s.status_message = StatusText::Custom(err.into());
+                }
+            }
+        }
+        if let Some(op_out) = ohpm_op_done {
+            s.ohpm_busy = false;
+            if let Ok(mods) = services.project.list_ohpm_modules(&s.project.root) {
+                s.ohpm_modules = mods;
+                if s.ohpm_selected_module >= s.ohpm_modules.len() {
+                    s.ohpm_selected_module = 0;
+                }
+            }
+            match op_out.report {
+                Ok(rep) if rep.success => {
+                    let msg = format!(
+                        "{}: {}",
+                        nsh_core::t!("status.ohpm_install_done"),
+                        op_out.pkg_name
+                    );
+                    s.ohpm_notice = Some(msg.clone().into());
+                    s.status_message = StatusText::Custom(msg.into());
+                    push_log(s, format!("[ohpm] Installed/synced {}", op_out.pkg_name));
+                }
+                Ok(_) => {
+                    let msg = format!(
+                        "{}: {}",
+                        nsh_core::t!("status.ohpm_install_failed"),
+                        op_out.pkg_name
+                    );
+                    s.ohpm_notice = Some(msg.clone().into());
+                    s.status_message = StatusText::Custom(msg.into());
+                }
+                Err(err) => {
+                    let msg = format!(
+                        "{}{}",
+                        nsh_core::t!("status.ohpm_updated_manifest"),
+                        op_out.pkg_name
+                    );
+                    s.ohpm_notice = Some(format!("{msg} ({err})").into());
+                    s.status_message = StatusText::Custom(msg.into());
+                    push_log(s, format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name));
+                }
+            }
         }
         if let Some(outcome) = finished {
             s.build_busy = false;
@@ -3634,4 +3812,301 @@ pub fn lookup_definition(line: u32, column: u32, jump: bool) -> Option<LocationL
         }
     }
     found
+}
+
+pub fn ohpm_tab() -> OhpmTab {
+    state().with(|s| s.ohpm_tab)
+}
+
+pub fn set_ohpm_tab(tab: OhpmTab) {
+    state().update(|s| s.ohpm_tab = tab);
+    if tab == OhpmTab::Installed {
+        refresh_ohpm_modules();
+    }
+}
+
+pub fn ohpm_modules() -> Vec<OhpmModuleDeps> {
+    state().with(|s| s.ohpm_modules.clone())
+}
+
+pub fn ohpm_active_module() -> Option<OhpmModuleDeps> {
+    state().with(|s| {
+        s.ohpm_modules
+            .get(s.ohpm_selected_module)
+            .or_else(|| s.ohpm_modules.first())
+            .cloned()
+    })
+}
+
+pub fn cycle_ohpm_module() {
+    state().update(|s| {
+        if !s.ohpm_modules.is_empty() {
+            s.ohpm_selected_module = (s.ohpm_selected_module + 1) % s.ohpm_modules.len();
+        }
+    });
+}
+
+pub fn refresh_ohpm_modules() {
+    let services = app_services();
+    let root = state().with(|s| s.project.root.clone());
+    if let Ok(mods) = services.project.list_ohpm_modules(&root) {
+        state().update(|s| {
+            s.ohpm_modules = mods;
+            if s.ohpm_selected_module >= s.ohpm_modules.len() {
+                s.ohpm_selected_module = 0;
+            }
+        });
+    }
+}
+
+pub fn ohpm_search_query() -> String {
+    state().with(|s| s.ohpm_search_query.clone())
+}
+
+pub fn set_ohpm_search_query(query: String) {
+    state().update(|s| s.ohpm_search_query = query);
+}
+
+pub fn ohpm_use_custom_host() -> bool {
+    state().with(|s| s.ohpm_use_custom_host)
+}
+
+pub fn toggle_ohpm_custom_host() {
+    state().update(|s| s.ohpm_use_custom_host = !s.ohpm_use_custom_host);
+}
+
+pub fn ohpm_custom_host() -> String {
+    state().with(|s| s.ohpm_custom_host.clone())
+}
+
+pub fn set_ohpm_custom_host(host: String) {
+    state().update(|s| s.ohpm_custom_host = host);
+}
+
+pub fn ohpm_results() -> Vec<OhpmRegistryPackage> {
+    state().with(|s| s.ohpm_results.clone())
+}
+
+pub fn ohpm_page_summary() -> SharedString {
+    state().with(|s| {
+        if s.ohpm_results.is_empty() {
+            SharedString::default()
+        } else {
+            format!("{} · {}/{}", s.ohpm_total, s.ohpm_page, s.ohpm_pages).into()
+        }
+    })
+}
+
+pub fn ohpm_can_next_page() -> bool {
+    state().with(|s| !s.ohpm_busy && (s.ohpm_page as usize) < s.ohpm_pages)
+}
+
+pub fn ohpm_busy() -> bool {
+    state().with(|s| s.ohpm_busy)
+}
+
+pub fn ohpm_notice() -> Option<SharedString> {
+    state().with(|s| s.ohpm_notice.clone())
+}
+
+pub fn ohpm_installed_version_for(pkg_name: &str) -> Option<String> {
+    state().with(|s| {
+        let active = s
+            .ohpm_modules
+            .get(s.ohpm_selected_module)
+            .or_else(|| s.ohpm_modules.first())?;
+        active
+            .dependencies
+            .iter()
+            .find(|(name, _)| name == pkg_name)
+            .map(|(_, ver)| ver.clone())
+    })
+}
+
+pub fn ohpm_search(next_page: bool) {
+    let services = app_services();
+    let (busy, query, use_custom, custom_host, current_page) = state().with(|s| {
+        (
+            s.ohpm_busy,
+            s.ohpm_search_query.clone(),
+            s.ohpm_use_custom_host,
+            s.ohpm_custom_host.clone(),
+            s.ohpm_page,
+        )
+    });
+    if busy {
+        return;
+    }
+    let page = if next_page { current_page.saturating_add(1) } else { 1 };
+    let host = if use_custom && !custom_host.trim().is_empty() {
+        Some(custom_host)
+    } else {
+        None
+    };
+
+    state().update(|s| {
+        s.ohpm_busy = true;
+        s.ohpm_notice = Some(nsh_core::t!("status.ohpm_searching").into());
+        s.status_message = StatusText::Key("status.ohpm_searching");
+    });
+
+    let (tx, rx) = mpsc::channel();
+    *ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        let result = services
+            .project
+            .search_ohpm_registry(host.as_deref(), &query, page)
+            .map_err(|e| e.to_string());
+        let _ = tx.send(OhpmSearchOutcome {
+            append: next_page,
+            result,
+        });
+    });
+}
+
+fn spawn_ohpm_install_job(pkg_name: String, package_dir: PathBuf, toolchain: ToolchainSettings) {
+    let services = app_services();
+    let (tx, rx) = mpsc::channel();
+    *ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        let report = services
+            .build
+            .run_ohpm_install(&package_dir, &toolchain)
+            .map_err(|e| e.to_string());
+        let _ = tx.send(OhpmOpOutcome { pkg_name, report });
+    });
+}
+
+pub fn ohpm_install_or_update(pkg_name: String, latest_version: String) {
+    let services = app_services();
+    let (busy, module_opt, toolchain) = state().with(|s| {
+        let mod_opt = s
+            .ohpm_modules
+            .get(s.ohpm_selected_module)
+            .or_else(|| s.ohpm_modules.first())
+            .cloned();
+        (s.ohpm_busy, mod_opt, s.toolchain.clone())
+    });
+    if busy {
+        return;
+    }
+    let Some(module) = module_opt else {
+        state().update(|s| {
+            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into());
+        });
+        return;
+    };
+    let ver_spec = format!("^{}", latest_version.trim_start_matches('^'));
+    match services
+        .project
+        .update_ohpm_dependency(&module.oh_package_path, &pkg_name, Some(&ver_spec))
+    {
+        Ok(pkg_dir) => {
+            refresh_ohpm_modules();
+            state().update(|s| {
+                s.ohpm_busy = true;
+                s.ohpm_notice = Some(
+                    format!("{}{pkg_name}@{ver_spec}", nsh_core::t!("status.ohpm_installing"))
+                        .into(),
+                );
+                s.status_message = StatusText::Custom(
+                    format!("{}{pkg_name}", nsh_core::t!("status.ohpm_installing")).into(),
+                );
+            });
+            spawn_ohpm_install_job(pkg_name, pkg_dir, toolchain);
+        }
+        Err(err) => {
+            state().update(|s| s.ohpm_notice = Some(format!("{err}").into()));
+        }
+    }
+}
+
+pub fn ohpm_remove_dependency(pkg_name: String) {
+    let services = app_services();
+    let (busy, module_opt, toolchain) = state().with(|s| {
+        let mod_opt = s
+            .ohpm_modules
+            .get(s.ohpm_selected_module)
+            .or_else(|| s.ohpm_modules.first())
+            .cloned();
+        (s.ohpm_busy, mod_opt, s.toolchain.clone())
+    });
+    if busy {
+        return;
+    }
+    let Some(module) = module_opt else {
+        return;
+    };
+    match services
+        .project
+        .update_ohpm_dependency(&module.oh_package_path, &pkg_name, None)
+    {
+        Ok(pkg_dir) => {
+            refresh_ohpm_modules();
+            state().update(|s| {
+                s.ohpm_busy = true;
+                s.ohpm_notice = Some(
+                    format!("{}{pkg_name}", nsh_core::t!("status.ohpm_installing")).into(),
+                );
+            });
+            spawn_ohpm_install_job(pkg_name, pkg_dir, toolchain);
+        }
+        Err(err) => {
+            state().update(|s| s.ohpm_notice = Some(format!("{err}").into()));
+        }
+    }
+}
+
+pub fn ohpm_run_install_active() {
+    let (busy, module_opt, toolchain) = state().with(|s| {
+        let mod_opt = s
+            .ohpm_modules
+            .get(s.ohpm_selected_module)
+            .or_else(|| s.ohpm_modules.first())
+            .cloned();
+        (s.ohpm_busy, mod_opt, s.toolchain.clone())
+    });
+    if busy {
+        return;
+    }
+    let Some(module) = module_opt else {
+        state().update(|s| {
+            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into());
+        });
+        return;
+    };
+    state().update(|s| {
+        s.ohpm_busy = true;
+        s.ohpm_notice = Some(
+            format!("{}{}", nsh_core::t!("status.ohpm_installing"), module.module_name).into(),
+        );
+    });
+    spawn_ohpm_install_job(module.module_name, module.package_dir, toolchain);
+}
+
+pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
+    let (use_custom, custom_host) =
+        state().with(|s| (s.ohpm_use_custom_host, s.ohpm_custom_host.clone()));
+    let encoded: String = pkg_name
+        .as_bytes()
+        .iter()
+        .map(|b| {
+            let ch = *b as char;
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+                ch.to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let url = if use_custom && !custom_host.trim().is_empty() {
+        let base = custom_host.trim().trim_end_matches('/');
+        match pkg_id {
+            Some(id) => format!("{base}/#/cn/detail/{encoded}?id={id}"),
+            None => format!("{base}/#/cn/detail/{encoded}"),
+        }
+    } else {
+        format!("https://ohpm.openharmony.cn/#/cn/detail/{encoded}")
+    };
+    let _ = nsh_core::element::open_url(url);
 }

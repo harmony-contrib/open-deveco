@@ -74,6 +74,12 @@ pub(crate) fn toolchain_env_and_paths(
             }
         }
     }
+    if let Some(cargo_home) = env::var_os("CARGO_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        path_dirs.push(cargo_home.join("bin"));
+    }
 
     (env_pairs, path_dirs)
 }

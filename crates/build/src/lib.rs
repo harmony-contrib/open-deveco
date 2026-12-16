@@ -74,9 +74,9 @@ impl BuildRunner {
 
     fn resolve_ohpm(toolchain: &ToolchainSettings, extra_path_dirs: &[PathBuf]) -> Option<PathBuf> {
         let names = if cfg!(target_os = "windows") {
-            &["ohpm.bat", "ohpm.cmd", "ohpm"][..]
+            &["ohpm.bat", "ohpm.cmd", "ohpm", "ohpm-rs.exe", "ohpm-rs"][..]
         } else {
-            &["ohpm"][..]
+            &["ohpm", "ohpm-rs"][..]
         };
         resolve_executable(toolchain.ohpm_path.as_deref(), names, extra_path_dirs)
     }
@@ -332,6 +332,47 @@ impl BuildService for BuildRunner {
     fn cancel_active(&self) -> CoreResult<()> {
         self.cancel_flag.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn run_ohpm_install(
+        &self,
+        package_dir: &Path,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<BuildReport> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        let (extra_env, extra_path_dirs) = toolchain_env_and_paths(toolchain);
+        let ohpm = Self::resolve_ohpm(toolchain, &extra_path_dirs).ok_or_else(|| {
+            CoreError::ProcessFailed(
+                "ohpm / ohpm-rs executable not found (configure ohpm path in Toolchain Settings or install ohpm-rs)"
+                    .to_owned(),
+            )
+        })?;
+        log::info!(
+            "Running {} install in {}",
+            ohpm.display(),
+            package_dir.display()
+        );
+        let res = run_streaming_command(
+            &CommandSpec {
+                program: ohpm,
+                args: vec!["install".to_owned()],
+                cwd: package_dir.to_path_buf(),
+                extra_env,
+                extra_path_dirs,
+                timeout: Duration::from_secs(300),
+            },
+            &self.stream_output,
+            &self.cancel_flag,
+        )?;
+        let diagnostics = parser::parse_diagnostics(package_dir, &res.lines);
+        Ok(BuildReport {
+            success: res.success(),
+            artifact: None,
+            logs: res.lines,
+            diagnostics,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 

@@ -38,7 +38,7 @@
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **`crates/build` 核心替换依赖**：直接填补 `PLACEHOLDER-06` 纯 Rust 签名空白，彻底摆脱对 `JAVA_HOME` 与 `hap-sign-tool.jar` 的强依赖 |
-| **`harmony-contrib/ohpm-rs`** | `harmony-contrib` | 纯 Rust 重写的 OpenHarmony 包管理器（包含 `ohpm-core` crate），支持环境变量免交互认证发布与 `cache_hardlink` 硬链接缓存 | **`crates/build` 替换 / 备份官方 `ohpm`**：无需依赖 Node.js 版官方 `ohpm`，也可直接复用 `ohpm-core` 做图形化包搜索与安装 |
+| **`harmony-contrib/ohpm-rs`** | `harmony-contrib` | 纯 Rust 重写的 OpenHarmony 包管理器 CLI（注意：其内部 `ohpm-core/LICENSE` 为 `All rights reserved` 未开源授权，严禁以 Rust Crate 形式内嵌至本项目 GPL-3.0 核心源码中） | **`crates/build` 外部 CLI 备份替代方案**：通过 `ToolchainSettings::ohpm_path` / `$CARGO_HOME/bin` / `PATH` 以外部子进程方式调度 `ohpm-rs` CLI 替代 Node.js 版官方 `ohpm` |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/lsp` & 编辑器语法折叠/大纲备份**：补充或备份当前 `oxc_parser` 预处理方案，用于增量代码高亮、精确结构大纲与 `EditorFoldRange` 折叠计算 |
 | **`harmony-contrib/ohos-qemu`** | `harmony-contrib` | OpenHarmony 标准系统 QEMU 虚拟机镜像与宿主机启动配置 | **`crates/device` 开源模拟器主用参考 / 闭源模拟器备份**：填补 `PLACEHOLDER-03` 中桌面无真机调试的模拟器运行空白（启动后通过 `hdc` 连接） |
 | **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配，以及 `PLACEHOLDER-08` 中 Rust+ArkTS 混合应用工程模板 |
@@ -91,7 +91,7 @@ DevEco Studio 能识别多 Module（Entry/Feature/HAR/HSP）、解析 `$r('app.s
 | **工程结构探测** | `ohosvscode/project-detector`（`@arkts/project-detector`） | `ohosvscode`（Rust + NAPI） | 扫描工作区、解析 `build-profile.json5`、识别 Hvigor 模块与资源目录、支持 `$r` 资源索引定位 | Rust 编写，可直接抽取其 Rust Core crate 复用 |
 | **配置文件类型定义** | `@arkts/types`（`packages/types`）+ 自研 Rust Structs | `ohosvscode/arkTS` | `AppScope/app.json5`、`module.json5`、`hvigorfile.ts`、`oh-package.json5` 强类型模型 | Rust 端需配合 `serde` + `json5` 反序列化 |
 | **资源映射与 `$r` 跳转** | `[占位: HarmonyOS Resource Indexer (Rust)]` | 需自研或从 `project-detector` 扩展 | 解析 `resources/`（base、zh_CN、en_US、dark 等限定符目录）并生成虚拟符号供 LSP 跳转/补全 | **`[占位 / 需补强]`** |
-| **包管理集成（OHPM）** | `harmony-contrib/ohpm-rs`（`ohpm-rs` CLI / `ohpm-core` crate）或官方 `ohpm` CLI 封装 | `harmony-contrib` / Huawei Command Line Tools | 执行 `ohpm install/update/publish`，`ohpm-rs` 可作为**纯 Rust 替代方案**去除对 Node.js 版官方 `ohpm` 的强依赖，并复用 `ohpm-core` 实现图形化依赖搜索、Registry 交互与硬链接缓存 | 优先 CLI 调用，后续可直连 `ohpm-core` |
+| **包管理集成（OHPM）** | 官方 `ohpm` CLI / 外部 `ohpm-rs` CLI + 自研 `ureq` Registry 客户端 + `json5` 清单编辑 | Huawei Command Line Tools / `dove-ohos/ohpm_dashboard`（GPL-2.0 参考） | `crates/project/src/ohpm.rs` 实现官方及私有 OHPM 仓库检索与多模块 `oh-package.json5` 读写；`crates/build` 通过外部子进程调用 `ohpm` / `ohpm-rs` 执行依赖安装；`crates/ui` 在右侧边栏提供 OHPM 包管理面板 | **已接入（仅外部 CLI 调度，不直连未授权 `ohpm-core` crate）** |
 
 ---
 

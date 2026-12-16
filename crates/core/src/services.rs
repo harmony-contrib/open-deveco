@@ -5,9 +5,10 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig,
     DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo,
-    LanguageId, LanguageToolchainReport, LaunchConfig, LocationLink, LogRecordLevel, OutlineSymbol,
-    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, SourceBreakpoint, TextPosition, ToolchainSettings,
+    LanguageId, LanguageToolchainReport, LaunchConfig, LocationLink, LogRecordLevel,
+    OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SourceBreakpoint, TextPosition,
+    ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -81,6 +82,25 @@ pub trait ProjectService: Send + Sync {
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn take_workspace_changed(&self) -> bool;
     fn resolve_resource(&self, workspace_root: &Path, resource_expr: &str) -> CoreResult<Option<String>>;
+    fn list_ohpm_modules(&self, _workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
+        Ok(Vec::new())
+    }
+    fn update_ohpm_dependency(
+        &self,
+        _oh_package_path: &Path,
+        _package_name: &str,
+        _version: Option<&str>,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("oh-package.json5 update"))
+    }
+    fn search_ohpm_registry(
+        &self,
+        _custom_host: Option<&str>,
+        _keywords: &str,
+        _page: u32,
+    ) -> CoreResult<OhpmSearchResult> {
+        Err(crate::CoreError::NotImplemented("ohpm registry search"))
+    }
 }
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
@@ -113,6 +133,13 @@ pub trait BuildService: Send + Sync {
     }
     fn cancel_active(&self) -> CoreResult<()> {
         Ok(())
+    }
+    fn run_ohpm_install(
+        &self,
+        _package_dir: &Path,
+        _toolchain: &ToolchainSettings,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("ohpm install"))
     }
 }
 
