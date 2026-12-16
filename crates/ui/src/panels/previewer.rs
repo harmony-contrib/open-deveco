@@ -248,7 +248,7 @@ pub fn previewer_body() -> impl IntoElement {
                             .unwrap_or_else(|| "ArkUI".to_owned())
                             .into()
                     },
-                    move || theme().primary,
+                    move || theme().ring,
                 ))
                 .child(badge_pill(
                     move || -> SharedString {
@@ -264,9 +264,9 @@ pub fn previewer_body() -> impl IntoElement {
                     },
                     move || {
                         if preview_snapshot().is_some_and(|s| s.rich_previewer_path.is_some()) {
-                            AdaptiveColor::from(hsla(0.38, 0.56, 0.34, 1.0))
+                            crate::theme::SUCCESS
                         } else {
-                            theme().secondary
+                            theme().muted_foreground
                         }
                     },
                 )),
@@ -398,7 +398,8 @@ pub fn previewer_body() -> impl IntoElement {
 fn preview_device_frame() -> impl IntoElement {
     view()
         .w(move || px(preview_device().width_pt()))
-        .h(move || px(preview_device().height_pt()))
+        .max_w(relative(1.0))
+        .aspect_ratio(move || preview_device().width_pt() / preview_device().height_pt())
         .p_2()
         .rounded(move || px(preview_device().bezel_radius_pt()))
         .bg(hsla(0.62, 0.14, 0.12, 1.0))

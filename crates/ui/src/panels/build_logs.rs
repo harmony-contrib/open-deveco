@@ -16,16 +16,8 @@ pub fn logs_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .h(px(28.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
+            super::panel_toolbar()
                 .justify_end()
-                .gap_1p5()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
                 .child(when(store::build_busy, || {
                     secondary_button(tr("panels.build_cancel"), store::cancel_active_build)
                 }))

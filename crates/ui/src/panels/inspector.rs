@@ -8,13 +8,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nsh_base::{button, input, resizable_panel, theme, v_resizable};
+use nsh_base::{button, resizable_panel, theme, v_resizable};
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::{DeviceState, UiInspectorNode};
 
 use crate::controls::{
-    badge_pill, empty_state_card, lucide_icon, primary_icon_button, section_header, version_badge,
+    badge_pill, empty_state_card, item_background, lucide_icon, primary_icon_button,
+    section_header, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons;
@@ -234,7 +235,7 @@ pub fn inspector_body() -> impl IntoElement {
                             SharedString::from(format!("{filtered}/{total}"))
                         }
                     },
-                    move || theme().primary,
+                    move || theme().ring,
                 )
                 .into_element(),
             ),
@@ -286,22 +287,11 @@ pub fn inspector_body() -> impl IntoElement {
                             color(theme().muted_foreground)
                         }))
                         .child(
-                            input()
+                            text_field()
                                 .flex_1()
-                                .min_w(px(0.0))
-                                .h(px(26.0))
-                                .px_2()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().background)
-                                .border_1()
-                                .border_color(move || theme().border)
                                 .value(inspector_filter)
                                 .on_change(move |val: &str| set_inspector_filter(val.to_owned()))
-                                .placeholder(tr_string("panels.inspector_filter_placeholder"))
-                                .placeholder_color(|| color(theme().muted_foreground))
-                                .caret_color(|| color(theme().primary))
-                                .text_size(px(12.0))
-                                .text_color(move || theme().foreground),
+                                .placeholder(tr_string("panels.inspector_filter_placeholder")),
                         ),
                 ),
         )
@@ -444,22 +434,11 @@ fn inspector_tree_pane() -> impl IntoElement {
                                 .pl(indent)
                                 .pr_2()
                                 .py_1()
-                                .rounded(px(4.0))
-                                .bg(move || {
-                                    if selected() {
-                                        theme().primary
-                                    } else {
-                                        theme().background
-                                    }
-                                })
-                                .hover(|s| {
-                                    s.bg(move || {
-                                        if selected() {
-                                            theme().primary
-                                        } else {
-                                            theme().accent
-                                        }
-                                    })
+                                .rounded(move || theme().radius)
+                                .bg(move || item_background(selected(), false))
+                                .hover(|s| s.bg(move || item_background(selected(), true)))
+                                .focus_visible(|s| {
+                                    s.outline(px(2.0)).outline_color(move || theme().ring)
                                 })
                                 .flex_col()
                                 .items_start()
@@ -476,15 +455,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                 .px_1p5()
                                                 .py_0p5()
                                                 .rounded(px(3.0))
-                                                .bg(move || {
-                                                    if selected() {
-                                                        AdaptiveColor::from(hsla(
-                                                            0.60, 0.40, 0.28, 1.0,
-                                                        ))
-                                                    } else {
-                                                        theme().muted
-                                                    }
-                                                })
+                                                .bg(move || theme().muted)
                                                 .child(
                                                     text(type_label)
                                                         .text_size(px(10.5))
@@ -492,7 +463,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(move || {
                                                             if selected() {
-                                                                theme().primary_foreground
+                                                                theme().sidebar_primary_foreground
                                                             } else {
                                                                 theme().foreground
                                                             }
@@ -509,7 +480,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                     .line_height(LineHeight::Normal)
                                                     .text_color(move || {
                                                         if selected() {
-                                                            theme().primary_foreground
+                                                            theme().sidebar_primary_foreground
                                                         } else {
                                                             theme().foreground
                                                         }
@@ -517,22 +488,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                             )
                                         })
                                         .when(clickable, |v| {
-                                            v.child(
-                                                view()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_full()
-                                                    .bg(hsla(0.38, 0.56, 0.34, 1.0))
-                                                    .child(
-                                                        text("Click")
-                                                            .text_size(px(9.5))
-                                                            .line_height(LineHeight::Normal)
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(move || {
-                                                                theme().primary_foreground
-                                                            }),
-                                                    ),
-                                            )
+                                            v.child(badge_pill("Click", || crate::theme::SUCCESS))
                                         }),
                                 )
                                 .when(!bounds.is_empty(), |v| {
@@ -545,7 +501,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                             .line_height(LineHeight::Normal)
                                             .text_color(move || {
                                                 if selected() {
-                                                    theme().primary_foreground
+                                                    theme().sidebar_primary_foreground
                                                 } else {
                                                     theme().muted_foreground
                                                 }

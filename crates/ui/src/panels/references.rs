@@ -16,16 +16,7 @@ pub fn references_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .h(px(30.0))
-                .w_full()
-                .px_3()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
+            super::panel_toolbar()
                 .child(
                     text(move || -> SharedString {
                         let symbol = store::reference_symbol();
