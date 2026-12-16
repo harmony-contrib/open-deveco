@@ -324,7 +324,7 @@ impl LspService for LspManager {
                     return Ok(sidecar_items);
                 }
                 let docs = self.open_docs_snapshot();
-                Ok(oxc_engine::complete_arkts(content, pos, &docs))
+                Ok(oxc_engine::complete_arkts(path, content, pos, &docs))
             }
             LanguageId::Cpp => {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
@@ -358,7 +358,7 @@ impl LspService for LspManager {
                 return Ok(sidecar_hover);
             }
             let docs = self.open_docs_snapshot();
-            return Ok(oxc_engine::hover_arkts(content, pos, &docs));
+            return Ok(oxc_engine::hover_arkts(path, content, pos, &docs));
         }
         if lang == LanguageId::Cpp {
             let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
@@ -553,5 +553,121 @@ struct Index {
         let mut cursor = Cursor::new(wire);
         let decoded = jsonrpc::read_lsp_frame(&mut cursor).unwrap().unwrap();
         assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn completes_hovers_and_jumps_on_arkts_imports() {
+        let dir = std::env::temp_dir().join(format!("open_deveco_lsp_import_{}", std::process::id()));
+        let pkg_dir = dir.join("oh_modules/@nsh/harmonyos");
+        let _ = std::fs::create_dir_all(&pkg_dir);
+        std::fs::write(
+            pkg_dir.join("oh-package.json5"),
+            r#"{ "name": "@nsh/harmonyos", "version": "0.9.0", "main": "./index.d.ets", "description": "NSH HarmonyOS bridge" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("index.d.ets"),
+            "export declare function bindLaunchSurface(): void;\nexport declare class NshSurface {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Helper.ets"),
+            "export struct LocalCard {\n  build() {}\n}\n",
+        )
+        .unwrap();
+
+        let index_path = dir.join("Index.ets");
+        let src = "\
+import { common } from \"@kit.AbilityKit\";
+import { bindLaunchSurface, NshSurface } from \"@nsh/harmonyos\";
+import { LocalCard } from \"./Helper\";
+import hilog from \"@ohos.hilog\";
+import axios from \"@ohos/axios\";
+import { x } from \"@kit.\";
+import { y } from \"@ohos\";
+";
+        let ohpm_nested = dir.join("oh_modules/.ohpm/@ohos+axios@2.2.0/oh_modules/@ohos/axios");
+        let _ = std::fs::create_dir_all(&ohpm_nested);
+        std::fs::write(
+            ohpm_nested.join("oh-package.json5"),
+            r#"{ "name": "@ohos/axios", "version": "2.2.0", "main": "./index.d.ets", "description": "OHPM HTTP client" }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ohpm_nested.join("index.d.ets"),
+            "export declare const axios: any;\n",
+        )
+        .unwrap();
+
+        let lsp = LspManager::new();
+        lsp.open_document(&index_path, LanguageId::ArkTs, src).unwrap();
+
+        // Hover on `from` keyword
+        let hover_from = lsp
+            .hover(&index_path, src, TextPosition { line: 0, column: 19 })
+            .unwrap()
+            .expect("should hover `from` keyword");
+        assert!(hover_from.contents.contains("from"));
+
+        // Hover on `@kit.AbilityKit`
+        let hover_kit = lsp
+            .hover(&index_path, src, TextPosition { line: 0, column: 28 })
+            .unwrap()
+            .expect("should hover @kit.AbilityKit");
+        assert!(hover_kit.contents.contains("AbilityKit"));
+
+        // Hover on `@ohos.hilog`
+        let hover_ohos = lsp
+            .hover(&index_path, src, TextPosition { line: 3, column: 22 })
+            .unwrap()
+            .expect("should hover @ohos.hilog");
+        assert!(hover_ohos.contents.contains("HiLog"));
+
+        // Hover & Goto definition on OHPM installed package (`oh_modules/.ohpm/...`)
+        let hover_axios = lsp
+            .hover(&index_path, src, TextPosition { line: 4, column: 22 })
+            .unwrap()
+            .expect("should hover @ohos/axios");
+        assert!(hover_axios.contents.contains("@ohos/axios@2.2.0"));
+
+        let def_axios = lsp
+            .goto_definition(&index_path, src, TextPosition { line: 4, column: 22 })
+            .unwrap()
+            .expect("should jump to @ohos/axios entry");
+        assert!(def_axios.file.ends_with("index.d.ets"));
+
+        // Hover & Goto definition on OHPM imported symbol + package specifier
+        let hover_nsh = lsp
+            .hover(&index_path, src, TextPosition { line: 1, column: 50 })
+            .unwrap()
+            .expect("should hover @nsh/harmonyos");
+        assert!(hover_nsh.contents.contains("@nsh/harmonyos@0.9.0"));
+
+        let def_sym = lsp
+            .goto_definition(&index_path, src, TextPosition { line: 1, column: 30 })
+            .unwrap()
+            .expect("should jump to NshSurface declaration");
+        assert!(def_sym.file.ends_with("index.d.ets"));
+        assert_eq!(def_sym.range.start.line, 1);
+
+        let def_rel = lsp
+            .goto_definition(&index_path, src, TextPosition { line: 2, column: 28 })
+            .unwrap()
+            .expect("should jump to ./Helper.ets");
+        assert!(def_rel.file.ends_with("Helper.ets"));
+
+        // Completion inside `@kit.` and `@ohos` (must include both @ohos.* and OHPM @ohos/axios)
+        let comps_kit = lsp
+            .complete(&index_path, src, TextPosition { line: 5, column: 23 })
+            .unwrap();
+        assert!(comps_kit.iter().any(|c| c.label == "@kit.ArkUI"));
+
+        let comps_ohos = lsp
+            .complete(&index_path, src, TextPosition { line: 6, column: 23 })
+            .unwrap();
+        assert!(comps_ohos.iter().any(|c| c.label == "@ohos.hilog"));
+        assert!(comps_ohos.iter().any(|c| c.label == "@ohos/axios"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

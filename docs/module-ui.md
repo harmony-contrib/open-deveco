@@ -10,7 +10,8 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`TitleBarStyle::Hidden` 窗口属性设置、字体/主题/i18n 初始化及无头 UI 测试 |
+| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`TitleBarStyle::Hidden` 窗口属性设置、字体/主题/ArkTS 语言高亮/i18n 初始化及无头 UI 测试 |
+| [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（通过 `register_language` / `register_highlighter` 覆盖 `import`/`from`/`as`、包名字符串、装饰器与 ArkTS 类型关键字） |
 | [../crates/ui/src/store.rs](../crates/ui/src/store.rs) | `IdeState` 全局响应式信号仓库：工程树、多标签/拆分/固定、构建线程与流轮询、HiLog 过滤、设置读写 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、语言与日志等级卡片） |

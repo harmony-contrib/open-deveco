@@ -1122,7 +1122,8 @@ pub fn active_content() -> SharedString {
 
 fn language_for_editor(lang: LanguageId) -> SharedString {
     match lang {
-        LanguageId::ArkTs | LanguageId::TypeScript => "typescript",
+        LanguageId::ArkTs => "arkts",
+        LanguageId::TypeScript => "typescript",
         LanguageId::Json5 => "json",
         LanguageId::Cpp => "cpp",
         LanguageId::Cangjie | LanguageId::Rust => "rust",
