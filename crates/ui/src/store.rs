@@ -165,6 +165,30 @@ pub struct FileEntry {
 }
 
 #[derive(Clone)]
+enum StatusText {
+    Key(&'static str),
+    Custom(SharedString),
+}
+
+impl StatusText {
+    fn resolve(&self) -> SharedString {
+        match self {
+            Self::Key(k) => nsh_core::t!(k).into(),
+            Self::Custom(s) => s.clone(),
+        }
+    }
+}
+
+fn format_err_detail(err: &dyn std::fmt::Display) -> String {
+    let raw = err.to_string();
+    if let Some(feature) = raw.strip_prefix("feature not implemented: ") {
+        format!("{} ({feature})", nsh_core::t!("status.not_impl_prefix"))
+    } else {
+        raw
+    }
+}
+
+#[derive(Clone)]
 struct IdeState {
     ui_language: LanguageOption,
     log_level: LogRecordLevel,
@@ -196,7 +220,7 @@ struct IdeState {
     new_entry_error: Option<SharedString>,
     delete_target_rel: Option<String>,
     terminal_session_id: Option<u64>,
-    terminal_status: SharedString,
+    terminal_status: StatusText,
     pending_terminal_cd: Option<String>,
     active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
@@ -214,7 +238,7 @@ struct IdeState {
     hilog_min_level: HiLogLevel,
     hilog_filter: String,
     build_busy: bool,
-    status_message: SharedString,
+    status_message: StatusText,
     output_logs: Vec<SharedString>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -346,7 +370,7 @@ impl Default for IdeState {
             new_entry_error: None,
             delete_target_rel: None,
             terminal_session_id: None,
-            terminal_status: "Terminal idle".into(),
+            terminal_status: StatusText::Key("status.terminal_idle"),
             pending_terminal_cd: None,
             active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
@@ -364,7 +388,7 @@ impl Default for IdeState {
             hilog_min_level: HiLogLevel::Debug,
             hilog_filter: String::new(),
             build_busy: false,
-            status_message: "Ready".into(),
+            status_message: StatusText::Key("status.ready"),
             output_logs,
             diagnostics: Vec::new(),
         }
@@ -373,14 +397,14 @@ impl Default for IdeState {
 
 fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<&str>) -> SharedString {
     if devices.is_empty() {
-        return "No Device".into();
+        return nsh_core::t!("status.no_device").into();
     }
     if let Some(id) = selected_id {
         if let Some(dev) = devices.iter().find(|d| d.id == id) {
             return format!("{} ({})", dev.id, devices.len()).into();
         }
     }
-    format!("{} device(s)", devices.len()).into()
+    format!("{} ({})", devices.len(), devices.len()).into()
 }
 
 fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
@@ -412,7 +436,7 @@ pub fn set_ui_language(lang: LanguageOption) {
     log::info!("Switched UI language to {}", lang.tag());
     state().update(|s| {
         s.ui_language = lang;
-        s.status_message = i18n::tr_once("status.language_switched").into();
+        s.status_message = StatusText::Key("status.language_switched");
     });
 }
 
@@ -435,7 +459,7 @@ pub fn set_log_level(level: LogRecordLevel) {
     }
     state().update(|s| {
         s.log_level = level;
-        s.status_message = i18n::tr_once("status.log_level_switched").into();
+        s.status_message = StatusText::Key("status.log_level_switched");
         push_log(s, format!("[log] Level switched to {}", level.as_str()));
     });
 }
@@ -510,7 +534,9 @@ pub fn open_project_dialog() {
             Ok(None) => {}
             Err(err) => {
                 state().update(|s| {
-                    s.welcome_notice = Some(format!("打开项目对话框不可用: {err}").into());
+                    s.welcome_notice = Some(
+                        format!("{}: {err}", nsh_core::t!("status.err_open_dialog")).into(),
+                    );
                 });
             }
         }
@@ -535,7 +561,10 @@ pub fn create_project_stub() {
                         Ok(()) => import_and_open_project(target),
                         Err(err) => {
                             state().update(|s| {
-                                s.welcome_notice = Some(format!("创建示例工程失败: {err}").into());
+                                s.welcome_notice = Some(
+                                    format!("{}: {err}", nsh_core::t!("status.err_create_project"))
+                                        .into(),
+                                );
                             });
                         }
                     }
@@ -544,7 +573,9 @@ pub fn create_project_stub() {
             Ok(None) => {}
             Err(err) => {
                 state().update(|s| {
-                    s.welcome_notice = Some(format!("选择新建目录失败: {err}").into());
+                    s.welcome_notice = Some(
+                        format!("{}: {err}", nsh_core::t!("status.err_pick_new_dir")).into(),
+                    );
                 });
             }
         }
@@ -593,7 +624,8 @@ pub fn import_and_open_project(folder: PathBuf) {
         Ok(info) => info,
         Err(err) => {
             state().update(|s| {
-                s.welcome_notice = Some(format!("打开项目失败: {err}").into());
+                s.welcome_notice =
+                    Some(format!("{}: {err}", nsh_core::t!("status.err_open_project")).into());
             });
             return;
         }
@@ -606,7 +638,8 @@ pub fn import_and_open_project(folder: PathBuf) {
         Ok(items) => build_tree_and_files(&project.root, items),
         Err(err) => {
             state().update(|s| {
-                s.welcome_notice = Some(format!("扫描项目目录失败: {err}").into());
+                s.welcome_notice =
+                    Some(format!("{}: {err}", nsh_core::t!("status.err_scan_project")).into());
             });
             return;
         }
@@ -693,8 +726,12 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.delete_target_rel = None;
         s.selected_module = module_label;
         s.screen = AppScreen::Workspace;
-        s.welcome_notice = db_err.as_ref().map(|e| format!("SQLite 写入警告: {e}").into());
-        s.status_message = format!("Loaded {root_display}").into();
+        s.welcome_notice = db_err
+            .as_ref()
+            .map(|e| format!("{}: {e}", nsh_core::t!("status.err_sqlite_warn")).into());
+        s.status_message = StatusText::Custom(
+            format!("{}{root_display}", nsh_core::t!("status.loaded_project")).into(),
+        );
         push_log(s, initial_log);
         push_log(
             s,
@@ -864,7 +901,7 @@ pub fn collapse_all_dirs() {
             .filter(|n| n.is_dir)
             .map(|n| n.id.clone())
             .collect();
-        s.status_message = "Collapsed all folders".into();
+        s.status_message = StatusText::Key("status.collapsed_all");
     });
 }
 
@@ -888,7 +925,9 @@ pub fn locate_active_file() {
                 .and_then(|n| n.parent_id.clone());
         }
         if let Some(file) = s.files.get(idx) {
-            s.status_message = format!("Located {}", file.path).into();
+            s.status_message = StatusText::Custom(
+                format!("{}{}", nsh_core::t!("status.located_file"), file.path).into(),
+            );
         }
     });
 }
@@ -1112,7 +1151,9 @@ pub fn cycle_build_target() {
             BuildTarget::Hsp => BuildTarget::App,
             BuildTarget::App => BuildTarget::Hap,
         };
-        s.status_message = format!("Target switched to {:?}", s.selected_target).into();
+        s.status_message = StatusText::Custom(
+            format!("{}{:?}", nsh_core::t!("status.target_switched"), s.selected_target).into(),
+        );
     });
 }
 
@@ -1137,18 +1178,22 @@ pub fn refresh_devices() {
             s.selected_device_id = keep.clone();
             s.device_summary = format_device_summary(&list, keep.as_deref());
             s.devices = list;
-            s.status_message = format!("Detected {} HDC device(s)", s.devices.len()).into();
+            s.status_message = StatusText::Custom(
+                format!("{}{}", nsh_core::t!("status.devices_detected"), s.devices.len()).into(),
+            );
             push_log(s, format!("[hdc] Found {} device(s)", s.devices.len()));
         }
         Ok(_) => {
             s.devices.clear();
             s.selected_device_id = None;
-            s.device_summary = "No Device".into();
-            s.status_message = "No HDC device connected".into();
+            s.device_summary = nsh_core::t!("status.no_device").into();
+            s.status_message = StatusText::Key("status.no_hdc_device");
             push_log(s, "[hdc] No connected device found");
         }
         Err(err) => {
-            s.status_message = format!("HDC: {err}").into();
+            s.status_message = StatusText::Custom(
+                format!("{}: {}", nsh_core::t!("status.hdc_prefix"), format_err_detail(&err)).into(),
+            );
             push_log(s, format!("[hdc] Device refresh failed: {err}"));
         }
     });
@@ -1166,7 +1211,9 @@ pub fn select_device(device_id: String) {
     state().update(|s| {
         s.selected_device_id = Some(device_id.clone());
         s.device_summary = format_device_summary(&s.devices, Some(&device_id));
-        s.status_message = format!("Target device: {device_id}").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{device_id}", nsh_core::t!("status.target_device")).into(),
+        );
     });
 }
 
@@ -1230,7 +1277,7 @@ pub fn toggle_hilog() {
         let _ = services.device.stop_hilog();
         state().update(|s| {
             s.hilog_running = false;
-            s.status_message = "HiLog stopped".into();
+            s.status_message = StatusText::Key("status.hilog_stopped");
         });
         return;
     }
@@ -1242,13 +1289,22 @@ pub fn toggle_hilog() {
                 s.hilog_running = true;
                 s.show_bottom_panel = true;
                 s.active_bottom_tab = BottomTab::HiLog;
-                s.status_message = format!("HiLog streaming ({})", if dev_id.is_empty() { "default" } else { &dev_id }).into();
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}{}",
+                        nsh_core::t!("status.hilog_streaming"),
+                        if dev_id.is_empty() { "default" } else { &dev_id }
+                    )
+                    .into(),
+                );
             });
         }
         Err(err) => {
             state().update(|s| {
                 s.hilog_running = false;
-                s.status_message = format!("HiLog: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.hilog_prefix"), format_err_detail(&err)).into(),
+                );
                 push_log(s, format!("[hilog] Start failed: {err}"));
             });
         }
@@ -1266,16 +1322,22 @@ pub fn clear_output_logs() {
 pub fn cancel_active_build() {
     let _ = app_services().build.cancel_active();
     state().update(|s| {
-        s.status_message = "Cancelling active build task...".into();
+        s.status_message = StatusText::Key("status.build_cancelling");
     });
 }
 
 pub fn device_summary() -> SharedString {
-    state().with(|s| s.device_summary.clone())
+    state().with(|s| {
+        if s.devices.is_empty() {
+            nsh_core::t!("status.no_device").into()
+        } else {
+            s.device_summary.clone()
+        }
+    })
 }
 
 pub fn status_message() -> SharedString {
-    state().with(|s| s.status_message.clone())
+    state().with(|s| s.status_message.resolve())
 }
 
 pub fn output_logs() -> Vec<SharedString> {
@@ -1287,8 +1349,11 @@ pub fn diagnostics() -> Vec<Diagnostic> {
 }
 
 pub fn preview_state_label() -> SharedString {
-    let preview_state: PreviewState = app_services().preview.state();
-    format!("State: {preview_state:?}").into()
+    match app_services().preview.state() {
+        PreviewState::Stopped => nsh_core::t!("panels.preview_state_stopped").into(),
+        PreviewState::Starting => nsh_core::t!("panels.preview_state_starting").into(),
+        PreviewState::Running => nsh_core::t!("panels.preview_state_running").into(),
+    }
 }
 
 pub fn toggle_left_sidebar() {
@@ -1349,8 +1414,8 @@ pub fn select_file(index: usize) {
                         entry.content = Some(text.into());
                     }
                     Err(err) => {
-                        let msg = format!("无法读取 {}: {err}", entry.path);
-                        s.status_message = msg.clone().into();
+                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        s.status_message = StatusText::Custom(msg.clone().into());
                         push_log(s, format!("[fs] {msg}"));
                         return;
                     }
@@ -1375,7 +1440,9 @@ pub fn select_file(index: usize) {
             .project
             .extract_outline(&full_path, loaded_text.as_str())
             .unwrap_or_default();
-        s.status_message = format!("Opened {rel_path}").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into(),
+        );
     });
 }
 
@@ -1426,7 +1493,7 @@ pub fn close_other_tabs(keep_index: usize) {
             s.active_file_index = Some(keep_index);
         }
         reconcile_open_tabs(s, None);
-        s.status_message = "Closed other tabs".into();
+        s.status_message = StatusText::Key("status.closed_other_tabs");
     });
 }
 
@@ -1435,7 +1502,7 @@ pub fn close_all_tabs() {
         s.open_tabs
             .retain(|&idx| s.files.get(idx).is_some_and(|f| f.pinned));
         reconcile_open_tabs(s, None);
-        s.status_message = "Closed all unpinned tabs".into();
+        s.status_message = StatusText::Key("status.closed_all_tabs");
     });
 }
 
@@ -1453,7 +1520,9 @@ pub fn close_unmodified_tabs() {
             keep
         });
         reconcile_open_tabs(s, None);
-        s.status_message = format!("Closed {closed} unmodified tab(s)").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs")).into(),
+        );
     });
 }
 
@@ -1479,11 +1548,14 @@ pub fn toggle_pin_tab(index: usize) {
         pinned_tabs.extend(regular_tabs);
         s.open_tabs = pinned_tabs;
 
-        s.status_message = if now_pinned {
-            format!("Pinned {name}").into()
-        } else {
-            format!("Unpinned {name}").into()
-        };
+        s.status_message = StatusText::Custom(
+            if now_pinned {
+                format!("{}{name}", nsh_core::t!("status.tab_pinned"))
+            } else {
+                format!("{}{name}", nsh_core::t!("status.tab_unpinned"))
+            }
+            .into(),
+        );
     });
 }
 
@@ -1493,12 +1565,14 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
             return;
         };
         let (value, label) = match kind {
-            CopyPathKind::Absolute => (file.full_path.display().to_string(), "绝对路径"),
-            CopyPathKind::Relative => (file.path.to_string(), "相对路径"),
-            CopyPathKind::FileName => (file.display_name.to_string(), "文件名"),
+            CopyPathKind::Absolute => (file.full_path.display().to_string(), nsh_core::t!("status.copy_abs")),
+            CopyPathKind::Relative => (file.path.to_string(), nsh_core::t!("status.copy_rel")),
+            CopyPathKind::FileName => (file.display_name.to_string(), nsh_core::t!("status.copy_name")),
         };
         let _ = set_clipboard_text(value.clone());
-        s.status_message = format!("已复制{label}: {value}").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
+        );
         push_log(s, format!("[clipboard] Copied {label}: {value}"));
     });
 }
@@ -1514,8 +1588,8 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
                 match services.project.read_project_file(&entry.full_path) {
                     Ok(text) => entry.content = Some(text.into()),
                     Err(err) => {
-                        let msg = format!("无法读取 {}: {err}", entry.path);
-                        s.status_message = msg.clone().into();
+                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        s.status_message = StatusText::Custom(msg.clone().into());
                         push_log(s, format!("[fs] {msg}"));
                         return;
                     }
@@ -1528,12 +1602,14 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         }
         s.split_mode = Some(dir);
         s.split_file_index = Some(index);
-        let dir_label = match dir {
-            SplitDirection::Right => "向右拆分",
-            SplitDirection::Down => "向下拆分",
+        let dir_key = match dir {
+            SplitDirection::Right => "status.split_right_done",
+            SplitDirection::Down => "status.split_down_done",
         };
-        s.status_message = format!("{dir_label}: {display_name}").into();
-        push_log(s, format!("[editor] {dir_label} -> {rel_path}"));
+        s.status_message = StatusText::Custom(
+            format!("{}{display_name}", nsh_core::t!(dir_key)).into(),
+        );
+        push_log(s, format!("[editor] Split -> {rel_path}"));
     });
 }
 
@@ -1541,7 +1617,7 @@ pub fn close_split() {
     state().update(|s| {
         s.split_mode = None;
         s.split_file_index = None;
-        s.status_message = "已关闭分栏编辑器".into();
+        s.status_message = StatusText::Key("status.split_closed");
     });
 }
 
@@ -1551,7 +1627,9 @@ pub fn open_in_file_manager(index: usize) {
             return;
         };
         let _ = nsh_core::element::reveal_path(&file.full_path);
-        s.status_message = format!("在文件管理器中显示: {}", file.path).into();
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
+        );
         push_log(s, format!("[os] Reveal path: {}", file.full_path.display()));
     });
 }
@@ -1562,7 +1640,9 @@ pub fn open_in_system_app(index: usize) {
             return;
         };
         let _ = nsh_core::element::open_path(&file.full_path);
-        s.status_message = format!("使用系统默认应用打开: {}", file.display_name).into();
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.opened_in_app"), file.display_name).into(),
+        );
         push_log(s, format!("[os] Open path: {}", file.full_path.display()));
     });
 }
@@ -1588,7 +1668,9 @@ pub fn open_in_terminal(index: usize) {
         } else {
             s.pending_terminal_cd = Some(cmd);
         }
-        s.status_message = format!("已在终端定位目录: {parent}").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{parent}", nsh_core::t!("status.located_in_terminal")).into(),
+        );
         push_log(s, format!("[terminal] cd {parent}"));
     });
 }
@@ -1602,11 +1684,10 @@ pub fn open_local_history_stub(index: usize, action: &'static str) {
             .unwrap_or("<unknown>");
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = format!("本地历史记录({action}) 预留: {target}").into();
-        push_log(
-            s,
-            format!("[history] 本地历史记录「{action}」预留入口 -> {target}（待接入快照存储）"),
+        s.status_message = StatusText::Custom(
+            format!("{} ({action}): {target}", nsh_core::t!("status.local_history_stub")).into(),
         );
+        push_log(s, format!("[history] Local History ({action}) -> {target}"));
     });
 }
 
@@ -1619,11 +1700,10 @@ pub fn open_git_stub(index: usize, action: &'static str) {
             .unwrap_or("<unknown>");
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = format!("Git({action}) 预留: {target}").into();
-        push_log(
-            s,
-            format!("[git] Git「{action}」预留入口 -> {target}（待接入 git2 / Git CLI 集成）"),
+        s.status_message = StatusText::Custom(
+            format!("{} ({action}): {target}", nsh_core::t!("status.git_stub")).into(),
         );
+        push_log(s, format!("[git] Git ({action}) -> {target}"));
     });
 }
 
@@ -1661,11 +1741,11 @@ pub fn commit_rename_tab() {
         };
         let new_name = s.rename_draft.trim().to_owned();
         if new_name.is_empty() || new_name == "." || new_name == ".." {
-            s.rename_error = Some("文件名不能为空或特殊目录名".into());
+            s.rename_error = Some(nsh_core::t!("status.err_empty_name").into());
             return;
         }
         if new_name.contains('/') || new_name.contains('\\') {
-            s.rename_error = Some("重命名仅支持修改文件名，不能包含路径分隔符".into());
+            s.rename_error = Some(nsh_core::t!("status.err_rename_sep").into());
             return;
         }
         let Some(file) = s.files.get(idx).cloned() else {
@@ -1679,7 +1759,7 @@ pub fn commit_rename_tab() {
             return;
         }
         let Some(parent_dir) = file.full_path.parent() else {
-            s.rename_error = Some("无法解析文件所在目录".into());
+            s.rename_error = Some(nsh_core::t!("status.err_resolve_parent").into());
             return;
         };
         let new_full_path = parent_dir.join(&new_name);
@@ -1687,7 +1767,7 @@ pub fn commit_rename_tab() {
             .project
             .rename_project_file(&file.full_path, &new_full_path)
         {
-            s.rename_error = Some(format!("重命名失败: {err}").into());
+            s.rename_error = Some(format!("{}: {err}", nsh_core::t!("status.err_rename_failed")).into());
             return;
         }
 
@@ -1719,7 +1799,9 @@ pub fn commit_rename_tab() {
         s.rename_target = None;
         s.rename_draft.clear();
         s.rename_error = None;
-        s.status_message = format!("Renamed {} -> {}", old_rel, new_rel).into();
+        s.status_message = StatusText::Custom(
+            format!("{}{} -> {}", nsh_core::t!("status.renamed_file"), old_rel, new_rel).into(),
+        );
         push_log(s, format!("[fs] Renamed {} -> {}", old_rel, new_rel));
     });
 }
@@ -1797,12 +1879,16 @@ pub fn save_active_file() {
         match write_res {
             Ok(()) => {
                 log::info!("Saved active file {}", rel_path);
-                s.status_message = format!("Saved {rel_path}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
+                );
                 push_log(s, format!("[fs] Saved {rel_path}"));
             }
             Err(err) => {
                 log::error!("Failed to save active file {rel_path}: {err}");
-                s.status_message = format!("Save failed: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {err}", nsh_core::t!("status.save_file_failed")).into(),
+                );
                 push_log(s, format!("[fs] Save failed {rel_path}: {err}"));
             }
         }
@@ -1822,7 +1908,7 @@ pub fn trigger_sync() {
         s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = "Syncing Hvigor project...".into();
+        s.status_message = StatusText::Key("status.syncing");
         push_log(s, format!("[sync] Starting project sync at {}", root.display()));
     });
 
@@ -1872,7 +1958,9 @@ pub fn trigger_build() {
         s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = format!("Building {module_name} ({target:?})...").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{module_name} ({target:?})...", nsh_core::t!("status.building")).into(),
+        );
         push_log(s, format!("[build] Starting {target:?} build for module '{module_name}'"));
     });
 
@@ -1933,7 +2021,9 @@ pub fn trigger_run() {
         s.build_busy = true;
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = format!("Building, signing & deploying {selected_module}...").into();
+        s.status_message = StatusText::Custom(
+            format!("{}{selected_module}...", nsh_core::t!("status.running_deploy")).into(),
+        );
         push_log(
             s,
             format!("[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"),
@@ -2059,14 +2149,20 @@ pub fn poll_runtime_streams() {
                     match outcome.kind {
                         BuildJobKind::Sync => {
                             if rep.success {
-                                s.status_message =
-                                    format!("Sync completed ({} ms)", rep.elapsed_ms).into();
+                                s.status_message = StatusText::Custom(
+                                    format!(
+                                        "{} ({} ms)",
+                                        nsh_core::t!("status.sync_completed"),
+                                        rep.elapsed_ms
+                                    )
+                                    .into(),
+                                );
                                 push_log(
                                     s,
                                     format!("[sync] Completed in {} ms", rep.elapsed_ms),
                                 );
                             } else {
-                                s.status_message = "Sync failed".into();
+                                s.status_message = StatusText::Key("status.sync_failed");
                                 if !s.diagnostics.is_empty() {
                                     s.active_bottom_tab = BottomTab::Problems;
                                 }
@@ -2075,8 +2171,14 @@ pub fn poll_runtime_streams() {
                         BuildJobKind::Build => {
                             if rep.success {
                                 if let Some(art) = rep.artifact {
-                                    s.status_message =
-                                        format!("Built {}", art.output_path.display()).into();
+                                    s.status_message = StatusText::Custom(
+                                        format!(
+                                            "{}{}",
+                                            nsh_core::t!("status.built_artifact"),
+                                            art.output_path.display()
+                                        )
+                                        .into(),
+                                    );
                                     push_log(
                                         s,
                                         format!(
@@ -2086,11 +2188,17 @@ pub fn poll_runtime_streams() {
                                         ),
                                     );
                                 } else {
-                                    s.status_message =
-                                        format!("Build finished ({} ms)", rep.elapsed_ms).into();
+                                    s.status_message = StatusText::Custom(
+                                        format!(
+                                            "{} ({} ms)",
+                                            nsh_core::t!("status.build_finished"),
+                                            rep.elapsed_ms
+                                        )
+                                        .into(),
+                                    );
                                 }
                             } else {
-                                s.status_message = "Build failed".into();
+                                s.status_message = StatusText::Key("status.build_failed");
                                 if !s.diagnostics.is_empty() {
                                     s.active_bottom_tab = BottomTab::Problems;
                                 }
@@ -2105,7 +2213,7 @@ pub fn poll_runtime_streams() {
                             let _ = (device_id, module_name);
                             match outcome.deploy_note {
                                 Some(Ok(msg)) => {
-                                    s.status_message = msg.clone().into();
+                                    s.status_message = StatusText::Custom(msg.clone().into());
                                     push_log(s, format!("[run] {msg}"));
                                     if outcome.started_hilog {
                                         s.hilog_running = true;
@@ -2113,13 +2221,18 @@ pub fn poll_runtime_streams() {
                                     }
                                 }
                                 Some(Err(err)) => {
-                                    s.status_message = err.clone().into();
+                                    s.status_message =
+                                        StatusText::Custom(format_err_detail(&err).into());
                                     push_log(s, format!("[run] {err}"));
                                 }
                                 None => {
-                                    s.status_message =
-                                        format!("Run aborted for {bundle_name}/{ability_name}")
-                                            .into();
+                                    s.status_message = StatusText::Custom(
+                                        format!(
+                                            "{}{bundle_name}/{ability_name}",
+                                            nsh_core::t!("status.run_aborted")
+                                        )
+                                        .into(),
+                                    );
                                     if !s.diagnostics.is_empty() {
                                         s.active_bottom_tab = BottomTab::Problems;
                                     }
@@ -2129,7 +2242,14 @@ pub fn poll_runtime_streams() {
                     }
                 }
                 Err(err) => {
-                    s.status_message = format!("Pipeline error: {err}").into();
+                    s.status_message = StatusText::Custom(
+                        format!(
+                            "{}{}",
+                            nsh_core::t!("status.pipeline_error"),
+                            format_err_detail(&err)
+                        )
+                        .into(),
+                    );
                     push_log(s, format!("[build] Error: {err}"));
                 }
             }
@@ -2156,7 +2276,9 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 s.open_tabs.push(idx);
             }
             s.active_file_index = Some(idx);
-            s.status_message = format!("{}:{line}:{column}", file.display()).into();
+            s.status_message = StatusText::Custom(
+                format!("{}:{line}:{column}", file.display()).into(),
+            );
             return;
         }
         if file.is_file() {
@@ -2183,7 +2305,9 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 });
                 s.open_tabs.push(idx);
                 s.active_file_index = Some(idx);
-                s.status_message = format!("{}:{line}:{column}", file.display()).into();
+                s.status_message = StatusText::Custom(
+                    format!("{}:{line}:{column}", file.display()).into(),
+                );
             }
         }
     });
@@ -2207,11 +2331,17 @@ pub fn trigger_debug() {
         };
         match services.dap.start_session(cfg) {
             Ok(handle) => {
-                s.status_message = format!("Debugging ({})", handle.session_id).into();
+                s.status_message = StatusText::Custom(
+                    format!("{}{}", nsh_core::t!("status.debug_started"), handle.session_id)
+                        .into(),
+                );
                 push_log(s, format!("[dap] Session started: {}", handle.session_id));
             }
             Err(err) => {
-                s.status_message = format!("Debug: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.debug_prefix"), format_err_detail(&err))
+                        .into(),
+                );
                 push_log(s, format!("[dap] Debug pending: {err}"));
             }
         }
@@ -2232,8 +2362,15 @@ pub fn trigger_lint() {
         let content = file.content.as_deref().unwrap_or("");
         match services.lsp.lint_document(&file.full_path, content) {
             Ok(diags) => {
-                s.status_message =
-                    format!("Lint {}: {} issue(s)", file.display_name, diags.len()).into();
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}: {} ({})",
+                        nsh_core::t!("status.lint_done"),
+                        file.display_name,
+                        diags.len()
+                    )
+                    .into(),
+                );
                 push_log(
                     s,
                     format!("[lsp] Linted {} -> {} diagnostic(s)", file.path, diags.len()),
@@ -2241,7 +2378,10 @@ pub fn trigger_lint() {
                 s.diagnostics = diags;
             }
             Err(err) => {
-                s.status_message = format!("Lint: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.lint_prefix"), format_err_detail(&err))
+                        .into(),
+                );
                 push_log(s, format!("[lsp] Lint error: {err}"));
             }
         }
@@ -2260,11 +2400,14 @@ pub fn trigger_preview() {
             .unwrap_or_else(|| s.project.root.join("entry/src/main/ets/pages/Index.ets"));
         match services.preview.start_preview(&path) {
             Ok(()) => {
-                s.status_message = "Previewer running".into();
+                s.status_message = StatusText::Key("status.preview_running");
                 push_log(s, "[preview] Previewer started");
             }
             Err(err) => {
-                s.status_message = format!("Preview: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.preview_prefix"), format_err_detail(&err))
+                        .into(),
+                );
                 push_log(s, format!("[preview] Placeholder: {err}"));
             }
         }
@@ -2281,11 +2424,14 @@ pub fn trigger_profiler() {
             .start_capture(s.device_summary.as_str(), ProfileSampleKind::Cpu)
         {
             Ok(()) => {
-                s.status_message = "Profiler capturing CPU".into();
+                s.status_message = StatusText::Key("status.profiler_capturing");
                 push_log(s, "[profiler] CPU capture started");
             }
             Err(err) => {
-                s.status_message = format!("Profiler: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {}", nsh_core::t!("status.profiler_prefix"), format_err_detail(&err))
+                        .into(),
+                );
                 push_log(s, format!("[profiler] Placeholder: {err}"));
             }
         }
@@ -2325,14 +2471,16 @@ pub fn cycle_selected_module() {
             .map(|i| (i + 1) % choices.len())
             .unwrap_or(0);
         s.selected_module = choices[next_idx].clone().into();
-        s.status_message = format!("Module/Target: {}", s.selected_module).into();
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.module_switched"), s.selected_module).into(),
+        );
     });
 }
 
 pub fn project_modules_summary() -> SharedString {
     state().with(|s| {
         if s.project.modules.is_empty() {
-            return "未检测到 build-profile.json5 模块".into();
+            return nsh_core::t!("status.no_modules_detected").into();
         }
         let sdk = s
             .project
@@ -2373,9 +2521,13 @@ pub fn open_resource_entry(entry: ResourceEntry) {
                 s.open_tabs.push(idx);
             }
             s.active_file_index = Some(idx);
-            s.status_message = format!("Resource {} ({}:{})", entry.resource_expr, entry.qualifier, entry.line).into();
+            s.status_message = StatusText::Custom(
+                format!("{} ({}:{})", entry.resource_expr, entry.qualifier, entry.line).into(),
+            );
         } else {
-            s.status_message = format!("Resource {} -> {}", entry.resource_expr, entry.value).into();
+            s.status_message = StatusText::Custom(
+                format!("{} -> {}", entry.resource_expr, entry.value).into(),
+            );
         }
     });
 }
@@ -2469,7 +2621,7 @@ pub fn new_entry_is_dir() -> bool {
 pub fn new_entry_parent_dir() -> SharedString {
     state().with(|s| {
         if s.new_entry_parent_dir.is_empty() {
-            "<根目录>".into()
+            nsh_core::t!("status.root_dir_label").into()
         } else {
             s.new_entry_parent_dir.clone().into()
         }
@@ -2511,7 +2663,7 @@ pub fn commit_new_entry() {
     });
     if name.is_empty() || name == "." || name == ".." {
         state().update(|s| {
-            s.new_entry_error = Some("名称不能为空或特殊路径".into());
+            s.new_entry_error = Some(nsh_core::t!("status.err_empty_name").into());
         });
         return;
     }
@@ -2523,7 +2675,8 @@ pub fn commit_new_entry() {
     let rel_path = PathBuf::from(&rel_str);
     if let Err(err) = services.project.create_project_entry(&root, &rel_path, is_dir) {
         state().update(|s| {
-            s.new_entry_error = Some(format!("创建失败: {err}").into());
+            s.new_entry_error =
+                Some(format!("{}: {err}", nsh_core::t!("status.err_create_failed")).into());
         });
         return;
     }
@@ -2569,14 +2722,18 @@ pub fn commit_delete_entry() {
         Ok(()) => {
             state().update(|s| {
                 s.delete_target_rel = None;
-                s.status_message = format!("Deleted {rel}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}{rel}", nsh_core::t!("status.deleted_entry")).into(),
+                );
             });
             refresh_workspace_tree_inner(&format!("[fs] Deleted {rel}"));
         }
         Err(err) => {
             state().update(|s| {
                 s.delete_target_rel = None;
-                s.status_message = format!("Delete failed: {err}").into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {err}", nsh_core::t!("status.delete_failed")).into(),
+                );
                 push_log(s, format!("[fs] Delete failed {rel}: {err}"));
             });
         }
@@ -2658,7 +2815,7 @@ pub fn detect_toolchain_draft() {
     if let Ok(detected) = services.project.detect_toolchain_settings() {
         state().update(|s| {
             s.toolchain_draft = detected;
-            s.status_message = nsh_core::t!("status.detected_toolchain").into();
+            s.status_message = StatusText::Key("status.detected_toolchain");
         });
     }
 }
@@ -2672,7 +2829,7 @@ pub fn save_toolchain_modal() {
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = false;
-                s.status_message = nsh_core::t!("status.saved_toolchain").into();
+                s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
             refresh_devices();
@@ -2680,7 +2837,9 @@ pub fn save_toolchain_modal() {
         Err(err) => {
             log::error!("Failed to save toolchain settings modal: {err}");
             state().update(|s| {
-                s.status_message = format!("{}: {err}", nsh_core::t!("status.save_failed")).into();
+                s.status_message = StatusText::Custom(
+                    format!("{}: {err}", nsh_core::t!("status.save_failed")).into(),
+                );
                 push_log(s, format!("[settings] Save error: {err}"));
             });
         }
@@ -2701,14 +2860,17 @@ pub fn ensure_terminal_session(cols: u16, rows: u16) -> Option<u64> {
             state().update(|s| {
                 s.terminal_session_id = Some(sid);
                 s.pending_terminal_cd = None;
-                s.terminal_status = format!("PTY #{sid} ({})", cwd.display()).into();
+                s.terminal_status =
+                    StatusText::Custom(format!("PTY #{sid} ({})", cwd.display()).into());
             });
             Some(sid)
         }
         Err(err) => {
             log::error!("Failed to initialize embedded PTY terminal: {err}");
             state().update(|s| {
-                s.terminal_status = format!("PTY 不可用: {err}").into();
+                s.terminal_status = StatusText::Custom(
+                    format!("{}: {err}", nsh_core::t!("status.pty_unavailable")).into(),
+                );
             });
             None
         }
@@ -2746,11 +2908,11 @@ pub fn restart_terminal_session() {
     }
     state().update(|s| {
         s.terminal_session_id = None;
-        s.terminal_status = nsh_core::t!("status.terminal_restarting").into();
+        s.terminal_status = StatusText::Key("status.terminal_restarting");
     });
     let _ = ensure_terminal_session(80, 24);
 }
 
 pub fn terminal_status() -> SharedString {
-    state().with(|s| s.terminal_status.clone())
+    state().with(|s| s.terminal_status.resolve())
 }

@@ -97,11 +97,6 @@ pub fn tr_string(key: &'static str) -> impl Fn() -> String + Copy + 'static {
     move || nsh_core::t!(key)
 }
 
-/// 读取静态快照翻译文本（用于无响应式上下文的日志/动态构造）。
-pub fn tr_once(key: &str) -> String {
-    nsh_core::t!(key)
-}
-
 /// 解析单个 YAML 文件为 NSH `add_translations` 所需的扁平化 `section.key -> value` 映射。
 pub fn parse_yaml_translations(yaml: &str) -> Result<HashMap<String, String>, String> {
     let root: Value =

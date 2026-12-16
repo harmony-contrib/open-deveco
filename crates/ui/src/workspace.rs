@@ -1512,11 +1512,11 @@ fn problems_panel() -> impl IntoElement {
                 |(idx, d)| format!("{}:{}:{}:{}", idx, d.file.display(), d.line, d.column),
                 |item, _| {
                     let (_, diag) = item.get_untracked();
-                    let sev_label = match diag.severity {
-                        DiagnosticSeverity::Error => "ERR",
-                        DiagnosticSeverity::Warning => "WARN",
-                        DiagnosticSeverity::Information => "INFO",
-                        DiagnosticSeverity::Hint => "HINT",
+                    let sev_key = match diag.severity {
+                        DiagnosticSeverity::Error => "panels.sev_err",
+                        DiagnosticSeverity::Warning => "panels.sev_warn",
+                        DiagnosticSeverity::Information => "panels.sev_info",
+                        DiagnosticSeverity::Hint => "panels.sev_hint",
                     };
                     let is_err = diag.severity == DiagnosticSeverity::Error;
                     let is_warn = diag.severity == DiagnosticSeverity::Warning;
@@ -1549,7 +1549,7 @@ fn problems_panel() -> impl IntoElement {
                         .gap_2()
                         .hover(|s| s.bg(move || theme().accent))
                         .child(
-                            text(sev_label)
+                            text(tr(sev_key))
                                 .text_size(px(11.0))
                                 .line_height(LineHeight::Normal)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1586,12 +1586,12 @@ fn problems_panel() -> impl IntoElement {
 
 fn hilog_panel() -> impl IntoElement {
     let mut level_buttons = view().flex_row().items_center().gap_1();
-    for (lvl, label_txt) in [
-        (HiLogLevel::Debug, "All"),
-        (HiLogLevel::Info, "I"),
-        (HiLogLevel::Warn, "W"),
-        (HiLogLevel::Error, "E"),
-        (HiLogLevel::Fatal, "F"),
+    for (lvl, label_key, fixed_txt) in [
+        (HiLogLevel::Debug, Some("panels.hilog_all"), ""),
+        (HiLogLevel::Info, None, "I"),
+        (HiLogLevel::Warn, None, "W"),
+        (HiLogLevel::Error, None, "E"),
+        (HiLogLevel::Fatal, None, "F"),
     ] {
         let selected = move || store::hilog_min_level() == lvl;
         level_buttons = level_buttons.child(
@@ -1612,7 +1612,12 @@ fn hilog_panel() -> impl IntoElement {
                 })
                 .hover(|s| s.bg(move || theme().accent))
                 .child(
-                    text(label_txt)
+                    text(move || -> SharedString {
+                        match label_key {
+                            Some(k) => nsh_core::t!(k).into(),
+                            None => fixed_txt.into(),
+                        }
+                    })
                         .text_size(px(11.0))
                         .line_height(LineHeight::Normal)
                         .text_color(move || {
@@ -1796,7 +1801,7 @@ fn terminal_panel() -> impl IntoElement {
                 .font_size(px(12.5))
                 .line_height(px(17.5))
                 .cursor_style(|s| s.w(px(2.0)).bg(move || theme().primary))
-                .accessibility_label("Integrated Terminal")
+                .accessibility_label(tr("tabs.terminal"))
                 .on_data(move |data: &SharedString| {
                     store::write_terminal_input(data.as_bytes());
                 })
@@ -2043,11 +2048,12 @@ fn device_body() -> impl IntoElement {
                 let dev = item.get_untracked();
                 let id_match = dev.id.clone();
                 let id_press = dev.id.clone();
-                let state_str = match dev.state {
-                    DeviceState::Online => "Online",
-                    DeviceState::Offline => "Offline",
-                    DeviceState::Unauthorized => "Unauthorized",
+                let state_key = match dev.state {
+                    DeviceState::Online => "panels.device_online",
+                    DeviceState::Offline => "panels.device_offline",
+                    DeviceState::Unauthorized => "panels.device_unauthorized",
                 };
+                let dev_id_display = dev.id.clone();
                 let selected = move || {
                     store::selected_device_id().as_deref() == Some(id_match.as_str())
                 };
@@ -2100,7 +2106,9 @@ fn device_body() -> impl IntoElement {
                             }),
                     )
                     .child(
-                        text(format!("{} · {}", dev.id, state_str))
+                        text(move || {
+                            format!("{} · {}", dev_id_display, nsh_core::t!(state_key))
+                        })
                             .w_full()
                             .truncate()
                             .text_size(px(11.0))
