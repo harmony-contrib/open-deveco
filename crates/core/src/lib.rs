@@ -12,13 +12,13 @@ pub use model::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
     DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, LanguageId, LaunchConfig,
-    LocationLink, LogRecordLevel, ModuleInfo, ModuleKind, OutlineSymbol, PreviewState,
+    LocationLink, LogRecordLevel, LanguageToolchainReport, ModuleInfo, ModuleKind, OutlineSymbol, PreviewState,
     ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
     SigningConfig, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
 };
 pub use services::{
-    AppServices, BuildService, DapService, DeviceService, LogService, LspService, PreviewService,
-    ProfilerService, ProjectService, TerminalService,
+    AppServices, BuildService, DapService, DeviceService, LanguageToolchainService, LogService,
+    LspService, PreviewService, ProfilerService, ProjectService, TerminalService,
 };
 
 #[cfg(test)]

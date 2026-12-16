@@ -36,7 +36,10 @@ open-deveco/
 └── crates/            # 按功能域隔离的独立模块
     ├── core/          # 公共领域模型、Trait 抽象、事件/消息总线
     ├── ui/            # 基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图与控件库
-    ├── lsp/           # 多语言 LSP、oxc-ark 集成、格式化与 Lint
+    ├── lsp/           # 多语言 LSP、oxc_parser/oxc_codegen 集成、格式化与 Lint
+    ├── cj/            # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
+    ├── rs/            # 鸿蒙 Rust 原生工具链（ohrs / cargo-ohos / rust-analyzer）适配
+    ├── cpp/           # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
     ├── project/       # Hvigor 工程模型、配置解析与资源索引
     ├── build/         # hvigorw / ohpm / 签名构建流水线
     ├── device/        # hdc 通信、设备与模拟器管理、hilog 采集、PTY 终端

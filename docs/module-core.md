@@ -19,17 +19,20 @@
 
 ## 2. 核心 Trait 与服务容器
 
-`AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs#L130-L141)）持有 9 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
+`AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs)）持有 12 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
 
-- `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint
+- `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover 与定义跳转
 - `project: Arc<dyn ProjectService>` — 工程解析、文件 CRUD、`$r()` 索引、大纲、SQLite 历史与设置、磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `drain_output` / `cancel_active`
-- `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `start_hilog` / `drain_hilog` / `stop_hilog`
-- `dap: Arc<dyn DapService>` — 调试会话启停（Phase 5）
+- `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog`
+- `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
 - `preview: Arc<dyn PreviewService>` — 预览器状态与启停（Phase 6）
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停（Phase 6）
 - `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
 - `log: Arc<dyn LogService>` — 日志记录等级切换、目录查询与文件日志读写
+- `cj: Arc<dyn LanguageToolchainService>` — 仓颉（`open-deveco-cj`）工具链探测与命令预览
+- `rs: Arc<dyn LanguageToolchainService>` — 鸿蒙 Rust（`open-deveco-rs`）工具链探测与命令预览
+- `cpp: Arc<dyn LanguageToolchainService>` — C/C++ Native NDK（`open-deveco-cpp`）工具链探测与命令预览
 
 ---
 

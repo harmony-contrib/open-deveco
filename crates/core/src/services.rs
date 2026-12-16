@@ -5,9 +5,9 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig,
     DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo,
-    LanguageId, LaunchConfig, LocationLink, LogRecordLevel, OutlineSymbol, PreviewState,
-    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    SourceBreakpoint, TextPosition, ToolchainSettings,
+    LanguageId, LanguageToolchainReport, LaunchConfig, LocationLink, LogRecordLevel, OutlineSymbol,
+    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, SourceBreakpoint, TextPosition, ToolchainSettings,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -226,6 +226,22 @@ pub trait LogService: Send + Sync {
     fn recent_lines(&self, limit: usize) -> CoreResult<Vec<String>>;
 }
 
+/// 独立语言扩展工具链抽象接口（分别由 `crates/cj`、`crates/rs`、`crates/cpp` 实现）。
+pub trait LanguageToolchainService: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn language(&self) -> LanguageId;
+    fn detect_toolchain(
+        &self,
+        workspace_root: Option<&Path>,
+        toolchain: &ToolchainSettings,
+    ) -> LanguageToolchainReport;
+    fn build_command_preview(
+        &self,
+        workspace_root: &Path,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<Vec<String>>;
+}
+
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
@@ -238,4 +254,7 @@ pub struct AppServices {
     pub profiler: Arc<dyn ProfilerService>,
     pub terminal: Arc<dyn TerminalService>,
     pub log: Arc<dyn LogService>,
+    pub cj: Arc<dyn LanguageToolchainService>,
+    pub rs: Arc<dyn LanguageToolchainService>,
+    pub cpp: Arc<dyn LanguageToolchainService>,
 }

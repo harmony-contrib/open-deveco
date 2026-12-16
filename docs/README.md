@@ -36,6 +36,9 @@
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | `oxc_parser`/`oxc_codegen`、JSON5 校验与 `@arkts/language-server`/`clangd` JSON-RPC 客户端 | 核心可用 |
+| [module-cj.md](./module-cj.md) | `open-deveco-cj` | 仓颉（`cjc` / `cjpm` / `LSPServer`）工具链探测、`cjpm.toml` 识别与互操作适配 | 骨架可用 |
+| [module-rs.md](./module-rs.md) | `open-deveco-rs` | 鸿蒙 Rust 工具链（`ohrs` / `cargo-ohos` / `rust-analyzer`）与 `Cargo.toml` 识别 | 骨架可用 |
+| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | C/C++ Native NDK（`clang++` / `cmake` / `clangd`）与 `compile_commands.json` 识别 | 骨架可用 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
 | [module-stubs-p4-p6.md](./module-stubs-p4-p6.md) | `preview` / `profiler` | Phase 6 独立占位 Crate 与待对接协议说明 | 骨架 / 占位 |
 
@@ -52,6 +55,9 @@ cargo check --workspace -j 1
 # 单独测试某一功能模块（无需 GUI 环境）
 cargo test -p open-deveco-project -j 1
 cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
+cargo test -p open-deveco-cj -j 1
+cargo test -p open-deveco-rs -j 1
+cargo test -p open-deveco-cpp -j 1
 cargo test -p open-deveco-dap -j 1 -- --test-threads=1
 cargo test -p open-deveco-build -j 1
 cargo test -p open-deveco-device -j 1

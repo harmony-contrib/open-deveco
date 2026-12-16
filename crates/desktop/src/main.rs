@@ -12,7 +12,9 @@ use std::sync::Arc;
 use nsh_core::platform::Appearance;
 use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
+use open_deveco_cj::CangjieManager;
 use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectService};
+use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
 use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
@@ -20,6 +22,7 @@ use open_deveco_lsp::LspManager;
 use open_deveco_preview::PlaceholderPreviewService;
 use open_deveco_profiler::PlaceholderProfilerService;
 use open_deveco_project::ProjectManager;
+use open_deveco_rs::RustOhosManager;
 use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
@@ -76,6 +79,9 @@ fn assemble_services() -> AppServices {
         profiler: Arc::new(PlaceholderProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
+        cj: Arc::new(CangjieManager::new()),
+        rs: Arc::new(RustOhosManager::new()),
+        cpp: Arc::new(CppNdkManager::new()),
     }
 }
 
@@ -187,6 +193,9 @@ fn main() -> ExitCode {
                 println!("  profiler : {}", state.profiler_backend);
                 println!("  terminal : {}", state.terminal_backend);
                 println!("  log      : {}", state.log_backend);
+                println!("  cj       : {}", state.cj_backend);
+                println!("  rs       : {}", state.rs_backend);
+                println!("  cpp      : {}", state.cpp_backend);
                 ExitCode::SUCCESS
             }
             Err(err) => {
@@ -230,6 +239,9 @@ mod tests {
         let services = assemble_services();
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
+        assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");
+        assert_eq!(state.rs_backend, "rs-manager(ohrs+cargo+rust-analyzer)");
+        assert_eq!(state.cpp_backend, "cpp-manager(cmake+clangd+lldb)");
         assert_eq!(state.preview_backend, "preview-service(placeholder)");
     }
 

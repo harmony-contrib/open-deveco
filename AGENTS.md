@@ -29,7 +29,10 @@ open-deveco/
 └── crates/
     ├── core/                  # 公共抽象层：领域模型、通用 Trait、事件/消息总线、错误类型（极薄，不含具体实现）
     ├── ui/                    # 【独立模块】基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 界面、编辑器视图、面板与控件库（只依赖 core 抽象，不直接绑定平台后端）
-    ├── lsp/                   # 【独立模块】多语言 LSP 管理、oxc-ark (oxk) 集成、@arkts/language-server、clangd 调度
+    ├── lsp/                   # 【独立模块】多语言 LSP 管理、oxc_parser/oxc_codegen 集成、@arkts/language-server、clangd 调度
+    ├── cj/                    # 【独立模块】仓颉（Cangjie）工具链探测、cjpm.toml 识别与 @Interop 互操作适配
+    ├── rs/                    # 【独立模块】Rust 鸿蒙原生开发工具链（ohrs / cargo-ohos / rust-analyzer / openharmony-ability）适配
+    ├── cpp/                   # 【独立模块】C/C++ Native NDK（clang++ / cmake / clangd / compile_commands.json）适配
     ├── project/               # 【独立模块】Hvigor 工程识别、oh-package.json5 / module.json5 解析、$r() 资源索引、SQLite 与磁盘监听
     ├── build/                 # 【独立模块】hvigorw / ohpm / restool / hap-sign-tool 构建与签名流水线
     ├── device/                # 【独立模块】hdc_rs / hdc CLI 通信、设备管理、hilog 采集、QEMU 模拟器管理、PTY 终端
@@ -44,7 +47,7 @@ open-deveco/
 
 1. **单向依赖、禁止循环依赖**：
    - `core` 不得依赖任何业务模块（`ui`、`lsp`、`build`、`device` 等）。
-   - 各功能模块（`lsp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
+   - 各功能模块（`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件总线解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
 2. **UI 与底层能力彻底分离**：
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw` 子进程、解析 AST 或直接处理底层 socket/LSP 协议细节。
    - `ui` 统一基于 **NSH（`nsh-core` + `nsh-base`）** 构建，不直接依赖具体平台的 `nsh-platform-*` crate；只能通过 `core` 定义的 Service Trait / Command & Event 通道与后端模块通信，从而做到：

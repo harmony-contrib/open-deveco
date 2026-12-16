@@ -257,6 +257,7 @@ impl LspClient {
             LanguageId::Json5 => "json5",
             LanguageId::Cpp => "cpp",
             LanguageId::Cangjie => "cangjie",
+            LanguageId::Rust => "rust",
         };
         self.notify(
             "textDocument/didOpen",

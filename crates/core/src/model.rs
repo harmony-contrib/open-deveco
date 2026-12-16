@@ -8,6 +8,7 @@ pub enum LanguageId {
     Json5,
     Cpp,
     Cangjie,
+    Rust,
 }
 
 /// 诊断严重级别。
@@ -385,6 +386,20 @@ pub struct DebugSessionConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugSessionHandle {
     pub session_id: String,
+}
+
+/// 独立语言工具链模块探测报告（由 `crates/cj`、`crates/rs`、`crates/cpp` 返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageToolchainReport {
+    pub language: LanguageId,
+    pub backend_name: String,
+    pub available: bool,
+    pub sdk_or_root: Option<PathBuf>,
+    pub compiler_path: Option<PathBuf>,
+    pub package_manager_path: Option<PathBuf>,
+    pub lsp_server_path: Option<PathBuf>,
+    pub project_files: Vec<PathBuf>,
+    pub notes: String,
 }
 
 /// 实时预览器状态（占位模型）。

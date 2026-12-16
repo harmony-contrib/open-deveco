@@ -1063,7 +1063,7 @@ fn language_for_editor(lang: LanguageId) -> SharedString {
         LanguageId::ArkTs | LanguageId::TypeScript => "typescript",
         LanguageId::Json5 => "json",
         LanguageId::Cpp => "cpp",
-        LanguageId::Cangjie => "rust",
+        LanguageId::Cangjie | LanguageId::Rust => "rust",
     }
     .into()
 }
@@ -1143,6 +1143,7 @@ pub fn active_language_label() -> SharedString {
                 LanguageId::Json5 => "JSON5",
                 LanguageId::Cpp => "C++",
                 LanguageId::Cangjie => "Cangjie",
+                LanguageId::Rust => "Rust",
             })
             .unwrap_or("Plain")
             .into()
@@ -1857,6 +1858,7 @@ fn infer_language_from_name(name: &str) -> Option<LanguageId> {
         "json5" | "json" => Some(LanguageId::Json5),
         "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
         "cj" => Some(LanguageId::Cangjie),
+        "rs" => Some(LanguageId::Rust),
         _ => None,
     }
 }

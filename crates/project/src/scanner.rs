@@ -363,6 +363,7 @@ fn detect_language(path: &Path) -> Option<LanguageId> {
         "json5" | "json" => Some(LanguageId::Json5),
         "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
         "cj" => Some(LanguageId::Cangjie),
+        "rs" => Some(LanguageId::Rust),
         _ => None,
     }
 }

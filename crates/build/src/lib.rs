@@ -1,6 +1,6 @@
 //! `open-deveco-build` 独立构建与签名流水线模块。
 //!
-//! 统一封装 `ohpm`、`hvigorw`、`restool` 与 `hap-sign-tool.jar` 外部进程调度，
+//! 统一封装 `ohpm`、`hvigorw`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
 //! 支持流式输出采集、结构化诊断解析、取消与超时控制。
 
 pub mod parser;

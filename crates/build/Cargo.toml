@@ -9,3 +9,4 @@ open-deveco-core.workspace = true
 json5.workspace = true
 log.workspace = true
 serde_json.workspace = true
+hapsigner.workspace = true

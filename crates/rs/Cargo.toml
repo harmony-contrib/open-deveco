@@ -1,0 +1,9 @@
+[package]
+name = "open-deveco-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+open-deveco-core.workspace = true
+log.workspace = true

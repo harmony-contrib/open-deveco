@@ -106,7 +106,7 @@ DevEco Studio 的编译构建本质上是由底层命令行工具驱动的，**�
 | **Hvigor Sync 模型解析** | `[占位: hvigor-sync-adapter]` | 需逆向/适配 Hvigor 模型输出 | 解析 Hvigor daemon/tooling 输出的模块依赖图、编译产物路径、NDK CMake 参数 | **`[占位 / 待确认具体协议]`** |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Hvigor 内部自动调用，IDE 预览/索引时可能直接调用） | SDK 自带二进制 |
 | **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Hvigor 内部调用） | SDK 自带二进制 |
-| **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，CLI `hap-sign`）或官方 `hap-sign-tool.jar` | `harmony-contrib` / OpenHarmony SDK (`toolchains/lib/`) | 使用 `.p12` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.hqf` / HAR 及 `.abc`/`.so` 执行 V2/V3 签名与 `fs-verity` 代码签名，并通过 `ExternalSigner` 对接远端签名 | 当前 `crates/build` 已跑通 `hap-sign-tool.jar`；接入 `hapsigner-rs` 后可免去 JRE 依赖 |
+| **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，`hapsigner` crate 已集成） | `harmony-contrib` | 使用 `.p12` / `.jks` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.app` 执行 V2/V3 签名与 `fs-verity` 代码签名，并通过 `ExternalSigner` 预留远端签名 | **已集成至 `crates/build`**（零 JRE 依赖） |
 | **密钥与证书生成** | `openssl`（或 Rust `rcgen` / `p12` / `x509-cert`）+ `keytool` | 开源密码学库 / JDK | 生成本地调试用的 `.p12` 密钥库与 `.csr` 请求文件 | 可用纯 Rust 密码学库替代 `keytool` |
 
 ---

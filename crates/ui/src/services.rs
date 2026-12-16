@@ -7,6 +7,7 @@ use open_deveco_core::{
     LogRecordLevel, LogService, LspService, OutlineSymbol, PreviewService, PreviewState,
     ProfileSampleKind, ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem,
     RecentProjectRecord, ResourceEntry, TerminalService, ToolchainSettings,
+    LanguageToolchainReport, LanguageToolchainService,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -23,6 +24,9 @@ pub struct WorkspaceShellState {
     pub profiler_backend: &'static str,
     pub terminal_backend: &'static str,
     pub log_backend: &'static str,
+    pub cj_backend: &'static str,
+    pub rs_backend: &'static str,
+    pub cpp_backend: &'static str,
 }
 
 impl WorkspaceShellState {
@@ -37,6 +41,9 @@ impl WorkspaceShellState {
             profiler_backend: services.profiler.name(),
             terminal_backend: services.terminal.name(),
             log_backend: services.log.name(),
+            cj_backend: services.cj.name(),
+            rs_backend: services.rs.name(),
+            cpp_backend: services.cpp.name(),
         }
     }
 }
@@ -257,6 +264,40 @@ impl LogService for FallbackStub {
     }
 }
 
+struct FallbackLangStub(LanguageId, &'static str);
+
+impl LanguageToolchainService for FallbackLangStub {
+    fn name(&self) -> &'static str {
+        self.1
+    }
+
+    fn language(&self) -> LanguageId {
+        self.0
+    }
+
+    fn detect_toolchain(
+        &self,
+        _: Option<&Path>,
+        _: &ToolchainSettings,
+    ) -> LanguageToolchainReport {
+        LanguageToolchainReport {
+            language: self.0,
+            backend_name: self.1.to_owned(),
+            available: false,
+            sdk_or_root: None,
+            compiler_path: None,
+            package_manager_path: None,
+            lsp_server_path: None,
+            project_files: Vec::new(),
+            notes: "fallback toolchain stub".to_owned(),
+        }
+    }
+
+    fn build_command_preview(&self, _: &Path, _: &ToolchainSettings) -> CoreResult<Vec<String>> {
+        Err(CoreError::NotImplemented(self.1))
+    }
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
@@ -269,5 +310,8 @@ fn fallback_services() -> AppServices {
         profiler: stub.clone(),
         terminal: stub.clone(),
         log: stub,
+        cj: Arc::new(FallbackLangStub(LanguageId::Cangjie, "fallback-cj")),
+        rs: Arc::new(FallbackLangStub(LanguageId::Rust, "fallback-rs")),
+        cpp: Arc::new(FallbackLangStub(LanguageId::Cpp, "fallback-cpp")),
     }
 }

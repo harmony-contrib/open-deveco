@@ -69,6 +69,7 @@ impl LspManager {
             "json5" | "json" => LanguageId::Json5,
             "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => LanguageId::Cpp,
             "cj" => LanguageId::Cangjie,
+            "rs" => LanguageId::Rust,
             _ => LanguageId::ArkTs,
         }
     }
@@ -193,7 +194,7 @@ impl LspService for LspManager {
                     let _ = client.did_open(path, language, content);
                 }
             }
-            LanguageId::Json5 | LanguageId::Cangjie => {}
+            LanguageId::Json5 | LanguageId::Cangjie | LanguageId::Rust => {}
         }
         Ok(())
     }
@@ -259,7 +260,11 @@ impl LspService for LspManager {
         log::info!("LSP format_document ({lang:?}): {}", path.display());
         match lang {
             LanguageId::Json5 => json5_validator::format_json5(content),
-            LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp | LanguageId::Cangjie => {
+            LanguageId::ArkTs
+            | LanguageId::TypeScript
+            | LanguageId::Cpp
+            | LanguageId::Cangjie
+            | LanguageId::Rust => {
                 oxc_engine::format_source_code(lang, content)
             }
         }
@@ -280,7 +285,7 @@ impl LspService for LspManager {
                     .map(|c| c.diagnostics_for(path))
                     .unwrap_or_default()
             }
-            LanguageId::Cangjie => Vec::new(),
+            LanguageId::Cangjie | LanguageId::Rust => Vec::new(),
         };
 
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
@@ -329,7 +334,7 @@ impl LspService for LspManager {
                     .and_then(|c| c.complete(path, pos).ok())
                     .unwrap_or_default())
             }
-            LanguageId::Cangjie => Ok(Vec::new()),
+            LanguageId::Cangjie | LanguageId::Rust => Ok(Vec::new()),
         }
     }
 
