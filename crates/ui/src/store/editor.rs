@@ -290,10 +290,7 @@ pub fn select_file(index: usize) {
         let _ = services
             .lsp
             .open_document(&full_path, language, loaded_text.as_str());
-        s.diagnostics = services
-            .lsp
-            .lint_document(&full_path, loaded_text.as_str())
-            .unwrap_or_default();
+        refresh_active_lsp_analysis(&services, s, &full_path, loaded_text.as_str());
         s.outline = services
             .project
             .extract_outline(&full_path, loaded_text.as_str())
@@ -699,14 +696,13 @@ pub fn update_active_content(next: SharedString) {
         let _ = services
             .lsp
             .change_document(&full_path, language, next.as_str());
-        if let Ok(diags) = services.lsp.lint_document(&full_path, next.as_str()) {
-            s.diagnostics = diags;
-        }
+        refresh_active_lsp_analysis(&services, s, &full_path, next.as_str());
         s.outline = services
             .project
             .extract_outline(&full_path, next.as_str())
             .unwrap_or_default();
     });
+    refresh_signature_help();
 }
 
 pub fn update_split_content(next: SharedString) {
@@ -786,6 +782,9 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             }
             s.active_file_index = Some(idx);
             s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            if let Some(content) = s.files.get(idx).and_then(|f| f.content.clone()) {
+                refresh_active_lsp_analysis(&services, s, &file, content.as_str());
+            }
             s.status_message = StatusText::Custom(
                 format!("{}:{line}:{column}", file.display()).into(),
             );
@@ -817,6 +816,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 s.active_file_index = Some(idx);
                 s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
                 let _ = services.lsp.open_document(&file, language, &text);
+                refresh_active_lsp_analysis(&services, s, &file, &text);
                 s.status_message = StatusText::Custom(
                     format!("{}:{line}:{column}", file.display()).into(),
                 );

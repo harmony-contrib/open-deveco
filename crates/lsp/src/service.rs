@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use open_deveco_core::{
-    CompletionItem, CoreError, CoreResult, Diagnostic, HoverInfo, LanguageId, LocationLink,
-    LspService, TextPosition, ToolchainSettings,
+    CodeAction, CompletionItem, CoreError, CoreResult, Diagnostic, FoldingRange, HoverInfo,
+    InlayHint, LanguageId, LocationLink, LspService, ResourceEntry, SignatureHelp, TextPosition,
+    TextRange, ToolchainSettings, WorkspaceEdit, WorkspaceSymbol,
 };
 
 use crate::json5_validator;
@@ -199,7 +200,14 @@ impl LspService for LspManager {
                     return Ok(sidecar_items);
                 }
                 let docs = self.open_docs_snapshot();
-                Ok(oxc_engine::complete_arkts(path, content, pos, &docs))
+                let resources = self.resources_snapshot();
+                Ok(oxc_engine::complete_arkts(
+                    path,
+                    content,
+                    pos,
+                    &docs,
+                    &resources,
+                ))
             }
             LanguageId::Cpp => {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
@@ -233,7 +241,10 @@ impl LspService for LspManager {
                 return Ok(sidecar_hover);
             }
             let docs = self.open_docs_snapshot();
-            return Ok(oxc_engine::hover_arkts(path, content, pos, &docs));
+            let resources = self.resources_snapshot();
+            return Ok(oxc_engine::hover_arkts(
+                path, content, pos, &docs, &resources,
+            ));
         }
         if lang == LanguageId::Cpp {
             let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
@@ -266,7 +277,10 @@ impl LspService for LspManager {
                 return Ok(sidecar_def);
             }
             let docs = self.open_docs_snapshot();
-            return Ok(oxc_engine::goto_definition_local(path, content, pos, &docs));
+            let resources = self.resources_snapshot();
+            return Ok(oxc_engine::goto_definition_local(
+                path, content, pos, &docs, &resources,
+            ));
         }
         if lang == LanguageId::Cpp {
             let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
@@ -277,6 +291,232 @@ impl LspService for LspManager {
                 .flatten());
         }
         Err(CoreError::NotImplemented("goto_definition for language"))
+    }
+
+    fn references(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        include_declaration: bool,
+    ) -> CoreResult<Vec<LocationLink>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.references(path, pos, include_declaration).ok())
+            };
+            if let Some(items) = sidecar
+                && !items.is_empty()
+            {
+                return Ok(items);
+            }
+            let docs = self.open_docs_snapshot();
+            return Ok(oxc_engine::references_local(
+                path,
+                content,
+                pos,
+                include_declaration,
+                &docs,
+            ));
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.references(path, pos, include_declaration).ok())
+                .unwrap_or_default());
+        }
+        Ok(Vec::new())
+    }
+
+    fn rename(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        new_name: &str,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.rename(path, pos, new_name).ok().flatten())
+            };
+            if sidecar.is_some() {
+                return Ok(sidecar);
+            }
+            let docs = self.open_docs_snapshot();
+            return oxc_engine::rename_local(path, content, pos, new_name, &docs);
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.rename(path, pos, new_name).ok().flatten()));
+        }
+        Ok(None)
+    }
+
+    fn code_actions(
+        &self,
+        path: &Path,
+        content: &str,
+        range: TextRange,
+    ) -> CoreResult<Vec<CodeAction>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.code_actions(path, range).ok())
+            };
+            if let Some(items) = sidecar
+                && !items.is_empty()
+            {
+                return Ok(items);
+            }
+            let docs = self.open_docs_snapshot();
+            return Ok(oxc_engine::code_actions_local(
+                path, lang, content, range, &docs,
+            ));
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.code_actions(path, range).ok())
+                .unwrap_or_default());
+        }
+        Ok(Vec::new())
+    }
+
+    fn signature_help(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Option<SignatureHelp>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.signature_help(path, pos).ok().flatten())
+            };
+            if sidecar.is_some() {
+                return Ok(sidecar);
+            }
+            let docs = self.open_docs_snapshot();
+            return Ok(oxc_engine::signature_help_local(
+                path, content, pos, &docs,
+            ));
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.signature_help(path, pos).ok().flatten()));
+        }
+        Ok(None)
+    }
+
+    fn inlay_hints(
+        &self,
+        path: &Path,
+        content: &str,
+        range: TextRange,
+    ) -> CoreResult<Vec<InlayHint>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.inlay_hints(path, range).ok())
+            };
+            if let Some(items) = sidecar
+                && !items.is_empty()
+            {
+                return Ok(items);
+            }
+            return Ok(oxc_engine::inlay_hints_local(path, content, range));
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.inlay_hints(path, range).ok())
+                .unwrap_or_default());
+        }
+        Ok(Vec::new())
+    }
+
+    fn folding_ranges(&self, path: &Path, content: &str) -> CoreResult<Vec<FoldingRange>> {
+        let lang = self.infer_language(path);
+        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            let sidecar = {
+                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .arkts
+                    .as_ref()
+                    .and_then(|c| c.folding_ranges(path).ok())
+                    .filter(|ranges| !ranges.is_empty())
+            };
+            if let Some(ranges) = sidecar {
+                return Ok(ranges);
+            }
+            return Ok(oxc_engine::folding_ranges_arkts(content));
+        }
+        if lang == LanguageId::Json5 {
+            return Ok(oxc_engine::folding_ranges_arkts(content));
+        }
+        if lang == LanguageId::Cpp {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(guard
+                .clangd
+                .as_ref()
+                .and_then(|c| c.folding_ranges(path).ok())
+                .unwrap_or_default());
+        }
+        Ok(Vec::new())
+    }
+
+    fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+        let sidecar = {
+            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .arkts
+                .as_ref()
+                .and_then(|c| c.workspace_symbols(query).ok())
+                .filter(|symbols| !symbols.is_empty())
+        };
+        if let Some(symbols) = sidecar {
+            return Ok(symbols);
+        }
+        let docs = self.open_docs_snapshot();
+        Ok(oxc_engine::workspace_symbols_local(query, &docs))
+    }
+
+    fn update_resource_index(&self, entries: Vec<ResourceEntry>) {
+        log::info!("Updated LSP resource index: {} entries", entries.len());
+        *self.resources.write().unwrap_or_else(|e| e.into_inner()) = entries;
     }
 
     fn shutdown(&self) -> CoreResult<()> {

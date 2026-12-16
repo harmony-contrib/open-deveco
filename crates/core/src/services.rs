@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, DebugSessionConfig,
-    DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic, HiLogEntry, HoverInfo,
-    LanguageId, LanguageToolchainReport, LaunchConfig, LocationLink, LogRecordLevel,
-    OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, PreviewState, ProfileSampleKind, ProjectInfo,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SourceBreakpoint, TextPosition,
-    ToolchainSettings,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
+    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic,
+    FoldingRange, HiLogEntry, HoverInfo, InlayHint, LanguageId, LanguageToolchainReport,
+    LaunchConfig, LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
+    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
+    WorkspaceEdit, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -48,6 +49,55 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<Option<LocationLink>> {
         Ok(None)
     }
+    fn references(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _include_declaration: bool,
+    ) -> CoreResult<Vec<LocationLink>> {
+        Ok(Vec::new())
+    }
+    fn rename(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _new_name: &str,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        Ok(None)
+    }
+    fn code_actions(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _range: TextRange,
+    ) -> CoreResult<Vec<CodeAction>> {
+        Ok(Vec::new())
+    }
+    fn signature_help(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Option<SignatureHelp>> {
+        Ok(None)
+    }
+    fn inlay_hints(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _range: TextRange,
+    ) -> CoreResult<Vec<InlayHint>> {
+        Ok(Vec::new())
+    }
+    fn folding_ranges(&self, _path: &Path, _content: &str) -> CoreResult<Vec<FoldingRange>> {
+        Ok(Vec::new())
+    }
+    fn workspace_symbols(&self, _query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+        Ok(Vec::new())
+    }
+    fn update_resource_index(&self, _entries: Vec<ResourceEntry>) {}
     fn shutdown(&self) -> CoreResult<()> {
         Ok(())
     }

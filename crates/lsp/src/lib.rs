@@ -16,9 +16,12 @@ pub use manager::LspManager;
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use open_deveco_core::{DiagnosticSeverity, LanguageId, LspService, TextPosition};
+    use open_deveco_core::{
+        CompletionKind, DiagnosticSeverity, LanguageId, LspService, ResourceEntry, TextPosition,
+        TextRange,
+    };
 
     use super::*;
 
@@ -267,5 +270,272 @@ import { y } from \"@ohos\";
         assert!(comps_ohos.iter().any(|c| c.label == "@ohos/axios"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resource_index_drives_completion_hover_and_definition() {
+        let lsp = LspManager::new();
+        let string_path = PathBuf::from("/proj/entry/src/main/resources/base/element/string.json");
+        let zh_path = PathBuf::from("/proj/entry/src/main/resources/zh_CN/element/string.json");
+        let raw_path = PathBuf::from("/proj/entry/src/main/resources/rawfile/images/logo.png");
+        lsp.update_resource_index(vec![
+            ResourceEntry {
+                module_name: "entry".to_owned(),
+                kind: "string".to_owned(),
+                name: "greeting".to_owned(),
+                resource_expr: "$r('app.string.greeting')".to_owned(),
+                value: "Hello".to_owned(),
+                qualifier: "base".to_owned(),
+                file_path: string_path.clone(),
+                line: 4,
+            },
+            ResourceEntry {
+                module_name: "entry".to_owned(),
+                kind: "string".to_owned(),
+                name: "greeting".to_owned(),
+                resource_expr: "$r('app.string.greeting')".to_owned(),
+                value: "你好".to_owned(),
+                qualifier: "zh_CN".to_owned(),
+                file_path: zh_path,
+                line: 4,
+            },
+            ResourceEntry {
+                module_name: "entry".to_owned(),
+                kind: "rawfile".to_owned(),
+                name: "images/logo.png".to_owned(),
+                resource_expr: "$rawfile('images/logo.png')".to_owned(),
+                value: "images/logo.png".to_owned(),
+                qualifier: "rawfile".to_owned(),
+                file_path: raw_path,
+                line: 1,
+            },
+        ]);
+
+        let path = Path::new("entry/src/main/ets/pages/Index.ets");
+        let src = "\
+@Entry
+@Component
+struct Index {
+  build() {
+    Text($r('app.string.greeting'))
+    Text($r('app.string.'))
+    Text($rawfile('images/'))
+  }
+}
+";
+        let r_line = src.lines().nth(4).unwrap();
+        let hover_col = r_line[..r_line.find("app.string.greeting").unwrap() + 4]
+            .chars()
+            .count() as u32;
+        let hover = lsp
+            .hover(path, src, TextPosition { line: 4, column: hover_col })
+            .unwrap()
+            .expect("should hover $r resource");
+        assert!(hover.contents.contains("Hello"));
+        assert!(hover.contents.contains("你好"));
+        assert!(hover.contents.contains("zh_CN"));
+
+        let def = lsp
+            .goto_definition(path, src, TextPosition { line: 4, column: hover_col })
+            .unwrap()
+            .expect("should jump to string.json");
+        assert_eq!(def.file, string_path);
+        assert_eq!(def.range.start.line, 3);
+
+        let line5 = src.lines().nth(5).unwrap();
+        let col5 = line5[..line5.find("app.string.").unwrap() + "app.string.".len()]
+            .chars()
+            .count() as u32;
+        let comps = lsp
+            .complete(path, src, TextPosition { line: 5, column: col5 })
+            .unwrap();
+        let item = comps
+            .iter()
+            .find(|c| c.label == "app.string.greeting")
+            .expect("resource completion item");
+        assert!(item.insert_text.as_deref().unwrap_or("").contains("greeting"));
+
+        let line6 = src.lines().nth(6).unwrap();
+        let col6 = line6[..line6.find("images/").unwrap() + "images/".len()]
+            .chars()
+            .count() as u32;
+        let raw_comps = lsp
+            .complete(path, src, TextPosition { line: 6, column: col6 })
+            .unwrap();
+        assert!(raw_comps.iter().any(|c| c.label == "images/logo.png"));
+    }
+
+    #[test]
+    fn completion_includes_arkui_live_snippets() {
+        let lsp = LspManager::new();
+        let comps = lsp
+            .complete(Path::new("Index.ets"), "    ", TextPosition { line: 0, column: 4 })
+            .unwrap();
+        assert!(comps.iter().any(|c| {
+            c.kind == CompletionKind::Snippet
+                && c.label == "@Entry @Component"
+                && c.insert_text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("@Component"))
+        }));
+        assert!(comps.iter().any(|c| c.label == "ForEach"));
+    }
+
+    #[test]
+    fn folding_ranges_cover_arkts_blocks_and_components() {
+        let lsp = LspManager::new();
+        let src = "\
+@Entry
+@Component
+struct Index {
+  build() {
+    Column() {
+      Text('hi')
+    }
+  }
+}
+";
+        let ranges = lsp.folding_ranges(Path::new("Index.ets"), src).unwrap();
+        assert!(
+            ranges
+                .iter()
+                .any(|r| r.start_line == 2 && r.end_line == 8),
+            "expected struct fold, got {ranges:?}"
+        );
+        assert!(
+            ranges.iter().any(|r| r.start_line == 4 && r.end_line == 6),
+            "expected Column block fold, got {ranges:?}"
+        );
+    }
+
+    #[test]
+    fn references_rename_and_workspace_symbols_work_locally() {
+        let lsp = LspManager::new();
+        let helper = Path::new("Helper.ets");
+        let index = Path::new("Index.ets");
+        let helper_src = "export function greet(name: string) {\n  return name;\n}\n";
+        let index_src = "\
+import { greet } from './Helper';
+
+@Entry
+@Component
+struct Index {
+  build() {
+    greet('hi');
+  }
+}
+";
+        lsp.open_document(helper, LanguageId::ArkTs, helper_src)
+            .unwrap();
+        lsp.open_document(index, LanguageId::ArkTs, index_src)
+            .unwrap();
+
+        let refs = lsp
+            .references(
+                index,
+                index_src,
+                TextPosition { line: 6, column: 6 },
+                true,
+            )
+            .unwrap();
+        assert!(
+            refs.iter()
+                .any(|l| l.file.ends_with("Helper.ets") && l.range.start.line == 0),
+            "declaration should be included: {refs:?}"
+        );
+        assert!(
+            refs.iter()
+                .any(|l| l.file.ends_with("Index.ets") && l.range.start.line == 6)
+        );
+        assert!(refs.len() >= 3);
+
+        let edit = lsp
+            .rename(
+                index,
+                index_src,
+                TextPosition { line: 6, column: 6 },
+                "hello",
+            )
+            .unwrap()
+            .expect("rename edit");
+        assert_eq!(edit.file_edits.len(), 2);
+        assert!(
+            edit.file_edits
+                .iter()
+                .flat_map(|f| f.edits.iter())
+                .all(|e| e.new_text == "hello")
+        );
+        assert!(lsp.rename(index, index_src, TextPosition { line: 6, column: 6 }, "1bad").is_err());
+
+        let syms = lsp.workspace_symbols("greet").unwrap();
+        assert!(syms.iter().any(|s| s.name == "greet"));
+        assert!(syms.iter().any(|s| s.file.ends_with("Helper.ets")));
+    }
+
+    #[test]
+    fn code_actions_signature_help_and_inlay_hints_work_locally() {
+        let lsp = LspManager::new();
+        let helper = Path::new("Helper.ets");
+        let helper_src = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+        lsp.open_document(helper, LanguageId::ArkTs, helper_src)
+            .unwrap();
+
+        let broken = "\
+function test() {
+  var count = 1;
+  if (count == 1) {}
+}
+";
+        let actions = lsp
+            .code_actions(
+                Path::new("Test.ets"),
+                broken,
+                TextRange {
+                    start: TextPosition { line: 1, column: 2 },
+                    end: TextPosition { line: 2, column: 12 },
+                },
+            )
+            .unwrap();
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.title.contains("'var'") && a.edit.as_ref().is_some_and(|e| !e.is_empty()))
+        );
+        assert!(actions.iter().any(|a| a.title.contains("strict equality")));
+
+        let call = "const total = add(1, );\n";
+        let line = call.lines().next().unwrap();
+        let col = (line.find("1,").unwrap() + 2) as u32;
+        let help = lsp
+            .signature_help(
+                Path::new("Index.ets"),
+                call,
+                TextPosition { line: 0, column: col },
+            )
+            .unwrap()
+            .expect("signature help");
+        assert_eq!(help.active_parameter, 1);
+        assert!(help.signatures[0].label.contains("add(a: number, b: number)"));
+
+        let hints_src = "\
+const count = 42;
+let title = 'Hi';
+let flag = true;
+let typed: string = 'x';
+";
+        let hints = lsp
+            .inlay_hints(
+                Path::new("Index.ets"),
+                hints_src,
+                TextRange {
+                    start: TextPosition { line: 0, column: 0 },
+                    end: TextPosition { line: 3, column: 0 },
+                },
+            )
+            .unwrap();
+        assert!(hints.iter().any(|h| h.position.line == 0 && h.label == ": number"));
+        assert!(hints.iter().any(|h| h.position.line == 1 && h.label == ": string"));
+        assert!(hints.iter().any(|h| h.position.line == 2 && h.label == ": boolean"));
+        assert!(!hints.iter().any(|h| h.position.line == 3));
     }
 }

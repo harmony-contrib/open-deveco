@@ -4,7 +4,7 @@ use open_deveco_core::{CompletionKind, TextPosition, TextRange};
 
 use super::text::take_ident;
 
-pub(super) struct WorkspaceSymbol {
+pub(super) struct DocSymbol {
     pub(super) name: String,
     pub(super) kind: CompletionKind,
     pub(super) signature: String,
@@ -12,7 +12,7 @@ pub(super) struct WorkspaceSymbol {
     pub(super) range: TextRange,
 }
 
-pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<WorkspaceSymbol> {
+pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<DocSymbol> {
     let mut out = Vec::new();
     for (path, content) in docs {
         for (idx, raw) in content.lines().enumerate() {
@@ -55,7 +55,7 @@ pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<Works
                 if let Some(rest) = trimmed.strip_prefix(prefix) {
                     if let Some(ident) = take_ident(rest) {
                         let col = raw.find(ident).unwrap_or(0) as u32;
-                        out.push(WorkspaceSymbol {
+                        out.push(DocSymbol {
                             name: ident.to_owned(),
                             kind,
                             signature: trimmed.to_owned(),
@@ -85,7 +85,7 @@ pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<Works
             {
                 if let Some(ident) = take_ident(rest) {
                     let col = raw.find(ident).unwrap_or(0) as u32;
-                    out.push(WorkspaceSymbol {
+                    out.push(DocSymbol {
                         name: ident.to_owned(),
                         kind: CompletionKind::Property,
                         signature: trimmed.to_owned(),
@@ -106,4 +106,27 @@ pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<Works
         }
     }
     out
+}
+
+/// 本地工作区符号检索：匹配已打开文档中的声明符号。
+pub fn workspace_symbols_local(
+    query: &str,
+    open_docs: &[(PathBuf, String)],
+) -> Vec<open_deveco_core::WorkspaceSymbol> {
+    let q = query.trim().to_ascii_lowercase();
+    collect_workspace_symbols(open_docs)
+        .into_iter()
+        .filter(|sym| q.is_empty() || sym.name.to_ascii_lowercase().contains(&q))
+        .map(|sym| open_deveco_core::WorkspaceSymbol {
+            container: sym
+                .file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned),
+            name: sym.name,
+            kind: sym.kind,
+            file: sym.file,
+            range: sym.range,
+        })
+        .collect()
 }

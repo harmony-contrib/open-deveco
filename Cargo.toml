@@ -52,6 +52,8 @@ oxc_parser = "0.153"
 oxc_codegen = "0.153"
 oxc_span = "0.153"
 hapsigner = { git = "https://github.com/harmony-contrib/hapsigner-rs", default-features = false }
+tree-sitter = "0.25"
+tree-sitter-arkts = { git = "https://github.com/harmony-contrib/tree-sitter-arkts" }
 
 # NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库（桌面端统一基于 GPUI 渲染后端）
 nsh-core = { version = "0.9.0", features = ["svg"] }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
-use open_deveco_core::{LanguageId, ToolchainSettings};
+use open_deveco_core::{LanguageId, ResourceEntry, ToolchainSettings};
 
 use crate::jsonrpc::{self, LspClient};
 
@@ -27,6 +27,7 @@ pub struct LspManager {
     pub(super) toolchain: RwLock<ToolchainSettings>,
     pub(super) docs: RwLock<HashMap<PathBuf, OpenDoc>>,
     pub(super) sidecars: Mutex<Sidecars>,
+    pub(super) resources: RwLock<Vec<ResourceEntry>>,
 }
 
 impl std::fmt::Debug for LspManager {
@@ -68,6 +69,13 @@ impl LspManager {
             .iter()
             .map(|(p, doc)| (p.clone(), doc.content.clone()))
             .collect()
+    }
+
+    pub(super) fn resources_snapshot(&self) -> Vec<ResourceEntry> {
+        self.resources
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(super) fn ensure_arkts_sidecar(&self) {

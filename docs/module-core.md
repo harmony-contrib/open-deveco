@@ -13,7 +13,7 @@
 | [../crates/core/src/lib.rs](../crates/core/src/lib.rs) | 导出错误类型、领域模型 DTO 与全部服务 Trait |
 | [../crates/core/src/error.rs](../crates/core/src/error.rs) | 统一错误枚举 `CoreError`（`NotImplemented` / `InvalidInput` / `ProcessFailed` / `Internal`）与 `CoreResult<T>` |
 | [../crates/core/src/model/mod.rs](../crates/core/src/model/mod.rs) | 声明领域子模块并统一重导出全部跨模块数据 DTO |
-| [../crates/core/src/model/lsp.rs](../crates/core/src/model/lsp.rs) | LSP 领域 DTO（`LanguageId`、诊断、补全、位置范围、跳转与悬浮） |
+| [../crates/core/src/model/lsp.rs](../crates/core/src/model/lsp.rs) | LSP 领域 DTO（`LanguageId`、诊断、补全、位置范围、跳转、悬浮，以及 `WorkspaceEdit` / `TextEdit` / `FileEdit` / `CodeAction` / `SignatureHelp` / `InlayHint` / `FoldingRange` / `WorkspaceSymbol`） |
 | [../crates/core/src/model/project.rs](../crates/core/src/model/project.rs) | 工程与工具链领域 DTO（模块、工程信息、资源索引、大纲、工具链设置、语言工具链报告、OHPM 模块与仓库） |
 | [../crates/core/src/model/build.rs](../crates/core/src/model/build.rs) | 构建与签名领域 DTO（`BuildTarget`、`BuildArtifact`、`SigningConfig`、`BuildRequest`、`BuildReport`） |
 | [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与 HiLog 领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`） |
@@ -27,7 +27,7 @@
 
 `AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs)）持有 12 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
 
-- `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover 与定义跳转
+- `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `project: Arc<dyn ProjectService>` — 工程解析、文件 CRUD、`$r()` 索引、大纲、OHPM 模块与仓库搜索、SQLite 历史与设置、磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_ohpm_install` / `drain_output` / `cancel_active`
 - `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog`

@@ -39,6 +39,7 @@ crates/ui/
     │   ├── hilog.rs
     │   ├── debug.rs
     │   ├── terminal.rs
+    │   ├── references.rs
     │   ├── previewer.rs
     │   ├── inspector.rs
     │   └── profiler.rs
@@ -46,9 +47,10 @@ crates/ui/
     │   ├── mod.rs
     │   ├── pane.rs
     │   └── tab_menu.rs
-    ├── modals/                     # 文件操作模态弹窗
+    ├── modals/                     # 文件操作与 LSP 交互模态弹窗
     │   ├── mod.rs
-    │   └── entry.rs
+    │   ├── entry.rs
+    │   └── lsp.rs
     └── store/                      # IdeState 响应式状态仓库（按领域拆分）
         ├── mod.rs
         ├── project.rs
@@ -114,6 +116,7 @@ crates/ui/
 | [src/panels/hilog.rs](src/panels/hilog.rs) | `hilog_panel()`：HiLog 实时日志流、级别/关键字过滤与启停控制。 |
 | [src/panels/debug.rs](src/panels/debug.rs) | `debug_panel()`：断点调试面板，含求值输入条与可拖拽三栏（调用栈 / 变量 / 控制台）。 |
 | [src/panels/terminal.rs](src/panels/terminal.rs) | `terminal_panel()`：内置 PTY 终端视图。 |
+| [src/panels/references.rs](src/panels/references.rs) | `references_panel()`：LSP 查找引用结果列表，点击跳转到对应文件行列。 |
 | [src/panels/previewer.rs](src/panels/previewer.rs) | `previewer_body()`：ArkUI Previewer 面板（Phase 6 占位）。 |
 | [src/panels/inspector.rs](src/panels/inspector.rs) | `inspector_body()`：ArkUI Inspector 面板（Phase 6 占位）。 |
 | [src/panels/profiler.rs](src/panels/profiler.rs) | `profiler_body()`：Profiler 性能分析面板（Phase 6 占位）。 |
@@ -124,10 +127,11 @@ crates/ui/
 
 | 文件 | 入口 / 职责 |
 | :--- | :--- |
-| [src/editor/pane.rs](src/editor/pane.rs) | `editor_pane()`：多标签栏（固定、关闭控制组、水平/垂直拆分）与主/分屏编辑器视图（`resizable_panel_group`），绑定 LSP 诊断、补全、Hover、跳转与断点装饰。 |
+| [src/editor/pane.rs](src/editor/pane.rs) | `editor_pane()`：多标签栏（固定、关闭控制组、水平/垂直拆分）与主/分屏编辑器视图（`resizable_panel_group`），绑定 LSP 诊断、补全、Hover、跳转、折叠范围、选择坐标上报、Code Action 请求、Signature Help 浮层与断点装饰。 |
 | [src/editor/tab_menu.rs](src/editor/tab_menu.rs) | `tab_context_menu_items()`：标签页右键菜单（路径复制、固定/拆分、重命名、本地历史与 Git 占位入口等）。 |
 | [src/editor/mod.rs](src/editor/mod.rs) | 模块导出。 |
 | [src/modals/entry.rs](src/modals/entry.rs) | 轻量模态弹窗：`rename_modal()`、`new_entry_modal()`、`delete_confirm_modal()`。 |
+| [src/modals/lsp.rs](src/modals/lsp.rs) | LSP 交互弹窗：`rename_symbol_modal()`、`code_actions_modal()`、`workspace_symbol_modal()`。 |
 | [src/modals/mod.rs](src/modals/mod.rs) | 模块导出。 |
 
 ---
@@ -144,7 +148,7 @@ crates/ui/
 | [src/store/build.rs](src/store/build.rs) | 模块/产物目标切换、Sync/Build/Run 流水线触发与结果处理、输出日志/诊断/状态消息、运行时流轮询（`poll_runtime_streams`）、Preview/Profiler 入口。 |
 | [src/store/device.rs](src/store/device.rs) | 设备列表刷新与选择、HiLog 级别/关键字过滤、清空与启停、独立设备窗口状态、跳转到 HiLog 面板。 |
 | [src/store/debug.rs](src/store/debug.rs) | 断点增删查、DAP 调试会话启动/停止、暂停/继续/单步、调用栈选择、变量与表达式求值。 |
-| [src/store/lsp.rs](src/store/lsp.rs) | Lint、格式化、补全、Hover、跳转定义。 |
+| [src/store/lsp.rs](src/store/lsp.rs) | Lint、格式化、补全、Hover、定义跳转、折叠范围、查找引用、符号重命名（多文件 `WorkspaceEdit` 应用 + 本地历史快照）、Code Actions、Signature Help、工作区符号与资源索引同步。 |
 | [src/store/ohpm.rs](src/store/ohpm.rs) | OHPM 窗口开关、模块与依赖查询、仓库检索/分页、安装/更新/移除、详情页 URL 打开。 |
 | [src/store/settings.rs](src/store/settings.rs) | 界面语言与日志等级、设置窗口开关、工具链草稿探测与保存、终端会话管理。 |
 

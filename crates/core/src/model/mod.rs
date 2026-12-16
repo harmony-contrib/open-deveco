@@ -13,8 +13,9 @@ pub use debug::{
 pub use device::{DeviceInfo, DeviceState, HiLogEntry, HiLogLevel, LaunchConfig};
 pub use event::{IdeEvent, LogRecordLevel, PreviewState, ProfileSampleKind};
 pub use lsp::{
-    CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, HoverInfo, LanguageId,
-    LocationLink, TextPosition, TextRange,
+    CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
+    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, SignatureHelp,
+    SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceSymbol,
 };
 pub use project::{
     LanguageToolchainReport, ModuleInfo, ModuleKind, OhpmModuleDeps, OhpmRegistryPackage,

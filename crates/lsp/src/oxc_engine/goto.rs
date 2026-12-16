@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::{LocationLink, TextPosition, TextRange};
+use open_deveco_core::{LocationLink, ResourceEntry, TextPosition, TextRange};
 
 use super::imports::{
     extract_import_specifier_at, find_imported_specifier_for_symbol, load_doc_text,
     resolve_import_file,
 };
+use super::resources::goto_resource;
 use super::symbols::collect_workspace_symbols;
 use super::text::extract_word_at;
 
@@ -14,7 +15,11 @@ pub fn goto_definition_local(
     content: &str,
     pos: TextPosition,
     open_docs: &[(PathBuf, String)],
+    resources: &[ResourceEntry],
 ) -> Option<LocationLink> {
+    if let Some(link) = goto_resource(content, pos, resources) {
+        return Some(link);
+    }
     if let Some(spec) = extract_import_specifier_at(content, pos) {
         if let Some(target_file) = resolve_import_file(current_path, &spec, open_docs) {
             return Some(LocationLink {
