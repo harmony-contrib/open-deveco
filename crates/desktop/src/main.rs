@@ -4,9 +4,13 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use nsh_core::platform::Appearance;
@@ -19,8 +23,8 @@ use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
 use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
 use open_deveco_lsp::LspManager;
-use open_deveco_preview::PlaceholderPreviewService;
-use open_deveco_profiler::PlaceholderProfilerService;
+use open_deveco_preview::ArkPreviewService;
+use open_deveco_profiler::ArkProfilerService;
 use open_deveco_project::ProjectManager;
 use open_deveco_rs::RustOhosManager;
 use open_deveco_ui::{inspect_shell_state, set_app_services};
@@ -75,8 +79,8 @@ fn assemble_services() -> AppServices {
         build: Arc::new(BuildRunner::new()),
         device,
         dap: Arc::new(DapManager::new()),
-        preview: Arc::new(PlaceholderPreviewService::new()),
-        profiler: Arc::new(PlaceholderProfilerService::new()),
+        preview: Arc::new(ArkPreviewService::new()),
+        profiler: Arc::new(ArkProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
         cj: Arc::new(CangjieManager::new()),
@@ -242,7 +246,8 @@ mod tests {
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");
         assert_eq!(state.rs_backend, "rs-manager(ohrs+cargo+rust-analyzer)");
         assert_eq!(state.cpp_backend, "cpp-manager(cmake+clangd+lldb)");
-        assert_eq!(state.preview_backend, "preview-service(placeholder)");
+        assert_eq!(state.preview_backend, "preview-service(arkui-ast+rich)");
+        assert_eq!(state.profiler_backend, "profiler-service(cpuprofile+faultlog)");
     }
 
     #[cfg(target_os = "linux")]

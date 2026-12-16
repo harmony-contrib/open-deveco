@@ -12,6 +12,11 @@ path = "src/main.rs"
 log.workspace = true
 nsh-core.workspace = true
 nsh-platform-gpui.workspace = true
+# Pin gpui-fast / gpui-fast-platform to 0.1.22 because Cargo.lock is gitignored
+# and nsh-platform-gpui 0.9.0 fails to compile against gpui-fast 0.1.23
+# (private FontFeatures tuple field + new ScrollDelta::Pages variant).
+gpui-fast = { version = "=0.1.22", default-features = false }
+gpui-fast-platform = { version = "=0.1.22", default-features = false }
 open-deveco-core.workspace = true
 open-deveco-log.workspace = true
 open-deveco-ui.workspace = true
