@@ -6,10 +6,10 @@ use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildReport, BuildTarget, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    HiLogEntry, HiLogLevel, LanguageId, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry,
-    SourceBreakpoint, ToolchainSettings,
+    BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
+    FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink, LogRecordLevel, OhpmModuleDeps,
+    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord,
+    ResourceEntry, SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -99,15 +99,17 @@ pub enum BottomTab {
     HiLog,
     Debug,
     Terminal,
+    References,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BuildOutput,
         Self::Problems,
         Self::HiLog,
         Self::Debug,
         Self::Terminal,
+        Self::References,
     ];
 
     pub fn i18n_key(self) -> &'static str {
@@ -117,6 +119,7 @@ impl BottomTab {
             Self::HiLog => "tabs.hilog",
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
+            Self::References => "tabs.references",
         }
     }
 
@@ -179,6 +182,14 @@ pub struct FileEntry {
     pub content: Option<SharedString>,
     pub dirty: bool,
     pub pinned: bool,
+}
+
+/// 本地历史快照（供重命名 / Code Action 等批量编辑回退追溯）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalHistorySnapshot {
+    pub file: PathBuf,
+    pub previous_content: String,
+    pub reason: SharedString,
 }
 
 #[derive(Clone)]
@@ -279,6 +290,24 @@ pub(super) struct IdeState {
     ohpm_results: Vec<OhpmRegistryPackage>,
     ohpm_busy: bool,
     ohpm_notice: Option<SharedString>,
+    cursor_line: u32,
+    cursor_column: u32,
+    folding_ranges: Vec<FoldingRange>,
+    reference_results: Vec<LocationLink>,
+    reference_symbol: SharedString,
+    show_rename_symbol_modal: bool,
+    rename_symbol_old_name: String,
+    rename_symbol_new_name: String,
+    rename_symbol_file: Option<PathBuf>,
+    rename_symbol_position: Option<(u32, u32)>,
+    rename_symbol_error: Option<SharedString>,
+    code_actions: Vec<CodeAction>,
+    show_code_actions_modal: bool,
+    signature_help: Option<SignatureHelp>,
+    show_workspace_symbol_modal: bool,
+    workspace_symbol_query: String,
+    workspace_symbol_results: Vec<WorkspaceSymbol>,
+    local_history: Vec<LocalHistorySnapshot>,
 }
 
 pub(super) enum BuildJobKind {
@@ -479,6 +508,24 @@ impl Default for IdeState {
             ohpm_results: Vec::new(),
             ohpm_busy: false,
             ohpm_notice: None,
+            cursor_line: 0,
+            cursor_column: 0,
+            folding_ranges: Vec::new(),
+            reference_results: Vec::new(),
+            reference_symbol: SharedString::default(),
+            show_rename_symbol_modal: false,
+            rename_symbol_old_name: String::new(),
+            rename_symbol_new_name: String::new(),
+            rename_symbol_file: None,
+            rename_symbol_position: None,
+            rename_symbol_error: None,
+            code_actions: Vec::new(),
+            show_code_actions_modal: false,
+            signature_help: None,
+            show_workspace_symbol_modal: false,
+            workspace_symbol_query: String::new(),
+            workspace_symbol_results: Vec::new(),
+            local_history: Vec::new(),
         }
     }
 }

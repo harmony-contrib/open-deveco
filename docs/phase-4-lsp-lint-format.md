@@ -31,6 +31,7 @@ Editor (crates/ui/src/workspace.rs)
    - **Rust 原生层**：引入 `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`) 实现离线零延迟 `.ets` / `.ts` 解析、ArkTS Lint 规则、代码格式化及本地符号/组件/装饰器补全与定义定位；`json5_validator.rs` 负责工程 JSON5 文件语法与 Schema 规则检查及格式化。
    - **JSON-RPC 2.0 Sidecar 层**：`jsonrpc.rs` 实现标准 `Content-Length` 帧编解码，按工具链设置探测并托管 `@arkts/language-server` 与 `clangd`。
 3. **IDE 编辑器联动与四语国际化（[../crates/ui/](../crates/ui/)）**：
-   - `store.rs` 在工程打开、标签切换/关闭、工具链保存与文本编辑期间维护 LSP 文档同步与实时诊断，新增 `format_active_file`、`request_completions`、`request_hover`、`lookup_definition`、`take_pending_jump`。
+   - `store.rs`（现按领域拆入 `store/`）在工程打开、标签切换/关闭、工具链保存与文本编辑期间维护 LSP 文档同步与实时诊断，新增 `format_active_file`、`request_completions`、`request_hover`、`lookup_definition`、`take_pending_jump`。
+   - 深度 LSP 交互已补齐：`store/lsp.rs` 负责 `update_resource_index` 同步（`$r()` / `$rawfile()` 真实资源补全、Hover 与 F12 跳转）、折叠范围、查找引用（底部 `References` 面板）、符号重命名弹窗与多文件安全 `WorkspaceEdit` 应用（含本地历史快照）、Code Actions（快捷菜单 / 编辑器 `Mod+.`）、Signature Help 浮层与工作区符号跳转弹窗（`Ctrl+Shift+O`）。
    - `workspace.rs` 将 `Editor` 绑定 `diagnostics`、`completion`、`on_completion_request`、`on_definition_request`、`on_hover` 与 `Ctrl+Alt+L` / 菜单 `格式化代码`，并支持点击 `Problems` 报错或 `F12` 跳转时自动滚动聚焦光标到目标行列。
    - `locales/{zh-CN,zh-TW,en,ru}.yaml` 同步补充格式化、悬浮提示与跳转状态词条。

@@ -1,11 +1,25 @@
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::{CompletionItem, CompletionKind, TextPosition};
+use open_deveco_core::{CompletionItem, CompletionKind, ResourceEntry, TextPosition};
 
 use super::constants::{ARKTS_DECORATORS, ARKTS_KEYWORDS, ARKUI_CHAIN_METHODS, ARKUI_COMPONENTS};
 use super::imports::{complete_import_specifiers, extract_import_specifier_prefix};
+use super::resources::complete_resources;
+use super::snippets::ARKUI_SNIPPETS;
 use super::symbols::collect_workspace_symbols;
 use super::text::extract_completion_prefix;
+
+fn push_snippet_items(items: &mut Vec<CompletionItem>) {
+    for (label, insert_text, doc) in ARKUI_SNIPPETS {
+        items.push(CompletionItem {
+            label: (*label).to_owned(),
+            kind: CompletionKind::Snippet,
+            detail: Some("ArkUI snippet".to_owned()),
+            documentation: Some((*doc).to_owned()),
+            insert_text: Some((*insert_text).to_owned()),
+        });
+    }
+}
 
 /// 从源码与已打开文档中提取当前词前缀并生成 ArkTS / ArkUI 补全建议。
 pub fn complete_arkts(
@@ -13,9 +27,13 @@ pub fn complete_arkts(
     content: &str,
     pos: TextPosition,
     open_docs: &[(PathBuf, String)],
+    resources: &[ResourceEntry],
 ) -> Vec<CompletionItem> {
     if let Some(spec_prefix) = extract_import_specifier_prefix(content, pos) {
         return complete_import_specifiers(current_path, &spec_prefix);
+    }
+    if let Some(resource_items) = complete_resources(content, pos, resources) {
+        return resource_items;
     }
 
     let (prefix, trigger_char) = extract_completion_prefix(content, pos);
@@ -31,6 +49,7 @@ pub fn complete_arkts(
                 insert_text: Some(label.trim_start_matches('@').to_owned()),
             });
         }
+        push_snippet_items(&mut items);
     } else if trigger_char == Some('.') {
         for (label, snippet, doc) in ARKUI_CHAIN_METHODS {
             items.push(CompletionItem {
@@ -59,6 +78,7 @@ pub fn complete_arkts(
                 insert_text: None,
             });
         }
+        push_snippet_items(&mut items);
         for (label, doc) in ARKTS_KEYWORDS {
             items.push(CompletionItem {
                 label: (*label).to_owned(),

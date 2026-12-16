@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::{HoverInfo, TextPosition};
+use open_deveco_core::{HoverInfo, ResourceEntry, TextPosition};
 
-use super::constants::{find_harmony_kit, ARKTS_DECORATORS, ARKTS_KEYWORDS, ARKUI_CHAIN_METHODS, ARKUI_COMPONENTS};
+use super::constants::{
+    ARKTS_DECORATORS, ARKTS_KEYWORDS, ARKUI_CHAIN_METHODS, ARKUI_COMPONENTS, find_harmony_kit,
+};
 use super::imports::{
     extract_import_specifier_at, find_imported_specifier_for_symbol, load_doc_text,
     read_ohpm_package_summary, resolve_import_file,
 };
+use super::resources::hover_resource;
 use super::symbols::collect_workspace_symbols;
 use super::text::extract_word_at;
 
@@ -15,7 +18,11 @@ pub fn hover_arkts(
     content: &str,
     pos: TextPosition,
     open_docs: &[(PathBuf, String)],
+    resources: &[ResourceEntry],
 ) -> Option<HoverInfo> {
+    if let Some(info) = hover_resource(content, pos, resources) {
+        return Some(info);
+    }
     if let Some(spec) = extract_import_specifier_at(content, pos) {
         return Some(describe_import_specifier(current_path, &spec, open_docs));
     }

@@ -19,10 +19,13 @@ use crate::controls::{
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons;
-use crate::modals::{delete_confirm_modal, new_entry_modal, rename_modal};
+use crate::modals::{
+    code_actions_modal, delete_confirm_modal, new_entry_modal, rename_modal,
+    rename_symbol_modal, workspace_symbol_modal,
+};
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
-    problems_panel, profiler_body, terminal_panel,
+    problems_panel, profiler_body, references_panel, terminal_panel,
 };
 use crate::store::{self, BottomTab, LeftToolTab, RightPanelTab};
 
@@ -41,6 +44,21 @@ pub fn workspace_shell() -> impl IntoElement {
     }
     if nsh_core::desktop::Shortcut::parse("ctrl+alt+l", apple).is_ok() {
         nsh_core::element::on_key_with("ctrl+alt+l", always, |_| store::format_active_file());
+    }
+    if nsh_core::desktop::Shortcut::parse("shift+f12", apple).is_ok() {
+        nsh_core::element::on_key_with("shift+f12", always, |_| {
+            store::find_references_at_cursor()
+        });
+    }
+    if nsh_core::desktop::Shortcut::parse("f2", apple).is_ok() {
+        nsh_core::element::on_key_with("f2", always, |_| {
+            store::begin_rename_symbol_at_cursor()
+        });
+    }
+    if nsh_core::desktop::Shortcut::parse("ctrl+shift+o", apple).is_ok() {
+        nsh_core::element::on_key_with("ctrl+shift+o", always, |_| {
+            store::open_workspace_symbol_modal()
+        });
     }
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
@@ -65,6 +83,18 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(when(
             move || store::delete_target_rel().is_some(),
             delete_confirm_modal,
+        ))
+        .child(when(
+            store::show_rename_symbol_modal,
+            rename_symbol_modal,
+        ))
+        .child(when(
+            store::show_code_actions_modal,
+            code_actions_modal,
+        ))
+        .child(when(
+            store::show_workspace_symbol_modal,
+            workspace_symbol_modal,
         ))
 }
 
@@ -117,6 +147,21 @@ fn menu_bar_row() -> impl IntoElement {
                         menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
                         menu_action(tr("menu.code_format"), store::format_active_file)
                             .into_element(),
+                        menu_divider().into_element(),
+                        menu_action(tr("menu.find_references"), store::find_references_at_cursor)
+                            .into_element(),
+                        menu_action(tr("menu.rename_symbol"), store::begin_rename_symbol_at_cursor)
+                            .into_element(),
+                        menu_action(
+                            tr("menu.show_code_actions"),
+                            store::request_code_actions_at_cursor,
+                        )
+                        .into_element(),
+                        menu_action(
+                            tr("menu.workspace_symbol"),
+                            store::open_workspace_symbol_modal,
+                        )
+                        .into_element(),
                     ],
                 ))
                 .child(top_menu(
@@ -445,6 +490,10 @@ fn bottom_dock() -> impl IntoElement {
             move || store::active_bottom_tab() == BottomTab::Terminal,
             terminal_panel,
         ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::References,
+            references_panel,
+        ))
 }
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler）。
@@ -591,6 +640,12 @@ fn bottom_tool_window_bar() -> impl IntoElement {
             tr("tabs.terminal"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
             move || store::select_bottom_stripe_tab(BottomTab::Terminal),
+        ))
+        .child(bottom_stripe_button(
+            icons::SEARCH,
+            tr("tabs.references"),
+            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References,
+            move || store::select_bottom_stripe_tab(BottomTab::References),
         ))
 }
 

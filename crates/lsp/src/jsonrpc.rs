@@ -11,8 +11,10 @@ use std::thread;
 use std::time::Duration;
 
 use open_deveco_core::{
-    CompletionItem, CompletionKind, CoreError, CoreResult, Diagnostic, DiagnosticSeverity,
-    HoverInfo, LanguageId, LocationLink, TextPosition, TextRange, ToolchainSettings,
+    CodeAction, CompletionItem, CompletionKind, CoreError, CoreResult, Diagnostic,
+    DiagnosticSeverity, FileEdit, FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink,
+    ParameterInfo, SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange,
+    ToolchainSettings, WorkspaceEdit, WorkspaceSymbol,
 };
 use serde_json::{Value, json};
 
@@ -172,8 +174,23 @@ impl LspClient {
                 "textDocument": {
                     "completion": { "completionItem": { "snippetSupport": true } },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
-                    "definition": { "linkSupport": false }
-                }
+                    "definition": { "linkSupport": false },
+                    "references": {},
+                    "rename": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": ["quickfix", "refactor", "source"] }
+                        }
+                    },
+                    "signatureHelp": {
+                        "signatureInformation": {
+                            "parameterInformation": { "labelOffsetSupport": true }
+                        }
+                    },
+                    "inlayHint": {},
+                    "foldingRange": {}
+                },
+                "workspace": { "symbol": {} }
             }
         });
         let _ = client.request("initialize", init_params, Duration::from_secs(5))?;
@@ -344,6 +361,103 @@ impl LspClient {
         Ok(parse_definition_response(&res))
     }
 
+    pub fn references(
+        &self,
+        path: &Path,
+        pos: TextPosition,
+        include_declaration: bool,
+    ) -> CoreResult<Vec<LocationLink>> {
+        let res = self.request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "position": { "line": pos.line, "character": pos.column },
+                "context": { "includeDeclaration": include_declaration }
+            }),
+            Duration::from_millis(1200),
+        )?;
+        Ok(parse_locations_response(&res))
+    }
+
+    pub fn rename(
+        &self,
+        path: &Path,
+        pos: TextPosition,
+        new_name: &str,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        let res = self.request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "position": { "line": pos.line, "character": pos.column },
+                "newName": new_name
+            }),
+            Duration::from_millis(1200),
+        )?;
+        Ok(parse_workspace_edit(&res))
+    }
+
+    pub fn code_actions(&self, path: &Path, range: TextRange) -> CoreResult<Vec<CodeAction>> {
+        let res = self.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "range": range_to_json(range),
+                "context": { "diagnostics": [] }
+            }),
+            Duration::from_millis(1200),
+        )?;
+        Ok(parse_code_actions_response(&res))
+    }
+
+    pub fn signature_help(
+        &self,
+        path: &Path,
+        pos: TextPosition,
+    ) -> CoreResult<Option<SignatureHelp>> {
+        let res = self.request(
+            "textDocument/signatureHelp",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "position": { "line": pos.line, "character": pos.column }
+            }),
+            Duration::from_millis(1000),
+        )?;
+        Ok(parse_signature_help_response(&res))
+    }
+
+    pub fn inlay_hints(&self, path: &Path, range: TextRange) -> CoreResult<Vec<InlayHint>> {
+        let res = self.request(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "range": range_to_json(range)
+            }),
+            Duration::from_millis(1000),
+        )?;
+        Ok(parse_inlay_hints_response(&res))
+    }
+
+    pub fn folding_ranges(&self, path: &Path) -> CoreResult<Vec<FoldingRange>> {
+        let res = self.request(
+            "textDocument/foldingRange",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) }
+            }),
+            Duration::from_millis(1000),
+        )?;
+        Ok(parse_folding_ranges_response(&res))
+    }
+
+    pub fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+        let res = self.request(
+            "workspace/symbol",
+            json!({ "query": query }),
+            Duration::from_millis(1200),
+        )?;
+        Ok(parse_workspace_symbols_response(&res))
+    }
+
     pub fn shutdown(&self) {
         let _ = self.request("shutdown", Value::Null, Duration::from_millis(500));
         let _ = self.notify("exit", Value::Null);
@@ -486,6 +600,32 @@ fn parse_definition_response(res: &Value) -> Option<LocationLink> {
     } else {
         res
     };
+    parse_location_value(obj)
+}
+
+fn range_to_json(range: TextRange) -> Value {
+    json!({
+        "start": { "line": range.start.line, "character": range.start.column },
+        "end": { "line": range.end.line, "character": range.end.column }
+    })
+}
+
+fn parse_range_value(v: &Value) -> Option<TextRange> {
+    let start = v.get("start")?;
+    let end = v.get("end")?;
+    Some(TextRange {
+        start: TextPosition {
+            line: start.get("line")?.as_u64()? as u32,
+            column: start.get("character")?.as_u64()? as u32,
+        },
+        end: TextPosition {
+            line: end.get("line")?.as_u64()? as u32,
+            column: end.get("character")?.as_u64()? as u32,
+        },
+    })
+}
+
+fn parse_location_value(obj: &Value) -> Option<LocationLink> {
     let uri = obj
         .get("uri")
         .or_else(|| obj.get("targetUri"))
@@ -494,38 +634,272 @@ fn parse_definition_response(res: &Value) -> Option<LocationLink> {
         .get("range")
         .or_else(|| obj.get("targetSelectionRange"))
         .or_else(|| obj.get("targetRange"))?;
-    let start_line = range_val
-        .get("start")
-        .and_then(|s| s.get("line"))
-        .and_then(Value::as_u64)? as u32;
-    let start_col = range_val
-        .get("start")
-        .and_then(|s| s.get("character"))
-        .and_then(Value::as_u64)? as u32;
-    let end_line = range_val
-        .get("end")
-        .and_then(|s| s.get("line"))
-        .and_then(Value::as_u64)
-        .unwrap_or(start_line as u64) as u32;
-    let end_col = range_val
-        .get("end")
-        .and_then(|s| s.get("character"))
-        .and_then(Value::as_u64)
-        .unwrap_or(start_col as u64) as u32;
-
+    let range = parse_range_value(range_val)?;
     Some(LocationLink {
         file: uri_to_path(uri),
-        range: TextRange {
-            start: TextPosition {
-                line: start_line,
-                column: start_col,
-            },
-            end: TextPosition {
-                line: end_line,
-                column: end_col,
-            },
-        },
+        range,
     })
+}
+
+fn parse_locations_response(res: &Value) -> Vec<LocationLink> {
+    match res {
+        Value::Array(arr) => arr.iter().filter_map(parse_location_value).collect(),
+        Value::Object(_) => parse_location_value(res).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_text_edit_value(v: &Value) -> Option<TextEdit> {
+    let range = parse_range_value(v.get("range")?)?;
+    let new_text = v.get("newText")?.as_str()?.to_owned();
+    Some(TextEdit { range, new_text })
+}
+
+fn parse_workspace_edit(res: &Value) -> Option<WorkspaceEdit> {
+    if res.is_null() {
+        return None;
+    }
+    let mut file_edits: Vec<FileEdit> = Vec::new();
+    if let Some(changes) = res.get("changes").and_then(Value::as_object) {
+        for (uri, edits_val) in changes {
+            let edits: Vec<TextEdit> = edits_val
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(parse_text_edit_value)
+                .collect();
+            if !edits.is_empty() {
+                file_edits.push(FileEdit {
+                    file: uri_to_path(uri),
+                    edits,
+                });
+            }
+        }
+    }
+    if let Some(docs) = res.get("documentChanges").and_then(Value::as_array) {
+        for doc in docs {
+            let Some(uri) = doc
+                .get("textDocument")
+                .and_then(|td| td.get("uri"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let edits: Vec<TextEdit> = doc
+                .get("edits")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(parse_text_edit_value)
+                .collect();
+            if edits.is_empty() {
+                continue;
+            }
+            let file = uri_to_path(uri);
+            if let Some(existing) = file_edits.iter_mut().find(|f| f.file == file) {
+                existing.edits.extend(edits);
+            } else {
+                file_edits.push(FileEdit { file, edits });
+            }
+        }
+    }
+    if file_edits.is_empty() && res.get("changes").is_none() && res.get("documentChanges").is_none()
+    {
+        return None;
+    }
+    Some(WorkspaceEdit { file_edits })
+}
+
+fn parse_code_actions_response(res: &Value) -> Vec<CodeAction> {
+    let Some(arr) = res.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let title = item.get("title")?.as_str()?.to_owned();
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let edit = item.get("edit").and_then(parse_workspace_edit);
+            let is_preferred = item
+                .get("isPreferred")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(CodeAction {
+                title,
+                kind,
+                edit,
+                is_preferred,
+            })
+        })
+        .collect()
+}
+
+fn markup_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        _ => None,
+    }
+}
+
+fn parse_signature_help_response(res: &Value) -> Option<SignatureHelp> {
+    if res.is_null() {
+        return None;
+    }
+    let signatures_val = res.get("signatures")?.as_array()?;
+    let signatures: Vec<SignatureInfo> = signatures_val
+        .iter()
+        .filter_map(|sig| {
+            let label = sig.get("label")?.as_str()?.to_owned();
+            let documentation = sig.get("documentation").and_then(markup_text);
+            let label_chars: Vec<char> = label.chars().collect();
+            let parameters = sig
+                .get("parameters")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let raw = p.get("label")?;
+                            let param_label = match raw {
+                                Value::String(s) => s.clone(),
+                                Value::Array(pair) => {
+                                    let start = pair.first()?.as_u64()? as usize;
+                                    let end = pair.get(1)?.as_u64()? as usize;
+                                    label_chars
+                                        .get(start..end)
+                                        .map(|s| s.iter().collect::<String>())
+                                        .unwrap_or_default()
+                                }
+                                _ => return None,
+                            };
+                            Some(ParameterInfo {
+                                label: param_label,
+                                documentation: p.get("documentation").and_then(markup_text),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(SignatureInfo {
+                label,
+                documentation,
+                parameters,
+            })
+        })
+        .collect();
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = res
+        .get("activeSignature")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let active_parameter = res
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    Some(SignatureHelp {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
+fn parse_inlay_hints_response(res: &Value) -> Vec<InlayHint> {
+    let Some(arr) = res.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|h| {
+            let pos = h.get("position")?;
+            let line = pos.get("line")?.as_u64()? as u32;
+            let column = pos.get("character")?.as_u64()? as u32;
+            let label = match h.get("label")? {
+                Value::String(s) => s.clone(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|p| p.get("value").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => return None,
+            };
+            let kind = match h.get("kind").and_then(Value::as_u64) {
+                Some(1) => Some("type".to_owned()),
+                Some(2) => Some("parameter".to_owned()),
+                _ => None,
+            };
+            Some(InlayHint {
+                position: TextPosition { line, column },
+                label,
+                kind,
+            })
+        })
+        .collect()
+}
+
+fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
+    let Some(arr) = res.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|r| {
+            let start_line = r.get("startLine")?.as_u64()? as u32;
+            let end_line = r.get("endLine")?.as_u64()? as u32;
+            let kind = r
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Some(FoldingRange {
+                start_line,
+                end_line,
+                kind,
+            })
+        })
+        .collect()
+}
+
+fn completion_kind_from_symbol_kind(kind: u64) -> CompletionKind {
+    match kind {
+        5 | 10 | 23 => CompletionKind::Class,
+        6 => CompletionKind::Method,
+        9 => CompletionKind::Method,
+        11 => CompletionKind::Interface,
+        12 => CompletionKind::Function,
+        13 | 14 => CompletionKind::Variable,
+        22 => CompletionKind::Struct,
+        _ => CompletionKind::Text,
+    }
+}
+
+fn parse_workspace_symbols_response(res: &Value) -> Vec<WorkspaceSymbol> {
+    let Some(arr) = res.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|s| {
+            let name = s.get("name")?.as_str()?.to_owned();
+            let kind =
+                completion_kind_from_symbol_kind(s.get("kind").and_then(Value::as_u64).unwrap_or(0));
+            let container = s
+                .get("containerName")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let loc = s.get("location")?;
+            let link = parse_location_value(loc)?;
+            Some(WorkspaceSymbol {
+                name,
+                kind,
+                container,
+                file: link.file,
+                range: link.range,
+            })
+        })
+        .collect()
 }
 
 pub fn find_arkts_sidecar_binary(
@@ -604,4 +978,119 @@ fn resolve_tool(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lsp_317_references_rename_and_code_actions() {
+        let locations = parse_locations_response(&json!([
+            {
+                "uri": "file:///workspace/Helper.ets",
+                "range": {
+                    "start": { "line": 1, "character": 2 },
+                    "end": { "line": 1, "character": 7 }
+                }
+            }
+        ]));
+        assert_eq!(locations.len(), 1);
+        assert!(locations[0].file.ends_with("Helper.ets"));
+        assert_eq!(locations[0].range.start.line, 1);
+
+        let edit = parse_workspace_edit(&json!({
+            "changes": {
+                "file:///workspace/Index.ets": [
+                    {
+                        "range": {
+                            "start": { "line": 0, "character": 9 },
+                            "end": { "line": 0, "character": 14 }
+                        },
+                        "newText": "hello"
+                    }
+                ]
+            }
+        }))
+        .expect("workspace edit");
+        assert_eq!(edit.file_edits.len(), 1);
+        assert_eq!(edit.file_edits[0].edits[0].new_text, "hello");
+
+        let actions = parse_code_actions_response(&json!([
+            {
+                "title": "Replace 'var' with 'let'",
+                "kind": "quickfix",
+                "isPreferred": true,
+                "edit": {
+                    "documentChanges": [{
+                        "textDocument": { "uri": "file:///workspace/Index.ets", "version": 1 },
+                        "edits": [{
+                            "range": {
+                                "start": { "line": 2, "character": 2 },
+                                "end": { "line": 2, "character": 5 }
+                            },
+                            "newText": "let"
+                        }]
+                    }]
+                }
+            }
+        ]));
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].is_preferred);
+        assert!(actions[0].edit.as_ref().is_some_and(|e| !e.is_empty()));
+    }
+
+    #[test]
+    fn parses_lsp_317_signature_hints_folding_and_symbols() {
+        let help = parse_signature_help_response(&json!({
+            "signatures": [{
+                "label": "add(a: number, b: number)",
+                "documentation": { "kind": "markdown", "value": "Adds two numbers" },
+                "parameters": [
+                    { "label": "a: number" },
+                    { "label": "b: number" }
+                ]
+            }],
+            "activeSignature": 0,
+            "activeParameter": 1
+        }))
+        .expect("signature help");
+        assert_eq!(help.active_parameter, 1);
+        assert_eq!(help.signatures[0].parameters.len(), 2);
+
+        let hints = parse_inlay_hints_response(&json!([
+            {
+                "position": { "line": 0, "character": 5 },
+                "label": [ { "value": ": " }, { "value": "number" } ],
+                "kind": 1
+            }
+        ]));
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].label, ": number");
+        assert_eq!(hints[0].kind.as_deref(), Some("type"));
+
+        let folds = parse_folding_ranges_response(&json!([
+            { "startLine": 2, "endLine": 8, "kind": "region" }
+        ]));
+        assert_eq!(folds.len(), 1);
+        assert_eq!(folds[0].end_line, 8);
+
+        let symbols = parse_workspace_symbols_response(&json!([
+            {
+                "name": "Helper",
+                "kind": 22,
+                "containerName": "Helper.ets",
+                "location": {
+                    "uri": "file:///workspace/Helper.ets",
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 6 }
+                    }
+                }
+            }
+        ]));
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].kind, CompletionKind::Struct);
+        assert!(symbols[0].file.ends_with("Helper.ets"));
+    }
 }

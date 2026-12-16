@@ -245,6 +245,7 @@ pub fn import_and_open_project(folder: PathBuf) {
         .project
         .index_resources(&project.root)
         .unwrap_or_default();
+    services.lsp.update_resource_index(resources.clone());
     let initial_outline = active_file_index
         .and_then(|idx| files.get(idx))
         .and_then(|f| {
@@ -280,6 +281,12 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.outline = initial_outline;
         s.diagnostics = initial_diagnostics;
         s.pending_jump = None;
+        if let Some(idx) = active_file_index {
+            if let Some(file) = s.files.get(idx).cloned() {
+                let content = file.content.clone().unwrap_or_default();
+                refresh_active_lsp_analysis(&services, s, &file.full_path, content.as_str());
+            }
+        }
         s.ohpm_modules = ohpm_modules;
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
@@ -599,6 +606,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         return;
     };
     let resources = services.project.index_resources(&root).unwrap_or_default();
+    services.lsp.update_resource_index(resources.clone());
     let (tree_nodes, mut new_files, _) = build_tree_and_files(&root, items);
 
     state().update(|s| {

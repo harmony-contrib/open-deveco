@@ -14,3 +14,5 @@ oxc_parser.workspace = true
 oxc_span.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-arkts.workspace = true

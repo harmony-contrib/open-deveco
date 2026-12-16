@@ -3,16 +3,17 @@
 use std::time::Duration;
 
 use nsh_base::editor::{
-    Editor, EditorApi, EditorCompletionItem, EditorCompletionKind, EditorCompletionRequest,
-    EditorDecoration, EditorDefinitionRequest, EditorDefinitionTrigger, EditorDiagnostic,
-    EditorDiagnosticSeverity, EditorGutterMark, EditorGutterPlacement, EditorHoverEvent,
-    EditorOverviewRulerLane, EditorOverviewRulerMark, EditorPosition, EditorRange, EditorSelection,
+    Editor, EditorApi, EditorCodeActionRequest, EditorCompletionItem, EditorCompletionKind,
+    EditorCompletionRequest, EditorDecoration, EditorDefinitionRequest, EditorDefinitionTrigger,
+    EditorDiagnostic, EditorDiagnosticSeverity, EditorFoldRange, EditorGutterMark,
+    EditorGutterPlacement, EditorHoverEvent, EditorOverviewRulerLane, EditorOverviewRulerMark,
+    EditorPosition, EditorRange, EditorSelection,
 };
 use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId};
+use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, TextPosition, TextRange};
 
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
@@ -306,68 +307,185 @@ fn primary_editor_view() -> impl IntoElement {
     let comp_ref = editor_ref.clone();
     let def_ref = editor_ref.clone();
 
-    editor()
-        .component_ref(&editor_ref)
+    view()
+        .relative()
         .flex_1()
         .w_full()
         .h_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .value(move || Some(store::active_content()))
-        .language(move || Some(store::active_editor_language()))
-        .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
-        .decorations(move || {
-            to_editor_decorations(store::active_file_breakpoints(), store::active_debug_paused_line())
-        })
-        .completion(true)
-        .completion_trigger_characters(vec![
-            ".".into(),
-            "@".into(),
-            "$".into(),
-            "\"".into(),
-            ":".into(),
-        ])
-        .accessibility_label(tr("editor.code_editor"))
-        .on_change(move |next: &SharedString| {
-            store::update_active_content(next.clone());
-        })
-        .on_completion_request(move |req: &EditorCompletionRequest| {
-            let items: Vec<EditorCompletionItem> =
-                store::request_completions(req.position.line, req.position.column)
-                    .into_iter()
-                    .map(|item| {
-                        let mut ed_item = EditorCompletionItem::new(item.label);
-                        ed_item.kind = Some(to_editor_completion_kind(item.kind));
-                        ed_item.detail = item.detail.map(Into::into);
-                        ed_item.documentation = item.documentation.map(Into::into);
-                        ed_item.insert_text = item.insert_text.map(Into::into);
-                        ed_item
-                    })
-                    .collect();
-            if let Some(api) = comp_ref.api::<EditorApi>() {
-                api.present_completions(req.id, items, Some(false));
-            }
-        })
-        .on_definition_request(move |req: &EditorDefinitionRequest| match req.trigger {
-            EditorDefinitionTrigger::Hover => {
-                if store::lookup_definition(req.position.line, req.position.column, false).is_some()
-                {
-                    if let Some(api) = def_ref.api::<EditorApi>() {
-                        api.present_definition_link(req.id, req.range);
+        .flex_col()
+        .child(
+            editor()
+                .component_ref(&editor_ref)
+                .flex_1()
+                .w_full()
+                .h_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .value(move || Some(store::active_content()))
+                .language(move || Some(store::active_editor_language()))
+                .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
+                .decorations(move || {
+                    to_editor_decorations(
+                        store::active_file_breakpoints(),
+                        store::active_debug_paused_line(),
+                    )
+                })
+                .fold_ranges(move || {
+                    Some(
+                        store::active_folding_ranges()
+                            .into_iter()
+                            .map(|range| EditorFoldRange::new(range.start_line, range.end_line))
+                            .collect(),
+                    )
+                })
+                .completion(true)
+                .completion_trigger_characters(vec![
+                    ".".into(),
+                    "@".into(),
+                    "$".into(),
+                    "\"".into(),
+                    ":".into(),
+                    "'".into(),
+                    "(".into(),
+                    "/".into(),
+                    "-".into(),
+                ])
+                .accessibility_label(tr("editor.code_editor"))
+                .on_change(move |next: &SharedString| {
+                    store::update_active_content(next.clone());
+                })
+                .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                    if let Some(primary) = selections.last() {
+                        store::set_editor_cursor(primary.head.line, primary.head.column);
+                        store::refresh_signature_help();
                     }
-                }
-            }
-            EditorDefinitionTrigger::Press | EditorDefinitionTrigger::Key => {
-                let _ = store::lookup_definition(req.position.line, req.position.column, true);
-            }
-        })
-        .on_hover(move |ev: &EditorHoverEvent| {
-            let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
-            let _ = store::request_hover(ev.position.line, ev.position.column, first_diag);
-        })
-        .on_line_number_press(move |line0: &u32| {
-            store::toggle_breakpoint_at_line(*line0);
-        })
+                })
+                .on_code_action_request(move |req: &EditorCodeActionRequest| {
+                    store::request_code_actions(TextRange {
+                        start: TextPosition {
+                            line: req.range.start.line,
+                            column: req.range.start.column,
+                        },
+                        end: TextPosition {
+                            line: req.range.end.line,
+                            column: req.range.end.column,
+                        },
+                    });
+                })
+                .on_completion_request(move |req: &EditorCompletionRequest| {
+                    let items: Vec<EditorCompletionItem> =
+                        store::request_completions(req.position.line, req.position.column)
+                            .into_iter()
+                            .map(|item| {
+                                let mut ed_item = EditorCompletionItem::new(item.label);
+                                ed_item.kind = Some(to_editor_completion_kind(item.kind));
+                                ed_item.detail = item.detail.map(Into::into);
+                                ed_item.documentation = item.documentation.map(Into::into);
+                                ed_item.insert_text = item.insert_text.map(Into::into);
+                                ed_item
+                            })
+                            .collect();
+                    if let Some(api) = comp_ref.api::<EditorApi>() {
+                        api.present_completions(req.id, items, Some(false));
+                    }
+                })
+                .on_definition_request(move |req: &EditorDefinitionRequest| match req.trigger {
+                    EditorDefinitionTrigger::Hover => {
+                        if store::lookup_definition(
+                            req.position.line,
+                            req.position.column,
+                            false,
+                        )
+                        .is_some()
+                        {
+                            if let Some(api) = def_ref.api::<EditorApi>() {
+                                api.present_definition_link(req.id, req.range);
+                            }
+                        }
+                    }
+                    EditorDefinitionTrigger::Press | EditorDefinitionTrigger::Key => {
+                        let _ = store::lookup_definition(
+                            req.position.line,
+                            req.position.column,
+                            true,
+                        );
+                    }
+                })
+                .on_hover(move |ev: &EditorHoverEvent| {
+                    let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
+                    let _ =
+                        store::request_hover(ev.position.line, ev.position.column, first_diag);
+                })
+                .on_line_number_press(move |line0: &u32| {
+                    store::toggle_breakpoint_at_line(*line0);
+                }),
+        )
+        .child(when(
+            move || store::signature_help().is_some(),
+            signature_help_popup,
+        ))
+}
+
+fn signature_help_popup() -> impl IntoElement {
+    view()
+        .absolute()
+        .left(px(12.0))
+        .bottom(px(12.0))
+        .max_w(px(560.0))
+        .p_2p5()
+        .flex_col()
+        .gap_1()
+        .rounded(move || theme().radius)
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .shadow_lg()
+        .child(
+            text(move || -> SharedString {
+                let Some(help) = store::signature_help() else {
+                    return SharedString::from("");
+                };
+                help.signatures
+                    .get(help.active_signature as usize)
+                    .or_else(|| help.signatures.first())
+                    .map(|sig| SharedString::from(sig.label.clone()))
+                    .unwrap_or_default()
+            })
+            .text_size(px(12.0))
+            .line_height(LineHeight::Normal)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || theme().popover_foreground),
+        )
+        .child(
+            text(move || -> SharedString {
+                let Some(help) = store::signature_help() else {
+                    return SharedString::from("");
+                };
+                let Some(sig) = help
+                    .signatures
+                    .get(help.active_signature as usize)
+                    .or_else(|| help.signatures.first())
+                else {
+                    return SharedString::from("");
+                };
+                let active = sig
+                    .parameters
+                    .get(help.active_parameter as usize)
+                    .map(|p| p.label.clone())
+                    .unwrap_or_default();
+                let doc = sig.documentation.clone().unwrap_or_default();
+                format!(
+                    "{}: {active}  {doc}",
+                    nsh_core::t!("panels.signature_active")
+                )
+                .into()
+            })
+            .text_size(px(11.5))
+            .line_height(LineHeight::Normal)
+            .text_color(move || theme().muted_foreground),
+        )
 }
 
 fn split_editor_view() -> impl IntoElement {

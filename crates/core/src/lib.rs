@@ -8,14 +8,16 @@ pub mod services;
 
 pub use error::{CoreError, CoreResult};
 pub use model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CompletionItem, CompletionKind,
-    DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
-    DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo, DeviceState, Diagnostic,
-    DiagnosticSeverity, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, LanguageId, LaunchConfig,
-    LocationLink, LogRecordLevel, LanguageToolchainReport, ModuleInfo, ModuleKind, OhpmModuleDeps,
-    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PreviewState,
-    ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    SigningConfig, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
+    CompletionKind, DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle,
+    DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo,
+    DeviceState, Diagnostic, DiagnosticSeverity, FileEdit, FoldingRange, HiLogEntry, HiLogLevel,
+    HoverInfo, IdeEvent, InlayHint, LanguageId, LaunchConfig, LocationLink, LogRecordLevel,
+    LanguageToolchainReport, ModuleInfo, ModuleKind, OhpmModuleDeps, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, ParameterInfo, PreviewState, ProfileSampleKind, ProjectInfo,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp, SignatureInfo,
+    SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange, ToolchainSettings,
+    WorkspaceEdit, WorkspaceSymbol,
 };
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LanguageToolchainService, LogService,
