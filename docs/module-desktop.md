@@ -21,10 +21,10 @@
 1. `assemble_services()`：
    - 创建 `ProjectManager`，从 SQLite `settings` 读取 `log.level`（默认 `Error`），初始化 `open_deveco_log::init_global_logger`（若数据目录不可写则回退至系统临时目录）。
    - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。
-   - 实例化其余模块并打包为 `AppServices`。
-2. `--headless` 模式：打印全部 9 个服务后端名称（`lsp`, `project`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`）后直接退出，供无图形环境冒烟检查。
+   - 实例化其余模块（包括 `ArkPreviewService`、`ArkProfilerService`、`LspManager`、`BuildRunner`、`DapManager`、`PtyTerminalManager` 及 `CangjieManager` / `RustOhosManager` / `CppNdkManager`）并打包为 `AppServices`。
+2. `--headless` 模式：打印全部 12 个服务后端名称（`lsp`, `project`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。
 3. 桌面图标绑定：
-   - Linux 下启动 GUI 前调用 `ensure_linux_desktop_icon("com.opendeveco.desktop")`，将 `icon.png` / `icon.svg` 与 `.desktop` 写入 `$XDG_DATA_HOME`（默认 `~/.local/share/`），以匹配 Wayland `app_id` 与 X11 `StartupWMClass`。
+   - Linux 下启动 GUI 前调用 `ensure_linux_desktop_icon("com.opendeveco.desktop")`（仅 `#[cfg(target_os = "linux")]` 编译），将 `icon.png` / `icon.svg` 与 `.desktop` 写入 `$XDG_DATA_HOME`（默认 `~/.local/share/`），以匹配 Wayland `app_id` 与 X11 `StartupWMClass`。
 4. 启动 `nsh_platform_gpui::run_app`，注入 `open_deveco_ui::LUCIDE_FONT` 与 `open_deveco_ui::App`。
 
 ---
