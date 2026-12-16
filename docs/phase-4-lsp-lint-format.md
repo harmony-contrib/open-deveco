@@ -25,7 +25,7 @@ Editor (crates/ui/src/workspace.rs)
 ## 2. 关键实现细节
 
 1. **核心服务抽象与 DTO（[../crates/core/](../crates/core/)）**：
-   - `model.rs` 新增 `TextPosition`、`TextRange`、`CompletionKind`、`CompletionItem`、`LocationLink`、`HoverInfo`（0-based 行列对接编辑器 LSP 坐标）。
+   - `model/` 新增 `TextPosition`、`TextRange`、`CompletionKind`、`CompletionItem`、`LocationLink`、`HoverInfo`（0-based 行列对接编辑器 LSP 坐标）。
    - `LspService` 扩展 `configure_workspace`、`change_document`、`close_document`、`complete`、`hover`、`goto_definition`、`shutdown`。
 2. **双层 LSP 引擎（[../crates/lsp/](../crates/lsp/)）**：
    - **Rust 原生层**：引入 `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`) 实现离线零延迟 `.ets` / `.ts` 解析、ArkTS Lint 规则、代码格式化及本地符号/组件/装饰器补全与定义定位；`json5_validator.rs` 负责工程 JSON5 文件语法与 Schema 规则检查及格式化。

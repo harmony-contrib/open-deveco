@@ -14,7 +14,7 @@
    - 在根目录 [../Cargo.toml](../Cargo.toml) 建立 `resolver = "3"`、Rust Edition `2024` Workspace，目前包含 11 个独立成员 Crate：
      `core`、`ui`、`lsp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`。
    - 架构约束见 [../AGENTS.md](../AGENTS.md)：
-     - `crates/core` 仅包含薄抽象（`error.rs`、`model.rs`、`services.rs`），严禁依赖业务 Crate；
+     - `crates/core` 仅包含薄抽象（`error.rs`、`model/`、`services.rs`），严禁依赖业务 Crate；
      - 业务 Crate 之间禁止直接互相依赖，跨模块协作通过 `core` Trait 或 `desktop` 装配层完成；
      - 每个业务 Crate 须支持 `cargo test -p <crate> -j 1` 无头独立编译测试。
 3. **技术栈与占位盘点**：

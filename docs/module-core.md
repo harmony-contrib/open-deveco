@@ -12,7 +12,13 @@
 | :--- | :--- |
 | [../crates/core/src/lib.rs](../crates/core/src/lib.rs) | 导出错误类型、领域模型 DTO 与全部服务 Trait |
 | [../crates/core/src/error.rs](../crates/core/src/error.rs) | 统一错误枚举 `CoreError`（`NotImplemented` / `InvalidInput` / `ProcessFailed` / `Internal`）与 `CoreResult<T>` |
-| [../crates/core/src/model.rs](../crates/core/src/model.rs) | 跨模块数据 DTO 定义 |
+| [../crates/core/src/model/mod.rs](../crates/core/src/model/mod.rs) | 声明领域子模块并统一重导出全部跨模块数据 DTO |
+| [../crates/core/src/model/lsp.rs](../crates/core/src/model/lsp.rs) | LSP 领域 DTO（`LanguageId`、诊断、补全、位置范围、跳转与悬浮） |
+| [../crates/core/src/model/project.rs](../crates/core/src/model/project.rs) | 工程与工具链领域 DTO（模块、工程信息、资源索引、大纲、工具链设置、语言工具链报告、OHPM 模块与仓库） |
+| [../crates/core/src/model/build.rs](../crates/core/src/model/build.rs) | 构建与签名领域 DTO（`BuildTarget`、`BuildArtifact`、`SigningConfig`、`BuildRequest`、`BuildReport`） |
+| [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与 HiLog 领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`） |
+| [../crates/core/src/model/debug.rs](../crates/core/src/model/debug.rs) | 调试领域 DTO（后端类型、断点、栈帧、作用域、变量与调试会话快照/配置/句柄） |
+| [../crates/core/src/model/event.rs](../crates/core/src/model/event.rs) | 事件与日志领域 DTO（`IdeEvent`、`LogRecordLevel`、`PreviewState`、`ProfileSampleKind`） |
 | [../crates/core/src/services.rs](../crates/core/src/services.rs) | 跨模块服务接口 Trait 与聚合容器 `AppServices` |
 
 ---

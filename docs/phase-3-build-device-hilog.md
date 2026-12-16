@@ -28,7 +28,7 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
 ## 2. 关键实现细节
 
 1. **核心 Trait 与 DTO 扩展（[../crates/core/](../crates/core/)）**：
-   - `model.rs` 新增 `SigningConfig`、`BuildRequest`、`BuildReport`、`HiLogLevel`、`HiLogEntry`、`LaunchConfig`。
+   - `model/` 新增 `SigningConfig`、`BuildRequest`、`BuildReport`、`HiLogLevel`、`HiLogEntry`、`LaunchConfig`。
    - `BuildService` 新增 `run_sync`、`run_build`、`drain_output`、`cancel_active`；`DeviceService` 新增 `configure_toolchain`、`launch_ability`、`port_forward`、`start_hilog`、`drain_hilog`、`stop_hilog`。
 2. **构建与签名（[../crates/build/](../crates/build/)）**：
    - `runner.rs` 封装流式 `stdout`/`stderr` 读取、超时控制与取消信号，并注入 `DEVECO_SDK_HOME`、`OHOS_SDK_HOME`、`JAVA_HOME` 及工具链 `PATH`。

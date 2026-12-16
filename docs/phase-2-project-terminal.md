@@ -7,7 +7,7 @@
 
 ## 1. 工程深度解析与磁盘管理（`crates/project`）
 
-- **配置深度解析（[../crates/project/src/scanner.rs](../crates/project/src/scanner.rs)）**：
+- **配置深度解析（[../crates/project/src/scanner/detect.rs](../crates/project/src/scanner/detect.rs)）**：
   - `detect_project` 解析 `oh-package.json5`、`AppScope/app.json5`、`build-profile.json5` 及各模块 `src/main/module.json5`，提取 `bundleName`、模块类型（`Entry` / `Feature` / `Har` / `Hsp`）、`targets`、`abilities`、`deviceTypes` 与 SDK 版本字段。
 - **真实目录树与安全 CRUD**：
   - `list_project_files` 扫描真实工程目录树（过滤构建缓存与隐藏噪声目录）。

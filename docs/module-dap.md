@@ -12,7 +12,9 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/dap/src/lib.rs](../crates/dap/src/lib.rs) | `DapManager` 实现 `DapService`（会话生命周期、断点管理、继续/暂停/步过/步入/跳出、帧切换、表达式求值与实时快照） |
+| [../crates/dap/src/lib.rs](../crates/dap/src/lib.rs) | 模块声明、`pub use manager::DapManager` 公开重导出与原有集成测试 |
+| [../crates/dap/src/manager.rs](../crates/dap/src/manager.rs) | `DapManager` 会话注册表与固有实现（`connect_dap_tcp` / 内部 `start_dap_session` / `start_cdp_session`）、`TransportHandle` 与 `ManagedDebugSession` 内部类型、`group_breakpoints` 断点分组 |
+| [../crates/dap/src/service.rs](../crates/dap/src/service.rs) | `DapManager` 实现 `DapService`（会话生命周期、断点管理、继续/暂停/步过/步入/跳出、帧切换、表达式求值与实时快照） |
 | [../crates/dap/src/dap_client.rs](../crates/dap/src/dap_client.rs) | 标准 DAP `Content-Length` 帧读写与 Stdio/TCP 客户端 `DapClient`，自动探测 `arkts-dap` / `lldb-dap` 并拉取 `stopped` 栈帧/作用域/变量 |
 | [../crates/dap/src/cdp_bridge.rs](../crates/dap/src/cdp_bridge.rs) | 纯 Rust WebSocket 握手/帧编解码与 ArkJS CDP `CdpClient`（`Debugger.enable` / `setBreakpointByUrl` / `paused` / `resume` / `evaluateOnCallFrame`） |
 

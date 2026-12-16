@@ -1,0 +1,200 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use open_deveco_core::{CoreResult, ResourceEntry};
+use serde_json::Value;
+
+use super::detect::parse_modules;
+
+/// 扫描工程全部模块与 `AppScope` 下的 `resources/` 目录，构建 `$r('app.xxx.xxx')` 索引。
+pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> {
+    if !workspace_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let mut resource_roots: Vec<(String, PathBuf)> = Vec::new();
+
+    let app_res = root.join("AppScope").join("resources");
+    if app_res.is_dir() {
+        resource_roots.push(("AppScope".to_owned(), app_res));
+    }
+
+    let modules = parse_modules(&root);
+    if modules.is_empty() {
+        let fallback_entry = root.join("entry").join("src").join("main").join("resources");
+        if fallback_entry.is_dir() {
+            resource_roots.push(("entry".to_owned(), fallback_entry));
+        }
+    } else {
+        for module in modules {
+            let src_dir = module.root.join("src");
+            if let Ok(rd) = fs::read_dir(&src_dir) {
+                for sub in rd.flatten() {
+                    let res_dir = sub.path().join("resources");
+                    if res_dir.is_dir() {
+                        resource_roots.push((module.name.clone(), res_dir));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (module_name, res_dir) in resource_roots {
+        let Ok(qualifiers) = fs::read_dir(&res_dir) else {
+            continue;
+        };
+        for q_entry in qualifiers.flatten() {
+            let q_path = q_entry.path();
+            if !q_path.is_dir() {
+                continue;
+            }
+            let qualifier = q_entry.file_name().to_string_lossy().to_string();
+            if qualifier == "rawfile" {
+                collect_asset_dir(&module_name, "rawfile", &qualifier, &q_path, &q_path, &mut out);
+                continue;
+            }
+
+            let element_dir = q_path.join("element");
+            if element_dir.is_dir() {
+                if let Ok(files) = fs::read_dir(&element_dir) {
+                    for f in files.flatten() {
+                        let path = f.path();
+                        if path.is_file()
+                            && matches!(
+                                path.extension().and_then(|e| e.to_str()),
+                                Some("json" | "json5")
+                            )
+                        {
+                            collect_element_json(&module_name, &qualifier, &path, &mut out);
+                        }
+                    }
+                }
+            }
+
+            let media_dir = q_path.join("media");
+            if media_dir.is_dir() {
+                collect_asset_dir(&module_name, "media", &qualifier, &media_dir, &media_dir, &mut out);
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.resource_expr.cmp(&b.resource_expr).then(a.qualifier.cmp(&b.qualifier)));
+    Ok(out)
+}
+
+fn collect_element_json(
+    module_name: &str,
+    qualifier: &str,
+    path: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(Value::Object(map)) = json5::from_str::<Value>(&raw) else {
+        return;
+    };
+    for (kind, items_val) in map {
+        let Some(items) = items_val.as_array() else {
+            continue;
+        };
+        for item in items {
+            let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let value = item
+                .get("value")
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+            let line = find_key_line(&raw, name);
+            out.push(ResourceEntry {
+                module_name: module_name.to_owned(),
+                kind: kind.clone(),
+                name: name.to_owned(),
+                resource_expr: format!("$r('app.{kind}.{name}')"),
+                value,
+                qualifier: qualifier.to_owned(),
+                file_path: path.to_path_buf(),
+                line,
+            });
+        }
+    }
+}
+
+fn collect_asset_dir(
+    module_name: &str,
+    kind: &str,
+    qualifier: &str,
+    base_dir: &Path,
+    cur_dir: &Path,
+    out: &mut Vec<ResourceEntry>,
+) {
+    let Ok(rd) = fs::read_dir(cur_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_asset_dir(module_name, kind, qualifier, base_dir, &path, out);
+        } else if path.is_file() {
+            let rel = path.strip_prefix(base_dir).unwrap_or(&path);
+            let name = if kind == "media" {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_owned()
+            } else {
+                rel.to_string_lossy().replace('\\', "/")
+            };
+            let expr = if kind == "media" {
+                format!("$r('app.media.{name}')")
+            } else {
+                format!("$rawfile('{name}')")
+            };
+            out.push(ResourceEntry {
+                module_name: module_name.to_owned(),
+                kind: kind.to_owned(),
+                name,
+                resource_expr: expr,
+                value: rel.to_string_lossy().replace('\\', "/"),
+                qualifier: qualifier.to_owned(),
+                file_path: path,
+                line: 1,
+            });
+        }
+    }
+}
+
+fn find_key_line(raw: &str, name: &str) -> u32 {
+    let needle = format!("\"{name}\"");
+    raw.lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(&needle))
+        .map(|(i, _)| (i + 1) as u32)
+        .unwrap_or(1)
+}
+
+/// 根据 `$r('app.string.xxx')` 表达式查找资源定义位置或值。
+pub fn resolve_resource(workspace_root: &Path, resource_expr: &str) -> CoreResult<Option<String>> {
+    let normalized = resource_expr
+        .trim()
+        .trim_start_matches("$r(")
+        .trim_end_matches(')')
+        .trim_matches(|c| c == '\'' || c == '"');
+    let Some(rest) = normalized.strip_prefix("app.") else {
+        return Ok(None);
+    };
+    let Some((kind, name)) = rest.split_once('.') else {
+        return Ok(None);
+    };
+    let entries = index_resources(workspace_root)?;
+    let found = entries
+        .into_iter()
+        .find(|e| e.kind == kind && e.name == name)
+        .map(|e| format!("{} ({}:{})", e.value, e.file_path.display(), e.line));
+    Ok(found)
+}
