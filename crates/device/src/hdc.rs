@@ -20,6 +20,10 @@ pub fn resolve_hdc(toolchain: &ToolchainSettings) -> CoreResult<PathBuf> {
         if p.is_file() {
             return Ok(p);
         }
+        return Err(CoreError::ProcessFailed(format!(
+            "configured hdc executable not found: {}",
+            p.display()
+        )));
     }
 
     let names = if cfg!(target_os = "windows") {
@@ -294,6 +298,75 @@ pub fn resolve_pid(
             Ok(None)
         }
     }
+}
+
+pub(crate) fn exec_hdc_shell(
+    hdc: &Path,
+    device_id: &str,
+    shell_args: &[&str],
+    check_stdout_keywords: bool,
+) -> CoreResult<String> {
+    let mut args = Vec::with_capacity(shell_args.len() + 3);
+    if !device_id.trim().is_empty() {
+        args.push("-t".to_owned());
+        args.push(device_id.trim().to_owned());
+    }
+    args.push("shell".to_owned());
+    args.extend(shell_args.iter().map(|s| (*s).to_owned()));
+
+    let output = Command::new(hdc).args(&args).output().map_err(|err| {
+        CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    if !output.status.success() {
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} exited with {:?}: {detail}",
+            args.join(" "),
+            output.status.code()
+        )));
+    }
+
+    if let Some(err_line) = check_hdc_output_error("", &stderr) {
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} reported failure: {err_line}",
+            args.join(" ")
+        )));
+    }
+
+    let trimmed_stdout = stdout.trim_start();
+    if trimmed_stdout.to_ascii_lowercase().starts_with("[fail]") {
+        let first_line = trimmed_stdout.lines().next().unwrap_or(trimmed_stdout).trim();
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} reported failure: {first_line}",
+            args.join(" ")
+        )));
+    }
+
+    if check_stdout_keywords {
+        if let Some(err_line) = check_hdc_output_error(&stdout, "") {
+            return Err(CoreError::ProcessFailed(format!(
+                "hdc {} reported failure: {err_line}",
+                args.join(" ")
+            )));
+        }
+        let lower = stdout.to_ascii_lowercase();
+        if lower.contains("inaccessible or not found") || lower.contains("command not found") {
+            let first_line = stdout.trim().lines().next().unwrap_or(stdout.trim());
+            return Err(CoreError::ProcessFailed(format!(
+                "hdc {} reported failure: {first_line}",
+                args.join(" ")
+            )));
+        }
+    }
+
+    Ok(stdout)
 }
 
 pub fn port_forward(
