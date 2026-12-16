@@ -66,6 +66,10 @@ pub fn set_settings_window_open(open: bool) {
     }
 }
 
+pub fn current_toolchain() -> ToolchainSettings {
+    state().with(|s| s.toolchain.clone())
+}
+
 pub fn toolchain_summary() -> SharedString {
     state().with(|s| {
         let not_configured = nsh_core::t!("settings.not_configured");

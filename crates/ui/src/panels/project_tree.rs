@@ -13,6 +13,7 @@ use crate::icons;
 use crate::store::{self, LeftToolTab};
 
 use super::resource_index::resource_index_body;
+use super::search::search_panel_body;
 use super::structure_outline::structure_outline_body;
 
 pub fn left_explorer_panel() -> impl IntoElement {
@@ -44,35 +45,44 @@ pub fn left_explorer_panel() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_0p5()
-                        .child(icon_button(
-                            icons::FILE_PLUS,
-                            tr("explorer.new_file"),
-                            || false,
-                            || store::begin_new_entry(String::new(), false),
-                        ))
-                        .child(icon_button(
-                            icons::FOLDER_PLUS,
-                            tr("explorer.new_folder"),
-                            || false,
-                            || store::begin_new_entry(String::new(), true),
-                        ))
-                        .child(icon_button(
-                            icons::LOCATE_FIXED,
-                            tr("explorer.locate_file"),
-                            || false,
-                            store::locate_active_file,
-                        ))
-                        .child(icon_button(
-                            icons::CHEVRONS_DOWN_UP,
-                            tr("explorer.collapse_all"),
-                            || false,
-                            store::collapse_all_dirs,
-                        ))
-                        .child(icon_button(
-                            icons::REFRESH_CW,
-                            tr("explorer.refresh"),
-                            || false,
-                            store::refresh_workspace_tree,
+                        .child(when(
+                            move || store::active_left_tab() == LeftToolTab::Project,
+                            || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(icon_button(
+                                        icons::FILE_PLUS,
+                                        tr("explorer.new_file"),
+                                        || false,
+                                        || store::begin_new_entry(String::new(), false),
+                                    ))
+                                    .child(icon_button(
+                                        icons::FOLDER_PLUS,
+                                        tr("explorer.new_folder"),
+                                        || false,
+                                        || store::begin_new_entry(String::new(), true),
+                                    ))
+                                    .child(icon_button(
+                                        icons::LOCATE_FIXED,
+                                        tr("explorer.locate_file"),
+                                        || false,
+                                        store::locate_active_file,
+                                    ))
+                                    .child(icon_button(
+                                        icons::CHEVRONS_DOWN_UP,
+                                        tr("explorer.collapse_all"),
+                                        || false,
+                                        store::collapse_all_dirs,
+                                    ))
+                                    .child(icon_button(
+                                        icons::REFRESH_CW,
+                                        tr("explorer.refresh"),
+                                        || false,
+                                        store::refresh_workspace_tree,
+                                    ))
+                            },
                         ))
                         .child(icon_button(
                             icons::X,
@@ -93,6 +103,10 @@ pub fn left_explorer_panel() -> impl IntoElement {
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Structure,
             structure_outline_body,
+        ))
+        .child(when(
+            move || store::active_left_tab() == LeftToolTab::Search,
+            search_panel_body,
         ))
 }
 

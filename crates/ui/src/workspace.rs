@@ -20,8 +20,8 @@ use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons;
 use crate::modals::{
-    code_actions_modal, delete_confirm_modal, new_entry_modal, rename_modal,
-    rename_symbol_modal, workspace_symbol_modal,
+    code_actions_modal, delete_confirm_modal, git_modal, local_history_modal, new_entry_modal,
+    rename_modal, rename_symbol_modal, workspace_symbol_modal,
 };
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
@@ -60,6 +60,13 @@ pub fn workspace_shell() -> impl IntoElement {
             store::open_workspace_symbol_modal()
         });
     }
+    if nsh_core::desktop::Shortcut::parse("mod+shift+f", apple).is_ok() {
+        nsh_core::element::on_key_with("mod+shift+f", always, |_| {
+            if !store::show_left_sidebar() || store::active_left_tab() != LeftToolTab::Search {
+                store::select_left_stripe_tab(LeftToolTab::Search);
+            }
+        });
+    }
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
@@ -96,6 +103,8 @@ pub fn workspace_shell() -> impl IntoElement {
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
         ))
+        .child(local_history_modal())
+        .child(git_modal())
 }
 
 /// 顶部第一行：集成窗口标题与功能菜单栏（支持拖拽移动与双击最大化）。
@@ -432,6 +441,12 @@ fn left_tool_stripe() -> impl IntoElement {
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure,
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
         ))
+        .child(stripe_button(
+            icons::SEARCH,
+            tr("tabs.search"),
+            move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Search,
+            move || store::select_left_stripe_tab(LeftToolTab::Search),
+        ))
 }
 
 /// 中间核心区：上半部多标签代码编辑器 + 下半部可拖拽高度工具面板。
@@ -649,7 +664,7 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         ))
 }
 
-/// 最底部状态栏：显示后台任务状态、语言快速切换与文件编码/行尾/协议。
+/// 最底部状态栏：显示 Git 分支、问题诊断计数、后台任务状态、光标行列、语言快速切换与文件编码/行尾/协议。
 fn status_bar() -> impl IntoElement {
     view()
         .h(px(24.0))
@@ -659,21 +674,143 @@ fn status_bar() -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_between()
+        .gap_3()
         .bg(move || theme().muted)
         .border_t_1()
         .border_color(move || theme().border)
         .child(
-            text(store::status_message)
-                .truncate()
-                .text_size(px(11.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .child(when(
+                    move || store::git_branch().is_some(),
+                    || {
+                        nsh_base::button()
+                            .accessibility_label(tr("tab_menu.git"))
+                            .on_press(|| {
+                                if let Some(idx) = store::active_file_index() {
+                                    store::open_git_stub(idx, "git_history");
+                                } else {
+                                    store::refresh_git_branch();
+                                }
+                            })
+                            .h(px(18.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .child(lucide_icon(icons::GIT_BRANCH, 11.5, move || {
+                                color(theme().muted_foreground)
+                            }))
+                            .child(
+                                text(move || store::git_branch().unwrap_or_default())
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().foreground),
+                            )
+                    },
+                ))
+                .child(
+                    nsh_base::button()
+                        .accessibility_label(tr("tabs.problems"))
+                        .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
+                        .h(px(18.0))
+                        .px_1p5()
+                        .flex_shrink_0()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded(px(3.0))
+                        .hover(|s| s.bg(move || theme().accent))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .child(lucide_icon(icons::X_CIRCLE, 11.5, move || {
+                                    let (errs, _) = store::diagnostics_counts();
+                                    if errs > 0 {
+                                        color(theme().destructive)
+                                    } else {
+                                        color(theme().muted_foreground)
+                                    }
+                                }))
+                                .child(
+                                    text(move || store::diagnostics_counts().0.to_string())
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || {
+                                            let (errs, _) = store::diagnostics_counts();
+                                            if errs > 0 {
+                                                color(theme().destructive)
+                                            } else {
+                                                color(theme().muted_foreground)
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .child(lucide_icon(icons::ALERT_TRIANGLE, 11.5, move || {
+                                    let (_, warns) = store::diagnostics_counts();
+                                    if warns > 0 {
+                                        hsla(0.11, 0.72, 0.62, 1.0)
+                                    } else {
+                                        color(theme().muted_foreground)
+                                    }
+                                }))
+                                .child(
+                                    text(move || store::diagnostics_counts().1.to_string())
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || {
+                                            let (_, warns) = store::diagnostics_counts();
+                                            if warns > 0 {
+                                                hsla(0.11, 0.72, 0.62, 1.0)
+                                            } else {
+                                                color(theme().muted_foreground)
+                                            }
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    text(store::status_message)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground),
+                ),
         )
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_3()
+                .child(when(
+                    move || store::active_file_index().is_some(),
+                    || {
+                        text(move || {
+                            let (line, col) = store::editor_cursor_pos();
+                            format!("Ln {line}, Col {col}")
+                        })
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                    },
+                ))
                 .child(top_menu(
                     move || SharedString::from(store::ui_language().native_name()),
                     LanguageOption::ALL

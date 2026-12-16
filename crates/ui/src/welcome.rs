@@ -1,14 +1,17 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
 use nsh_base::{button, input, theme, title_bar};
-use nsh_core::element::ImageSrc;
 use nsh_core::LineHeight;
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
-use open_deveco_core::LogRecordLevel;
+use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
 
-use crate::controls::{lucide_icon, secondary_button};
+use crate::controls::{
+    badge_pill, lucide_icon, secondary_button, secondary_icon_button, section_header, version_badge,
+};
 use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons;
+use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
 
 /// 欢迎访问启动页主视图。
@@ -310,58 +313,112 @@ fn projects_body() -> impl IntoElement {
                 store::filtered_recent_projects,
                 |item| item.path.clone(),
                 |item, _| {
-                    let project_path = item.get_untracked().path;
-                    button()
-                        .on_press(move || store::open_recent_project(project_path.as_str()))
-                        .w_full()
-                        .min_w(px(0.0))
-                        .px_3()
-                        .py_2p5()
-                        .rounded(move || theme().radius)
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .hover(|s| s.bg(move || theme().accent))
-                        .active(|s| s.opacity(0.85))
-                        .child(
-                            view()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .bg(move || theme().primary)
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    text(move || item.get().badge_letter)
-                                        .text_size(px(13.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().primary_foreground),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    text(move || item.get().name)
-                                        .text_size(px(14.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme().foreground),
-                                )
-                                .child(
-                                    text(move || item.get().path)
-                                        .text_size(px(12.5))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                        )
+                    let snapshot = item.get_untracked();
+                    let open_path = snapshot.path.clone();
+                    let remove_path = snapshot.path;
+                    recent_project_row(
+                        move || item.get().name,
+                        move || item.get().path,
+                        move || item.get().badge_letter,
+                        move || store::open_recent_project(open_path.as_str()),
+                        move || store::remove_recent_project(remove_path.as_str()),
+                    )
                 },
             )),
     )
+}
+
+fn recent_project_row(
+    name: impl IntoReactive<SharedString>,
+    path: impl IntoReactive<SharedString>,
+    badge_letter: impl IntoReactive<SharedString>,
+    on_open: impl Fn() + 'static,
+    on_remove: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .px_1()
+        .py_0p5()
+        .rounded(move || theme().radius)
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .hover(|s| s.bg(move || theme().card))
+        .child(
+            button()
+                .on_press(on_open)
+                .flex_1()
+                .min_w(px(0.0))
+                .px_2p5()
+                .py_2()
+                .rounded(move || theme().radius)
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .hover(|s| s.bg(move || theme().accent))
+                .active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(
+                    view()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .rounded(px(6.0))
+                        .bg(move || theme().primary)
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(badge_letter)
+                                .text_size(px(13.0))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().primary_foreground),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .items_start()
+                        .gap_0p5()
+                        .child(
+                            text(name)
+                                .w_full()
+                                .truncate()
+                                .text_size(px(14.0))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(path)
+                                .w_full()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(
+            button()
+                .accessibility_label(tr("welcome.remove_recent"))
+                .on_press(on_remove)
+                .w(px(28.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(move || theme().accent))
+                .active(|s| s.opacity(0.8))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(lucide_icon(icons::X, 14.0, move || {
+                    color(theme().muted_foreground)
+                })),
+        )
 }
 
 fn customize_panel() -> impl IntoElement {
@@ -610,29 +667,346 @@ fn customize_panel() -> impl IntoElement {
     )
 }
 
+fn diag_icon_for_key(key: &str) -> &'static str {
+    match key {
+        "diag.lsp" => icons::CODE_2,
+        "diag.project" => icons::FOLDER_TREE,
+        "diag.build" => icons::HAMMER,
+        "diag.device" => icons::SMARTPHONE,
+        "diag.dap" => icons::BUG,
+        "diag.preview" => icons::SCAN_EYE,
+        "diag.profiler" => icons::ACTIVITY,
+        "diag.terminal" => icons::TERMINAL,
+        _ => icons::SERVER,
+    }
+}
+
+fn diag_core_section_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "核心服务模块",
+        LanguageOption::ZhTw => "核心服務模組",
+        LanguageOption::En => "Core IDE Modules",
+        LanguageOption::Ru => "Основные модули IDE",
+    }
+    .into()
+}
+
+fn diag_toolchain_section_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "语言与原生工具链 (CJ / Rust / C++)",
+        LanguageOption::ZhTw => "語言與原生工具鏈 (CJ / Rust / C++)",
+        LanguageOption::En => "Language & Native Toolchains (CJ / Rust / C++)",
+        LanguageOption::Ru => "Языковые и нативные инструменты (CJ / Rust / C++)",
+    }
+    .into()
+}
+
+fn diag_log_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "日志记录 (Log)",
+        LanguageOption::ZhTw => "日誌記錄 (Log)",
+        LanguageOption::En => "File Logger (Log)",
+        LanguageOption::Ru => "Журнал логов (Log)",
+    }
+    .into()
+}
+
+fn diag_lang_title(which: &str) -> SharedString {
+    match (store::ui_language(), which) {
+        (LanguageOption::ZhCn, "cj") => "仓颉工具链 (Cangjie)",
+        (LanguageOption::ZhTw, "cj") => "倉頡工具鏈 (Cangjie)",
+        (LanguageOption::En, "cj") => "Cangjie Toolchain (CJ)",
+        (LanguageOption::Ru, "cj") => "Инструментарий Cangjie (CJ)",
+        (LanguageOption::ZhCn, "rs") => "Rust 鸿蒙工具链 (Rust)",
+        (LanguageOption::ZhTw, "rs") => "Rust 鴻蒙工具鏈 (Rust)",
+        (LanguageOption::En, "rs") => "Rust OHOS Toolchain (Rust)",
+        (LanguageOption::Ru, "rs") => "Инструментарий Rust OHOS",
+        _ => "C/C++ Native NDK (C++)",
+    }
+    .into()
+}
+
+fn diag_status_loaded() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "已加载",
+        LanguageOption::ZhTw => "已載入",
+        LanguageOption::En => "Loaded",
+        LanguageOption::Ru => "Загружен",
+    }
+    .into()
+}
+
+fn diag_status_stub() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "内置桩",
+        LanguageOption::ZhTw => "內建樁",
+        LanguageOption::En => "Stub",
+        LanguageOption::Ru => "Заглушка",
+    }
+    .into()
+}
+
+fn diag_status_available() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "可用",
+        LanguageOption::ZhTw => "可用",
+        LanguageOption::En => "Available",
+        LanguageOption::Ru => "Доступно",
+    }
+    .into()
+}
+
+fn format_toolchain_diag_detail(report: &LanguageToolchainReport) -> SharedString {
+    let mut parts = vec![report.backend_name.clone()];
+    if let Some(ref compiler) = report.compiler_path {
+        parts.push(format!("compiler: {}", compiler.display()));
+    }
+    if let Some(ref pkg) = report.package_manager_path {
+        parts.push(format!("tool: {}", pkg.display()));
+    }
+    if let Some(ref lsp) = report.lsp_server_path {
+        parts.push(format!("lsp: {}", lsp.display()));
+    }
+    if parts.len() == 1 && !report.notes.is_empty() {
+        parts.push(report.notes.clone());
+    }
+    parts.join(" · ").into()
+}
+
 fn diagnose_panel() -> impl IntoElement {
-    let mut list = view()
+    let services = app_services();
+    let toolchain = store::current_toolchain();
+
+    let core_items = store::backend_diagnostics();
+    let log_name = services.log.name();
+    let log_detail: SharedString = format!(
+        "{} · level={} · {}",
+        log_name,
+        services.log.level().as_str(),
+        services.log.log_dir().display()
+    )
+    .into();
+    let log_ready = !log_name.starts_with("fallback-");
+
+    let core_ready_count = core_items
+        .iter()
+        .filter(|(_, status)| !status.starts_with("fallback-"))
+        .count()
+        + usize::from(log_ready);
+    let core_total_count = core_items.len() + 1;
+
+    let cj_report = services.cj.detect_toolchain(None, &toolchain);
+    let rs_report = services.rs.detect_toolchain(None, &toolchain);
+    let cpp_report = services.cpp.detect_toolchain(None, &toolchain);
+
+    let lang_entries = [
+        (icons::BLOCKS, "cj", cj_report),
+        (icons::WRENCH, "rs", rs_report),
+        (icons::CPU, "cpp", cpp_report),
+    ];
+    let lang_ready_count = lang_entries.iter().filter(|(_, _, r)| r.available).count();
+    let lang_total_count = lang_entries.len();
+
+    let total_modules = core_total_count + lang_total_count;
+    let total_ready = core_ready_count + lang_ready_count;
+
+    let mut core_list = view().w_full().min_w(px(0.0)).flex_col().gap_2();
+    for (key, status) in core_items {
+        let ready = !status.starts_with("fallback-");
+        let badge = move || {
+            if ready {
+                diag_status_loaded()
+            } else {
+                diag_status_stub()
+            }
+        };
+        core_list = core_list.child(diag_card(
+            diag_icon_for_key(key),
+            i18n::tr(key),
+            status,
+            ready,
+            badge,
+        ));
+    }
+    core_list = core_list.child(diag_card(
+        icons::SCROLL_TEXT,
+        diag_log_title,
+        log_detail,
+        log_ready,
+        move || {
+            if log_ready {
+                diag_status_loaded()
+            } else {
+                diag_status_stub()
+            }
+        },
+    ));
+
+    let mut lang_list = view().w_full().min_w(px(0.0)).flex_col().gap_2();
+    for (glyph, lang_key, report) in lang_entries {
+        let available = report.available;
+        let detail = format_toolchain_diag_detail(&report);
+        lang_list = lang_list.child(diag_card(
+            glyph,
+            move || diag_lang_title(lang_key),
+            detail,
+            available,
+            move || -> SharedString {
+                if available {
+                    diag_status_available()
+                } else {
+                    nsh_core::t!("settings.not_detected").into()
+                }
+            },
+        ));
+    }
+
+    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .p_6()
+            .flex_col()
+            .gap_4()
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text(tr("welcome.diagnose"))
+                                    .text_size(px(16.0))
+                                    .line_height(LineHeight::Normal)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(version_badge(format!("{total_ready} / {total_modules}"))),
+                    )
+                    .child(secondary_icon_button(
+                        icons::WRENCH,
+                        tr("welcome.configure_action"),
+                        store::open_settings_modal,
+                    )),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_col()
+                    .gap_2()
+                    .child(section_header(
+                        diag_core_section_title,
+                        Some(
+                            version_badge(format!("{core_ready_count}/{core_total_count}"))
+                                .into_element(),
+                        ),
+                    ))
+                    .child(core_list),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_col()
+                    .gap_2()
+                    .child(section_header(
+                        diag_toolchain_section_title,
+                        Some(
+                            version_badge(format!("{lang_ready_count}/{lang_total_count}"))
+                                .into_element(),
+                        ),
+                    ))
+                    .child(lang_list),
+            ),
+    )
+}
+
+fn diag_card(
+    glyph: &'static str,
+    title: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    ready: bool,
+    badge_text: impl IntoReactive<SharedString>,
+) -> impl IntoElement {
+    let status_badge = if ready {
+        badge_pill(badge_text, || -> nsh_core::element::AdaptiveColor {
+            hsla(0.38, 0.52, 0.34, 1.0).into()
+        })
+        .into_element()
+    } else {
+        version_badge(badge_text).into_element()
+    };
+
+    view()
         .w_full()
         .min_w(px(0.0))
-        .p_6()
-        .flex_col()
+        .p_3p5()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .flex_row()
+        .items_center()
+        .justify_between()
         .gap_3()
         .child(
-            text(tr("welcome.diagnose"))
-                .text_size(px(16.0))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().foreground),
-        );
-    for (key, status) in store::backend_diagnostics() {
-        list = list.child(info_card(i18n::tr(key), status));
-    }
-    scroll()
-        .flex_1()
-        .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .child(list)
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    view()
+                        .w(px(32.0))
+                        .h(px(32.0))
+                        .flex_shrink_0()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().muted)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_icon(glyph, 15.0, move || {
+                            if ready {
+                                color(theme().primary)
+                            } else {
+                                color(theme().muted_foreground)
+                            }
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            text(title)
+                                .w_full()
+                                .text_size(px(13.5))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(detail)
+                                .w_full()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(view().flex_shrink_0().child(status_badge))
 }
 
 fn learn_panel() -> impl IntoElement {
@@ -690,4 +1064,119 @@ fn info_card(
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    #[component]
+    fn RecentProjectRowHarness() -> impl IntoElement {
+        drop(register_font(icons::LUCIDE_FONT));
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        let opened = signal(false);
+        let removed = signal(false);
+
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .flex_col()
+            .gap_3()
+            .bg(move || theme().background)
+            .child(recent_project_row(
+                "HarmonyDemo",
+                "/tmp/HarmonyDemo",
+                "H",
+                move || opened.set(true),
+                move || removed.set(true),
+            ))
+            .child(text(move || {
+                if opened.get() {
+                    "opened=yes"
+                } else {
+                    "opened=no"
+                }
+            }))
+            .child(text(move || {
+                if removed.get() {
+                    "removed=yes"
+                } else {
+                    "removed=no"
+                }
+            }))
+    }
+
+    #[test]
+    fn recent_project_row_separates_open_and_remove_buttons() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(720.0), Points(360.0)),
+            ..EngineConfig::new(Root::of::<RecentProjectRowHarness>())
+        })
+        .expect("headless recent row harness should start");
+
+        app.wait_for("HarmonyDemo")?;
+        app.wait_for("/tmp/HarmonyDemo")?;
+        app.wait_for("移除")?;
+        app.wait_for("opened=no")?;
+        app.wait_for("removed=no")?;
+
+        let open_layout = app
+            .screen()
+            .layout("HarmonyDemo")?
+            .ok_or_else(|| "HarmonyDemo should have layout".to_owned())?;
+        let remove_layout = app
+            .screen()
+            .layout("移除")?
+            .ok_or_else(|| "移除 button should have layout".to_owned())?;
+        assert!(
+            remove_layout.bounds.origin.x > open_layout.bounds.origin.x,
+            "remove button should sit to the right of project label: open={:?}, remove={:?}",
+            open_layout.bounds,
+            remove_layout.bounds
+        );
+
+        app.press("HarmonyDemo")?;
+        app.wait_for("opened=yes")?;
+        app.wait_for("removed=no")?;
+
+        app.press("移除")?;
+        app.wait_for("removed=yes")?;
+        Ok(())
+    }
+
+    #[test]
+    fn diagnose_panel_lists_all_backend_and_toolchain_diagnostics() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(720.0)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("headless app should start");
+
+        app.wait_for("Open-DevEco")?;
+        app.press("诊断")?;
+
+        app.wait_for("核心服务模块")?;
+        app.wait_for("语言服务 (LSP)")?;
+        app.wait_for("工程解析 (Project)")?;
+        app.wait_for("构建流水线 (Build)")?;
+        app.wait_for("设备管理 (HDC)")?;
+        app.wait_for("调试器 (DAP)")?;
+        app.wait_for("UI 预览 (Preview)")?;
+        app.wait_for("性能分析 (Profiler)")?;
+        app.wait_for("内置终端 (PTY)")?;
+        app.wait_for("日志记录 (Log)")?;
+
+        let _ = app.scroll("C/C++ Native NDK (C++)", Points(400.0));
+        app.wait_for("语言与原生工具链 (CJ / Rust / C++)")?;
+        app.wait_for("仓颉工具链 (Cangjie)")?;
+        app.wait_for("Rust 鸿蒙工具链 (Rust)")?;
+        app.wait_for("C/C++ Native NDK (C++)")?;
+        app.wait_for("配置…")?;
+        Ok(())
+    }
 }

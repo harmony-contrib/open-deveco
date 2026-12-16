@@ -297,6 +297,8 @@ fn primary_editor_view() -> impl IntoElement {
     let jump_ref = editor_ref.clone();
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if let Some((line, col)) = store::take_pending_jump() {
+            store::set_editor_cursor(line, col);
+            store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
@@ -359,6 +361,10 @@ fn primary_editor_view() -> impl IntoElement {
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
                     if let Some(primary) = selections.last() {
                         store::set_editor_cursor(primary.head.line, primary.head.column);
+                        store::set_editor_cursor_pos(
+                            primary.head.line.saturating_add(1),
+                            primary.head.column.saturating_add(1),
+                        );
                         store::refresh_signature_help();
                     }
                 })
