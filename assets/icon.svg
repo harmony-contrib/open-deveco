@@ -1,43 +1,105 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 928 928" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
+    <!-- In-app Open-DevEco brand tile (filter-free for crisp vector svg() rendering at 18px/36px) -->
     <clipPath id="tile-clip">
-      <rect x="48" y="48" width="928" height="928" rx="224" />
+      <rect x="40" y="40" width="944" height="944" rx="224" ry="224"/>
     </clipPath>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="52%" stop-color="#2f65ca" />
-      <stop offset="100%" stop-color="#1e3a8a" />
+
+    <linearGradient id="bg-grad" x1="120" y1="40" x2="904" y2="984" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F4ED8"/>
+      <stop offset="48%" stop-color="#152E6E"/>
+      <stop offset="100%" stop-color="#09132B"/>
     </linearGradient>
-    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0" />
+
+    <radialGradient id="top-glow" cx="380" cy="210" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.30"/>
+      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#040B1A" stop-opacity="0.22"/>
+    </radialGradient>
+
+    <radialGradient id="bottom-glow" cx="760" cy="840" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#06B6D4" stop-opacity="0.0"/>
+    </radialGradient>
+
+    <linearGradient id="rim-grad" x1="512" y1="40" x2="512" y2="984" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.44"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="78%" stop-color="#000000" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.28"/>
     </linearGradient>
-    <linearGradient id="prism" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#dbeafe" />
+
+    <linearGradient id="ring-grad" x1="242" y1="216" x2="782" y2="808" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+
+    <linearGradient id="bracket-grad" x1="512" y1="360" x2="512" y2="664" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+
+    <linearGradient id="core-left" x1="418" y1="388" x2="512" y2="636" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <linearGradient id="core-right" x1="512" y1="388" x2="606" y2="636" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+
+    <linearGradient id="core-inner" x1="512" y1="450" x2="512" y2="574" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
     </linearGradient>
   </defs>
 
   <g clip-path="url(#tile-clip)">
-    <rect x="48" y="48" width="928" height="928" fill="url(#bg)" />
-    <ellipse cx="512" cy="180" rx="520" ry="300" fill="url(#sheen)" />
-  </g>
-  <rect x="54" y="54" width="916" height="916" rx="218" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="12" />
+    <rect x="40" y="40" width="944" height="944" fill="url(#bg-grad)"/>
+    <rect x="40" y="40" width="944" height="944" fill="url(#top-glow)"/>
+    <rect x="40" y="40" width="944" height="944" fill="url(#bottom-glow)"/>
 
-  <!-- Open-DevEco geometric triangle / Ark prism emblem -->
-  <path
-    d="M512 214 L772 678 Q788 708 754 708 L596 708 L552 628 L664 628 L512 356 L360 628 L472 628 L428 708 L270 708 Q236 708 252 678 Z"
-    fill="url(#prism)"
-  />
-  <!-- Inner code / Ark diamond core -->
-  <path
-    d="M512 468 L586 598 L512 728 L438 598 Z"
-    fill="#60a5fa"
-  />
-  <path
-    d="M512 518 L552 598 L512 678 L472 598 Z"
-    fill="#ffffff"
-  />
-  <!-- Accent bar -->
-  <rect x="372" y="758" width="280" height="26" rx="13" fill="#93c5fd" opacity="0.92" />
+    <!-- Subtle inner precision reticle -->
+    <circle cx="512" cy="512" r="392" stroke="#7DD3FC" stroke-opacity="0.09" stroke-width="4"/>
+
+    <!-- Open-DevEco emblem: Harmony orbital arcs + Open code brackets + Faceted Ark core -->
+    <g transform="translate(512 512) scale(1.12) translate(-512 -512)">
+      <path
+        d="M 241.6 391.6 A 296 296 0 0 1 782.4 391.6"
+        stroke="url(#ring-grad)"
+        stroke-width="20"
+        stroke-linecap="round"
+      />
+      <path
+        d="M 782.4 632.4 A 296 296 0 0 1 241.6 632.4"
+        stroke="url(#ring-grad)"
+        stroke-width="20"
+        stroke-linecap="round"
+      />
+
+      <path
+        d="M 402 384 L 274 512 L 402 640"
+        stroke="url(#bracket-grad)"
+        stroke-width="60"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M 622 384 L 750 512 L 622 640"
+        stroke="url(#bracket-grad)"
+        stroke-width="60"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+
+      <path d="M 512 388 L 418 512 L 512 636 Z" fill="url(#core-left)"/>
+      <path d="M 512 388 L 606 512 L 512 636 Z" fill="url(#core-right)"/>
+      <path d="M 512 388 L 606 512 L 512 636 L 418 512 Z" stroke="#E0F2FE" stroke-opacity="0.45" stroke-width="3"/>
+      <path d="M 512 450 L 558 512 L 512 574 L 466 512 Z" fill="url(#core-inner)"/>
+    </g>
+  </g>
+
+  <rect x="44" y="44" width="936" height="936" rx="220" ry="220" stroke="url(#rim-grad)" stroke-width="8"/>
 </svg>

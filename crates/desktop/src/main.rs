@@ -1,15 +1,10 @@
 //! `open-deveco-desktop` 桌面版宿主入口（Windows / Linux / macOS）。
 //!
 //! 仅负责实例化各独立功能 crate 并注入 `open-deveco-ui`，再通过统一的 `nsh-platform-gpui` 后端在三大桌面平台启动窗口。
+//! 应用图标资源与平台打包图标配置交由 `nsh.json` 统一声明并由 NSH 工具链处理。
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-#[cfg(target_os = "linux")]
-use std::fs;
-#[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
-use std::process::Command;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -30,9 +25,6 @@ use open_deveco_rs::RustOhosManager;
 use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
-
-#[cfg(target_os = "linux")]
-const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
 fn assemble_services() -> AppServices {
     let project = Arc::new(ProjectManager::new());
@@ -89,92 +81,6 @@ fn assemble_services() -> AppServices {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    if let Ok(existing) = fs::read(path) {
-        if existing == bytes {
-            return Ok(false);
-        }
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)?;
-    Ok(true)
-}
-
-#[cfg(target_os = "linux")]
-fn install_linux_desktop_assets(
-    data_home: &Path,
-    app_id: &str,
-    exe_path: &Path,
-) -> std::io::Result<bool> {
-    let icon_png = data_home
-        .join("icons/hicolor/512x512/apps")
-        .join(format!("{app_id}.png"));
-    let icon_svg = data_home
-        .join("icons/hicolor/scalable/apps")
-        .join(format!("{app_id}.svg"));
-    let desktop_file = data_home
-        .join("applications")
-        .join(format!("{app_id}.desktop"));
-
-    let mut changed = false;
-    changed |= write_if_changed(&icon_png, APP_ICON_PNG)?;
-    changed |= write_if_changed(&icon_svg, open_deveco_ui::APP_ICON_SVG.as_bytes())?;
-
-    let desktop_entry = format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=Open-DevEco\n\
-         Comment=Open-source HarmonyOS / OpenHarmony IDE\n\
-         Exec={}\n\
-         Icon={}\n\
-         Terminal=false\n\
-         Categories=Development;IDE;\n\
-         StartupNotify=true\n\
-         StartupWMClass={app_id}\n",
-        exe_path.display(),
-        icon_png.display(),
-    );
-    changed |= write_if_changed(&desktop_file, desktop_entry.as_bytes())?;
-    Ok(changed)
-}
-
-#[cfg(target_os = "linux")]
-fn ensure_linux_desktop_icon(app_id: &str) {
-    let Some(data_home) = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/share"))
-        })
-    else {
-        return;
-    };
-
-    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("open-deveco"));
-    match install_linux_desktop_assets(&data_home, app_id, &exe_path) {
-        Ok(true) => {
-            let hicolor_dir = data_home.join("icons/hicolor");
-            let apps_dir = data_home.join("applications");
-            let _ = Command::new("gtk-update-icon-cache")
-                .args(["-q", "-t", "-f"])
-                .arg(&hicolor_dir)
-                .status();
-            let _ = Command::new("update-desktop-database")
-                .arg(&apps_dir)
-                .status();
-        }
-        Ok(false) => {}
-        Err(err) => {
-            log::warn!("Skipped installing Linux desktop icon entry: {err}");
-        }
-    }
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
     let services = assemble_services();
@@ -210,9 +116,6 @@ fn main() -> ExitCode {
         };
     }
 
-    #[cfg(target_os = "linux")]
-    ensure_linux_desktop_icon(APP_ID);
-
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     platform::run_app(
@@ -236,6 +139,10 @@ compile_error!(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -250,26 +157,47 @@ mod tests {
         assert_eq!(state.profiler_backend, "profiler-service(cpuprofile+faultlog)");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn linux_desktop_icon_assets_match_app_id() {
-        let uniq = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let temp = std::env::temp_dir().join(format!("open_deveco_desktop_icon_{uniq}"));
-        let changed = install_linux_desktop_assets(&temp, APP_ID, Path::new("/tmp/open-deveco"))
-            .expect("should write linux desktop assets");
-        assert!(changed);
-        assert!(temp.join("icons/hicolor/512x512/apps/com.opendeveco.desktop.png").is_file());
-        assert!(temp.join("icons/hicolor/scalable/apps/com.opendeveco.desktop.svg").is_file());
-        let desktop = fs::read_to_string(temp.join("applications/com.opendeveco.desktop.desktop"))
-            .expect("desktop file should exist");
-        assert!(desktop.contains("StartupWMClass=com.opendeveco.desktop"));
-        assert!(desktop.contains("com.opendeveco.desktop.png"));
-        let second = install_linux_desktop_assets(&temp, APP_ID, Path::new("/tmp/open-deveco"))
-            .expect("second call should be idempotent");
-        assert!(!second);
-        let _ = fs::remove_dir_all(&temp);
+    fn nsh_manifest_icons_exist_and_are_1024_pngs() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest = include_str!("../nsh.json");
+        assert!(manifest.contains("\"id\": \"com.opendeveco.desktop\""));
+        assert!(manifest.contains("\"appearance\": \"dark\""));
+
+        let mut icon_paths = BTreeSet::new();
+        for segment in manifest.split('"') {
+            if segment.starts_with("../../assets/app-icon") && segment.ends_with(".png") {
+                icon_paths.insert(segment);
+            }
+        }
+        assert_eq!(
+            icon_paths.len(),
+            7,
+            "expected all 7 NSH app-icon PNG assets in nsh.json, got {icon_paths:?}"
+        );
+
+        for rel in icon_paths {
+            let full = manifest_dir.join(rel);
+            let bytes = fs::read(&full)
+                .unwrap_or_else(|err| panic!("missing icon asset {}: {err}", full.display()));
+            assert!(
+                bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR",
+                "{} is not a valid PNG file",
+                full.display()
+            );
+            let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            assert_eq!(
+                (width, height),
+                (1024, 1024),
+                "{} must be 1024x1024 for NSH packaging",
+                full.display()
+            );
+        }
+
+        assert!(
+            !open_deveco_ui::APP_ICON_SVG.contains("<filter"),
+            "assets/icon.svg must not contain SVG <filter> elements unsupported by NSH vector renderer"
+        );
     }
 }

@@ -10,21 +10,21 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、处理 `--headless` 检测、注册 Linux 桌面图标并启动 `platform::run_app` |
-| [../crates/desktop/build.rs](../crates/desktop/build.rs) | Windows MSVC 构建脚本：将 `../../assets/icon.ico` 写入 Win32 `RT_ICON` / `RT_GROUP_ICON`（ID=1）资源 |
-| [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`icon: "../../assets/icon.png"`） |
+| [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、处理 `--headless` 检测并启动 `platform::run_app` |
+| [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`appearance: "dark"` 及按平台声明的 `icon` 资源映射） |
 
 ---
 
-## 2. 宿主装配流程
+## 2. 宿主装配流程与 NSH 应用图标
 
 1. `assemble_services()`：
    - 创建 `ProjectManager`，从 SQLite `settings` 读取 `log.level`（默认 `Error`），初始化 `open_deveco_log::init_global_logger`（若数据目录不可写则回退至系统临时目录）。
    - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。
    - 实例化其余模块（包括 `ArkPreviewService`、`ArkProfilerService`、`LspManager`、`BuildRunner`、`DapManager`、`PtyTerminalManager` 及 `CangjieManager` / `RustOhosManager` / `CppNdkManager`）并打包为 `AppServices`。
 2. `--headless` 模式：打印全部 12 个服务后端名称（`lsp`, `project`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。
-3. 桌面图标绑定：
-   - Linux 下启动 GUI 前调用 `ensure_linux_desktop_icon("com.opendeveco.desktop")`（仅 `#[cfg(target_os = "linux")]` 编译），将 `icon.png` / `icon.svg` 与 `.desktop` 写入 `$XDG_DATA_HOME`（默认 `~/.local/share/`），以匹配 Wayland `app_id` 与 X11 `StartupWMClass`。
+3. **NSH 应用图标机制**：
+   - 应用安装/桌面启动/任务栏与 Dock 图标统一在 [../crates/desktop/nsh.json](../crates/desktop/nsh.json) 的 `"icon"` 字段声明（覆盖 `macos`、`windows`、`linux`、`ios`、`web` 以及 `android` / `harmonyos` 分层图标，全部指向 `assets/app-icon*.png` 1024×1024 资源），由 `nsh run` / `nsh package` 按目标平台自动生成 `.icns`、Win32 `.ico` / 嵌入资源、Linux `.desktop` 与各移动端图标资产，不再手工维护 PowerShell 脚本、`build.rs` 或手写 `.desktop` 安装逻辑。
+   - 界面内欢迎页与顶栏品牌标识继续通过 `open_deveco_ui::APP_ICON_SVG` 渲染无 `<filter>` 的矢量 [../assets/icon.svg](../assets/icon.svg)。
 4. 启动 `nsh_platform_gpui::run_app`，注入 `open_deveco_ui::LUCIDE_FONT` 与 `open_deveco_ui::App`。
 
 ---

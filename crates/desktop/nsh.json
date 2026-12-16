@@ -3,7 +3,23 @@
   "id": "com.opendeveco.desktop",
   "version": "0.1.0",
   "build": 1,
-  "icon": "../../assets/icon.png",
+  "icon": {
+    "macos": "../../assets/app-icon-macos.png",
+    "windows": "../../assets/app-icon-windows.png",
+    "linux": "../../assets/app-icon-linux.png",
+    "ios": "../../assets/app-icon.png",
+    "web": "../../assets/app-icon.png",
+    "android": {
+      "foreground": "../../assets/app-icon-foreground.png",
+      "background": "../../assets/app-icon-background.png",
+      "monochrome": "../../assets/app-icon-monochrome.png"
+    },
+    "harmonyos": {
+      "foreground": "../../assets/app-icon-foreground.png",
+      "background": "../../assets/app-icon-background.png"
+    }
+  },
+  "appearance": "dark",
   "rust": ".",
   "root": "App",
   "window": {

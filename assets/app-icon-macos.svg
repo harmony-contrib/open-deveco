@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- macOS continuous squircle inside 100..924 (824x824 body with 100px transparent margin) -->
+    <clipPath id="squircle-clip">
+      <path d="M 512 100 C 758 100 819 100 871.5 152.5 C 924 205 924 266 924 512 C 924 758 924 819 871.5 871.5 C 819 924 758 924 512 924 C 266 924 205 924 152.5 871.5 C 100 819 100 758 100 512 C 100 266 100 205 152.5 152.5 C 205 100 266 100 512 100 Z"/>
+    </clipPath>
+
+    <linearGradient id="bg-grad" x1="150" y1="100" x2="874" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F4ED8"/>
+      <stop offset="48%" stop-color="#152E6E"/>
+      <stop offset="100%" stop-color="#09132B"/>
+    </linearGradient>
+
+    <radialGradient id="top-glow" cx="400" cy="240" r="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.30"/>
+      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#040B1A" stop-opacity="0.22"/>
+    </radialGradient>
+
+    <radialGradient id="bottom-glow" cx="720" cy="790" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#06B6D4" stop-opacity="0.0"/>
+    </radialGradient>
+
+    <linearGradient id="rim-grad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.44"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="78%" stop-color="#000000" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.28"/>
+    </linearGradient>
+
+    <linearGradient id="ring-grad" x1="242" y1="216" x2="782" y2="808" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+
+    <linearGradient id="bracket-grad" x1="512" y1="360" x2="512" y2="664" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+
+    <linearGradient id="core-left" x1="418" y1="388" x2="512" y2="636" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+
+    <linearGradient id="core-right" x1="512" y1="388" x2="606" y2="636" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+
+    <linearGradient id="core-inner" x1="512" y1="450" x2="512" y2="574" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+
+    <filter id="dock-shadow" x="40" y="56" width="944" height="944" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#020612" flood-opacity="0.34"/>
+    </filter>
+
+    <filter id="emblem-shadow" x="140" y="140" width="744" height="744" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#030816" flood-opacity="0.44"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#dock-shadow)">
+    <g clip-path="url(#squircle-clip)">
+      <rect x="100" y="100" width="824" height="824" fill="url(#bg-grad)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#top-glow)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#bottom-glow)"/>
+
+      <circle cx="512" cy="512" r="342" stroke="#7DD3FC" stroke-opacity="0.08" stroke-width="3.5"/>
+
+      <g filter="url(#emblem-shadow)" transform="translate(512 512) scale(0.98) translate(-512 -512)">
+        <path
+          d="M 241.6 391.6 A 296 296 0 0 1 782.4 391.6"
+          stroke="url(#ring-grad)"
+          stroke-width="18"
+          stroke-linecap="round"
+        />
+        <path
+          d="M 782.4 632.4 A 296 296 0 0 1 241.6 632.4"
+          stroke="url(#ring-grad)"
+          stroke-width="18"
+          stroke-linecap="round"
+        />
+
+        <path
+          d="M 402 384 L 274 512 L 402 640"
+          stroke="url(#bracket-grad)"
+          stroke-width="58"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M 622 384 L 750 512 L 622 640"
+          stroke="url(#bracket-grad)"
+          stroke-width="58"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+
+        <path d="M 512 388 L 418 512 L 512 636 Z" fill="url(#core-left)"/>
+        <path d="M 512 388 L 606 512 L 512 636 Z" fill="url(#core-right)"/>
+        <path d="M 512 388 L 606 512 L 512 636 L 418 512 Z" stroke="#E0F2FE" stroke-opacity="0.45" stroke-width="3"/>
+        <path d="M 512 450 L 558 512 L 512 574 L 466 512 Z" fill="url(#core-inner)"/>
+      </g>
+    </g>
+
+    <path
+      d="M 512 103 C 756 103 816.5 103 868.5 155 C 921 207.5 921 268 921 512 C 921 756 921 816.5 868.5 868.5 C 816.5 921 756 921 512 921 C 268 921 207.5 921 155 868.5 C 103 816.5 103 756 103 512 C 103 268 103 207.5 155 155 C 207.5 103 268 103 512 103 Z"
+      stroke="url(#rim-grad)"
+      stroke-width="6"
+    />
+  </g>
+</svg>

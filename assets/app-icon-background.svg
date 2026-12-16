@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- HarmonyOS & Android Adaptive Icon Background (100% opaque full-bleed cobalt-to-obsidian studio gradient) -->
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1F4ED8"/>
+      <stop offset="48%" stop-color="#152E6E"/>
+      <stop offset="100%" stop-color="#09132B"/>
+    </linearGradient>
+
+    <radialGradient id="top-glow" cx="380" cy="210" r="680" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.30"/>
+      <stop offset="54%" stop-color="#2563EB" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#040B1A" stop-opacity="0.22"/>
+    </radialGradient>
+
+    <radialGradient id="bottom-glow" cx="760" cy="840" r="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#06B6D4" stop-opacity="0.0"/>
+    </radialGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bg-grad)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#top-glow)"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bottom-glow)"/>
+</svg>
