@@ -94,6 +94,7 @@ fn root_content() -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
 
@@ -202,31 +203,65 @@ mod tests {
             .language(move || Some(SharedString::from("typescript")))
     }
 
+    #[component]
+    fn TypingHighlightProbe() -> impl IntoElement {
+        let mut services = crate::services::app_services();
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(services.plugins.clone()));
+        crate::services::set_app_services(services);
+        crate::highlighter::register_ide_languages();
+        let content = signal(SharedString::from(
+            "import type { AsyncCallback } from './@ohos.base';\n",
+        ));
+        nsh_base::editor::editor()
+            .w(px(700.0))
+            .h(px(300.0))
+            .accessibility_label("probe-editor")
+            .value(move || Some(content.get()))
+            .language(move || Some(SharedString::from("typescript")))
+            .on_change(move |next: &SharedString| content.set(next.clone()))
+    }
+
     #[test]
-    fn typescript_dts_uses_syntax_highlighting() -> Result<(), String> {
+    fn editor_highlights_newly_typed_import_line() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(Points(800.0), Points(400.0)),
-            ..EngineConfig::new(Root::of::<TypeScriptEditorProbe>())
+            ..EngineConfig::new(Root::of::<TypingHighlightProbe>())
         })
         .map_err(|e| e.to_string())?;
         app.wait_for("text:/AsyncCallback/")
             .map_err(|e| e.to_string())?;
-        let mut highlighted = false;
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+        app.type_text("label:probe-editor", "")
+            .map_err(|e| e.to_string())?;
+        app.press_key("ctrl+end")
+            .map_err(|e| e.to_string())?;
+        app.type_text("label:probe-editor", "\nimport { AbilityResult } from '@ohos.app.ability.common';")
+            .map_err(|e| e.to_string())?;
+        app.wait_for("text:/AbilityResult/")
+            .map_err(|e| e.to_string())?;
+        let mut result = String::new();
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
             app.settle();
-            if let (Ok(keyword), Ok(title)) = (
-                app.screen().span_style("text:import"),
-                app.screen().span_style("text:AsyncCallback"),
-            ) {
-                if keyword.color != title.color {
-                    highlighted = true;
-                    break;
+            let old_import = app.screen().span_style("text:import >> nth=0");
+            let new_import = app.screen().span_style("text:import >> nth=1");
+            let title = app.screen().span_style("text:AsyncCallback");
+            let symbol = app.screen().span_style("text:AbilityResult");
+            if let (Ok(old_import), Ok(new_import), Ok(title), Ok(symbol)) =
+                (old_import, new_import, title, symbol)
+            {
+                result = format!(
+                    "old_import={:?} new_import={:?} title={:?} symbol={:?}",
+                    old_import.color, new_import.color, title.color, symbol.color
+                );
+                if new_import.color == old_import.color
+                    && new_import.color != title.color
+                    && symbol.color != title.color
+                {
+                    return Ok(());
                 }
             }
         }
-        assert!(highlighted, "typescript tokens should have distinct colors");
-        Ok(())
+        Err(format!("newly typed line not highlighted: {result}"))
     }
 
     #[test]
