@@ -98,9 +98,9 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 
 ### 工作区布局与可拖拽分栏
 
-- 左栏（`252px`，拖拽范围 `180px ~ 480px`）：`left_explorer_panel()`，按 `LeftToolTab` 切换 `Project / Resource / Structure / Search`。
-- 中栏：`editor_pane()` 在上，底部面板在下；底栏默认 `190px`（拖拽范围 `110px ~ 480px`）。
-- 右栏：`right_auxiliary_panel()`（`300px`，拖拽范围 `220px ~ 560px`），承载 `Previewer / Inspector / Profiler`。
+- 左侧工程面板初始宽度为 `252px`，可切换工程、提交、资源、结构和搜索视图。
+- 中间编辑区占用剩余宽度。底部工具窗口默认收起，展开时横跨三栏，初始高度为 `232px`。
+- 右侧辅助栏初始宽度为 `300px`，承载 `Previewer / Inspector / Profiler`。工程打开时默认收起预览器，点击右侧图标或使用工具菜单可打开。
 - 编辑器拆分区域通过 `resizable_panel_group` 支持水平（向右拆分）与垂直（向下拆分）比例拖拽；调试面板内部三栏同样支持横向拖拽。
 
 ---

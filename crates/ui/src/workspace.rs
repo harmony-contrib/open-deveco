@@ -769,7 +769,10 @@ fn right_auxiliary_panel() -> View {
                     .p_3()
                     .flex_col()
                     .child(when(
-                        move || store::active_right_tab() == RightPanelTab::Previewer,
+                        || {
+                            store::show_right_panel()
+                                && store::active_right_tab() == RightPanelTab::Previewer
+                        },
                         previewer_body,
                     ))
                     .child(when(
@@ -1064,12 +1067,28 @@ mod tests {
     }
 
     #[test]
+    fn previewer_stays_closed_until_requested() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("workspace");
+        app.wait_for("预览器")?;
+        app.wait_for_gone("收起右侧辅助栏", Duration::from_secs(1))?;
+        app.press("预览器")?;
+        app.wait_for("刷新预览")?;
+        app.press("收起右侧辅助栏")?;
+        app.wait_for_gone("刷新预览", Duration::from_secs(1))
+    }
+
+    #[test]
     fn terminal_dock_spans_the_workspace_and_restores_after_maximize() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1160.), px(740.));
         let mut app = Headless::start(config).expect("workspace");
-        app.wait_for("终端")?;
+        app.wait_for("预览器")?;
+        app.press("预览器")?;
+        app.wait_for("收起右侧辅助栏")?;
         app.press("终端")?;
         app.wait_for("id:terminal-tab-1")?;
         for width in [1160., 840.] {

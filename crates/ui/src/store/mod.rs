@@ -551,7 +551,7 @@ impl Default for IdeState {
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
             show_left_sidebar: true,
-            show_right_panel: true,
+            show_right_panel: false,
             show_bottom_panel: false,
             maximized_bottom_tab: None,
             selected_module: "entry | default".into(),
