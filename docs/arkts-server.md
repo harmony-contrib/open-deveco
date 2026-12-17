@@ -66,14 +66,14 @@ cargo test -p open-deveco-lsp --test clangd -j 1 -- --ignored --test-threads=1
 
 ## macOS 应用包
 
-[打包脚本](../scripts/package-macos.sh) 使用 [桌面打包清单](../crates/desktop/nsh.json) 的应用名和包标识。需要在目标 Mac 上安装 NSH CLI、Rust、Python 3.11 或更新版本和 Xcode 命令行工具。以下两种方式任选一种。第一条使用固定提交，第二条使用指定的可信本地源码和输出目录。
+[打包脚本](../scripts/package-macos.sh) 使用 [桌面打包清单](../crates/desktop/nsh.json) 的应用名和包标识。需要在目标 Mac 上安装 NSH CLI 0.10.0、Rust、Python 3.11 或更新版本和 Xcode 命令行工具。以下两种方式任选一种。第一条使用固定提交，第二条使用指定的可信本地源码和输出目录。
 
 ```sh
 scripts/package-macos.sh
 scripts/package-macos.sh --source ../../ohos-rs/oxk-zed --out .nsh/out
 ```
 
-NSH 打包时会重建应用目录。脚本先在临时目录执行 `nsh package`，接着将发布版服务安装到 `Open-DevEco.app/Contents/MacOS`，对服务和外层应用依次进行本机临时签名。只有 `codesign --verify --deep --strict` 和服务版本检查都通过后，才替换对应包标识的旧应用。默认产物为 `.nsh/out/Open-DevEco.app`，可以直接检查其中的服务。
+NSH 0.10.0 默认生成未签名的 macOS 应用。脚本先在临时目录执行 `nsh package` 并传入 `--sign -` 进行本机临时签名，接着将发布版服务安装到 `Open-DevEco.app/Contents/MacOS`。签名服务后，脚本保留宿主的权限声明并重新签名应用。只有 `codesign --verify --deep --strict` 和服务版本检查都通过后，才替换对应包标识的旧应用。默认产物为 `.nsh/out/Open-DevEco.app`，可以直接检查其中的服务。
 
 ```sh
 .nsh/out/Open-DevEco.app/Contents/MacOS/arkts-lsp --version

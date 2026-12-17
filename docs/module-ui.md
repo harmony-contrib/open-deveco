@@ -1,7 +1,7 @@
 # 模块文档：`open-deveco-ui`（`crates/ui`）
 
 - **路径**：[../crates/ui/](../crates/ui/)
-- **定位**：基于 **NSH（`nsh-core` + `nsh-base` 0.9.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
+- **定位**：基于 **NSH（`nsh-core` + `nsh-base` 0.10.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
 - **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
 
 ---

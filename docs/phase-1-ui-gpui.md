@@ -7,8 +7,8 @@
 
 ## 1. 界面框架与跨平台方案
 
-- **UI 层（[../crates/ui/](../crates/ui/)）**：基于 **NSH（`nsh-core` + `nsh-base` 0.9.0）** 编写，不直接依赖操作系统 API。
-- **桌面宿主（[../crates/desktop/](../crates/desktop/)）**：统一基于 **`nsh-platform-gpui` 0.9.0**（`gpui-fast` 渲染后端），单一代码同时支持 **Windows / Linux (Wayland/X11) / macOS**，并为未来新增 `harmonyos` 宿主复用同一套 `crates/ui` 保留扩展位。
+- **UI 层（[../crates/ui/](../crates/ui/)）**：基于 **NSH（`nsh-core` + `nsh-base` 0.10.0）** 编写，不直接依赖操作系统 API。
+- **桌面宿主（[../crates/desktop/](../crates/desktop/)）**：统一基于 **`nsh-platform-gpui` 0.10.0**（`gpui-fast` 渲染后端），单一代码同时支持 **Windows / Linux (Wayland/X11) / macOS**，并为未来新增 `harmonyos` 宿主复用同一套 `crates/ui` 保留扩展位。
 - **集成标题栏**：采用 `TitleBarStyle::Hidden` + `nsh_base::title_bar()`（34px 高度），解决 Linux Wayland 环境下双窗口或窗口控制按钮缺失问题，支持拖拽移动与原生最小化/最大化/关闭。
 
 ---
