@@ -156,6 +156,8 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                         menu_divider().into_element(),
+                        menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings)
+                            .into_element(),
                         menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                         menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                         crate::plugins::main_menu("menu.file"),
@@ -1040,6 +1042,22 @@ mod tests {
         app.press("日志")?;
         app.wait_for("日志文件记录等级")?;
         app.press("关闭")?;
+        app.wait_for_gone("id:settings-search", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn file_menu_opens_sdk_settings_page() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1060.0), px(720.0));
+        let mut app = Headless::start(config).expect("start sdk settings");
+        app.wait_for("文件")?;
+        app.press("文件")?;
+        app.press("SDK 与工具链设置...")?;
+        app.wait_for("SDK 与构建工具链")?;
+        app.wait_for("SDK 根目录")?;
+        app.wait_for("自动探测")?;
+        app.press("取消")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
     }
 
