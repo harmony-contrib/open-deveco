@@ -38,3 +38,7 @@
   - 引入 `ohosvscode/project-detector` 或更精细的 `resources/` 限定符匹配时，只需替换 `scanner` 目录（如 `scanner/detect.rs`、`scanner/resources.rs`）内部实现，保持 `ProjectService` 不变；
   - 全局搜索后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换。
 - **测试命令**：`cargo test -p open-deveco-project -j 1`
+
+## 插件 API 1.6
+
+`ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突文件须在编辑器中处理并保存后再确认标记。

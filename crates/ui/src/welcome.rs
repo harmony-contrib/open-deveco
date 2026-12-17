@@ -5,11 +5,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use nsh_base::{button, theme, title_bar};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
-use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
+use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
     app_icon, badge_pill, field_frame, inline_input, item_background, lucide_icon,
-    primary_icon_button, scope_chip, secondary_icon_button, section_header, version_badge,
+    language_choices, log_choices, primary_icon_button, secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
@@ -154,7 +154,7 @@ fn sidebar_footer() -> impl IntoElement {
         .child(
             button()
                 .accessibility_label(tr("welcome.settings_tooltip"))
-                .on_press(|| store::set_welcome_tab(WelcomeTab::Customize))
+                .on_press(store::open_preferences)
                 .w(px(32.0))
                 .h(px(32.0))
                 .rounded(move || theme().radius)
@@ -165,6 +165,26 @@ fn sidebar_footer() -> impl IntoElement {
                 .child(lucide_icon(Lucide::Settings, 16.0, move || {
                     color(theme().muted_foreground)
                 })),
+        )
+        .child(
+            button()
+                .accessibility_label(tr("plugins.title"))
+                .on_press(crate::plugins::open_manager)
+                .h(px(32.0))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(move || theme().sidebar_accent))
+                .child(lucide_icon(Lucide::Puzzle, 15.0, || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("plugins.title"))
+                        .text_size(px(12.0))
+                        .text_color(|| theme().sidebar_foreground),
+                ),
         )
 }
 
@@ -459,32 +479,6 @@ fn recent_project_row(
 }
 
 fn customize_panel() -> impl IntoElement {
-    let mut lang_buttons = view().flex_row().flex_wrap().items_center().gap_2();
-    for lang in LanguageOption::ALL {
-        let selected = move || store::ui_language() == lang;
-        lang_buttons = lang_buttons.child(
-            scope_chip(lang.native_name(), selected, move || {
-                store::set_ui_language(lang)
-            })
-            .h(px(30.0))
-            .px_3(),
-        );
-    }
-
-    let mut log_buttons = view().flex_row().flex_wrap().items_center().gap_2();
-    for (lvl, label_key) in [
-        (LogRecordLevel::Error, "welcome.log_error"),
-        (LogRecordLevel::Warning, "welcome.log_warning"),
-        (LogRecordLevel::Info, "welcome.log_info"),
-    ] {
-        let selected = move || store::log_level() == lvl;
-        log_buttons = log_buttons.child(
-            scope_chip(tr(label_key), selected, move || store::set_log_level(lvl))
-                .h(px(30.0))
-                .px_3(),
-        );
-    }
-
     scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
         view()
             .w_full()
@@ -528,7 +522,7 @@ fn customize_panel() -> impl IntoElement {
                                     .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    .child(lang_buttons),
+                    .child(language_choices()),
             )
             .child(
                 view()
@@ -566,16 +560,21 @@ fn customize_panel() -> impl IntoElement {
                                     .text_color(move || theme().muted_foreground),
                             ),
                     )
-                    .child(log_buttons),
+                    .child(log_choices()),
             )
-            .child(info_card(
-                tr("welcome.appearance_title"),
-                tr("welcome.appearance_desc"),
-            ))
             .child(
                 button()
                     .w_full()
-                    .on_press(store::open_settings_modal)
+                    .on_press(store::open_preferences)
+                    .child(info_card(
+                        tr("welcome.appearance_title"),
+                        tr("welcome.appearance_desc"),
+                    )),
+            )
+            .child(
+                button()
+                    .w_full()
+                    .on_press(store::open_toolchain_settings)
                     .child(
                         view()
                             .w_full()
@@ -846,7 +845,7 @@ fn diagnose_panel() -> impl IntoElement {
                     .child(secondary_icon_button(
                         Lucide::Wrench,
                         tr("welcome.configure_action"),
-                        store::open_settings_modal,
+                        store::open_toolchain_settings,
                     )),
             )
             .child(

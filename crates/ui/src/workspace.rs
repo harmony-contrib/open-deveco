@@ -14,8 +14,8 @@ use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
     app_icon, bottom_stripe_button, config_chip, config_menu, context_submenu, icon_button,
-    lucide_icon,
-    menu_action, menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
+    lucide_icon, menu_action, menu_divider, primary_icon_button, secondary_icon_button,
+    stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -47,14 +47,10 @@ pub fn workspace_shell() -> impl IntoElement {
         nsh_core::element::on_key_with("ctrl+alt+l", always, |_| store::format_active_file());
     }
     if nsh_core::desktop::Shortcut::parse("shift+f12", apple).is_ok() {
-        nsh_core::element::on_key_with("shift+f12", always, |_| {
-            store::find_references_at_cursor()
-        });
+        nsh_core::element::on_key_with("shift+f12", always, |_| store::find_references_at_cursor());
     }
     if nsh_core::desktop::Shortcut::parse("f2", apple).is_ok() {
-        nsh_core::element::on_key_with("f2", always, |_| {
-            store::begin_rename_symbol_at_cursor()
-        });
+        nsh_core::element::on_key_with("f2", always, |_| store::begin_rename_symbol_at_cursor());
     }
     if nsh_core::desktop::Shortcut::parse("ctrl+shift+o", apple).is_ok() {
         nsh_core::element::on_key_with("ctrl+shift+o", always, |_| {
@@ -68,6 +64,7 @@ pub fn workspace_shell() -> impl IntoElement {
             }
         });
     }
+    crate::plugins::bind_shortcuts();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
@@ -92,20 +89,19 @@ pub fn workspace_shell() -> impl IntoElement {
             move || store::delete_target_rel().is_some(),
             delete_confirm_modal,
         ))
-        .child(when(
-            store::show_rename_symbol_modal,
-            rename_symbol_modal,
-        ))
-        .child(when(
-            store::show_code_actions_modal,
-            code_actions_modal,
-        ))
+        .child(when(store::show_rename_symbol_modal, rename_symbol_modal))
+        .child(when(store::show_code_actions_modal, code_actions_modal))
         .child(when(
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
         ))
+        .child(when(
+            store::refactor::visible,
+            crate::modals::refactor_dialog,
+        ))
         .child(local_history_modal())
         .child(git_modal())
+        .child(crate::plugins::vcs::dialog())
         .child(when(
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
@@ -159,7 +155,10 @@ fn menu_bar_row() -> impl IntoElement {
                         menu_action(tr("menu.new_project"), store::create_project_stub)
                             .into_element(),
                         menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
+                        menu_divider().into_element(),
+                        menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                         menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
+                        crate::plugins::main_menu("menu.file"),
                     ],
                 ))
                 .child(top_menu(
@@ -171,6 +170,7 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_action(tr("menu.toggle_bottom_panel"), store::toggle_bottom_panel)
                             .into_element(),
+                        crate::plugins::main_menu("menu.view"),
                     ],
                 ))
                 .child(top_menu(
@@ -182,8 +182,27 @@ fn menu_bar_row() -> impl IntoElement {
                         menu_divider().into_element(),
                         menu_action(tr("menu.find_references"), store::find_references_at_cursor)
                             .into_element(),
-                        menu_action(tr("menu.rename_symbol"), store::begin_rename_symbol_at_cursor)
-                            .into_element(),
+                        menu_action(
+                            tr("menu.rename_symbol"),
+                            store::begin_rename_symbol_at_cursor,
+                        )
+                        .into_element(),
+                        when(store::refactor::available, || {
+                            menu_action(tr("refactor.open"), store::refactor::open)
+                        })
+                        .into_element(),
+                        when(store::can_undo_plugin_workspace_edit, || {
+                            menu_action(tr("plugin_tools.undo"), || {
+                                store::undo_plugin_workspace_edit();
+                            })
+                        })
+                        .into_element(),
+                        when(store::can_redo_plugin_workspace_edit, || {
+                            menu_action(tr("refactor.redo"), || {
+                                store::redo_plugin_workspace_edit();
+                            })
+                        })
+                        .into_element(),
                         menu_action(
                             tr("menu.show_code_actions"),
                             store::request_code_actions_at_cursor,
@@ -194,6 +213,7 @@ fn menu_bar_row() -> impl IntoElement {
                             store::open_workspace_symbol_modal,
                         )
                         .into_element(),
+                        crate::plugins::main_menu("menu.code"),
                     ],
                 ))
                 .child(top_menu(
@@ -203,6 +223,7 @@ fn menu_bar_row() -> impl IntoElement {
                         menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
                         menu_action(tr("menu.cycle_target"), store::cycle_build_target)
                             .into_element(),
+                        crate::plugins::main_menu("menu.build"),
                     ],
                 ))
                 .child(top_menu(
@@ -210,17 +231,25 @@ fn menu_bar_row() -> impl IntoElement {
                     vec![
                         menu_action(tr("menu.run_entry"), store::trigger_run).into_element(),
                         menu_action(tr("menu.debug_entry"), store::trigger_debug).into_element(),
+                        crate::plugins::main_menu("menu.run"),
+                        crate::plugins::native_tools(true),
                     ],
                 ))
                 .child(top_menu(
                     tr("menu.tools"),
                     vec![
-                        menu_action(tr("menu.sdk_settings"), store::open_settings_modal)
+                        menu_action(tr("plugins.title"), crate::plugins::open_manager)
+                            .into_element(),
+                        menu_action(tr("plugins.commands"), crate::plugins::open_palette)
+                            .into_element(),
+                        menu_action(tr("vcs.open"), crate::plugins::vcs::open).into_element(),
+                        crate::plugins::tool_windows(),
+                        menu_divider().into_element(),
+                        menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings)
                             .into_element(),
                         menu_action(tr("menu.open_device_manager"), store::open_device_window)
                             .into_element(),
-                        menu_action(tr("menu.open_ohpm"), store::open_ohpm_window)
-                            .into_element(),
+                        menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                         menu_action(tr("menu.refresh_devices"), store::refresh_devices)
                             .into_element(),
                         menu_action(tr("menu.open_previewer"), store::trigger_preview)
@@ -256,12 +285,16 @@ fn menu_bar_row() -> impl IntoElement {
                             }),
                         )
                         .into_element(),
+                        crate::plugins::main_menu("menu.tools"),
+                        crate::plugins::native_tools(false),
                     ],
                 ))
                 .child(top_menu(
                     tr("menu.help"),
                     vec![
-                        menu_action(tr("menu.welcome_learn"), store::back_to_welcome).into_element(),
+                        menu_action(tr("menu.welcome_learn"), store::back_to_welcome)
+                            .into_element(),
+                        crate::plugins::main_menu("menu.help"),
                     ],
                 )),
         )
@@ -390,6 +423,7 @@ fn run_toolbar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1p5()
+                .child(crate::plugins::command_menu("toolbar"))
                 .child(module_config_menu())
                 .child(config_chip(
                     Lucide::Smartphone,
@@ -526,7 +560,9 @@ fn left_tool_stripe() -> impl IntoElement {
         .child(stripe_button(
             Lucide::ListTree,
             tr("tabs.structure"),
-            move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure,
+            move || {
+                store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure
+            },
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
         ))
         .child(stripe_button(
@@ -549,11 +585,7 @@ fn center_column() -> impl IntoElement {
         .child(
             v_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                .child(
-                    resizable_panel()
-                        .min_size(px(150.0))
-                        .child(editor_pane()),
-                )
+                .child(resizable_panel().min_size(px(150.0)).child(editor_pane()))
                 .child(
                     resizable_panel()
                         .visible(store::show_bottom_panel)
@@ -597,6 +629,10 @@ fn bottom_dock() -> impl IntoElement {
             move || store::active_bottom_tab() == BottomTab::References,
             references_panel,
         ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Reports,
+            store::report_panel,
+        ))
 }
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler）。
@@ -632,28 +668,24 @@ fn right_auxiliary_panel() -> impl IntoElement {
                 )),
         )
         .child(
-            scroll()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .child(when(
-                            move || store::active_right_tab() == RightPanelTab::Previewer,
-                            previewer_body,
-                        ))
-                        .child(when(
-                            move || store::active_right_tab() == RightPanelTab::Inspector,
-                            inspector_body,
-                        ))
-                        .child(when(
-                            move || store::active_right_tab() == RightPanelTab::Profiler,
-                            profiler_body,
-                        )),
-                ),
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
+                view()
+                    .w_full()
+                    .p_3()
+                    .flex_col()
+                    .child(when(
+                        move || store::active_right_tab() == RightPanelTab::Previewer,
+                        previewer_body,
+                    ))
+                    .child(when(
+                        move || store::active_right_tab() == RightPanelTab::Inspector,
+                        inspector_body,
+                    ))
+                    .child(when(
+                        move || store::active_right_tab() == RightPanelTab::Profiler,
+                        profiler_body,
+                    )),
+            ),
         )
 }
 
@@ -671,22 +703,34 @@ fn right_tool_stripe() -> impl IntoElement {
         .child(stripe_button(
             Lucide::Smartphone,
             tr("tabs.previewer"),
-            move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Previewer,
+            move || {
+                store::show_right_panel() && store::active_right_tab() == RightPanelTab::Previewer
+            },
             move || store::select_right_stripe_tab(RightPanelTab::Previewer),
         ))
         .child(stripe_button(
             Lucide::Layers,
             tr("tabs.inspector"),
-            move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Inspector,
+            move || {
+                store::show_right_panel() && store::active_right_tab() == RightPanelTab::Inspector
+            },
             move || store::select_right_stripe_tab(RightPanelTab::Inspector),
         ))
         .child(stripe_button(
             Lucide::Activity,
             tr("tabs.profiler"),
-            move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Profiler,
+            move || {
+                store::show_right_panel() && store::active_right_tab() == RightPanelTab::Profiler
+            },
             move || store::select_right_stripe_tab(RightPanelTab::Profiler),
         ))
-        .child(view().w(px(20.0)).h(px(1.0)).my_1().bg(move || theme().border))
+        .child(
+            view()
+                .w(px(20.0))
+                .h(px(1.0))
+                .my_1()
+                .bg(move || theme().border),
+        )
         .child(stripe_button(
             Lucide::Cpu,
             tr("tabs.device"),
@@ -717,7 +761,9 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         .child(bottom_stripe_button(
             Lucide::Hammer,
             tr("tabs.build"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
+            move || {
+                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput
+            },
             move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
         ))
         .child(bottom_stripe_button(
@@ -747,9 +793,21 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         .child(bottom_stripe_button(
             Lucide::Search,
             tr("tabs.references"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References,
+            move || {
+                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References
+            },
             move || store::select_bottom_stripe_tab(BottomTab::References),
         ))
+        .child(when(store::has_report, || {
+            bottom_stripe_button(
+                Lucide::ListChecks,
+                tr("plugin_tools.results"),
+                move || {
+                    store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Reports
+                },
+                move || store::select_bottom_stripe_tab(BottomTab::Reports),
+            )
+        }))
 }
 
 /// 最底部状态栏：显示 Git 分支、问题诊断计数、后台任务状态、光标行列、语言快速切换与文件编码/行尾/协议。
@@ -850,14 +908,18 @@ fn status_bar() -> impl IntoElement {
                                 .flex_row()
                                 .items_center()
                                 .gap_0p5()
-                                .child(lucide_icon(Lucide::TriangleExclamationPoint, 11.5, move || {
-                                    let (_, warns) = store::diagnostics_counts();
-                                    if warns > 0 {
-                                        color(crate::theme::WARNING)
-                                    } else {
-                                        color(theme().muted_foreground)
-                                    }
-                                }))
+                                .child(lucide_icon(
+                                    Lucide::TriangleExclamationPoint,
+                                    11.5,
+                                    move || {
+                                        let (_, warns) = store::diagnostics_counts();
+                                        if warns > 0 {
+                                            color(crate::theme::WARNING)
+                                        } else {
+                                            color(theme().muted_foreground)
+                                        }
+                                    },
+                                ))
                                 .child(
                                     text(move || store::diagnostics_counts().1.to_string())
                                         .text_size(px(11.5))
@@ -873,6 +935,7 @@ fn status_bar() -> impl IntoElement {
                                 ),
                         ),
                 )
+                .child(crate::plugins::command_menu("statusBar"))
                 .child(
                     text(store::status_message)
                         .flex_1()
@@ -946,6 +1009,39 @@ mod tests {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
+
+    #[component]
+    fn SettingsHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view()
+            .w_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(crate::windows::settings_window())
+    }
+
+    #[test]
+    fn file_menu_opens_one_searchable_settings_dialog() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1060.0), px(720.0));
+        let mut app = Headless::start(config).expect("start settings");
+        app.wait_for("文件")?;
+        app.press("文件")?;
+        app.press("设置…")?;
+        app.wait_for("主题配色")?;
+        let windows = app.window_ids()?;
+        assert!(windows.iter().any(|id| id == "open-deveco-preferences"));
+        app.type_text("id:settings-search", "wasm")?;
+        app.wait_for("从目录安装")?;
+        assert_eq!(app.window_ids()?, windows);
+        app.clear("id:settings-search")?;
+        app.press("日志")?;
+        app.wait_for("日志文件记录等级")?;
+        app.press("关闭")?;
+        app.wait_for_gone("id:settings-search", Duration::from_secs(1))
+    }
 
     #[component]
     fn ToolbarHarness() -> impl IntoElement {

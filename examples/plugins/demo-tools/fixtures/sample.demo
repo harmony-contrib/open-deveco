@@ -1,0 +1,16 @@
+fn greet() {
+  if true {
+    hello("Open-DevEco")
+  } else {
+    hello("alternative")
+  }
+}
+
+fn unused() {
+  hello("not reached")
+}
+
+fn main() {
+  greet()
+  greet()
+}

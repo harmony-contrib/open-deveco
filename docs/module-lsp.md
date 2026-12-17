@@ -1,9 +1,10 @@
 # 模块文档：`open-deveco-lsp`（`crates/lsp`）
 
 - **路径**：[../crates/lsp/](../crates/lsp/)
-- **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + 嵌入式 `arkts-lsp` 第二层”的混合多语言智能引擎：ArkTS/TypeScript 语义由 `harmony-contrib/oxk-zed` 的 `arkts-lsp`（tsrs TypeScript 7 移植 + ohos-rs/oxc fork，进程内通道嵌入）提供，格式化/Lint 与无 Sidecar 回退由本地 OXC 引擎提供；C/C++ 仍通过 `clangd` Sidecar。
-- **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_codegen` / `oxc_span` (`0.153`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`arkts-lsp`（git 依赖 `harmony-contrib/oxk-zed`，MIT；传递引入 `tsrs` Apache-2.0 与 ohos-rs/oxc fork MIT）、`json5`、`serde`、`serde_json`、`log`。
-- **依赖版本锁定说明**：`tsrs` 精确锁定 `unicode-id-start =1.1.2` 与 `icu_normalizer =2.3.0`，与部分新版传递依赖存在版本冲突，且其在 `ohos` 分支上的 `tsrs`/`oxc` 依赖需固定 commit；因此仓库现已跟踪 `Cargo.lock`（`tsrs` 固定 `fd5328b1`、`oxc` fork 固定 `1526b2c9`，`unicode-id-start` 1.1.2 / `icu_segmenter` 2.3.0），更新依赖时请同步提交锁文件。
+- **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + JSON-RPC 2.0 Sidecar 第二层”的混合多语言智能引擎，支持离线零依赖响应与外挂完整语义服务扩展。
+[原生服务构建说明](arkts-server.md)记录了 OXC 锁定规则。IDE 离线解析和原生服务都使用 OHOS OXC 提交 `1526b2c9`。`oxc_span`、`oxc_allocator`、`oxc_parser` 为 0.159.0。`oxc_formatter` 的包版本为 0.79.0，与解析器来自同一提交。`cargo tree --locked -i oxc_span` 可检查工作区中的实际使用方。
+
+- **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`serde`、`serde_json`、`toml`、`log`。
 
 ---
 
@@ -15,8 +16,8 @@
 | [../crates/lsp/src/manager.rs](../crates/lsp/src/manager.rs) | `LspManager` 状态与 `OpenDoc` / `Sidecars` 定义，提供语言推断、打开文档快照、嵌入式 `arkts-lsp` 惰性启动（含 SDK/HMS 路径归一化与打开文档重放）及 `clangd` Sidecar 探测 |
 | [../crates/lsp/src/service.rs](../crates/lsp/src/service.rs) | `impl LspService for LspManager`，实现文档生命周期、格式化、诊断、补全、悬浮与跳转接口，并协调双层结果聚合 |
 | [../crates/lsp/src/oxc_engine/mod.rs](../crates/lsp/src/oxc_engine/mod.rs) | 第一层 Rust 原生引擎入口：声明各职责子模块并 `pub use` 重导出 `lint_arkts_or_ts` / `format_source_code` / `complete_arkts` / `hover_arkts` / `goto_definition_local` / `references_local` / `rename_local` / `code_actions_local` / `signature_help_local` / `inlay_hints_local` / `folding_ranges_arkts` / `workspace_symbols_local` / `byte_offset_to_line_col_1based` |
-| [../crates/lsp/src/oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | `.ets` 等字节长度 `struct` 预处理、`oxc_parser` 解析诊断与 ArkTS Code Linter 规则检查（`arkts-no-var` / `arkts-no-any-unknown` / `arkts-no-loose-eq` / `arkts-no-ts-ignore` / `arkui-entry-build`） |
-| [../crates/lsp/src/oxc_engine/format.rs](../crates/lsp/src/oxc_engine/format.rs) | TypeScript 经 `oxc_codegen` 规范化与保留 ArkTS 语法/注释的结构化缩进格式化 |
+| [../crates/lsp/src/oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | `SourceType::ets()` 直接解析 ArkUI、`oxc_parser` 解析诊断与 ArkTS Code Linter 规则检查（`arkts-no-var` / `arkts-no-any-unknown` / `arkts-no-loose-eq` / `arkts-no-ts-ignore` / `arkui-entry-build`） |
+| [../crates/lsp/src/oxc_engine/format.rs](../crates/lsp/src/oxc_engine/format.rs) | OHOS `oxc_formatter` 格式化 ArkTS、TS、JS、TSX、JSX，保留注释和组件链 |
 | [../crates/lsp/src/oxc_engine/complete.rs](../crates/lsp/src/oxc_engine/complete.rs) | ArkTS / ArkUI 本地补全：装饰器、组件、链式属性、资源 `$r` / `$rawfile` 真实索引补全、ArkUI Live Templates（`@Entry @Component`、`@State`、`ForEach`、`LazyForEach`、`aboutToAppear`）、关键字与工作区符号索引 |
 | [../crates/lsp/src/oxc_engine/hover.rs](../crates/lsp/src/oxc_engine/hover.rs) | 悬浮提示：`$r()` / `$rawfile()` 资源多限定符值、装饰器、组件、链式方法、关键字、工作区符号与导入模块说明 |
 | [../crates/lsp/src/oxc_engine/goto.rs](../crates/lsp/src/oxc_engine/goto.rs) | 本地符号、导入符号、模块路径与 `$r()` / `$rawfile()` 资源定义行跳转 |
@@ -30,26 +31,118 @@
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
 | [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、字符串剥离、单词/标识符与补全前缀提取等通用文本工具 |
 | [../crates/lsp/src/json5_validator.rs](../crates/lsp/src/json5_validator.rs) | JSON5 语法解析、鸿蒙关键工程文件（`module.json5` / `app.json5` / `build-profile.json5` / `oh-package.json5`）字段规则校验、键名补全与美化格式化 |
-| [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 JSON-RPC 2.0 客户端（`LspClient`）：支持外部子进程（`clangd`、遗留 `@arkts/language-server` 回退）与进程内通道嵌入 `arkts-lsp`（`arkts_lsp::run`），响应服务端 `workspace/configuration` 等反向请求，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` / `textDocument/diagnostic`（pull）请求与响应解析 |
+| [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 `Content-Length` JSON-RPC 2.0 Stdio 客户端（`LspClient`），处理服务端配置请求、带版本的诊断与取消，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求与响应解析 |
 
 ---
 
 ## 2. 双层运行与容错设计
 
 1. **第一层（毫秒级本地离线能力）**：
-   - `.ets` / `.ts` / `.js`：对 ArkTS `@Entry` / `struct` 与尾随 UI 闭包块做等字节偏移预处理后交由 `oxc_parser` 解析（行列精确映射，不改变字符位置），并叠加 ArkTS Code Linter 规则（`arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`）；折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
+   - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并叠加 ArkTS Code Linter 规则（`arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`）；折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
    - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
    - `.json5`：基于 `json5` 校验语法错误行列，并对 `module.json5` / `app.json5` / `build-profile.json5` / `oh-package.json5` 执行必需字段检查及属性补全。
-2. **第二层（嵌入式 `arkts-lsp` + JSON-RPC 2.0 增强）**：
-   - `configure_workspace` 配置工程根目录与 `ToolchainSettings`；ArkTS/TypeScript 请求首次到达（或设置更新后）通过 `arkts_lsp::run` 在后台线程异步启动 `harmony-contrib/oxk-zed` 的 `arkts-lsp`（tsrs 类型检查 + OXC ArkTS 补充），初始化期间自动回退本地引擎、完成后重放已打开文档，使用内存通道传输标准 LSP JSON-RPC 2.0 帧，无需 Node/外部可执行文件；`crates/ui` 启动时若 SQLite 未保存工具链则自动探测常见路径（含 `/opt/devecostudio/sdk`）回填。
-   - `initializationOptions` 由 `ToolchainSettings::sdk_path` 自动归一化 `ets.sdkPath`（兼容 `<sdk>`、`<sdk>/ets` 与 DevEco `default/openharmony` 布局）并派生 `ets.hmsPath`；无有效 SDK 时仍提供普通 ArkTS/TS 语义能力。
-   - `LspClient` 支持服务端反向请求（`workspace/configuration`、`client/registerCapability` 等）、push `publishDiagnostics` 与 pull `textDocument/diagnostic` 诊断合并，并封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求（兼容 `WorkspaceEdit.changes` 与 `documentChanges`）。
-   - 嵌入式 `arkts-lsp` 启动失败时回退遗留 `@arkts/language-server` Node Sidecar；仍未启动或请求失败/无结果时优雅回退第一层本地引擎；格式化/Lint 始终由本地 OXC 引擎提供。C/C++ 由 `clangd` 外部 Sidecar 负责。
+2. **第二层（JSON-RPC 2.0 Stdio）**
+
+   [路由与生命周期](../crates/lsp/src/manager/backend.rs) 使用 `configure_workspace` 提供的根目录和工具链。未配置工程的独立文档使用内置引擎。首次打开对应语言时，后台启动进程，同一工程内按服务复用，启动期间的多次输入合并为最近一次 `didOpen`。切换工程或返回欢迎页后释放进程、文档与资源缓存。修改 SDK 时重启受影响的服务，重放所有未保存的打开文档。
+
+   | 语言 | 服务 | 能力 |
+   | --- | --- | --- |
+   | ArkTS、TypeScript、JavaScript | `arkts-lsp --stdio`（OXC + tsrs） | 类型诊断、补全、悬浮、定义、引用、重命名、符号、代码动作、签名、折叠与内联提示 |
+   | `module.json5`、`app.json5` 及对应 JSON 文件 | 同一 `arkts-lsp` | 资源补全、缺失资源诊断、资源定义跳转、权限名提示；配置结构校验与大纲保留本地实现 |
+   | C、C++ | SDK 或 `PATH` 中的 `clangd` | 原生代码语义请求、格式化、工程符号 |
+   | ArkTS、TypeScript、JavaScript、JSON 和 JSON5 | `oxk format --lsp` | 格式化 |
+   | ArkTS | `oxk lint --lsp` | 诊断与代码动作 |
+
+   通过 [构建脚本](../scripts/build-arkts-lsp.sh) 可将独立的 `arkts-lsp` 放到 IDE 可执行文件旁。`LspManager::with_arkts_lsp(self, executable: PathBuf, hms_path: Option<PathBuf>) -> Self` 接受绝对路径，显式路径无效时回退本地能力。未指定时，[探测器](../crates/lsp/src/jsonrpc/discovery.rs) 依次检查 `ARKTS_LSP_PATH`、IDE 同目录、`PATH` 中的可执行文件。仅在无原生服务且设置了 `OPEN_DEVECO_ARKTS_LS` 绝对脚本路径时，才使用旧版 Node 服务。打开项目不会自动执行其 `node_modules` 下的脚本。
+
+   [Oxk 启动器](../crates/lsp/src/oxk.rs) 支持显式配置 `OXK_PATH` 绝对路径。桌面端调用 `LspManager::with_system_oxk(self) -> Self` 启用同目录和系统 `PATH` 自动探测。独立使用 `LspManager` 时默认只接受显式配置。ArkTS 与 TypeScript 系列优先采用语言服务器返回的类型诊断，包括空结果。服务未就绪或响应失败时才使用本地语法诊断。Oxk 的规则诊断合并到结果中。
+
+   `ToolchainSettings.sdk_path` 支持直接指向 OpenHarmony SDK 或含 `default/openharmony`、`openharmony` 的上层目录。初始化选项 `ets.sdkPath` 使用解析后的路径，`ets.hmsPath` 优先使用显式 HMS 目录，否则尝试 SDK 旁的 `hms` 目录。未指定时，原生服务可读取 `SDK_HOME`、`OHOS_SDK_HOME`、`HMS_HOME` 和 `HMS_SDK_HOME`。
+
+   [文档同步](../crates/lsp/src/jsonrpc/sync.rs) 采用 UTF-16 行列。每个文件只发送一次打开通知，原样切回标签不会重复同步。服务声明增量模式时，客户端发送一段最小连续替换，保留完整代理对和 CRLF 边界；其他模式发送完整文本。单个后台写入线程按序发送帧。读取线程独立处理 `workspace/configuration`、工作区目录和版本化的推送诊断。支持 `textDocument/diagnostic` 的服务通过主动查询获取诊断，推送模式最多等待 250 毫秒。请求超时发送 `$/cancelRequest`。
+
+   高亮由独立的 [语法模块](../crates/syntax/src/lib.rs) 和 `SyntaxService::highlight` 负责。语言服务无需启动即可使用 Tree-sitter 渲染。`LspService` 通过 `SyntaxService::structure` 复用插件语法生成的折叠和符号。
 
 ---
+
+### 语言服务的注册、组合和替换
+
+[注册表](../crates/lsp/src/registry.rs) 为每个插件目录版本生成一份按语言和方法分组的有序索引。内置的 [ArkTS 与 Oxk](../plugins/arkts/extension.toml) 和 [C/C++](../plugins/cpp/extension.toml) 从随应用发布的清单注册。原生 `adapter` 同时核对内置插件 ID 和适配器 ID，普通扩展无法指定宿主命令。独立使用 `LspManager::new()` 时读取同一份内嵌清单。通过 `LspManager::with_plugins` 接入设置了 `Catalog.builtin_languages` 的宿主后，只使用已启用的目录条目。停用内置插件会释放相关服务并关闭对应的本地解析回退，重新启用后会同步仍打开的缓冲区。
+
+[语言适配器](../crates/lsp/src/plugin.rs) 通过 `extensions`、`filenames` 声明新语言，内置文件类型保持原有标识。给已有语言扩展能力时，使用独立的提供方 ID 和 `targets`，无需再次声明扩展名。例如，下面的条目为 ArkTS、JSX 和插件语言 demo 提供补全及悬浮信息。
+
+```toml
+[[languages]]
+id = "example.assist"
+name = "Example Assist"
+targets = ["arkts", "javascriptreact", "demo"]
+priority = 20
+exclusive = false
+providers = ["completion", "hover"]
+```
+
+- `targets` 可以指向语言族 `arkts`、`typescript`、`cpp`、`json5`、`rust`、`cangjie`、`plaintext`，或更具体的 `ets`、`javascript`、`javascriptreact`、`typescriptreact`、`c`、`json`，也可以指向第三方语言 ID。一个文件同时匹配多个目标时只调用一次。Wasm 的 `Request.language` 为注册 ID，`Request.data.languageId` 为匹配的目标。外部服务器收到的 `didOpen.languageId` 保留文件实际语言，例如 `ets`。
+- [分派器](../crates/lsp/src/dispatch.rs) 按 `priority` 降序选择，默认值为 0。同优先级的扩展先于内置服务，扩展之间按 ID 排序。悬浮、定义、重命名、签名和格式化采用首个有效响应。补全、诊断、引用、代码动作、内联提示、折叠及大纲合并各方结果并保留高优先级的重复项。设置 `exclusive = true` 的提供方返回非空结果时跳过后续提供方和本地回退，返回空列表或 `null` 时继续。每次文档请求最多访问 32 个扩展并合并 8,192 个条目。插件版本发生变化时丢弃旧响应。插件编辑校验失败会终止请求。
+- `providers` 声明 Wasm 回调。外部进程使用 `server = true`、`process.language-server` 授权和宿主单独指定的插件 ID、提供方 ID、绝对路径及参数。可通过 `methods` 限制服务器提供的能力，包括 `completion`、`diagnostics`、`format`、`hover`、`signatureHelp`、`definition`、`references`、`rename`、`codeAction`、`inlayHint`、`foldingRange`、`documentSymbol` 和 `workspaceSymbol`。同条目同时声明两种方式时，已声明的 Wasm 方法优先。外部服务器的工作区符号限定在匹配的打开文档或授权的工程清单内。显式声明 `workspaceSymbol` 可在首次搜索时启动服务器，省略 `methods` 时仅查询已连接且声明支持的服务器。
+- [注册表单测](../crates/lsp/src/registry/tests.rs) 覆盖附加提供方的优先级、去重、空值、重新加载与授权范围。[内置服务](../crates/lsp/tests/builtin_sidecar.rs) 和 [外部服务](../crates/lsp/tests/plugin_sidecar.rs) 集成测试使用本地测试程序模拟真实的 Stdio JSON-RPC 会话。详见[插件宿主](module-plugin.md)。
+
+### 独立语法文件和代码片段
+
+可以在清单中添加无执行代码的语言。扩展包内的 [语法示例](../examples/plugins/demo-tools/languages/demo.tmLanguage.json) 和 [片段示例](../examples/plugins/demo-tools/languages/demo.code-snippets) 可直接用于 [示例源文件](../examples/plugins/demo-tools/sample.demolite)。
+
+```toml
+[[languages]]
+id = "demolite"
+name = "Demo Lite"
+extensions = ["demolite"]
+line_comment = "//"
+grammar_file = "languages/demo.tmLanguage.json"
+snippet_file = "languages/demo.code-snippets"
+patterns = { "constant.numeric" = '[0-9]+' }
+```
+
+- [语法模块](../crates/syntax/src/lib.rs) 支持内置 Tree-sitter、独立进程中的插件 Wasm 语法和查询。未配置 Tree-sitter 的插件可以使用 [TextMate JSON 解释器](../crates/syntax/src/textmate.rs)，支持 Oniguruma 表达式、捕获组、递归规则、动态结束边界与跨行上下文。
+- [片段加载器](../crates/lsp/src/plugin/assets.rs) 接受 VS Code 格式的标准 JSON，支持 `prefix` 多别名、`body` 多行数组、`description` 和逗号分隔的 `scope`。与内联 `snippets` 重名的前缀使用内联内容。NSH 编辑器解析 `${1:name}` 与 `$0` 占位符，可用 Tab / Shift+Tab 跳转。按插件代次缓存片段，资源文件各以 512 KiB 为限。
+
+### 第三方语法和符号
+
+在语言的 `providers` 里声明 `semanticTokens`、`documentSymbol`，并获得当前工作区的 `editor.read-document` 授权。参考 [Rust 插件示例](../examples/plugins/demo-tools/src/lib.rs) 和 [SDK 类型](../crates/plugin-sdk/src/language.rs)。插件可以把兼容 Wasm 的 Rust 词法器或解析器编译到自己的模块中，IDE 无需新增对应语法依赖。
+
+- **高亮**。NSH 高亮工作线程通过 `SyntaxService::highlight` 请求当前文本。插件收到 `Request.language`、`text` 和匿名 URI `open-deveco:current`，`target` 为空。示例中 `fn main()` 的前两个标记可表示为 `[{"start":0,"end":2,"scope":"keyword"},{"start":3,"end":7,"scope":"function"}]`。区间使用 UTF-8 字节偏移，左闭右开，按起点排序且不相交。支持 NSH 的捕获名及标准 LSP 标记类型。
+- **LSP 编码**。直接实现协议的插件也可在 `Response.data` 返回 `{"data":[0,0,2,15,0,0,3,4,12,0]}`。每五个整数为增量行、增量列、长度、类型索引和修饰符位集。换行时列从 0 起算，列与长度按 UTF-16 码元计算，索引与位集以 `Request.data.legend` 为准。修饰符目前仅校验，颜色由类型决定。[解码器](../crates/syntax/src/semantic.rs) 校验字符边界、区间顺序、数值溢出与文档边界。单次最多 32,768 个标记。
+- **大纲与搜索**。Wasm 的 `documentSymbol` 或经用户授权的语言服务器 `textDocument/documentSymbol` 可返回嵌套的 `DocumentSymbol[]` 或平铺的 `SymbolInformation[]`。结构面板依据 `children` 展开层级，跳转采用 `selectionRange`，缺失时使用 `range`。单次最多 4,096 个符号、32 层，名称最多 512 字节。[索引](../crates/lsp/src/plugin/symbols.rs) 只绑定当前文件，不采用插件返回的文件名。工作区符号搜索合并已分析的打开文档、授权的工程索引和内置结果，逐字输入查询不触发额外 Wasm 调用。打开文档使用实时缓冲区结果，覆盖同路径的磁盘记录。
+
+### 工程文件索引
+
+需要处理未打开文件时，在对应语言启用 `workspace = true` 和 `index_workspace = true`，并申请 `editor.read-document`、`editor.read-workspace`、`editor.index-workspace`。打开项目、文件树变化或插件重载时，宿主以 `LspService::set_workspace_files` 提交工程扫描清单，随后在后台调用 `index_workspace`。声明 `documentSymbol` 的语言可生成全工程符号结果。插件只接收单个文档的文本和匿名 URI，未打开文件的名称与磁盘路径均留在宿主。
+
+[磁盘索引](../crates/lsp/src/plugin/index.rs) 限定于工作区内的常规 UTF-8 文件，跳过符号链接、隐藏路径、常见依赖和构建目录及二进制。内置语言文件也可由已授权的附加提供方索引。每个候选提供方独立检查授权，同一文件上的其他提供方不会继承读取权限。单文件最多 512 KiB，缓存上限为 1,024 个文档、16 MiB 源文本和 32,768 个符号。重新扫描时先清除可见结果，再根据内容复用未改变的文件，旧代次的工作线程不能覆盖新结果。
+
+### 跨文档引用与重命名
+
+语言默认仅接收当前文档。需要跨文档查找时，在该语言上设置 `workspace = true`，声明 `definition`、`references` 或 `rename`，并申请 `editor.read-workspace` 和 `editor.read-document`。跨文档重命名还需要 `editor.edit-workspace` 和 `editor.edit-document`。宿主完成工作区授权后，[适配器](../crates/lsp/src/plugin/workspace.rs) 才为声明的方法构造快照。
+
+1. 范围限于同一工作区、同一个插件和同一语言。优先使用打开文档的最新内存内容。额外授权工程索引时，也纳入宿主清单里符合上述条件的未打开文档。最多 64 个文档，文本合计不超过 1 MiB。超限会终止请求，避免产生不完整的重命名。
+2. 主文档由 `Request.text` 和 `data.textDocument` 表示，URI 为 `open-deveco:current`。其余文档位于 `data.workspaceDocuments`，每个元素包含 `uri`、`version`、`text`。跨文档请求的 `target` 为空。插件可使用 SDK 的 `workspace_definition`、`workspace_references`、`workspace_rename`，只能原样返回本次请求的 URI。
+3. 重命名返回 `WorkspaceEdit.changes` 或 `documentChanges`。只接受文本替换，拒绝未知 URI、资源操作、版本冲突、重复文档、重叠或越界区间。所有位置均按 LSP UTF-16 行列换算。
+4. 重命名窗口按文件预览每一处行列、旧文本和替换内容，确认时只提交已预览的变更。宿主通过 `WorkspaceEdit.snapshot` 记录各输入版本和内容，正数标识缓冲区版本，负数标识磁盘清单版本。提交前再次调用 `LspService::validate_workspace_edit`。任一输入修改、文件清单刷新、关页重开、授权变化或工作区切换均使快照失效。
+5. 编辑器在一次状态更新内打开未打开的目标并应用整批替换，仅标记为已修改，由用户保存到磁盘。代码菜单可一次撤销最近一组插件编辑。撤销时自动关闭仅由此次重命名打开且未保存、未固定、未激活的标签。任一相关缓冲区被关闭或继续输入后将不再可用。
 
 ## 3. 独立测试验证
 
 ```bash
 cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 ```
+
+
+[协议回归测试](../crates/lsp/tests/builtin_sidecar.rs) 通过测试程序本身模拟两个真实子进程，覆盖语言标识、服务端配置回调、进程复用、切换工程与文本同步，无需 SDK。真实服务测试需要先准备对应的可执行文件，然后分别执行以下命令。
+
+```bash
+ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test clangd -j 1 -- --ignored --test-threads=1
+OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
+```
+
+## 插件 API 1.6
+
+`LspService::refactor` 解析提供方，校验工作区和文档版本，以临时 URI 组织同语言快照。`Scope::resolve` 对照原文解析节点计划或文本替换，检查范围、重叠、无效更改和语法错误。每文件最多 256 项文本编辑，全计划最多 1024 项。编辑结果携带预览快照，提交前由 `validate_workspace_edit` 重新验证。插件调用只依赖语法服务，无需启动语言服务器。

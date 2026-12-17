@@ -1,0 +1,362 @@
+//! Tree-sitter highlighting, folds and symbols. The editor can use this service
+//! before opening a project, starting a server or installing any extensions.
+mod builtin;
+mod engine;
+mod semantic;
+mod structure;
+#[cfg(test)]
+mod tests;
+mod textmate;
+mod worker;
+
+use engine::{Engine, Snapshot};
+use open_deveco_core::{
+    CoreError, CoreResult, PluginHighlight, SyntaxService, SyntaxStructure,
+    plugin::{Language, NoPlugins, PluginService},
+};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+};
+pub use worker::serve as serve_worker;
+
+enum Parser {
+    Native(Engine),
+    Guest(worker::Worker),
+    TextMate(textmate::Grammar),
+    Empty,
+}
+
+struct Document {
+    parser: Parser,
+    last: Option<(String, Arc<Snapshot>)>,
+}
+
+impl Document {
+    fn parse(&mut self, text: &str) -> Result<Arc<Snapshot>, String> {
+        if let Some((previous, snapshot)) = &self.last
+            && previous == text
+        {
+            return Ok(snapshot.clone());
+        }
+        let output = match &mut self.parser {
+            Parser::Native(engine) => engine.parse(text)?,
+            Parser::Guest(worker) => worker.parse(text)?,
+            Parser::TextMate(grammar) => Snapshot {
+                tokens: grammar
+                    .scan(text)?
+                    .into_iter()
+                    .map(|v| (v.range, v.scope))
+                    .collect(),
+                ..Default::default()
+            },
+            Parser::Empty => Snapshot::default(),
+        };
+        let snapshot = Arc::new(output);
+        self.last = Some((text.into(), snapshot.clone()));
+        Ok(snapshot)
+    }
+}
+
+#[derive(Default)]
+struct CacheEntry {
+    language: String,
+    generation: Option<u64>,
+    document: OnceLock<Result<Mutex<Document>, String>>,
+}
+
+pub struct SyntaxManager {
+    plugins: Arc<dyn PluginService>,
+    worker: Option<PathBuf>,
+    cache: Mutex<VecDeque<Arc<CacheEntry>>>,
+}
+
+impl Default for SyntaxManager {
+    fn default() -> Self {
+        Self::new(Arc::new(NoPlugins))
+    }
+}
+
+fn inactive() -> CoreError {
+    CoreError::InvalidInput("Inactive plugin language".into())
+}
+
+impl SyntaxManager {
+    pub fn new(plugins: Arc<dyn PluginService>) -> Self {
+        Self {
+            plugins,
+            worker: None,
+            cache: Mutex::default(),
+        }
+    }
+
+    /// Only the host chooses this executable. No program path comes from a plugin.
+    pub fn with_worker(mut self, executable: PathBuf) -> Self {
+        self.worker = Some(executable);
+        self
+    }
+
+    pub fn refresh_plugins(&self) {
+        self.cache
+            .lock()
+            .unwrap()
+            .retain(|entry| entry.generation.is_none());
+    }
+
+    fn parser(
+        &self,
+        language: &str,
+        registered: Option<(&Language, u64)>,
+    ) -> Result<Parser, String> {
+        let Some((entry, generation)) = registered else {
+            return Engine::native(language, &Default::default()).map(Parser::Native);
+        };
+        if !entry.grammar_wasm.is_empty() {
+            let path = self
+                .worker
+                .as_deref()
+                .ok_or("No isolated syntax worker configured")?;
+            let bytes = self.plugins.grammar_bytes(generation, &entry.id)?;
+            worker::Worker::start(path, &entry.grammar, &entry.queries, &bytes).map(Parser::Guest)
+        } else if !entry.grammar.is_empty() {
+            Engine::native(&entry.grammar, &entry.queries).map(Parser::Native)
+        } else if !entry.grammar_source.is_empty() || !entry.patterns.is_empty() {
+            textmate::Grammar::compile(entry).map(Parser::TextMate)
+        } else {
+            Ok(Parser::Empty)
+        }
+    }
+
+    // Never hold the cache lock during compilation, IPC or parsing. A concurrent
+    // lookup of the same grammar waits for its initializer only.
+    fn snapshot(&self, language: &str, text: &str) -> CoreResult<Arc<Snapshot>> {
+        self.with_document(language, text, |_, snapshot| Ok(snapshot))
+    }
+
+    /// Return only named nodes of the currently supplied source. The worker
+    /// and its last parsed document stay locked together across both requests.
+    pub fn syntax_tree(
+        &self,
+        language: &str,
+        text: &str,
+    ) -> CoreResult<Vec<open_deveco_core::plugin::host::SyntaxNode>> {
+        self.with_document(language, text, |parser, _| {
+            let nodes = match parser {
+                Parser::Native(engine) => engine.nodes()?,
+                Parser::Guest(worker) => worker.nodes()?,
+                _ => return Err("No Tree-sitter grammar registered".into()),
+            };
+            if nodes.len() > 4096
+                || nodes.iter().enumerate().any(|(i, n)| {
+                    n.kind.len() > 128
+                        || n.field.as_ref().is_some_and(|f| f.len() > 128)
+                        || text.get(n.start..n.end).is_none()
+                        || n.parent.is_some_and(|p| {
+                            let p = p as usize;
+                            p >= i || nodes[p].start > n.start || nodes[p].end < n.end
+                        })
+                })
+            {
+                return Err("Invalid syntax node sequence".into());
+            }
+            Ok(nodes)
+        })
+    }
+
+    fn with_document<T>(
+        &self,
+        language: &str,
+        text: &str,
+        read: impl FnOnce(&mut Parser, Arc<Snapshot>) -> Result<T, String>,
+    ) -> CoreResult<T> {
+        let limit = if language.starts_with("plugin:") {
+            512 * 1024
+        } else {
+            2 * 1024 * 1024
+        };
+        if text.len() > limit {
+            return Err(CoreError::InvalidInput(
+                "Syntax input exceeds document size limit".into(),
+            ));
+        }
+        let catalog = self.plugins.catalog();
+        let registration = if let Some(id) = language.strip_prefix("plugin:") {
+            let item = catalog
+                .languages
+                .iter()
+                .find(|lang| lang.id == id)
+                .ok_or_else(inactive)?;
+            Some((item, catalog.generation))
+        } else {
+            None
+        };
+        let generation = registration.map(|(_, g)| g);
+        let entry = {
+            let mut cache = self.cache.lock().unwrap();
+            cache.retain(|item| item.generation.is_none_or(|g| g == catalog.generation));
+            let old = cache
+                .iter()
+                .position(|item| item.language == language && item.generation == generation)
+                .and_then(|i| cache.remove(i));
+            let current = old.unwrap_or_else(|| {
+                Arc::new(CacheEntry {
+                    language: language.into(),
+                    generation,
+                    ..Default::default()
+                })
+            });
+            cache.push_front(current.clone());
+            cache.truncate(12);
+            current
+        };
+        let document = entry
+            .document
+            .get_or_init(|| {
+                self.parser(language, registration)
+                    .map(|parser| Mutex::new(Document { parser, last: None }))
+            })
+            .as_ref()
+            .map_err(|error| CoreError::InvalidInput(error.clone()))?;
+        let mut document = document.lock().unwrap();
+        let snapshot = document.parse(text).map_err(CoreError::ProcessFailed)?;
+        let output = read(&mut document.parser, snapshot).map_err(CoreError::ProcessFailed)?;
+        drop(document);
+        if generation.is_some_and(|g| g != self.plugins.catalog().generation) {
+            return Err(inactive());
+        }
+        Ok(output)
+    }
+
+    fn scopes(
+        &self,
+        language: &str,
+        text: &str,
+        offset: usize,
+        depth: u8,
+        budget: &mut usize,
+        output: &mut Vec<PluginHighlight>,
+    ) -> CoreResult<()> {
+        let snapshot = self.snapshot(language, text)?;
+        for (range, scope) in &snapshot.tokens {
+            if output.len() == 32_768 {
+                break;
+            }
+            if text.get(range.clone()).is_some() {
+                output.push(PluginHighlight {
+                    range: offset + range.start..offset + range.end,
+                    scope: scope.clone(),
+                });
+            }
+        }
+        if depth < 3 {
+            for (range, id) in &snapshot.injections {
+                // Guest queries may select a trusted built-in parser only.
+                if *budget == 0 || output.len() == 32_768 {
+                    break;
+                }
+                if builtin::LANGUAGES.contains(&id.as_str())
+                    && let Some(inner) = text.get(range.clone())
+                {
+                    *budget -= 1;
+                    self.scopes(id, inner, offset + range.start, depth + 1, budget, output)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SyntaxService for SyntaxManager {
+    fn syntax_tree(
+        &self,
+        language: &str,
+        text: &str,
+    ) -> CoreResult<Vec<open_deveco_core::plugin::host::SyntaxNode>> {
+        SyntaxManager::syntax_tree(self, language, text)
+    }
+
+    fn languages(&self) -> &'static [&'static str] {
+        builtin::LANGUAGES
+    }
+
+    fn language_for_path(&self, path: &Path) -> Option<&'static str> {
+        builtin::for_path(path)
+    }
+
+    fn highlight(&self, language: &str, text: &str) -> CoreResult<Vec<PluginHighlight>> {
+        let mut tokens = Vec::new();
+        let catalog = self.plugins.catalog();
+        self.scopes(language, text, 0, 0, &mut 64, &mut tokens)?;
+        // Large native files can still be highlighted locally. Keep all
+        // guest document transfers within the same limit as plugin grammars.
+        if text.len() > 512 * 1024 {
+            return Ok(tokens);
+        }
+        let id = language.strip_prefix("plugin:").unwrap_or(language);
+        let (family, specific) = match language {
+            "arkts" => ("arkts", "ets"),
+            "javascript" => ("typescript", "javascript"),
+            "tsx" => ("typescript", "typescriptreact"),
+            "jsx" => ("typescript", "javascriptreact"),
+            "c" => ("cpp", "c"),
+            "json" => ("json5", "json"),
+            _ => (id, id),
+        };
+        let mut providers: Vec<_> = catalog
+            .languages
+            .iter()
+            .filter(|l| {
+                (language.starts_with("plugin:") && l.id == id
+                    || l.targets.iter().any(|t| t == family || t == specific))
+                    && l.providers.iter().any(|p| p == "semanticTokens")
+            })
+            .collect();
+        providers.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        let mut seen = std::collections::HashSet::new();
+        for provider in providers {
+            if self.plugins.catalog().generation != catalog.generation {
+                return Err(inactive());
+            }
+            match self.semantic_tokens(catalog.generation, &provider.id, id, text) {
+                Ok(items) => {
+                    let stop = provider.exclusive && !items.is_empty();
+                    tokens.extend(
+                        items
+                            .into_iter()
+                            .filter(|t| seen.len() < 32768 && seen.insert(t.range.clone())),
+                    );
+                    if stop || seen.len() >= 32768 {
+                        break;
+                    }
+                }
+                Err(_) if self.plugins.catalog().generation != catalog.generation => {
+                    return Err(inactive());
+                }
+                Err(e) if provider.targets.is_empty() && tokens.is_empty() => return Err(e),
+                Err(e) => log::warn!("Semantic tokens from {}: {e}", provider.id),
+            }
+        }
+        Ok(tokens)
+    }
+
+    fn structure(&self, language: &str, path: &Path, text: &str) -> CoreResult<SyntaxStructure> {
+        let catalog = self.plugins.catalog();
+        let mut tree = self.snapshot(language, text)?.structure(path, text);
+        let owner = language
+            .strip_prefix("plugin:")
+            .and_then(|id| catalog.languages.iter().find(|l| l.id == id));
+        tree.runnables.retain(|region| {
+            owner.is_some_and(|l| {
+                catalog
+                    .commands
+                    .iter()
+                    .any(|c| c.id == region.kind && c.plugin_id == l.plugin_id)
+            })
+        });
+        if owner.is_some() && self.plugins.catalog().generation != catalog.generation {
+            return Err(inactive());
+        }
+        Ok(tree)
+    }
+}

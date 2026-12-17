@@ -1,0 +1,26 @@
+//! NSH view adapter for the host's immutable extension catalog.
+
+pub(crate) mod annotations;
+mod commands;
+mod contributions;
+mod controller;
+mod custom_editor;
+mod editor;
+mod events;
+pub(crate) use events::{build_finished, build_started, debug_event, saved};
+mod form;
+mod manager;
+mod settings;
+mod tools;
+pub(crate) mod vcs;
+pub(super) use tools::{main_menu, native_tools};
+
+pub(super) use commands::{bind_shortcuts, command_menu, menu_items, open_palette};
+pub(super) use contributions::{file_icon, tool_windows};
+pub(super) use controller::{
+    app_owner, background_task, catalog, initialize, open_manager, workspace_changed,
+};
+pub(super) use custom_editor::{editor_workspace, show_source};
+pub(super) use editor::{EditorTarget, Target, editor_menu, refactor_range, source_open};
+pub(super) use manager::plugin_window;
+pub(super) use settings::{settings_plugins, settings_themes};

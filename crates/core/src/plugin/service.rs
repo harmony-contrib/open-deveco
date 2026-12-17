@@ -1,0 +1,70 @@
+use super::{Catalog, Release, Request, Response};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+/// Blocking operations must be scheduled off the UI thread. Catalog access is I/O-free.
+pub trait PluginService: Send + Sync {
+    fn catalog(&self) -> Arc<Catalog> {
+        Arc::default()
+    }
+    /// Return the installed grammar for this language in the active catalog.
+    /// Lookup is by language ID. Never resolve a path supplied by the caller.
+    fn grammar_bytes(&self, _generation: u64, _language: &str) -> Result<Arc<[u8]>, String> {
+        unavailable()
+    }
+    /// Select the trusted host's current workspace. Does no disk I/O.
+    fn set_workspace(&self, _root: Option<&Path>) {}
+    /// Confirm the authorized workspace and plugin generation before transferring documents.
+    fn workspace_matches(&self, _root: &Path, _generation: u64) -> bool {
+        false
+    }
+    /// Publish only the model belonging to the selected workspace.
+    fn set_project(&self, _root: &Path, _project: Option<super::host::Project>) {}
+    fn enable_in_workspace(&self, _id: &str, _generation: u64) -> Result<(), String> {
+        unavailable()
+    }
+    fn install(&self, _dir: &Path) -> Result<String, String> {
+        unavailable()
+    }
+    /// Blocking I/O. Scan configured offline sources on a background worker.
+    fn available_updates(&self) -> Result<Vec<Release>, String> {
+        Ok(Vec::new())
+    }
+    /// Blocking I/O. Only a verified release can update a pinned installation.
+    fn install_release(&self, _release: &Release) -> Result<(), String> {
+        unavailable()
+    }
+    /// Enabling explicitly authorizes the permissions displayed in PluginInfo.
+    fn set_enabled(&self, _id: &str, _enabled: bool) -> Result<(), String> {
+        unavailable()
+    }
+    fn reload(&self, _id: &str) -> Result<(), String> {
+        unavailable()
+    }
+    fn uninstall(&self, _id: &str) -> Result<(), String> {
+        unavailable()
+    }
+    /// Replace this plugin's preferences atomically. Omitted keys reset to their defaults.
+    fn set_settings(
+        &self,
+        _id: &str,
+        _generation: u64,
+        _values: BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        unavailable()
+    }
+    fn set_theme(&self, _id: Option<&str>) -> Result<(), String> {
+        unavailable()
+    }
+    fn invoke(&self, _request: Request) -> Result<Response, String> {
+        unavailable()
+    }
+}
+
+fn unavailable<T>() -> Result<T, String> {
+    Err("Plugin host is unavailable".into())
+}
+
+/// For headless consumers with no configured plugin host.
+pub struct NoPlugins;
+impl PluginService for NoPlugins {}

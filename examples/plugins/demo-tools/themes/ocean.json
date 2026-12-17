@@ -1,0 +1,15 @@
+{
+  "id": "example.demo-tools.ocean",
+  "name": "Ocean",
+  "colors": {
+    "background": "#0f1c2b", "foreground": "#e6f1fc",
+    "card": "#122338", "card-foreground": "#e6f1fc",
+    "sidebar": "#102033", "sidebar-foreground": "#c4d8ed",
+    "sidebar-primary": "#16425d", "sidebar-primary-foreground": "#a0edfb",
+    "sidebar-accent": "#1c354c", "sidebar-accent-foreground": "#e6f1fc",
+    "primary": "#087c90", "primary-foreground": "#ffffff",
+    "muted": "#182f48", "muted-foreground": "#a4bed7", "ring": "#4de3ce",
+    "border": "#25415e", "sidebar-border": "#25415e"
+  },
+  "syntax": {"keyword":"#f6bffc", "string":"#7ce2bb", "comment":"#93a9be"}
+}

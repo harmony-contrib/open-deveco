@@ -14,7 +14,7 @@ pub use settings::settings_window;
 use nsh_base::{theme, title_bar};
 use nsh_core::LineHeight;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind};
-use nsh_core::element::desktop::window;
+use nsh_core::element::desktop::{current_window, window};
 use nsh_core::geometry::{Points, Size};
 use nsh_core::prelude::*;
 
@@ -42,7 +42,16 @@ where
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar_opts);
 
-    window()
+    // NSH's application root is a hidden host. An unowned dialog falls
+    // back to it and macOS orders that empty host on screen as its parent.
+    // Resolve the actual owner while rendering, including for nested dialogs.
+    let child = window();
+    let child = if matches!(kind, WindowKind::Dialog | WindowKind::Panel) {
+        child.parent(current_window().id())
+    } else {
+        child
+    };
+    child
         .id(id)
         .kind(kind)
         .default_size(Size::new(Points(default_size.0), Points(default_size.1)))

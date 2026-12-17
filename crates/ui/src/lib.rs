@@ -11,6 +11,7 @@ mod i18n;
 mod icons;
 mod modals;
 mod panels;
+mod plugins;
 mod services;
 mod store;
 mod theme;
@@ -40,7 +41,7 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件（在 NSH 0.9 窗口模型下显式声明桌面主窗口，默认进入欢迎启动页）。
 #[component]
 pub fn App() -> impl IntoElement {
-    theme::apply_ide_theme();
+    plugins::initialize();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
     set_quit_mode(QuitMode::LastWindowClosed);
@@ -62,6 +63,11 @@ pub fn App() -> impl IntoElement {
 }
 
 fn root_content() -> impl IntoElement {
+    let options = nsh_core::element::KeyOptions {
+        when: nsh_core::keymap::When::Always,
+        ..Default::default()
+    };
+    nsh_core::element::on_key_with("mod+,", options, |_| store::open_preferences());
     view()
         .relative()
         .flex_1()
@@ -83,6 +89,7 @@ fn root_content() -> impl IntoElement {
         .child(windows::ohpm_window())
         .child(windows::device_window())
         .child(windows::settings_window())
+        .child(plugins::plugin_window())
 }
 
 #[cfg(test)]
@@ -136,6 +143,37 @@ mod tests {
 
         app.press("简体中文")?;
         app.wait_for("外观与主题")?;
+        Ok(())
+    }
+
+    #[test]
+    fn settings_shortcut_opens_preferences_from_welcome() -> Result<(), String> {
+        let mut app = start_headless();
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("主题配色")?;
+        app.press("关闭")
+    }
+
+    #[test]
+    fn preferences_belong_to_the_visible_window_and_close_with_it() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).expect("start desktop");
+        app.wait_for("Open-DevEco")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        for _ in 0..2 {
+            app.press_key("mod+,")?;
+            app.wait_for("id:settings-search")?;
+            assert_eq!(app.window_ids()?, ["main", "open-deveco-preferences"]);
+            app.press_window_close("open-deveco-preferences")?;
+            assert_eq!(app.window_ids()?, ["main"]);
+        }
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        // Counting declared windows alone misses the platform's hidden host.
+        app.press_window_close("main")?;
+        assert!(app.window_ids()?.is_empty());
         Ok(())
     }
 

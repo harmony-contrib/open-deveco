@@ -83,6 +83,7 @@ pub fn trigger_debug() {
         );
     });
 
+    crate::plugins::build_started("debug");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
@@ -290,6 +291,18 @@ pub fn active_debug_paused_line() -> Option<u32> {
         } else {
             None
         }
+    })
+}
+
+pub(crate) fn debug_phase() -> Option<&'static str> {
+    state().with(|s| {
+        Some(match &s.debug_snapshot.as_ref()?.status {
+            DebugSessionStatus::Starting => "starting",
+            DebugSessionStatus::Running => "running",
+            DebugSessionStatus::Paused { .. } => "paused",
+            DebugSessionStatus::Stopped => "stopped",
+            DebugSessionStatus::Error(_) => "failed",
+        })
     })
 }
 

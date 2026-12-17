@@ -1,6 +1,6 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 共 14 个独立 Crate）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 16 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
 
@@ -8,14 +8,14 @@
 
 | 阶段 | 名称 | 核心目标 | 涉及 Crate | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 全部 Workspace Crate（现 14 个） | **已完成** |
+| **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 全部 Workspace Crate（16 个产品模块和 1 个插件示例） | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成** |
 | **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 3** | 构建、签名与设备日志闭环 | `ohpm`/`ohpm-rs`、`hvigorw`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
-| **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_codegen`、`@arkts/language-server` Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
+| **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
 | **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、`uitest dumpLayout` Inspector、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、5 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
-| **Phase 7** | 深度对标与多端生态演进 | `rich_previewer` 真实帧流与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、QEMU 模拟器管理、多语言深水区、三端 CI 与 `nsh-platform-harmonyos` | `preview`, `profiler`, `device`, `build`, `cj`/`rs`/`cpp`, `harmonyos` | **规划中** |
+| **Phase 7** | 深度对标与多端生态演进 | [Rust / Wasm 插件与设置窗口](docs/phase-7-platform.md)、`rich_previewer` 真实帧流与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、QEMU 模拟器管理、多语言深水区、三端 CI 与 `nsh-platform-harmonyos` | `core`, `plugin-sdk`, `plugin`, `ui`, `desktop`, `lsp`, `preview`, `profiler`, `device`, `build`, `cj`/`rs`/`cpp`, `harmonyos` | **进行中** |
 
 ---
 
@@ -23,7 +23,7 @@
 
 以下核心能力已按模块化原则落地并验证通过（详见 [docs/README.md](./docs/README.md)）：
 
-- **抽象与隔离层（`crates/core`）**：零第三方依赖定义 12 个后端服务 Trait（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
+- **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义原有 12 个后端服务（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
   - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。
@@ -54,8 +54,8 @@
 
 ### Phase 4：多语言 LSP、Lint 与格式化（`crates/lsp` — 已完成）
 
-- **第一层（Rust 原生离线）**：集成 `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`) 实现 `.ets`/`.ts` 毫秒级解析、ArkTS Code Linter、格式化、本地符号补全/Hover/跳转（含 `@kit.*` / `@ohos.*` / `oh_modules` 导入解析），及 `json5` 工程配置校验与格式化。
-- **第二层（JSON-RPC 2.0 Sidecar）**：标准 `Content-Length` Stdio 客户端按需探测并托管 `@arkts/language-server` 与 NDK `clangd`，缺失时平滑回退第一层。
+- **第一层（Rust 原生离线）**：集成 `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span` (`OHOS 1526b2c9`) 实现 `.ets`/`.ts` 毫秒级解析、ArkTS Code Linter、格式化、本地符号补全/Hover/跳转（含 `@kit.*` / `@ohos.*` / `oh_modules` 导入解析），及 `json5` 工程配置校验与格式化。
+- **第二层（JSON-RPC 2.0 Sidecar）**：标准 `Content-Length` Stdio 客户端按需探测并托管 `arkts-lsp`（OHOS OXC + tsrs） 与 NDK `clangd`，缺失时平滑回退第一层。
 
 ---
 
@@ -84,7 +84,21 @@
 
 ---
 
-### Phase 7：深度对标 DevEco Studio 与跨端发布（规划中）
+### Phase 7：深度对标 DevEco Studio 与跨端发布（进行中）
+
+- [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
+- [x] 文件菜单和欢迎页共用独立设置窗口，支持搜索分类和切换外观、插件、SDK 与工具链、日志四个标签。
+- [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
+- [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。
+- [x] 用户配置的运行、测试、VCS 动作、DAP 适配器和单次 stdio MCP 调用。
+- [x] API 1.5 将 ArkTS、Oxk 和 clangd 接入内置插件清单，支持按方法追加或替换提供者。新增受权限控制的工作区文件、HTTPS、工程模型、只读语法树、跨插件事件和常驻实例。编辑器接入行内命令、标记、结构选区和多标签工具窗。见 [能力与限制](docs/phase-7-platform.md)。
+- [x] API 1.4 增加 [Tree-sitter 语法服务](docs/module-syntax.md)、Wasm 语法进程、折叠、大纲和注入查询。ArkTS 通过 [oxk-zed 原生服务](docs/arkts-server.md) 接入，内置与插件语言请求移到后台，C/C++ 使用 clangd。
+- [x] API 1.3 支持独立语法与片段资源、授权工程索引、未打开文档的重构预览和撤销、自定义文本编辑器及事件订阅。
+- [x] 本地依赖版本与生命周期、双向授权的插件间服务、结构化测试树、VCS 变更列表和导航。范围见[验收表](docs/phase-7-platform.md)。
+- [x] 测试用例发现、保存后自动刷新、单项运行、用户配置的单项调试绑定。
+- [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
+- [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
+- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。市场和 MCP 另行跟踪，AI 助手仍由 #23 单独跟踪。
 
 1. **Previewer 真实离屏帧渲染与交互热重载（`PLACEHOLDER-02` 深化）**：
    - 参考 `ohosvscode/previewer-frontend` 协议托管 `rich_previewer` 子进程，通过 NSH `image`/`canvas` 渲染真实像素帧并转发点击/滚动交互，支持保存增量热重载、多设备联屏与深色/字号实时切换。

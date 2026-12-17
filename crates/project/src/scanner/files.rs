@@ -203,7 +203,7 @@ fn scan_dir(
         let language = if is_dir {
             None
         } else {
-            detect_language(&path)
+            LanguageId::builtin(&path)
         };
         out.push(ProjectTreeItem {
             relative_path: rel.clone(),
@@ -237,18 +237,5 @@ pub(super) fn should_skip_entry(name: &str, is_dir: bool) -> bool {
         )
     } else {
         matches!(name, ".DS_Store")
-    }
-}
-
-fn detect_language(path: &Path) -> Option<LanguageId> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "ets" => Some(LanguageId::ArkTs),
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(LanguageId::TypeScript),
-        "json5" | "json" => Some(LanguageId::Json5),
-        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
-        "cj" => Some(LanguageId::Cangjie),
-        "rs" => Some(LanguageId::Rust),
-        _ => None,
     }
 }

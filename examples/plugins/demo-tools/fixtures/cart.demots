@@ -1,0 +1,8 @@
+// Names in comments and strings are not function calls.
+const label = "计算总价"
+const total = 计算总价(12, 5)
+
+function tax(amount: number): number {
+  const rate = 0.1
+  return amount * rate
+}

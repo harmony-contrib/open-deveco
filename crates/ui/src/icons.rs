@@ -1,6 +1,9 @@
 //! Open-DevEco 品牌标识与 Lucide 矢量图标。
 
+mod path;
+
 use nsh_core::element::ImageSrc;
+pub(crate) use path::PathIcon;
 
 /// Open-DevEco 品牌 SVG 矢量图标源码。
 pub const APP_ICON_SVG: &str = include_str!("../../../assets/icon.svg");

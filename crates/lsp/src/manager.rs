@@ -1,10 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::thread;
 
 use open_deveco_core::{LanguageId, ResourceEntry, ToolchainSettings};
-use serde_json::{Value, json};
 
 use crate::jsonrpc::{self, LspClient};
 
@@ -12,37 +10,75 @@ pub(super) struct OpenDoc {
     pub(super) language: LanguageId,
     pub(super) content: String,
     pub(super) version: i64,
+    pub(super) plugin_symbols: Option<(u64, Vec<open_deveco_core::WorkspaceSymbol>)>,
 }
+
+mod backend;
+use crate::registry::{Adapter, Registry};
+use backend::Backend;
 
 #[derive(Default)]
 pub(super) struct Sidecars {
-    pub(super) arkts: Option<LspClient>,
-    pub(super) clangd: Option<LspClient>,
-    pub(super) arkts_probed: bool,
-    pub(super) arkts_starting: bool,
-    pub(super) arkts_generation: u64,
-    pub(super) clangd_probed: bool,
+    backends: HashMap<Adapter, Arc<Backend>>,
+    registry: Arc<Registry>,
+    oxk: bool,
+    settings: ToolchainSettings,
+    root: Option<PathBuf>,
+}
+
+impl Sidecars {
+    fn close(&self, path: &Path, language: LanguageId) {
+        for route in self.registry.native(path, language) {
+            if let Some(server) = self.backends.get(&route) {
+                server.close(path);
+            }
+        }
+    }
+
+    fn send(&mut self, manager: &LspManager, path: &Path, doc: &OpenDoc, previous: Option<&str>) {
+        for route in self.registry.native(path, doc.language) {
+            self.sync_route(manager, route, path, doc, previous);
+        }
+    }
+
+    fn sync_route(
+        &mut self,
+        manager: &LspManager,
+        route: Adapter,
+        path: &Path,
+        doc: &OpenDoc,
+        previous: Option<&str>,
+    ) {
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        if !route.enabled(self.oxk) {
+            return;
+        }
+        let server = self.backends.entry(route).or_insert_with(|| {
+            Backend::start(
+                route,
+                root.clone(),
+                self.settings.clone(),
+                manager.arkts_override.clone(),
+            )
+        });
+        server.send(path, doc, previous);
+    }
 }
 
 /// 多语言 LSP 管理器。
+#[derive(Default)]
 pub struct LspManager {
     pub(super) workspace_root: RwLock<Option<PathBuf>>,
-    pub(super) toolchain: RwLock<ToolchainSettings>,
-    pub(super) docs: Arc<RwLock<HashMap<PathBuf, OpenDoc>>>,
-    pub(super) sidecars: Arc<Mutex<Sidecars>>,
+    pub(super) arkts_override: Option<(PathBuf, Option<PathBuf>)>,
+    pub(super) system_oxk: bool,
+    pub(super) docs: RwLock<HashMap<PathBuf, OpenDoc>>,
+    pub(super) document_clock: std::sync::atomic::AtomicI64,
+    pub(super) sidecars: Mutex<Sidecars>,
+    pub(super) registry: RwLock<Option<Arc<Registry>>>,
+    pub(super) plugins: crate::plugin::PluginLanguages,
     pub(super) resources: RwLock<Vec<ResourceEntry>>,
-}
-
-impl Default for LspManager {
-    fn default() -> Self {
-        Self {
-            workspace_root: RwLock::new(None),
-            toolchain: RwLock::new(ToolchainSettings::default()),
-            docs: Arc::new(RwLock::new(HashMap::new())),
-            sidecars: Arc::new(Mutex::new(Sidecars::default())),
-            resources: RwLock::new(Vec::new()),
-        }
-    }
 }
 
 impl std::fmt::Debug for LspManager {
@@ -57,24 +93,16 @@ impl LspManager {
     }
 
     pub(super) fn infer_language(&self, path: &Path) -> LanguageId {
-        if let Some(doc) = self.docs.read().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if let Some(doc) = self
+            .docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            && !matches!(doc.language, LanguageId::PlainText | LanguageId::Plugin)
+        {
             return doc.language;
         }
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "ets" => LanguageId::ArkTs,
-            "ts" | "tsx" | "js" | "jsx" => LanguageId::TypeScript,
-            "json5" | "json" => LanguageId::Json5,
-            "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => LanguageId::Cpp,
-            "cj" => LanguageId::Cangjie,
-            "rs" => LanguageId::Rust,
-            _ => LanguageId::ArkTs,
-        }
+        self.plugins.resolve(path)
     }
 
     pub(super) fn open_docs_snapshot(&self) -> Vec<(PathBuf, String)> {
@@ -82,17 +110,19 @@ impl LspManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|(_, doc)| matches!(doc.language, LanguageId::ArkTs | LanguageId::TypeScript))
             .map(|(p, doc)| (p.clone(), doc.content.clone()))
             .collect()
     }
 
     pub(super) fn sdk_ets_dirs(&self) -> Vec<PathBuf> {
-        let tc = self
-            .toolchain
-            .read()
+        let settings = self
+            .sidecars
+            .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .settings
             .clone();
-        let Some(raw) = tc
+        let Some(raw) = settings
             .sdk_path
             .as_deref()
             .map(str::trim)
@@ -100,13 +130,25 @@ impl LspManager {
         else {
             return Vec::new();
         };
-        let Some(sdk) = resolve_sdk_path(raw) else {
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || !path.is_dir() {
             return Vec::new();
-        };
+        }
+        let sdk = [
+            path.clone(),
+            path.join("default").join("openharmony"),
+            path.join("openharmony"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets"))
+        .unwrap_or(path);
         let mut dirs = Vec::new();
-        for root in [Some(sdk.clone()), resolve_hms_path(&sdk)].into_iter().flatten() {
+        for root in [Some(sdk.clone()), sdk.parent().map(|p| p.join("hms"))]
+            .into_iter()
+            .flatten()
+        {
             let ets = if root.file_name().is_some_and(|n| n == "ets") {
-                root.clone()
+                root
             } else {
                 root.join("ets")
             };
@@ -126,259 +168,164 @@ impl LspManager {
             .clone()
     }
 
-    pub(super) fn ensure_arkts_sidecar(&self) -> bool {
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.arkts.is_some() {
-            return true;
-        }
-        if guard.arkts_starting || guard.arkts_probed {
-            return false;
-        }
-        let Some(root) = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        else {
-            return false;
-        };
-        guard.arkts_starting = true;
-        guard.arkts_generation = guard.arkts_generation.wrapping_add(1);
-        let generation = guard.arkts_generation;
-        let tc = self
-            .toolchain
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let docs = Arc::clone(&self.docs);
-        let sidecars = Arc::clone(&self.sidecars);
-        drop(guard);
-
-        let spawn_result = thread::Builder::new()
-            .name("arkts-lsp-start".to_owned())
-            .spawn(move || {
-                let init_options = build_arkts_init_options(&tc);
-                let mut client = match LspClient::start_embedded_arkts(&root, init_options.clone())
-                {
-                    Ok(client) => Some(client),
-                    Err(err) => {
-                        log::warn!("Failed to start embedded arkts-lsp: {err}");
-                        None
-                    }
-                };
-                if client.is_none() {
-                    if let Some((bin, args)) = jsonrpc::find_arkts_sidecar_binary(&root, &tc) {
-                        match LspClient::start_with_options(
-                            "arkts-language-server",
-                            &bin,
-                            &args,
-                            &root,
-                            Some(init_options),
-                        ) {
-                            Ok(c) => client = Some(c),
-                            Err(err) => {
-                                log::warn!("Failed to start @arkts/language-server: {err}")
-                            }
-                        }
-                    }
-                }
-                let mut guard = sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.arkts_generation != generation {
-                    guard.arkts_starting = false;
-                    drop(guard);
-                    if let Some(client) = client {
-                        client.shutdown();
-                    }
-                    return;
-                }
-                guard.arkts_starting = false;
-                guard.arkts_probed = true;
-                let Some(client) = client else {
-                    return;
-                };
-                let docs_snapshot: Vec<(PathBuf, LanguageId, String)> = docs
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .map(|(path, doc)| (path.clone(), doc.language, doc.content.clone()))
-                    .collect();
-                for (path, language, content) in docs_snapshot {
-                    let _ = client.did_open(&path, language, &content);
-                }
-                guard.arkts = Some(client);
-            });
-        if let Err(err) = spawn_result {
-            log::warn!("Failed to spawn arkts-lsp starter thread: {err}");
-            let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.arkts_generation == generation {
-                guard.arkts_starting = false;
-                guard.arkts_probed = true;
-            }
-            return false;
-        }
-        false
+    /// Pin a native arkts-lsp executable and, optionally, the HMS SDK.
+    /// Only absolute paths are accepted. An invalid explicit setting never
+    /// silently launches another binary from PATH.
+    pub fn with_arkts_lsp(mut self, executable: PathBuf, hms_path: Option<PathBuf>) -> Self {
+        self.arkts_override = Some((executable, hms_path));
+        self
     }
 
-    pub fn arkts_sidecar_ready(&self) -> bool {
-        self.sidecars
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .arkts
-            .is_some()
+    /// Allow this host to discover the optional system oxk installation.
+    /// Other embedders must supply an explicit OXK_PATH to start oxk.
+    pub fn with_system_oxk(mut self) -> Self {
+        self.system_oxk = true;
+        self
     }
 
-    pub(super) fn ensure_clangd_sidecar(&self) {
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.clangd.is_some() || guard.clangd_probed {
+    pub(crate) fn update_routes(&self) {
+        let registry = self.registry();
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::replace(&mut servers.registry, registry.clone());
+        if old.adapters == registry.adapters {
             return;
         }
-        guard.clangd_probed = true;
-        let root = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let tc = self
-            .toolchain
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some((bin, args)) = jsonrpc::find_clangd_binary(&tc) {
-            match LspClient::start("clangd", &bin, &args, &root) {
-                Ok(client) => guard.clangd = Some(client),
-                Err(err) => log::warn!("Failed to start clangd: {err}"),
+        let mut retired = Vec::new();
+        servers.backends.retain(|route, backend| {
+            let keep = registry.adapters.values().any(|set| set.contains(route));
+            if !keep {
+                retired.push(backend.clone());
+            }
+            keep
+        });
+        // Preserve processes and document versions unrelated to this change.
+        for (path, doc) in self.docs.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let before = old.native(path, doc.language);
+            let after = registry.native(path, doc.language);
+            for route in before.difference(&after) {
+                if let Some(backend) = servers.backends.get(route) {
+                    backend.close(path);
+                }
+            }
+            for route in after.difference(&before) {
+                servers.sync_route(self, *route, path, doc, None);
             }
         }
-    }
-}
-
-
-fn has_ets_loader(path: &Path) -> bool {
-    path.join("ets")
-        .join("build-tools")
-        .join("ets-loader")
-        .is_dir()
-        || path.join("build-tools").join("ets-loader").is_dir()
-}
-
-fn resolve_sdk_path(raw: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(raw.trim());
-    if !path.is_dir() {
-        return None;
-    }
-    if path.file_name().is_some_and(|n| n == "ets") {
-        if has_ets_loader(&path) || path.parent().is_some_and(has_ets_loader) {
-            return Some(path);
+        drop(servers);
+        for backend in retired {
+            backend.stop();
         }
     }
-    if has_ets_loader(&path) {
-        return Some(path);
-    }
-    let candidates = [
-        path.join("default").join("openharmony"),
-        path.join("default").join("openharmony").join("ets"),
-        path.join("openharmony"),
-        path.join("openharmony").join("ets"),
-    ];
-    candidates.into_iter().find(|candidate| has_ets_loader(candidate))
-}
 
-fn resolve_hms_path(sdk_path: &Path) -> Option<PathBuf> {
-    let candidates = [
-        sdk_path.parent().map(|p| p.join("hms")),
-        sdk_path
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.join("hms")),
-        Some(sdk_path.join("hms")),
-        Some(sdk_path.join("default").join("hms")),
-        sdk_path
-            .parent()
-            .map(|p| p.join("default").join("hms")),
-    ];
-    candidates.into_iter().flatten().find(|candidate| {
-        let ets = if candidate.file_name().is_some_and(|n| n == "ets") {
-            candidate.clone()
+    pub(crate) fn client(
+        &self,
+        route: Adapter,
+        document: Option<(&Path, LanguageId)>,
+    ) -> Option<Arc<LspClient>> {
+        // Select the document and its server in the same workspace. An analysis
+        // queued before a project switch must not send an old URI to a new process.
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let server = servers.backends.get(&route)?.clone();
+        if let Some((path, language)) = document {
+            let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+            if docs.get(path)?.language != language {
+                return None;
+            }
+        }
+        drop(servers);
+        // Never hold the routing lock while waiting for initialize or an RPC.
+        server.client()
+    }
+
+    pub(super) fn configure_backends(&self, root: Option<&Path>, settings: &ToolchainSettings) {
+        let registry = self.registry();
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let switch = root.is_none() || servers.root.as_deref() != root;
+        let sdk_changed = servers.settings.sdk_path != settings.sdk_path;
+        let node_changed = servers.settings.node_path != settings.node_path;
+        let adapters_changed = servers.registry.adapters != registry.adapters;
+        servers.registry = registry;
+        if !switch && !sdk_changed && !node_changed && !adapters_changed {
+            return;
+        }
+        let mut retired = std::mem::take(&mut servers.backends);
+        if !switch
+            && !sdk_changed
+            && !adapters_changed
+            && let Some(clangd) = retired.remove(&Adapter::Clangd)
+        {
+            servers.backends.insert(Adapter::Clangd, clangd);
+        }
+        servers.oxk =
+            self.system_oxk || std::env::var_os("OXK_PATH").is_some_and(|path| !path.is_empty());
+        servers.root = root.map(Path::to_owned);
+        servers.settings = settings.clone();
+        if switch {
+            *self
+                .workspace_root
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = servers.root.clone();
+            self.docs.write().unwrap_or_else(|e| e.into_inner()).clear();
+            self.resources
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.release_plugin_connections();
         } else {
-            candidate.join("ets")
-        };
-        ets.is_dir()
-    })
-}
-
-fn build_arkts_init_options(toolchain: &ToolchainSettings) -> Value {
-    let mut options = json!({});
-    let Some(raw) = toolchain
-        .sdk_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return options;
-    };
-    let Some(sdk) = resolve_sdk_path(raw) else {
-        log::warn!(
-            "Configured SDK path '{}' does not look like a HarmonyOS/OpenHarmony SDK with ets-loader; starting embedded arkts-lsp without SDK declarations",
-            raw
-        );
-        return options;
-    };
-    options["ets"]["sdkPath"] = json!(sdk.to_string_lossy());
-    if let Some(hms) = resolve_hms_path(&sdk) {
-        options["ets"]["hmsPath"] = json!(hms.to_string_lossy());
-    }
-    options
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn maps_toolchain_sdk_and_hms_paths_for_arkts_lsp() {
-        let base = std::env::temp_dir().join(format!(
-            "open_deveco_sdk_map_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&base);
-        let sdk = base.join("sdk");
-        fs::create_dir_all(sdk.join("default/openharmony/ets/build-tools/ets-loader")).unwrap();
-        fs::create_dir_all(sdk.join("default/hms/ets/api")).unwrap();
-        let tc = ToolchainSettings {
-            sdk_path: Some(sdk.display().to_string()),
-            ..ToolchainSettings::default()
-        };
-        let options = build_arkts_init_options(&tc);
-        let sdk_opt = options
-            .pointer("/ets/sdkPath")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        assert!(
-            sdk_opt.ends_with("default/openharmony"),
-            "unexpected sdkPath option: {options}"
-        );
-        let hms_opt = options
-            .pointer("/ets/hmsPath")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        assert!(
-            hms_opt.ends_with("default/hms"),
-            "unexpected hmsPath option: {options}"
-        );
-        let _ = fs::remove_dir_all(&base);
+            // Restart only affected backends, preserving unsaved changes.
+            let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+            for (path, doc) in docs.iter() {
+                if sdk_changed || adapters_changed || doc.language != LanguageId::Cpp {
+                    servers.send(self, path, doc, None);
+                }
+            }
+        }
+        drop(servers);
+        for backend in retired.into_values() {
+            backend.stop();
+        }
     }
 
-    #[test]
-    fn skips_sdk_options_for_missing_or_invalid_sdk_path() {
-        let options = build_arkts_init_options(&ToolchainSettings {
-            sdk_path: Some("/definitely/not/a/sdk".to_owned()),
-            ..ToolchainSettings::default()
+    pub(super) fn sync_document(&self, path: &Path, language: LanguageId, content: &str) {
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let mut docs = self.docs.write().unwrap_or_else(|e| e.into_inner());
+        if docs
+            .get(path)
+            .is_some_and(|old| old.language == language && old.content == content)
+        {
+            return;
+        }
+        let old = docs.insert(
+            path.to_owned(),
+            OpenDoc {
+                language,
+                content: content.to_owned(),
+                version: self.next_document_revision(),
+                plugin_symbols: None,
+            },
+        );
+        let previous = old.as_ref().and_then(|old| {
+            if old.language != language {
+                servers.close(path, old.language);
+                self.plugins.close_document(path);
+                None
+            } else {
+                Some(old.content.as_str())
+            }
         });
-        assert!(options.pointer("/ets/sdkPath").is_none());
-        let empty = build_arkts_init_options(&ToolchainSettings::default());
-        assert!(empty.pointer("/ets/sdkPath").is_none());
+        servers.send(self, path, &docs[path], previous);
+    }
+
+    pub(super) fn remove_document(&self, path: &Path) {
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = self
+            .docs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+        if let Some(doc) = removed {
+            self.plugins.close_document(path);
+            servers.close(path, doc.language);
+        }
     }
 }

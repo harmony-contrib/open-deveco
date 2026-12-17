@@ -1,0 +1,9 @@
+{
+  "id": "example.sea-glass.teal",
+  "name": "Sea Glass",
+  "colors": {
+    "primary": "#007467", "primary-foreground": "#ffffff", "ring": "#159985",
+    "sidebar-primary": "#095a53", "sidebar-primary-foreground": "#c1ffec"
+  },
+  "syntax": {"keyword": "#68d8bc", "string": "#ecb771"}
+}

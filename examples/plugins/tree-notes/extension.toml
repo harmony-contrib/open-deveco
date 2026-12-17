@@ -1,0 +1,25 @@
+id = "example.tree-notes"
+name = "Tree Notes"
+description = "Nested notes with structured entries and embedded ArkTS"
+version = "1.0.0"
+schema_version = 1
+api_version = "^1.5"
+permissions = ["editor.read-document"]
+
+[[languages]]
+id = "tree_notes"
+name = "Tree Notes"
+extensions = ["tnotes"]
+line_comment = "#"
+tab_size = 2
+grammar = "tree_notes"
+grammar_wasm = "tree-sitter-tree-notes.wasm"
+
+[languages.queries]
+highlights = "queries/highlights.scm"
+folds = "queries/folds.scm"
+outline = "queries/outline.scm"
+injections = "queries/injections.scm"
+brackets = "queries/brackets.scm"
+indents = "queries/indents.scm"
+textobjects = "queries/textobjects.scm"

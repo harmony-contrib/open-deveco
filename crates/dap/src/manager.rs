@@ -8,7 +8,7 @@ use open_deveco_core::{
     CoreError, CoreResult, DebugBackendKind, DebugSessionConfig, DebugSessionHandle,
     DebugSessionSnapshot, DebugSessionStatus, SourceBreakpoint,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::cdp_bridge::{CdpClient, apply_cdp_event};
 use crate::dap_client::{DapClient, apply_dap_event};
@@ -47,7 +47,9 @@ impl DapManager {
             .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
             .cloned()
-            .ok_or_else(|| CoreError::InvalidInput(format!("debug session not found: {session_id}")))
+            .ok_or_else(|| {
+                CoreError::InvalidInput(format!("debug session not found: {session_id}"))
+            })
     }
 
     pub(super) fn start_dap_session(
@@ -96,30 +98,62 @@ impl DapManager {
         }
         client.configuration_done()?;
 
-        let snapshot = Arc::new(Mutex::new(DebugSessionSnapshot {
-            session_id: session_id.clone(),
-            backend,
-            status: DebugSessionStatus::Running,
-            active_thread_id: Some(1),
-            selected_frame_id: None,
-            frames: Vec::new(),
-            scopes: Vec::new(),
-            variables: Vec::new(),
-            breakpoints: initial_bps,
-            console_lines: vec![format!(
-                "[dap] Attached via {adapter_id} ({})",
-                config.bundle_name
-            )],
-        }));
+        self.publish_dap(
+            client,
+            ev_rx,
+            Vec::new(),
+            DebugSessionSnapshot {
+                session_id,
+                backend,
+                status: DebugSessionStatus::Running,
+                active_thread_id: Some(1),
+                breakpoints: initial_bps,
+                console_lines: vec![format!(
+                    "[dap] Attached via {adapter_id} ({})",
+                    config.bundle_name
+                )],
+                ..Default::default()
+            },
+        )
+    }
 
-        let ev_client = Arc::clone(&client);
+    pub(super) fn publish_dap(
+        &self,
+        client: Arc<DapClient>,
+        ev_rx: std::sync::mpsc::Receiver<Value>,
+        buffered: Vec<Value>,
+        initial: DebugSessionSnapshot,
+    ) -> CoreResult<DebugSessionHandle> {
+        let session_id = initial.session_id.clone();
+        let snapshot = Arc::new(Mutex::new(initial));
+        // The event pump cannot own the adapter indefinitely. Dropping the
+        // registry must close its pipes even when the adapter has gone idle.
+        let ev_client = Arc::downgrade(&client);
         let ev_snapshot = Arc::clone(&snapshot);
-        thread::spawn(move || {
-            while let Ok(ev) = ev_rx.recv() {
-                apply_dap_event(&ev_client, &ev, &ev_snapshot);
-            }
-        });
-
+        thread::Builder::new()
+            .name(format!("{session_id}-events"))
+            .spawn(move || {
+                for ev in buffered.into_iter().chain(ev_rx) {
+                    let Some(client) = ev_client.upgrade() else {
+                        return;
+                    };
+                    apply_dap_event(&client, &ev, &ev_snapshot);
+                    if ev["event"] == "terminated" {
+                        client.shutdown();
+                        return;
+                    }
+                }
+                if let Some(client) = ev_client.upgrade() {
+                    client.shutdown();
+                    let mut snapshot = ev_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    if snapshot.status != DebugSessionStatus::Stopped {
+                        snapshot.status = DebugSessionStatus::Error("DAP transport closed".into());
+                    }
+                }
+            })
+            .map_err(|e| {
+                CoreError::ProcessFailed(format!("Failed to start DAP event pump: {e}"))
+            })?;
         let session = Arc::new(ManagedDebugSession {
             transport: TransportHandle::Dap(client),
             snapshot,

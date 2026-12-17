@@ -7,6 +7,7 @@
 pub mod cdp_bridge;
 pub mod dap_client;
 
+mod adapter;
 mod manager;
 mod service;
 

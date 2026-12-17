@@ -124,6 +124,7 @@ fn single_file_action(
         title,
         kind: Some(kind.to_owned()),
         edit: Some(WorkspaceEdit {
+            snapshot: None,
             file_edits: vec![FileEdit {
                 file: file.to_path_buf(),
                 edits: vec![TextEdit {
@@ -314,6 +315,7 @@ pub fn code_actions_local(
                         title: format!("Import '{{ {word} }}' from '{spec}'"),
                         kind: Some("quickfix".to_owned()),
                         edit: Some(WorkspaceEdit {
+                            snapshot: None,
                             file_edits: vec![FileEdit {
                                 file: current_path.to_path_buf(),
                                 edits: vec![TextEdit {

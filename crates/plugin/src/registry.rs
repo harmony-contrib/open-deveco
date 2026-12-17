@@ -1,0 +1,368 @@
+//! The registry owns immutable package descriptors. Readers never wait for disk I/O.
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use open_deveco_core::plugin::{Catalog, PluginInfo, Theme};
+use serde::{Deserialize, Serialize};
+
+use crate::package::{Package, PluginManifest, read_bounded};
+use crate::runtime::Compiled;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Record {
+    pub source: OsString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<crate::source::Pin>,
+    pub digest: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub workspaces: BTreeSet<OsString>,
+    /// Store only explicit overrides so new defaults apply on reload.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, serde_json::Value>,
+    /// Host-only installation identity, preserved on reload, retired on uninstall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_id: Option<String>,
+}
+
+impl Record {
+    // Never derive a removal path from an arbitrary registry string.
+    pub fn valid_digest(&self) -> bool {
+        self.digest.len() == 64 && self.digest.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Index {
+    pub records: BTreeMap<String, Record>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_builtins: BTreeSet<String>,
+    pub theme: Option<String>,
+}
+
+impl Index {
+    fn read(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("registry.json");
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(&read_bounded(&path, 4 << 20)?)
+            .map_err(|e| format!("registry.json: {e}"))
+    }
+
+    pub fn commit(&self, dir: &Path) -> Result<(), String> {
+        let data = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if data.len() > 4 << 20 {
+            return Err("Plugin registry too large".into());
+        }
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        file.write_all(&data).map_err(|e| e.to_string())?;
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        file.persist(dir.join("registry.json"))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+pub(super) struct Loaded {
+    pub grammars: BTreeMap<String, Arc<[u8]>>,
+    pub manifest: PluginManifest,
+    pub themes: Vec<Theme>,
+}
+
+#[derive(Clone)]
+pub(super) struct Entry {
+    pub package: Result<Arc<Loaded>, String>,
+    pub compiled: Arc<OnceLock<Result<Compiled, String>>>,
+}
+
+impl Entry {
+    pub fn new(package: Result<&Package, String>) -> Self {
+        Self {
+            package: package.map(|p| {
+                Arc::new(Loaded {
+                    grammars: p.grammars.clone(),
+                    manifest: p.manifest.clone(),
+                    themes: p.themes.clone(),
+                })
+            }),
+            compiled: Arc::default(),
+        }
+    }
+    pub fn cancel(&self) {
+        if let Some(Ok(compiled)) = self.compiled.get() {
+            compiled.cancel();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Registry {
+    pub project: Option<crate::api::host::Project>,
+    pub workspace: Option<OsString>,
+    pub index: Index,
+    pub entries: BTreeMap<String, Entry>,
+    pub builtins: BTreeMap<String, Arc<PluginManifest>>,
+    pub catalog: Arc<Catalog>,
+}
+
+impl Registry {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let index = Index::read(dir)?;
+        let mut entries = BTreeMap::new();
+        for (id, record) in &index.records {
+            let result = if record.valid_digest() {
+                Package::read(&dir.join("packages").join(&record.digest)).and_then(|package| {
+                    if package.digest != record.digest || package.manifest.id != *id {
+                        return Err("Package fingerprint mismatch".into());
+                    }
+                    if let Some(pin) = &record.pin {
+                        pin.verify(&package)?;
+                    }
+                    Ok(package)
+                })
+            } else {
+                Err("Invalid package digest".into())
+            };
+            entries.insert(
+                id.clone(),
+                Entry::new(result.as_ref().map_err(Clone::clone)),
+            );
+        }
+        let mut registry = Self {
+            index,
+            entries,
+            builtins: BTreeMap::new(),
+            project: None,
+            workspace: None,
+            catalog: Arc::default(),
+        };
+        let saved = registry.index.theme.clone();
+        registry.rebuild()?;
+        registry.index.theme = saved;
+        Ok(registry)
+    }
+
+    pub fn check_reserved(&self, manifest: &PluginManifest) -> Result<(), String> {
+        if self.builtins.contains_key(&manifest.id) {
+            return Err(format!("Cannot replace built-in plugin: {}", manifest.id));
+        }
+        for language in &manifest.languages {
+            if self.builtins.values().any(|builtin| {
+                builtin
+                    .languages
+                    .iter()
+                    .any(|reserved| reserved.id == language.id)
+            }) {
+                return Err(format!("Reserved built-in language ID: {}", language.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Detect conflicts before publishing anything. Refresh cannot leave partial registrations.
+    pub fn rebuild(&mut self) -> Result<(), String> {
+        let mut catalog = Catalog {
+            workspace_active: self.workspace.is_some(),
+            builtin_languages: !self.builtins.is_empty(),
+            generation: self.catalog.generation + 1,
+            ..Default::default()
+        };
+        let mut seen = BTreeSet::new();
+        let mut reserve = |kind: &str, key: &str| {
+            if seen.insert((kind.to_owned(), key.to_owned())) {
+                Ok(())
+            } else {
+                Err(format!("Conflicting {kind}: {key}"))
+            }
+        };
+        for (id, manifest) in &self.builtins {
+            let enabled = !self.index.disabled_builtins.contains(id);
+            for language in &manifest.languages {
+                reserve("language", &language.id)?;
+            }
+            catalog.plugins.push(PluginInfo {
+                id: id.clone(),
+                name: manifest.name.clone(),
+                names: manifest.names.clone(),
+                descriptions: manifest.descriptions.clone(),
+                version: manifest.version.clone(),
+                description: manifest.description.clone(),
+                builtin: true,
+                enabled,
+                authorized: enabled,
+                ..Default::default()
+            });
+            if enabled {
+                catalog.languages.extend_from_slice(&manifest.languages);
+            }
+        }
+        for (id, entry) in &self.entries {
+            // Old profiles may contain an ID which the embedding application
+            // subsequently bundled. Never publish two identities for it.
+            if self.builtins.contains_key(id) {
+                continue;
+            }
+            let loaded = match &entry.package {
+                Ok(p) => p,
+                Err(err) => {
+                    catalog.plugins.push(PluginInfo {
+                        id: id.clone(),
+                        name: id.clone(),
+                        signed: self.index.records[id].pin.is_some(),
+                        error: Some(err.clone()),
+                        ..Default::default()
+                    });
+                    continue;
+                }
+            };
+            let m = &loaded.manifest;
+            let record = &self.index.records[id];
+            let authorized = record.enabled
+                || self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|dir| record.workspaces.contains(dir));
+            let values = m.effective_settings(&record.settings);
+            let error = values.as_ref().err().cloned();
+            let enabled = authorized && error.is_none();
+            catalog.plugins.push(PluginInfo {
+                id: id.clone(),
+                name: m.name.clone(),
+                names: m.names.clone(),
+                descriptions: m.descriptions.clone(),
+                signed: record.pin.is_some(),
+                builtin: false,
+                host: m.host.clone(),
+                version: m.version.clone(),
+                description: m.description.clone(),
+                enabled,
+                authorized,
+                dependencies: m.dependencies.clone(),
+                workspace_only: !record.enabled && !record.workspaces.is_empty(),
+                permissions: m.permissions.clone(),
+                settings: m.settings.clone(),
+                values: values.unwrap_or_default(),
+                error: error.clone(),
+            });
+        }
+        crate::dependency::resolve(&mut catalog.plugins);
+        for plugin in &catalog.plugins {
+            if plugin.builtin {
+                continue;
+            }
+            let id = &plugin.id;
+            let record = &self.index.records[id];
+            let entry = &self.entries[id];
+            let Ok(loaded) = &entry.package else { continue };
+            let m = &loaded.manifest;
+            // Reserve identifiers across authorized scopes before publishing.
+            // A later workspace switch cannot introduce new conflicts.
+            if !record.enabled && record.workspaces.is_empty() {
+                continue;
+            }
+            for cmd in &m.commands {
+                reserve("command", &cmd.id)?;
+                if !cmd.keybinding.is_empty() {
+                    reserve("keybinding", &cmd.keybinding.to_ascii_lowercase())?;
+                }
+            }
+            for lang in &m.languages {
+                reserve("language", &lang.id)?;
+                for ext in &lang.extensions {
+                    reserve("extension", &ext.to_ascii_lowercase())?;
+                }
+                for file in &lang.filenames {
+                    reserve("filename", file)?;
+                }
+            }
+            for theme in &loaded.themes {
+                reserve("theme", &theme.id)?;
+            }
+            for ext in &m.extensions {
+                reserve("contribution", &ext.id)?;
+            }
+            if !plugin.enabled {
+                continue;
+            }
+            catalog.themes.extend_from_slice(&loaded.themes);
+            catalog.commands.extend_from_slice(&m.commands);
+            catalog.menus.extend_from_slice(&m.menus);
+            catalog.languages.extend_from_slice(&m.languages);
+            catalog.extensions.extend_from_slice(&m.extensions);
+        }
+        catalog.menus.sort_by(|a, b| {
+            (&a.location, &a.group, a.order, &a.command).cmp(&(
+                &b.location,
+                &b.group,
+                b.order,
+                &b.command,
+            ))
+        });
+        catalog.active_theme = self
+            .index
+            .theme
+            .clone()
+            .filter(|id| catalog.themes.iter().any(|t| t.id == *id));
+        if self
+            .index
+            .theme
+            .as_ref()
+            .is_some_and(|id| !seen.contains(&("theme".to_string(), id.to_owned())))
+        {
+            self.index.theme = None;
+        }
+        // Drop cached instances when a required provider disappears. The
+        // publishing host cancels the old handle only after a successful swap.
+        let active: BTreeSet<_> = catalog
+            .plugins
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| &p.id)
+            .collect();
+        for old in &self.catalog.plugins {
+            if old.enabled
+                && !active.contains(&old.id)
+                && let Some(entry) = self.entries.get_mut(&old.id)
+            {
+                entry.compiled = Arc::default();
+            }
+        }
+        self.catalog = Arc::new(catalog);
+        Ok(())
+    }
+}
+
+/// Coordinate multiple IDE windows/processes without locking the UI or losing updates.
+pub(super) fn writer_lock(dir: &Path, expected: &Index) -> Result<File, String> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("registry.lock"))
+        .map_err(|e| e.to_string())?;
+    file.try_lock()
+        .map_err(|e| format!("Plugin registry is in use: {e}"))?;
+    let current = Index::read(dir)?;
+    if current != *expected {
+        return Err(
+            "Plugins changed in another process. Reopen the IDE before editing plugins.".into(),
+        );
+    }
+    Ok(file)
+}
+
+pub(super) fn remove_copy(dir: &Path, record: &Record) {
+    if record.valid_digest() {
+        let path = dir.join("packages").join(&record.digest);
+        if let Err(e) = fs::remove_dir_all(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("Could not retire plugin {}: {e}", record.digest);
+        }
+    }
+}

@@ -4,6 +4,7 @@ members = [
     "crates/core",
     "crates/ui",
     "crates/lsp",
+    "crates/syntax",
     "crates/cj",
     "crates/rs",
     "crates/cpp",
@@ -14,7 +15,10 @@ members = [
     "crates/log",
     "crates/preview",
     "crates/profiler",
+    "crates/plugin-sdk",
+    "crates/plugin",
     "crates/desktop",
+    "examples/plugins/demo-tools",
 ]
 
 [workspace.package]
@@ -23,10 +27,13 @@ edition = "2024"
 license = "GPL-3.0"
 
 [workspace.dependencies]
-open-deveco-core = { path = "crates/core" }
+open-deveco-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
+open-deveco-plugin = { path = "crates/plugin", version = "0.1.0" }
+open-deveco-core = { path = "crates/core", version = "0.1.0", default-features = false }
 open-deveco-log = { path = "crates/log" }
 open-deveco-ui = { path = "crates/ui" }
 open-deveco-lsp = { path = "crates/lsp" }
+open-deveco-syntax = { path = "crates/syntax" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }
@@ -47,15 +54,31 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde-saphyr = "1.3"
 ureq = "3"
-oxc_allocator = "0.153"
-oxc_parser = "0.153"
-oxc_codegen = "0.153"
-oxc_span = "0.153"
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
+libc = "0.2"
+# Keep the OHOS revision in sync with oxk-zed. scripts/build-arkts-lsp.sh checks both locks.
+oxc_allocator = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+oxc_parser = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+oxc_formatter = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+oxc_span = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 hapsigner = { git = "https://github.com/harmony-contrib/hapsigner-rs", default-features = false }
-tree-sitter = "0.25"
+onig = { version = "6.5.3", default-features = false }
+tree-sitter = "0.27.3"
+tree-sitter-bash = "0.25.1"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-css = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-html = "0.23.2"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-yaml = "0.7.2"
 tree-sitter-arkts = { git = "https://github.com/harmony-contrib/tree-sitter-arkts" }
-# 原生 ArkTS 语言服务（tsrs + OXC，来自 harmony-contrib/oxk-zed），进程内嵌入 crates/lsp
-arkts-lsp = { git = "https://github.com/harmony-contrib/oxk-zed", rev = "10c946be5431bc4887468940b9e190f6579ce0f5" }
 
 # NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库（桌面端统一基于 GPUI 渲染后端）
 nsh-core = { version = "0.9.0", features = ["svg"] }
@@ -67,3 +90,13 @@ nsh-platform-gpui = { version = "0.9.0", default-features = false, features = ["
 # UI 构建时将 Lucide 图标编译为 NSH 可直接使用的 SVG 数据 URI。
 lucide-static-svg = "=1.92.0"
 base64 = "0.22"
+
+# Rust → Wasm 插件组件、清单与包校验。
+wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "component-model", "std"] }
+ring = "0.17.14"
+wit-bindgen = "0.57"
+toml = "1.2"
+semver = "1"
+sha2 = "0.10"
+tempfile = "3"
+wat = "1"

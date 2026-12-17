@@ -5,5 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-open-deveco-core.workspace = true
+open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true

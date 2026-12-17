@@ -1,182 +1,272 @@
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::*;
+use open_deveco_core::{plugin::Catalog, *};
 
 use crate::services::app_services;
 
 use super::*;
 
+use super::requests::{Query, Ticket};
+
+pub(super) mod history;
+pub(crate) mod refactor;
+#[cfg(test)]
+mod request_tests;
+
+/// SharedString is an immutable snapshot. Copy its handle, never a document's
+/// bytes, while the user is typing. A new edit (including undoing back to the
+/// same text) invalidates the prior revision before any UI write.
+fn request<T: Send + 'static>(
+    kind: Query,
+    services: AppServices,
+    path: &Path,
+    text: &SharedString,
+    query: impl FnOnce(&AppServices, &Path, &str, Ticket) -> CoreResult<T> + Send + 'static,
+    finish: impl FnOnce(CoreResult<T>) + 'static,
+) {
+    let generation = services.plugins.catalog().generation;
+    let path = path.to_owned();
+    let text = text.clone();
+    let worker_path = path.clone();
+    let worker_text = text.clone();
+    let plugins = services.plugins.clone();
+    kind.schedule(
+        move |_, ticket| {
+            if services.plugins.catalog().generation != generation {
+                return Err("registry changed".into());
+            }
+            Ok(query(&services, &worker_path, &worker_text, ticket))
+        },
+        move |result| {
+            if plugins.catalog().generation == generation
+                && state().with_untracked(|s| same_revision(s, &path, &text))
+            {
+                finish(result.unwrap_or_else(|e| Err(CoreError::ProcessFailed(e))));
+            }
+        },
+    );
+}
+
+fn same_revision(s: &IdeState, path: &Path, text: &SharedString) -> bool {
+    s.screen == AppScreen::Workspace
+        && s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .is_some_and(|file| {
+                file.full_path == path
+                    && file
+                        .content
+                        .as_deref()
+                        .is_some_and(|current| std::ptr::eq(current, text.as_str()))
+            })
+}
+
+fn query_document<T: Send + 'static>(
+    kind: Query,
+    path: &Path,
+    content: &SharedString,
+    query: impl FnOnce(&dyn LspService, &Path, &str) -> CoreResult<T> + Send + 'static,
+    finish: impl FnOnce(CoreResult<T>) + 'static,
+) {
+    request(
+        kind,
+        app_services(),
+        path,
+        content,
+        move |services, path, text, _| query(services.lsp.as_ref(), path, text),
+        finish,
+    );
+}
+
 pub fn trigger_lint() {
-    let services = app_services();
     state().update(|s| {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::Problems;
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
-        let Some(file) = s.files.get(idx).cloned() else {
-            return;
-        };
-        let content = file.content.as_deref().unwrap_or("");
-        match services.lsp.lint_document(&file.full_path, content) {
-            Ok(diags) => {
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}: {} ({})",
-                        nsh_core::t!("status.lint_done"),
-                        file.display_name,
-                        diags.len()
-                    )
-                    .into(),
-                );
-                push_log(
-                    s,
-                    format!("[lsp] Linted {} -> {} diagnostic(s)", file.path, diags.len()),
-                );
-                s.diagnostics = diags;
-            }
-            Err(err) => {
-                s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.lint_prefix"), format_err_detail(&err))
-                        .into(),
-                );
-                push_log(s, format!("[lsp] Lint error: {err}"));
-            }
-        }
     });
-}
-
-/// 使用 LSP / oxc_codegen 格式化当前打开的源码文件。
-pub fn format_active_file() {
-    let services = app_services();
-    state().update(|s| {
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
-        let (full_path, rel_path, display_name, language, content) = {
-            let Some(file) = s.files.get(idx) else {
-                return;
-            };
-            (
-                file.full_path.clone(),
-                file.path.clone(),
-                file.display_name.clone(),
-                file.language,
-                file.content.clone().unwrap_or_default(),
-            )
-        };
-        match services.lsp.format_document(&full_path, content.as_str()) {
-            Ok(formatted) => {
-                if formatted != content.as_str() {
-                    if let Some(file) = s.files.get_mut(idx) {
-                        file.content = Some(formatted.clone().into());
-                        file.dirty = true;
-                    }
-                    let _ = services
-                        .lsp
-                        .change_document(&full_path, language, &formatted);
-                    s.outline = services
-                        .project
-                        .extract_outline(&full_path, &formatted)
-                        .unwrap_or_default();
-                    refresh_active_lsp_analysis(&services, s, &full_path, &formatted);
-                }
-                s.status_message = StatusText::Custom(
-                    format!("{}{}", nsh_core::t!("status.formatted_file"), display_name).into(),
-                );
-                push_log(s, format!("[lsp] Formatted {rel_path}"));
-            }
-            Err(err) => {
-                s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.format_failed"), format_err_detail(&err))
-                        .into(),
-                );
-                push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
-            }
-        }
-    });
-}
-
-/// 在当前激活文件中查询代码补全候选项（0-based 行列）。
-pub fn request_completions(line: u32, column: u32) -> Vec<CompletionItem> {
-    let services = app_services();
-    let Some((full_path, content)) = state().with(|s| {
+    let Some(file) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+            .cloned()
     }) else {
-        return Vec::new();
+        return;
     };
-    services
-        .lsp
-        .complete(&full_path, content.as_str(), TextPosition { line, column })
-        .unwrap_or_default()
+    let FileEntry {
+        full_path,
+        path,
+        display_name,
+        content,
+        ..
+    } = file;
+    query_document(
+        Query::Lint,
+        &full_path,
+        &content.unwrap_or_default(),
+        |lsp, path, text| lsp.lint_document(path, text),
+        move |result| {
+            state().update(|s| match result {
+                Ok(diags) => {
+                    s.status_message = StatusText::Custom(
+                        format!(
+                            "{}: {} ({})",
+                            nsh_core::t!("status.lint_done"),
+                            display_name,
+                            diags.len()
+                        )
+                        .into(),
+                    );
+                    push_log(
+                        s,
+                        format!("[lsp] Linted {path} -> {} diagnostic(s)", diags.len()),
+                    );
+                    s.diagnostics = diags;
+                }
+                Err(err) => {
+                    s.status_message = StatusText::Custom(
+                        format!(
+                            "{}: {}",
+                            nsh_core::t!("status.lint_prefix"),
+                            format_err_detail(&err)
+                        )
+                        .into(),
+                    );
+                    push_log(s, format!("[lsp] Lint error: {err}"));
+                }
+            })
+        },
+    );
 }
 
-/// 查询当前位置悬浮提示（诊断原因 + LSP Hover），并在鼠标处展示浮层与状态栏摘要。
+/// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
+pub fn format_active_file() {
+    let Some((path, text)) = active_file_snapshot() else {
+        return;
+    };
+    query_document(
+        Query::Format,
+        &path,
+        &text,
+        |lsp, path, content| lsp.format_document(path, content),
+        move |result| {
+            state().update(|s| {
+                let Some(idx) = s.active_file_index else {
+                    return;
+                };
+                let Some(file) = s.files.get(idx) else { return };
+                let (full_path, rel_path, display_name, language, content) = (
+                    file.full_path.clone(),
+                    file.path.clone(),
+                    file.display_name.clone(),
+                    file.language,
+                    file.content.clone().unwrap_or_default(),
+                );
+                let services = app_services();
+                match result {
+                    Ok(formatted) => {
+                        if formatted != content.as_str() {
+                            if let Some(file) = s.files.get_mut(idx) {
+                                file.content = Some(formatted.clone().into());
+                                file.dirty = true;
+                            }
+                            let _ = services
+                                .lsp
+                                .change_document(&full_path, language, &formatted);
+                            refresh_active_lsp_analysis(&services, s);
+                        }
+                        s.status_message = StatusText::Custom(
+                            format!("{}{}", nsh_core::t!("status.formatted_file"), display_name)
+                                .into(),
+                        );
+                        push_log(s, format!("[lsp] Formatted {rel_path}"));
+                    }
+                    Err(err) => {
+                        s.status_message = StatusText::Custom(
+                            format!(
+                                "{}: {}",
+                                nsh_core::t!("status.format_failed"),
+                                format_err_detail(&err)
+                            )
+                            .into(),
+                        );
+                        push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
+                    }
+                }
+            })
+        },
+    );
+}
+
+pub fn request_completions_async(
+    line: u32,
+    column: u32,
+    present: impl FnOnce(Vec<CompletionItem>) + 'static,
+) {
+    let Some((path, text)) = active_file_snapshot() else {
+        present(Vec::new());
+        return;
+    };
+    query_document(
+        Query::Completion,
+        &path,
+        &text,
+        move |lsp, path, text| lsp.complete(path, text, TextPosition { line, column }),
+        move |result| present(result.unwrap_or_default()),
+    );
+}
+
 pub fn request_hover(
     line: u32,
     column: u32,
     diagnostics: &[String],
     page_x: f32,
     page_y: f32,
-) -> Option<HoverInfo> {
-    let services = app_services();
-    let (full_path, content) = state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| {
-                (
-                    f.full_path.clone(),
-                    f.content.clone().unwrap_or_default(),
-                )
-            })
-    })?;
-    let info = services
-        .lsp
-        .hover(&full_path, content.as_str(), TextPosition { line, column })
-        .ok()
-        .flatten();
-
-    let mut parts: Vec<String> = Vec::new();
-    for diag in diagnostics {
-        let text = diag.trim();
-        if !text.is_empty() && !parts.iter().any(|p| p == text) {
-            parts.push(text.to_owned());
-        }
-    }
-    if let Some(hover) = &info {
-        let text = hover.contents.trim();
-        if !text.is_empty() {
-            parts.push(text.to_owned());
-        }
-    }
-    if parts.is_empty() {
-        state().update(|s| s.hover_tooltip = None);
-    } else {
-        let combined = parts.join("\n");
-        let first_line = parts
-            .first()
-            .map(|s| {
-                s.lines()
-                    .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
-                    .unwrap_or(s)
-                    .trim()
-                    .to_owned()
-            })
-            .unwrap_or_default();
-        state().update(|s| {
-            s.hover_tooltip = Some(HoverTooltip {
-                text: combined.into(),
-                x: page_x + 12.0,
-                y: page_y + 14.0,
+) {
+    let Some((path, text)) = active_file_snapshot() else {
+        return;
+    };
+    let diagnostics: Vec<String> = diagnostics
+        .iter()
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+        .collect();
+    query_document(
+        Query::Hover,
+        &path,
+        &text,
+        move |lsp, path, text| lsp.hover(path, text, TextPosition { line, column }),
+        move |result| {
+            let info = result.ok().flatten();
+            let mut parts = diagnostics;
+            if let Some(hover) = &info {
+                let hover_text = hover.contents.trim();
+                if !hover_text.is_empty() && !parts.iter().any(|p| p == hover_text) {
+                    parts.push(hover_text.to_owned());
+                }
+            }
+            if parts.is_empty() {
+                state().update(|s| s.hover_tooltip = None);
+                return;
+            }
+            let combined = parts.join("\n");
+            let first_line = parts
+                .first()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
+                        .or(Some(s.as_str()))
+                })
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            state().update(|s| {
+                s.hover_tooltip = Some(HoverTooltip {
+                    text: combined.into(),
+                    x: page_x + 12.0,
+                    y: page_y + 14.0,
+                });
+                s.status_message = StatusText::Custom(
+                    format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
+                );
             });
-            s.status_message = StatusText::Custom(
-                format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
-            );
-        });
-    }
-    info
+        },
+    );
 }
 
 pub fn hover_tooltip() -> Option<HoverTooltip> {
@@ -187,45 +277,50 @@ pub fn clear_hover_tooltip() {
     state().update(|s| s.hover_tooltip = None);
 }
 
-/// 查询符号定义位置（0-based 行列），并按需触发文件/光标跳转。
-pub fn lookup_definition(line: u32, column: u32, jump: bool) -> Option<LocationLink> {
-    let services = app_services();
-    let (full_path, content) = state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
-    })?;
-    let found = services
-        .lsp
-        .goto_definition(&full_path, content.as_str(), TextPosition { line, column })
-        .ok()
-        .flatten();
-    if jump {
-        if let Some(ref loc) = found {
-            open_diagnostic_location(
-                loc.file.clone(),
-                loc.range.start.line + 1,
-                loc.range.start.column + 1,
-            );
+pub fn lookup_definition_async(
+    line: u32,
+    column: u32,
+    jump: bool,
+    present: impl FnOnce(Option<LocationLink>) + 'static,
+) {
+    let Some((path, text)) = active_file_snapshot() else {
+        present(None);
+        return;
+    };
+    query_document(
+        if jump {
+            Query::Definition
         } else {
-            state().update(|s| {
-                s.status_message = StatusText::Key("status.goto_def_not_found");
-            });
-        }
-    }
-    found
+            Query::DefinitionHover
+        },
+        &path,
+        &text,
+        move |lsp, path, text| lsp.goto_definition(path, text, TextPosition { line, column }),
+        move |result| {
+            let found = result.ok().flatten();
+            if jump {
+                if let Some(ref loc) = found {
+                    open_diagnostic_location(
+                        loc.file.clone(),
+                        loc.range.start.line.saturating_add(1),
+                        loc.range.start.column.saturating_add(1),
+                    );
+                } else {
+                    state().update(|s| {
+                        s.status_message = StatusText::Key("status.goto_def_not_found")
+                    });
+                }
+            }
+            present(found);
+        },
+    );
 }
 
-fn active_file_snapshot() -> Option<(PathBuf, String)> {
+fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(|f| {
-                (
-                    f.full_path.clone(),
-                    f.content.as_ref().map(|c| c.to_string()).unwrap_or_default(),
-                )
-            })
+            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
     })
 }
 
@@ -233,71 +328,138 @@ fn is_symbol_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn utf16_col_to_char_idx(line: &str, column: u32) -> Option<usize> {
-    let target = column as usize;
-    let mut utf16 = 0usize;
-    for (idx, ch) in line.chars().enumerate() {
-        if utf16 == target {
-            return Some(idx);
+/// Both NSH and LSP use UTF-16 columns. A position in the middle of a
+/// surrogate pair cannot be used to address the Rust buffer.
+fn cursor_parts(content: &str, line: u32, column: u32) -> Option<(&str, &str)> {
+    let text = content.lines().nth(line as usize)?;
+    let mut units = 0;
+    for (offset, ch) in text.char_indices() {
+        if units == column {
+            return Some(text.split_at(offset));
         }
-        if utf16 > target {
+        units += ch.len_utf16() as u32;
+        if units > column {
             return None;
         }
-        utf16 += ch.len_utf16();
     }
-    (utf16 == target).then(|| line.chars().count())
+    (units == column).then_some((text, ""))
 }
 
 fn symbol_word_at(content: &str, line: u32, column: u32) -> Option<String> {
-    let line_text = content.lines().nth(line as usize)?;
-    let chars: Vec<char> = line_text.chars().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let col_idx = utf16_col_to_char_idx(line_text, column).unwrap_or(chars.len());
-    let mut col = col_idx.min(chars.len().saturating_sub(1));
-    if !is_symbol_char(chars[col]) && col > 0 && is_symbol_char(chars[col - 1]) {
-        col -= 1;
-    }
-    if !is_symbol_char(chars[col]) {
-        return None;
-    }
-    let mut start = col;
-    while start > 0 && is_symbol_char(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = col + 1;
-    while end < chars.len() && is_symbol_char(chars[end]) {
-        end += 1;
-    }
-    Some(chars[start..end].iter().collect())
+    let (left, right) = cursor_parts(content, line, column)?;
+    let left = left
+        .rsplit(|c| !is_symbol_char(c))
+        .next()
+        .unwrap_or_default();
+    let right = right
+        .split(|c| !is_symbol_char(c))
+        .next()
+        .unwrap_or_default();
+    (!left.is_empty() || !right.is_empty()).then(|| format!("{left}{right}"))
 }
 
 fn char_before_cursor(content: &str, line: u32, column: u32) -> Option<char> {
-    let line_text = content.lines().nth(line as usize)?;
-    let chars: Vec<char> = line_text.chars().collect();
-    let end = utf16_col_to_char_idx(line_text, column).unwrap_or(chars.len());
-    chars[..end]
-        .iter()
-        .rev()
-        .find(|c| !c.is_whitespace())
-        .copied()
+    let (prefix, _) = cursor_parts(content, line, column)?;
+    prefix.trim_end().chars().next_back()
 }
 
-/// 刷新当前活动文件的诊断与折叠范围（供编辑器打开/输入/格式化后复用）。
-pub fn refresh_active_lsp_analysis(
-    services: &AppServices,
-    s: &mut IdeState,
-    full_path: &Path,
-    content: &str,
-) {
-    if let Ok(diags) = services.lsp.lint_document(full_path, content) {
-        s.diagnostics = diags;
-    }
-    s.folding_ranges = services
-        .lsp
-        .folding_ranges(full_path, content)
-        .unwrap_or_default();
+/// A built-in adapter describes native routing. Only auxiliary plugin
+/// providers can opt native files into restricted plugin workspace edits.
+pub(super) fn plugin_target(file: &FileEntry, catalog: &Catalog) -> bool {
+    file.language == LanguageId::Plugin
+        || catalog
+            .providers_for_path(&file.full_path)
+            .into_iter()
+            .any(|l| l.adapter.is_empty())
+}
+
+fn has_symbols(language: &open_deveco_core::plugin::Language) -> bool {
+    language.server
+        || !language.queries.outline.is_empty()
+        || language.providers.iter().any(|p| p == "documentSymbol")
+}
+
+/// The document notifications have already been delivered in order. Coalesce
+/// native and plugin analysis alike, keeping even the fallback project outline
+/// on the worker. A slow server can finish at most one superseded operation.
+pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeState) {
+    s.diagnostics.clear();
+    s.folding_ranges.clear();
+    s.outline.clear();
+    s.code_actions.clear();
+    s.show_code_actions_modal = false;
+    let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
+        Query::Analysis.cancel();
+        return;
+    };
+    let Some(content) = file.content.as_ref() else {
+        Query::Analysis.cancel();
+        return;
+    };
+    let plugin = file.language == LanguageId::Plugin;
+    let native = !plugin && file.language != LanguageId::PlainText;
+    let symbols = native
+        || services
+            .plugins
+            .catalog()
+            .providers_for_path(&file.full_path)
+            .iter()
+            .any(|p| has_symbols(p))
+        || (plugin
+            && services
+                .plugins
+                .catalog()
+                .language_for_path(&file.full_path)
+                .is_some_and(has_symbols));
+    request(
+        Query::Analysis,
+        services.clone(),
+        &file.full_path,
+        content,
+        move |services, path, text, ticket| {
+            let lsp = &services.lsp;
+            let diagnostics = lsp.lint_document(path, text);
+            if ticket.cancelled() {
+                return Err(CoreError::ProcessFailed("superseded diagnostics".into()));
+            }
+            let ranges = lsp.folding_ranges(path, text);
+            if ticket.cancelled() {
+                return Err(CoreError::ProcessFailed("superseded folding".into()));
+            }
+            let outline = if symbols {
+                match lsp.document_symbols(path, text) {
+                    Ok(items) if native && items.is_empty() => {
+                        services.project.extract_outline(path, text)
+                    }
+                    Err(error) if native => {
+                        log::warn!("LSP document symbols: {error}");
+                        services.project.extract_outline(path, text)
+                    }
+                    reply => reply,
+                }
+            } else {
+                services.project.extract_outline(path, text)
+            };
+            Ok((diagnostics, ranges, outline))
+        },
+        |result| match result {
+            Ok((diagnostics, ranges, symbols)) => state().update(|s| {
+                match diagnostics {
+                    Ok(items) => s.diagnostics = items,
+                    Err(err) => push_log(s, format!("[lsp] Diagnostics: {err}")),
+                }
+                match ranges {
+                    Ok(items) => s.folding_ranges = items,
+                    Err(err) => push_log(s, format!("[lsp] Folding: {err}")),
+                }
+                match symbols {
+                    Ok(items) => s.outline = items,
+                    Err(err) => push_log(s, format!("[lsp] Outline: {err}")),
+                }
+            }),
+            Err(err) => log::warn!("Document analysis failed: {err}"),
+        },
+    );
 }
 
 pub fn active_folding_ranges() -> Vec<FoldingRange> {
@@ -317,7 +479,6 @@ pub fn cursor_position() -> (u32, u32) {
 
 /// 光标位于函数调用 `(` / `,` 后时请求签名帮助，否则清除浮层。
 pub fn refresh_signature_help() {
-    let services = app_services();
     let Some((full_path, content, line, column)) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
@@ -333,16 +494,24 @@ pub fn refresh_signature_help() {
         return;
     };
     let ch = char_before_cursor(content.as_str(), line, column);
-    let help = if matches!(ch, Some('(') | Some(',')) {
-        services
-            .lsp
-            .signature_help(&full_path, content.as_str(), TextPosition { line, column })
-            .ok()
-            .flatten()
+    if matches!(ch, Some('(') | Some(',')) {
+        query_document(
+            Query::Signature,
+            &full_path,
+            &content,
+            move |lsp, path, text| lsp.signature_help(path, text, TextPosition { line, column }),
+            move |result| {
+                state().update(|s| {
+                    if (s.cursor_line, s.cursor_column) == (line, column) {
+                        s.signature_help = result.ok().flatten();
+                    }
+                })
+            },
+        );
     } else {
-        None
-    };
-    state().update(|s| s.signature_help = help);
+        Query::Signature.cancel();
+        state().update(|s| s.signature_help = None);
+    }
 }
 
 pub fn signature_help() -> Option<SignatureHelp> {
@@ -351,30 +520,37 @@ pub fn signature_help() -> Option<SignatureHelp> {
 
 /// 查找当前光标处符号的全部引用并展示在底部 References 面板。
 pub fn find_references(line: u32, column: u32) {
-    let services = app_services();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
-    let refs = services
-        .lsp
-        .references(
-            &full_path,
-            content.as_str(),
-            TextPosition { line, column },
-            true,
-        )
-        .unwrap_or_default();
     let symbol = symbol_word_at(content.as_str(), line, column).unwrap_or_default();
-    state().update(|s| {
-        s.reference_symbol = symbol.clone().into();
-        s.reference_results = refs.clone();
-        s.active_bottom_tab = BottomTab::References;
-        s.show_bottom_panel = true;
-        s.status_message = StatusText::Custom(
-            format!("{}: {} ({symbol})", nsh_core::t!("status.references_found"), refs.len()).into(),
-        );
-        push_log(s, format!("[lsp] Found {} reference(s) for '{symbol}'", refs.len()));
-    });
+    query_document(
+        Query::References,
+        &full_path,
+        &content,
+        move |lsp, path, text| lsp.references(path, text, TextPosition { line, column }, true),
+        move |result| {
+            state().update(|s| {
+                let refs = result.unwrap_or_default();
+                s.reference_symbol = symbol.clone().into();
+                s.reference_results = refs.clone();
+                s.active_bottom_tab = BottomTab::References;
+                s.show_bottom_panel = true;
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}: {} ({symbol})",
+                        nsh_core::t!("status.references_found"),
+                        refs.len()
+                    )
+                    .into(),
+                );
+                push_log(
+                    s,
+                    format!("[lsp] Found {} reference(s) for '{symbol}'", refs.len()),
+                );
+            })
+        },
+    );
 }
 
 pub fn find_references_at_cursor() {
@@ -410,7 +586,99 @@ pub fn rename_symbol_new_name() -> String {
 }
 
 pub fn set_rename_symbol_new_name(name: String) {
-    state().update(|s| s.rename_symbol_new_name = name);
+    state().update(|s| {
+        if s.rename_symbol_new_name != name {
+            s.plugin_preview = None;
+            s.rename_symbol_error = None;
+            s.rename_symbol_new_name = name;
+        }
+    });
+}
+
+#[derive(Clone)]
+pub(super) struct PluginPreview {
+    edit: WorkspaceEdit,
+    text: SharedString,
+}
+
+impl PluginPreview {
+    fn new(edit: WorkspaceEdit) -> Result<Self, String> {
+        use std::fmt::Write;
+        let snapshot = edit.snapshot.as_ref().ok_or("missing plugin snapshot")?;
+        let root = snapshot.root.as_ref().ok_or("missing workspace root")?;
+        let mut display = String::new();
+        for file in &edit.file_edits {
+            if file.edits.is_empty() {
+                continue;
+            }
+            let rel = file.file.strip_prefix(root).map_err(|e| e.to_string())?;
+            let (_, source) = snapshot.documents.get(&file.file).ok_or("invalid file")?;
+            let mut edits: Vec<_> = file.edits.iter().collect();
+            edits.sort_by_key(|e| (e.range.start.line, e.range.start.column));
+            let ranges = TextRange::byte_ranges(source, edits.iter().map(|e| e.range))
+                .map_err(|e| e.to_string())?;
+            writeln!(display, "{}  ({})", rel.display(), edits.len()).unwrap();
+            for (e, span) in edits.iter().zip(ranges) {
+                let start = e.range.start;
+                writeln!(
+                    display,
+                    "  {}:{}   {:?} → {:?}",
+                    start.line + 1,
+                    start.column + 1,
+                    &source[span],
+                    e.new_text
+                )
+                .unwrap();
+            }
+        }
+        Ok(Self {
+            edit,
+            text: display.into(),
+        })
+    }
+}
+
+pub fn plugin_rename_preview() -> Option<SharedString> {
+    state().with(|s| s.plugin_preview.as_ref().map(|p| p.text.clone()))
+}
+
+pub fn plugin_rename_request() -> bool {
+    let catalog = app_services().plugins.catalog();
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .is_some_and(|f| {
+                f.language == LanguageId::Plugin
+                    || catalog.providers_for_path(&f.full_path).iter().any(|p| {
+                        p.adapter.is_empty()
+                            && (p.server || p.providers.iter().any(|name| name == "rename"))
+                    })
+            })
+    })
+}
+
+fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
+    let result = apply_workspace_edit(services, edit, "symbol rename");
+    state().update(|s| {
+        s.plugin_preview = None;
+        match result {
+            Ok(count) => {
+                s.show_rename_symbol_modal = false;
+                s.rename_symbol_error = None;
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}: {old_name} -> {new_name} ({count})",
+                        nsh_core::t!("status.renamed_symbol")
+                    )
+                    .into(),
+                );
+            }
+            Err(err) => {
+                s.rename_symbol_error =
+                    Some(format!("{}: {err}", nsh_core::t!("status.rename_failed")).into())
+            }
+        }
+    });
 }
 
 pub fn rename_symbol_error() -> Option<SharedString> {
@@ -428,6 +696,7 @@ pub fn begin_rename_symbol(line: u32, column: u32) {
         return;
     };
     state().update(|s| {
+        s.plugin_preview = None;
         s.show_rename_symbol_modal = true;
         s.rename_symbol_old_name = word.clone();
         s.rename_symbol_new_name = word;
@@ -443,7 +712,9 @@ pub fn begin_rename_symbol_at_cursor() {
 }
 
 pub fn cancel_rename_symbol() {
+    Query::Rename.cancel();
     state().update(|s| {
+        s.plugin_preview = None;
         s.show_rename_symbol_modal = false;
         s.rename_symbol_error = None;
     });
@@ -477,84 +748,81 @@ pub fn commit_rename_symbol() {
         cancel_rename_symbol();
         return;
     }
-    let content = state()
-        .with(|s| {
-            s.files
-                .iter()
-                .find(|f| f.full_path == file)
-                .and_then(|f| f.content.as_ref().map(|c| c.to_string()))
-        })
-        .or_else(|| services.project.read_project_file(&file).ok());
-    let Some(content) = content else {
-        state().update(|s| {
-            s.rename_symbol_error = Some(nsh_core::t!("status.rename_failed").into());
-        });
+    if let Some(preview) = state().with(|s| s.plugin_preview.clone()) {
+        apply_rename(&services, preview.edit, &old_name, &new_name);
+        return;
+    }
+    let Some((_, content)) = active_file_snapshot().filter(|(active, _)| *active == file) else {
+        state()
+            .update(|s| s.rename_symbol_error = Some(nsh_core::t!("status.rename_failed").into()));
         return;
     };
     let (line, column) = position;
-    match services.lsp.rename(
+    let proposed = new_name.clone();
+    query_document(
+        Query::Rename,
         &file,
-        content.as_str(),
-        TextPosition { line, column },
-        &new_name,
-    ) {
-        Ok(Some(edit)) => match apply_workspace_edit(&services, edit, "symbol rename") {
-            Ok(count) => {
-                state().update(|s| {
-                    s.show_rename_symbol_modal = false;
-                    s.rename_symbol_error = None;
-                    s.status_message = StatusText::Custom(
-                        format!(
-                            "{}: {old_name} -> {new_name} ({count})",
-                            nsh_core::t!("status.renamed_symbol")
-                        )
-                        .into(),
-                    );
-                });
+        &content,
+        move |lsp, path, text| lsp.rename(path, text, TextPosition { line, column }, &proposed),
+        move |result| {
+            if !show_rename_symbol_modal() || rename_symbol_new_name().trim() != new_name {
+                return;
             }
-            Err(err) => {
-                state().update(|s| {
-                    s.rename_symbol_error = Some(
-                        format!("{}: {err}", nsh_core::t!("status.rename_failed")).into(),
-                    );
-                });
+            match result {
+                Ok(Some(edit)) if edit.snapshot.is_some() && !edit.is_empty() => {
+                    let preview = PluginPreview::new(edit);
+                    state().update(|s| match preview {
+                        Ok(preview) => {
+                            s.plugin_preview = Some(preview);
+                            s.rename_symbol_error = None;
+                        }
+                        Err(e) => s.rename_symbol_error = Some(e.into()),
+                    });
+                }
+                Ok(Some(edit)) => apply_rename(&services, edit, &old_name, &new_name),
+                Ok(None) => {
+                    state().update(|s| {
+                        s.rename_symbol_error =
+                            Some(nsh_core::t!("status.rename_no_symbol").into());
+                    });
+                }
+                Err(err) => {
+                    state().update(|s| {
+                        s.rename_symbol_error = Some(format!("{err}").into());
+                    });
+                }
             }
         },
-        Ok(None) => {
-            state().update(|s| {
-                s.rename_symbol_error = Some(nsh_core::t!("status.rename_no_symbol").into());
-            });
-        }
-        Err(err) => {
-            state().update(|s| {
-                s.rename_symbol_error = Some(format!("{err}").into());
-            });
-        }
-    }
+    );
 }
 
 pub fn request_code_actions(range: TextRange) {
-    let services = app_services();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
-    let actions = services
-        .lsp
-        .code_actions(&full_path, content.as_str(), range)
-        .unwrap_or_default();
-    state().update(|s| {
-        if actions.is_empty() {
-            s.status_message = StatusText::Key("status.no_code_actions");
-            s.show_code_actions_modal = false;
-            s.code_actions.clear();
-        } else {
-            s.status_message = StatusText::Custom(
-                format!("{}: {}", nsh_core::t!("status.code_actions"), actions.len()).into(),
-            );
-            s.code_actions = actions;
-            s.show_code_actions_modal = true;
-        }
-    });
+    query_document(
+        Query::Actions,
+        &full_path,
+        &content,
+        move |lsp, path, text| lsp.code_actions(path, text, range),
+        move |result| {
+            state().update(|s| {
+                let actions = result.unwrap_or_default();
+                if actions.is_empty() {
+                    s.status_message = StatusText::Key("status.no_code_actions");
+                    s.show_code_actions_modal = false;
+                    s.code_actions.clear();
+                } else {
+                    s.status_message = StatusText::Custom(
+                        format!("{}: {}", nsh_core::t!("status.code_actions"), actions.len())
+                            .into(),
+                    );
+                    s.code_actions = actions;
+                    s.show_code_actions_modal = true;
+                }
+            })
+        },
+    );
 }
 
 pub fn show_code_actions_modal() -> bool {
@@ -588,16 +856,27 @@ pub fn apply_code_action(index: usize) {
     close_code_actions();
     let Some(edit) = action.edit else {
         state().update(|s| {
-            s.status_message = StatusText::Custom(format!("{}: {}", nsh_core::t!("status.code_actions"), action.title).into());
+            s.status_message = StatusText::Custom(
+                format!("{}: {}", nsh_core::t!("status.code_actions"), action.title).into(),
+            );
         });
         return;
     };
+    if edit.snapshot.is_some() {
+        refactor::preview_code_action(action.title, edit);
+        return;
+    }
     let services = app_services();
     match apply_workspace_edit(&services, edit, "code action") {
         Ok(_) => {
             state().update(|s| {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.code_action_applied"), action.title).into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.code_action_applied"),
+                        action.title
+                    )
+                    .into(),
                 );
             });
         }
@@ -624,29 +903,110 @@ pub fn workspace_symbol_results() -> Vec<WorkspaceSymbol> {
     state().with(|s| s.workspace_symbol_results.clone())
 }
 
-pub fn open_workspace_symbol_modal() {
+/// Revoke old index entries immediately and schedule parsing off the UI thread.
+pub(super) fn update_plugin_inventory() {
     let services = app_services();
-    let results = services.lsp.workspace_symbols("").unwrap_or_default();
-    state().update(|s| {
-        s.show_workspace_symbol_modal = true;
-        s.workspace_symbol_query.clear();
-        s.workspace_symbol_results = results;
-    });
+    let catalog = services.plugins.catalog();
+    let index = catalog.languages.iter().any(|l| l.index_workspace);
+    let Some((root, paths)) = state().with(|s| {
+        (s.screen == AppScreen::Workspace).then(|| {
+            (
+                s.project.root.clone(),
+                if index {
+                    s.files
+                        .iter()
+                        .filter(|f| plugin_target(f, &catalog))
+                        .map(|f| f.full_path.clone())
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                },
+            )
+        })
+    }) else {
+        return;
+    };
+    let enabled = !paths.is_empty();
+    services.lsp.set_workspace_files(&root, paths);
+    if enabled {
+        let generation = catalog.generation;
+        crate::plugins::background_task(
+            move |plugins| {
+                if plugins.catalog().generation != generation {
+                    return Ok(0);
+                }
+                services.lsp.index_workspace().map_err(|e| e.to_string())
+            },
+            move |result| {
+                if app_services().plugins.catalog().generation != generation {
+                    return;
+                }
+                if let Err(error) = result {
+                    log::warn!("Plugin indexing: {error}");
+                    return;
+                }
+                if state().with(|s| {
+                    s.screen == AppScreen::Workspace
+                        && s.project.root == root
+                        && s.show_workspace_symbol_modal
+                }) {
+                    set_workspace_symbol_query(workspace_symbol_query());
+                }
+            },
+        );
+    }
+}
+
+pub fn open_workspace_symbol_modal() {
+    state().update(|s| s.show_workspace_symbol_modal = true);
+    set_workspace_symbol_query(String::new());
 }
 
 pub fn close_workspace_symbol_modal() {
-    state().update(|s| {
-        s.show_workspace_symbol_modal = false;
-    });
+    Query::Workspace.cancel();
+    state().update(|s| s.show_workspace_symbol_modal = false);
 }
 
 pub fn set_workspace_symbol_query(query: String) {
     let services = app_services();
-    let results = services.lsp.workspace_symbols(&query).unwrap_or_default();
+    let generation = services.plugins.catalog().generation;
+    let root = state().with_untracked(|s| s.project.root.clone());
     state().update(|s| {
-        s.workspace_symbol_query = query;
-        s.workspace_symbol_results = results;
+        if s.workspace_symbol_query != query {
+            s.workspace_symbol_results.clear();
+        }
+        s.workspace_symbol_query = query.clone();
     });
+    let worker_query = query.clone();
+    Query::Workspace.schedule(
+        move |_, _| {
+            services
+                .lsp
+                .workspace_symbols(&worker_query)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if app_services().plugins.catalog().generation != generation {
+                return;
+            }
+            state().update(|s| {
+                if s.screen != AppScreen::Workspace
+                    || !s.show_workspace_symbol_modal
+                    || s.project.root != root
+                    || s.workspace_symbol_query != query
+                {
+                    return;
+                }
+                match result {
+                    Ok(items) => s.workspace_symbol_results = items,
+                    Err(error) => {
+                        s.workspace_symbol_results.clear();
+                        push_log(s, format!("[lsp] Workspace symbols: {error}"));
+                    }
+                }
+            });
+        },
+    );
 }
 
 pub fn jump_to_workspace_symbol(index: usize) {
@@ -661,68 +1021,235 @@ pub fn jump_to_workspace_symbol(index: usize) {
     );
 }
 
-fn position_to_offset(content: &str, pos: TextPosition) -> Option<usize> {
-    let mut line = 0u32;
-    let mut line_start = 0usize;
-    if pos.line > 0 {
-        for (idx, b) in content.bytes().enumerate() {
-            if b == b'\n' {
-                line += 1;
-                line_start = idx + 1;
-                if line == pos.line {
-                    break;
+#[derive(Clone)]
+struct PluginBuffer {
+    index: usize,
+    path: PathBuf,
+    before: SharedString,
+    after: SharedString,
+    was_dirty: bool,
+    after_dirty: bool,
+    was_open: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PluginUndo {
+    generation: u64,
+    inventory: Option<i64>,
+    root: PathBuf,
+    changes: Vec<PluginBuffer>,
+}
+
+impl PluginUndo {
+    pub(super) fn rebind(&mut self, files: &[FileEntry]) -> bool {
+        for change in &mut self.changes {
+            let Some(index) = files.iter().position(|f| f.full_path == change.path) else {
+                return false;
+            };
+            change.index = index;
+        }
+        true
+    }
+
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        self.changes.iter().any(|b| b.path == path)
+    }
+
+    fn available(&self, s: &IdeState) -> bool {
+        s.screen == AppScreen::Workspace
+            && self.root == s.project.root
+            && self.changes.iter().all(|b| {
+                s.open_tabs.contains(&b.index)
+                    && s.files.get(b.index).is_some_and(|file| {
+                        file.full_path == b.path && file.content.as_ref() == Some(&b.after)
+                    })
+            })
+    }
+
+    /// Stage every replacement from the immutable pre-edit snapshot. Reject
+    /// a stale input even if the provider chose not to edit that input.
+    fn prepare(s: &IdeState, edit: &WorkspaceEdit, catalog: &Catalog) -> Result<Self, String> {
+        let stale = "plugin edit no longer matches the open buffers";
+        let snapshot = edit.snapshot.as_ref().ok_or(stale)?;
+        if s.screen != AppScreen::Workspace || snapshot.root.as_ref() != Some(&s.project.root) {
+            return Err(stale.into());
+        }
+        let mut opened = std::collections::BTreeMap::new();
+        for (path, (version, text)) in &snapshot.documents {
+            if !path.starts_with(&s.project.root)
+                || path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(stale.into());
+            }
+            let (idx, file) = s
+                .files
+                .iter()
+                .enumerate()
+                .find(|(_, f)| f.full_path == *path && plugin_target(f, catalog))
+                .ok_or(stale)?;
+            let was_open = s.open_tabs.contains(&idx);
+            let before = if *version < 0 {
+                if was_open || file.dirty || snapshot.inventory_revision != version.checked_neg() {
+                    return Err(stale.into());
                 }
+                SharedString::from(text.clone())
+            } else {
+                if !was_open {
+                    return Err(stale.into());
+                }
+                file.content
+                    .as_ref()
+                    .filter(|c| c.as_str() == text)
+                    .ok_or(stale)?
+                    .clone()
+            };
+            opened.insert(path, (idx, before, file.dirty, was_open));
+        }
+        let mut changes = Vec::new();
+        for item in &edit.file_edits {
+            let (index, before, was_dirty, was_open) = opened.remove(&item.file).ok_or(stale)?;
+            let after =
+                TextEdit::apply_all(before.as_str(), &item.edits).map_err(|e| e.to_string())?;
+            if after != before.as_str() {
+                changes.push(PluginBuffer {
+                    index,
+                    path: item.file.clone(),
+                    before,
+                    after: after.into(),
+                    was_dirty,
+                    after_dirty: true,
+                    was_open,
+                });
+            }
+        }
+        Ok(Self {
+            root: s.project.root.clone(),
+            generation: snapshot.generation,
+            inventory: snapshot.inventory_revision,
+            changes,
+        })
+    }
+
+    /// No fallible work or external side effects between buffer assignments.
+    fn commit(&self, s: &mut IdeState, undo: bool) {
+        for change in &self.changes {
+            let file = &mut s.files[change.index];
+            if undo {
+                // A save after the refactor made the new text the disk copy.
+                file.dirty = change.was_dirty || !file.dirty;
+                file.content = Some(change.before.clone());
+                if !change.was_open
+                    && !file.dirty
+                    && !file.pinned
+                    && s.active_file_index != Some(change.index)
+                    && s.split_file_index != Some(change.index)
+                {
+                    s.open_tabs.retain(|idx| *idx != change.index);
+                    file.content = None;
+                }
+            } else {
+                if !s.open_tabs.contains(&change.index) {
+                    s.open_tabs.push(change.index);
+                }
+                file.dirty = change.after_dirty;
+                file.content = Some(change.after.clone());
             }
         }
     }
-    if line != pos.line {
-        return None;
+
+    fn notify(&self, services: &AppServices, s: &mut IdeState) {
+        s.reference_results.clear();
+        s.workspace_symbol_results.clear();
+        s.code_actions.clear();
+        s.show_code_actions_modal = false;
+        let catalog = services.plugins.catalog();
+        let mut secondary = Vec::new();
+        for change in &self.changes {
+            let file = &s.files[change.index];
+            let Some(text) = file.content.as_deref() else {
+                if let Err(err) = services.lsp.close_document(&change.path) {
+                    log::warn!("LSP undo close: {err}");
+                }
+                continue;
+            };
+            if let Err(err) = services
+                .lsp
+                .change_document(&change.path, file.language, text)
+            {
+                log::warn!("LSP update after refactoring: {err}");
+            }
+            if s.active_file_index != Some(change.index)
+                && (catalog
+                    .language_for_path(&change.path)
+                    .is_some_and(has_symbols)
+                    || catalog
+                        .providers_for_path(&change.path)
+                        .into_iter()
+                        .any(|p| p.adapter.is_empty() && has_symbols(p)))
+            {
+                secondary.push((change.path.clone(), text.to_owned()));
+            }
+        }
+        if !secondary.is_empty() {
+            let generation = catalog.generation;
+            let lsp = services.lsp.clone();
+            crate::plugins::background_task(
+                move |plugins| {
+                    for (path, text) in secondary {
+                        if plugins.catalog().generation != generation {
+                            break;
+                        }
+                        if let Err(err) = lsp.document_symbols(&path, &text) {
+                            log::warn!("LSP reindex after refactoring: {err}");
+                        }
+                    }
+                    Ok(())
+                },
+                |result| {
+                    if let Err(err) = result {
+                        log::warn!("LSP reindex task: {err}");
+                    }
+                },
+            );
+        }
+        refresh_active_lsp_analysis(services, s);
     }
-    let line_end = content[line_start..]
-        .find('\n')
-        .map(|i| line_start + i)
-        .unwrap_or(content.len());
-    let line_str = &content[line_start..line_end];
-    let char_idx = utf16_col_to_char_idx(line_str, pos.column)?;
-    let byte_in_line = line_str
-        .char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(line_str.len());
-    Some(line_start + byte_in_line)
 }
 
-fn apply_text_edits(content: &str, edits: &[TextEdit]) -> Result<String, String> {
-    let mut resolved: Vec<(usize, usize, &str)> = Vec::with_capacity(edits.len());
-    for edit in edits {
-        let start = position_to_offset(content, edit.range.start).ok_or_else(|| {
-            format!(
-                "invalid edit start {}:{}",
-                edit.range.start.line, edit.range.start.column
-            )
-        })?;
-        let end = position_to_offset(content, edit.range.end).ok_or_else(|| {
-            format!(
-                "invalid edit end {}:{}",
-                edit.range.end.line, edit.range.end.column
-            )
-        })?;
-        if start > end {
-            return Err("invalid edit range".to_owned());
-        }
-        resolved.push((start, end, edit.new_text.as_str()));
+pub use history::{
+    can_redo_plugin_workspace_edit, can_undo_plugin_workspace_edit, redo_plugin_workspace_edit,
+    undo_plugin_workspace_edit,
+};
+
+fn apply_plugin_edit(services: &AppServices, edit: &WorkspaceEdit) -> Result<usize, String> {
+    let prepared = state().with(|s| PluginUndo::prepare(s, edit, &services.plugins.catalog()))?;
+    let count = prepared.changes.len();
+    if count == 0 {
+        return Ok(0);
     }
-    resolved.sort_by_key(|(start, _, _)| *start);
-    for pair in resolved.windows(2) {
-        if pair[0].1 > pair[1].0 {
-            return Err("overlapping text edits".to_owned());
-        }
+    // The UI is serialized on this thread. Check LSP revisions, scope and
+    // catalog generation after staging and immediately before publishing.
+    services
+        .lsp
+        .validate_workspace_edit(edit)
+        .map_err(|e| e.to_string())?;
+    if edit
+        .snapshot
+        .as_ref()
+        .is_none_or(|snapshot| snapshot.generation != services.plugins.catalog().generation)
+    {
+        return Err("plugin generation changed".into());
     }
-    let mut out = content.to_owned();
-    for (start, end, text) in resolved.into_iter().rev() {
-        out.replace_range(start..end, text);
-    }
-    Ok(out)
+    state().update(|s| {
+        prepared.commit(s, false);
+        prepared.notify(services, s);
+        s.plugin_undo
+            .get_or_insert_with(Default::default)
+            .record(prepared);
+    });
+    Ok(count)
 }
 
 struct PreparedEdit {
@@ -741,6 +1268,11 @@ pub fn apply_workspace_edit(
 ) -> Result<usize, String> {
     if edit.is_empty() {
         return Ok(0);
+    }
+    // Plugin edits are always memory-only. They never enter the built-in
+    // adapter's legacy path that can write unopened files.
+    if edit.snapshot.is_some() {
+        return apply_plugin_edit(services, &edit);
     }
     let mut grouped: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
     for file_edit in edit.file_edits {
@@ -768,7 +1300,7 @@ pub fn apply_workspace_edit(
                 false,
             ),
         };
-        let updated = apply_text_edits(&original, &edits)
+        let updated = TextEdit::apply_all(&original, &edits)
             .map_err(|err| format!("{}: {err}", file.display()))?;
         prepared.push(PreparedEdit {
             file,
@@ -783,7 +1315,10 @@ pub fn apply_workspace_edit(
         if item.open {
             continue;
         }
-        if let Err(err) = services.project.write_project_file(&item.file, &item.updated) {
+        if let Err(err) = services
+            .project
+            .write_project_file(&item.file, &item.updated)
+        {
             for &prev in written.iter().rev() {
                 let _ = services
                     .project
@@ -801,6 +1336,9 @@ pub fn apply_workspace_edit(
         .collect();
     state().update(|s| {
         for (file, original, updated, open) in &file_list {
+            if !open {
+                crate::plugins::saved(file);
+            }
             s.local_history.push(LocalHistorySnapshot {
                 file: file.clone(),
                 previous_content: original.clone(),
@@ -828,12 +1366,7 @@ pub fn apply_workspace_edit(
                 file_list.len()
             ),
         );
-        if let Some(active_idx) = s.active_file_index {
-            if let Some(file) = s.files.get(active_idx).cloned() {
-                let content = file.content.clone().unwrap_or_default();
-                refresh_active_lsp_analysis(services, s, &file.full_path, content.as_str());
-            }
-        }
+        refresh_active_lsp_analysis(services, s);
     });
     Ok(applied)
 }
@@ -844,9 +1377,151 @@ mod tests {
 
     fn range(line: u32, start: u32, end: u32) -> TextRange {
         TextRange {
-            start: TextPosition { line, column: start },
+            start: TextPosition {
+                line,
+                column: start,
+            },
             end: TextPosition { line, column: end },
         }
+    }
+
+    #[test]
+    fn only_auxiliary_providers_can_opt_native_documents_into_plugin_refactors() {
+        let file = FileEntry {
+            full_path: "example.ts".into(),
+            path: "example.ts".into(),
+            display_name: "example.ts".into(),
+            language: LanguageId::TypeScript,
+            content: None,
+            dirty: false,
+            pinned: false,
+        };
+        let mut c = Catalog {
+            languages: vec![open_deveco_core::plugin::Language {
+                targets: vec!["typescript".into()],
+                adapter: "oxk".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!plugin_target(&file, &c));
+        c.languages[0].adapter.clear();
+        assert!(plugin_target(&file, &c));
+        c.languages[0].targets = vec!["rust".into()];
+        assert!(!plugin_target(&file, &c));
+    }
+
+    #[test]
+    fn plugin_refactor_validates_all_inputs_before_commit_and_undo() {
+        let mut state = IdeState {
+            screen: AppScreen::Workspace,
+            ..Default::default()
+        };
+        let mut snapshot = WorkspaceEditSnapshot {
+            root: Some(state.project.root.clone()),
+            generation: 1,
+            inventory_revision: None,
+            documents: Default::default(),
+        };
+        let mut edit = WorkspaceEdit::default();
+        for (i, name) in ["caller.demo", "definition.demo"].into_iter().enumerate() {
+            let path = state.project.root.join(name);
+            state.open_tabs.push(i);
+            state.files.push(FileEntry {
+                full_path: path.clone(),
+                path: name.into(),
+                display_name: name.into(),
+                language: LanguageId::Plugin,
+                content: Some("🌍old".into()),
+                dirty: i == 1,
+                pinned: false,
+            });
+            snapshot
+                .documents
+                .insert(path.clone(), (i as i64 + 1, "🌍old".into()));
+            edit.file_edits.push(FileEdit {
+                file: path,
+                edits: vec![TextEdit {
+                    range: range(0, 2, 5),
+                    new_text: "new".into(),
+                }],
+            });
+        }
+        edit.snapshot = Some(std::sync::Arc::new(snapshot));
+        let original = state.files.clone();
+        let mut invalid = edit.clone();
+        invalid.file_edits[1].edits[0].range = range(0, 1, 5);
+        assert!(PluginUndo::prepare(&state, &invalid, &Catalog::default()).is_err());
+        invalid.file_edits[1].file = state.project.root.join("../outside.demo");
+        assert!(PluginUndo::prepare(&state, &invalid, &Catalog::default()).is_err());
+        assert_eq!(state.files, original);
+        state.open_tabs.pop();
+        assert!(PluginUndo::prepare(&state, &edit, &Catalog::default()).is_err());
+        state.open_tabs.push(1);
+        state.files[1].content = Some("changed".into());
+        assert!(PluginUndo::prepare(&state, &edit, &Catalog::default()).is_err());
+        state.files = original.clone();
+        let batch = PluginUndo::prepare(&state, &edit, &Catalog::default()).unwrap();
+        batch.commit(&mut state, false);
+        assert!(
+            state
+                .files
+                .iter()
+                .all(|f| f.content.as_deref() == Some("🌍new") && f.dirty)
+        );
+        assert!(batch.available(&state));
+        state.files[0].content = Some("typed".into());
+        assert!(!batch.available(&state));
+        state.files[0].content = Some("🌍new".into());
+        batch.commit(&mut state, true);
+        assert_eq!(state.files, original);
+    }
+
+    #[test]
+    fn preview_and_undo_open_a_disk_target_without_writing_it() {
+        let mut s = IdeState {
+            screen: AppScreen::Workspace,
+            ..Default::default()
+        };
+        let path = s.project.root.join("target.demo");
+        s.files.push(FileEntry {
+            full_path: path.clone(),
+            path: "target.demo".into(),
+            display_name: "target.demo".into(),
+            language: LanguageId::Plugin,
+            content: None,
+            dirty: false,
+            pinned: false,
+        });
+        let edit = WorkspaceEdit {
+            snapshot: Some(std::sync::Arc::new(WorkspaceEditSnapshot {
+                root: Some(s.project.root.clone()),
+                generation: 1,
+                inventory_revision: Some(4),
+                documents: std::collections::BTreeMap::from([(path.clone(), (-4, "🌍old".into()))]),
+            })),
+            file_edits: vec![FileEdit {
+                file: path,
+                edits: vec![TextEdit {
+                    range: range(0, 2, 5),
+                    new_text: "new".into(),
+                }],
+            }],
+        };
+        let preview = PluginPreview::new(edit).unwrap();
+        assert!(preview.text.contains("target.demo"));
+        assert!(preview.text.contains("old") && preview.text.contains("new"));
+        assert!(s.open_tabs.is_empty());
+        let batch = PluginUndo::prepare(&s, &preview.edit, &Catalog::default()).unwrap();
+        batch.commit(&mut s, false);
+        assert_eq!(s.open_tabs, vec![0]);
+        assert_eq!(s.files[0].content.as_deref(), Some("🌍new"));
+        assert!(s.files[0].dirty);
+        assert!(PluginUndo::prepare(&s, &preview.edit, &Catalog::default()).is_err());
+        batch.commit(&mut s, true);
+        assert!(s.open_tabs.is_empty());
+        assert!(!s.files[0].dirty);
+        assert!(s.files[0].content.is_none());
     }
 
     #[test]
@@ -862,7 +1537,7 @@ mod tests {
                 new_text: "beta".to_owned(),
             },
         ];
-        let updated = apply_text_edits(content, &edits).unwrap();
+        let updated = TextEdit::apply_all(content, &edits).unwrap();
         assert_eq!(updated, "const alpha = 1;\nconst beta = 2;\n");
     }
 
@@ -879,16 +1554,64 @@ mod tests {
                 new_text: "baz".to_owned(),
             },
         ];
-        assert!(apply_text_edits(content, &overlapping).is_err());
+        assert!(TextEdit::apply_all(content, &overlapping).is_err());
         let out_of_bounds = vec![TextEdit {
             range: range(3, 0, 1),
             new_text: "x".to_owned(),
         }];
-        assert!(apply_text_edits(content, &out_of_bounds).is_err());
+        assert!(TextEdit::apply_all(content, &out_of_bounds).is_err());
+    }
+
+    #[test]
+    fn plugin_edits_use_utf16_columns_and_reject_split_surrogates() {
+        let content = "🌍demo\r\n🚀demo";
+        let edit = |start| TextEdit {
+            range: range(1, start, 6),
+            new_text: "done".into(),
+        };
+        assert_eq!(
+            TextEdit::apply_all(content, &[edit(2)]).unwrap(),
+            "🌍demo\r\n🚀done"
+        );
+        assert!(TextEdit::apply_all(content, &[edit(1)]).is_err());
+    }
+
+    #[test]
+    fn outline_queries_activate_symbols_without_a_server_or_provider() {
+        let mut language = open_deveco_core::plugin::Language::default();
+        assert!(!has_symbols(&language));
+        language.queries.outline = "(function_definition) @item".into();
+        assert!(has_symbols(&language));
+    }
+
+    #[test]
+    fn matching_text_after_an_edit_does_not_authorize_a_stale_reply() {
+        let snapshot = SharedString::from(String::from("1"));
+        let path = Path::new("memo.ts");
+        let mut state = IdeState {
+            screen: AppScreen::Workspace,
+            active_file_index: Some(0),
+            ..Default::default()
+        };
+        state.files.push(FileEntry {
+            full_path: path.to_owned(),
+            path: "memo.ts".into(),
+            display_name: "memo.ts".into(),
+            content: Some(snapshot.clone()),
+            language: LanguageId::TypeScript,
+            dirty: false,
+            pinned: false,
+        });
+        assert!(same_revision(&state, path, &snapshot));
+        state.files[0].content = Some(SharedString::from(String::from("1")));
+        assert!(!same_revision(&state, path, &snapshot));
     }
 
     #[test]
     fn symbol_word_at_extracts_identifier_around_column() {
+        assert_eq!(symbol_word_at("🌍test", 0, 2).as_deref(), Some("test"));
+        assert_eq!(symbol_word_at("🌍test", 0, 1), None);
+        assert_eq!(char_before_cursor("🌍test(x)", 0, 7), Some('('));
         assert_eq!(
             symbol_word_at("  greet('hi');", 0, 3).as_deref(),
             Some("greet")
@@ -896,4 +1619,3 @@ mod tests {
         assert_eq!(symbol_word_at("  greet('hi');", 0, 99).as_deref(), None);
     }
 }
-

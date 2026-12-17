@@ -2,7 +2,7 @@
 
 - **路径**：[../crates/core/](../crates/core/)
 - **定位**：全工作区唯一共享抽象层，**不得依赖任何业务模块**。
-- **外部依赖**：无（纯 Rust 标准库）。
+- **外部依赖**：只使用 `serde` 和 `serde_json` 描述共享数据。Core 没有工作区内部依赖。
 
 ---
 
@@ -19,16 +19,23 @@
 | [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与诊断领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`、`UiInspectorNode`、`FaultLogSummary`） |
 | [../crates/core/src/model/debug.rs](../crates/core/src/model/debug.rs) | 调试领域 DTO（后端类型、断点、栈帧、作用域、变量与调试会话快照/配置/句柄） |
 | [../crates/core/src/model/event.rs](../crates/core/src/model/event.rs) | 事件、预览与性能分析领域 DTO（`IdeEvent`、`LogRecordLevel`、`PreviewState`、`PreviewNode`、`PreviewSnapshot`、`ProfileSampleKind`、`ProfileHotspot`、`ProfileReport`） |
+| [plugin/mod.rs](../crates/core/src/plugin/mod.rs) | `PluginService`、插件目录快照、条件、请求与响应 |
+| [plugin/protocol.rs](../crates/core/src/plugin/protocol.rs) | `Dependency`、`DependencyState`、`Language`、`Extension` 与版本化消息 |
+| [plugin/report.rs](../crates/core/src/plugin/report.rs) | Wasm 和本机工具共享的测试与版本控制报告 |
+| [plugin/tools.rs](../crates/core/src/plugin/tools.rs) | `ToolService`、本地工具请求与调试结果 |
 | [../crates/core/src/services.rs](../crates/core/src/services.rs) | 跨模块服务接口 Trait 与聚合容器 `AppServices` |
 
 ---
 
 ## 2. 核心领域模型与服务容器
 
-### 2.1 `AppServices`（12 个后端抽象服务）
+### 2.1 `AppServices`（12 个后端服务与插件服务）
 
-`AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs)）持有 12 个后端抽象引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
+`AppServices`（[../crates/core/src/services.rs](../crates/core/src/services.rs)）持有后端和插件服务引用，由宿主入口（如 `crates/desktop`）装配并注入 `crates/ui`：
 
+- `plugins: Arc<dyn plugin::PluginService>` 提供快照、管理和分发。无插件环境可使用 `Arc::new(plugin::NoPlugins)`。
+- `plugin_tools: Arc<dyn plugin::ToolService>` 负责列举和执行已授权的本机工具。无工具环境使用 `Arc::new(plugin::NoTools)`。
+- `syntax: Arc<dyn SyntaxService>` 通过[独立语法契约](../crates/core/src/syntax.rs)提供文件识别、UTF-8 字节区间着色和文档结构。插件使用 `plugin:<id>` 选择语法，`PluginService::grammar_bytes` 只按当前代号与语言 ID 取得共享字节。无界面的测试宿主可注入 `NoSyntax`。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区全文检索（`search_workspace_text`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_ohpm_install` / `drain_output` / `cancel_active`
@@ -51,8 +58,50 @@
 
 ---
 
+### 2.3 编译与接口变更
+
+组装 `AppServices` 时补充 `syntax`、`plugins` 与 `plugin_tools`。手写 `WorkspaceEdit` 时设置 `snapshot: None` 或使用 `..Default::default()`。插件批量编辑应保留 LSP 返回的快照。`LspService::set_workspace_files` 和 `LspService::index_workspace` 用于替换工作区文件清单和后台构建索引。`ToolResult::Report` 包含测试或 VCS 结果，`BottomTab::Reports` 是对应的工作台标签。
+
 ## 3. 协同修改约定
 
 - **只放契约，不放实现**：禁止在 `crates/core` 中引入文件解析库、数据库驱动或子进程调用。
 - **演进 Trait 时优先提供默认方法或同步更新所有实现方**：修改 Trait 签名后需检查 `crates/ui/src/services.rs` 中的 `FallbackStub` 以及对应业务 Crate。
 - **测试命令**：`cargo test -p open-deveco-core -j 1`
+
+## 4. 插件协议
+
+`open_deveco_core::plugin` 统一定义共享 DTO 和服务契约。`ide` 特性默认启用，包含通用 IDE 领域模型、服务聚合和需要调试模型的 `ToolService`。工作区依赖关闭默认特性，各 IDE crate 显式启用 `ide`。独立[宿主](module-plugin.md)与 [SDK](module-plugin-sdk.md) 只使用插件协议，彼此独立。单独检查插件目标可避免桌面构建时的 Cargo 特性合并。
+
+```bash
+cargo test -p open-deveco-core --no-default-features -j 1
+cargo tree -p demo-tools --target wasm32-wasip2 -e features
+```
+
+### 版本与数据流
+
+- 清单的 `schema_version = 1` 约束 TOML 字段，`api_version` 约束宿主 API 的 SemVer 版本（当前 `1.5.0`），`version` 使用插件自己的 SemVer。新主版本需要保留受支持的旧版解码器或明确拒绝加载。
+- `PluginService::catalog()` 返回 `Arc<Catalog>`。注册表变更会发布新一代快照。UI 与 LSP 从同一份快照取语言、命令、菜单、主题和扩展。停用的插件只保留管理信息。读取、筛选、菜单开合都不进入 Wasm。
+- [host.rs](../crates/core/src/plugin/host.rs) 定义 `HostCall`、`HostOptions`、`Project`、`SyntaxNode`、`HostEvent`。`PluginService::set_project` 只接收当前根目录的工程模型。宿主和 SDK 共用协议，SDK 无需启用 `ide` 特性。
+- `Catalog::language_targets` 返回文件所属语言族和具体语言。`providers_for_path` 枚举附加服务，不改变文件的主语言。内置插件用 `PluginInfo.builtin` 标识，禁用后 `Catalog.builtin_languages` 保持为真，以免独立模式的默认服务重新启用。
+- 每次调用携带快照的 `generation`。宿主在任务开始前和返回后检查版本，UI 在应用编辑前还要核对文档、选区与内容。独立调用方传 0 时，宿主使用当前代。
+- [WIT 接口](../crates/plugin-sdk/wit/extension.wit) 定义 `invoke-v1` 函数。SDK 在 JSON 中传递 `Request`、`Response` 及获准的私有存储快照。语言行列从零开始，列按 UTF-16 计算，语义高亮范围按 UTF-8 字节计算。插件无权持有编辑器的句柄。一次命令只能替换触发时选中的文本，宿主负责撤销与焦点。
+
+| 请求 | 选择方式 | 返回值 |
+| --- | --- | --- |
+| `command` | `command` 为具名 ID，`data.location` 为菜单位置，默认命令面板 | 可带 `message`、`replace_selection`、`data.panel` |
+| 语言回调 | `kind` 是清单列出的提供方，`language` 是语言 ID | `data` 承载 LSP 风格的结果，格式化返回文本 |
+| `editor` | `command` 是已声明的自定义编辑器 ID | 返回 `data.panel`，具有编辑权限的提交可携带 `data.editor.text` |
+| `service`、`serviceResult` | 仅宿主可分发的服务调用与返回 | 服务端只收到显式输入，客户端通过 `data.result` 接收结果 |
+| `extension` | `command` 为具体贡献 ID，`data` 为调用方显式传入的数据 | `data` 按扩展点约定解码 |
+
+`ToolRequest.operation` 使用 [TestRequest](../crates/core/src/plugin/report.rs) 区分整组运行、发现和单个用例。测试结果采用 `ToolReport::Tests`，变更采用 `ToolReport::Changes`。`ToolAction` 的 `test_cases`、`test_debug` 和 `discovery_events` 分别描述用例操作、用户配置的调试绑定和允许触发发现的事件 ID。只有启用 `ide` 的宿主使用 `ToolService`，通用报告结构也可供 SDK 使用。
+
+### 菜单表达式
+
+`when` 控制可见性，`enable_when` 控制可用性。命令条件与菜单条件同时生效，宿主调度前复查。支持 `language == "demo"`、`resource.filename == "Demofile"`、`resource.isDirectory`、`editor.hasSelection`、`editor.readOnly`、`editor.view == "example.demo-tools.editor"`，允许单个前置 `!`，先计算 `&&` 再计算 `||`。清单解析时校验，表达式上限 1024 字节，禁止任意脚本。
+
+`editor.context`、`editorTab.context`、`projectTree.context`、`toolbar`、`statusBar` 按组、顺序、命令 ID 排列。主菜单支持 `menu.file`、`menu.view`、`menu.code`、`menu.build`、`menu.run`、`menu.tools`、`menu.help`。所有命令默认出现在 `commandPalette`，显式菜单可以进一步限制。内置快捷键与系统保留组合优先。
+
+## 插件 API 1.6
+
+`plugin::psi` 和 `plugin::refactor` 定义节点身份、编辑动作、输入快照、修改计划和冲突。`plugin::coverage` 统一行、分支、函数位置与命中统计。`plugin::vcs` 定义读写操作和结果，确认凭证不跨 Wasm 边界。SDK 只依赖可移植协议。启用 IDE 功能后，通过 `SyntaxService::syntax_tree`、`LspService::refactor`、`ToolService::vcs` 和 `ProjectService::git_vcs` 连接实现。

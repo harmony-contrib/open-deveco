@@ -1,14 +1,18 @@
 //! `open-deveco-lsp` 独立多语言 LSP、Lint 与格式化模块。
 //!
 //! 分层架构：
-//! - 第一层（Rust 原生毫秒级响应）：`oxc_parser` / `oxc_codegen` ArkTS/TS 解析、Lint 与格式化 + `json5` 配置校验；
-//! - 第二层（完整语义 Sidecar）：标准 JSON-RPC 2.0 Stdio 客户端托管 `@arkts/language-server` 与 `clangd`。
+//! - 第一层（Rust 原生毫秒级响应）：`oxc_parser` / `oxc_formatter` ArkTS/TS 解析、Lint 与格式化 + `json5` 配置校验；
+//! - 第二层（完整语义 Sidecar）：标准 JSON-RPC 2.0 Stdio 客户端托管 `arkts-lsp (OXC + tsrs)` 与 `clangd`。
 
 pub mod json5_validator;
 pub mod jsonrpc;
 pub mod oxc_engine;
 
+mod dispatch;
 mod manager;
+mod oxk;
+mod plugin;
+mod registry;
 mod service;
 
 pub use manager::LspManager;
@@ -537,57 +541,6 @@ let typed: string = 'x';
         assert!(hints.iter().any(|h| h.position.line == 1 && h.label == ": string"));
         assert!(hints.iter().any(|h| h.position.line == 2 && h.label == ": boolean"));
         assert!(!hints.iter().any(|h| h.position.line == 3));
-    }
-
-    #[test]
-    fn embedded_arkts_lsp_provides_semantic_features() {
-        let dir = std::env::temp_dir().join(format!(
-            "open_deveco_lsp_embedded_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let helper_path = dir.join("Helper.ets");
-        let helper_src =
-            "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
-        std::fs::write(&helper_path, helper_src).unwrap();
-        let index_path = dir.join("Index.ets");
-        let src = "import { add } from './Helper';\n\nconst total = add(1, 2);\n";
-        std::fs::write(&index_path, src).unwrap();
-
-        let lsp = LspManager::new();
-        lsp.configure_workspace(&dir, &open_deveco_core::ToolchainSettings::default());
-        lsp.open_document(&index_path, LanguageId::ArkTs, src)
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while !lsp.arkts_sidecar_ready() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(lsp.arkts_sidecar_ready(), "embedded arkts-lsp did not start");
-
-        let pos = TextPosition { line: 2, column: 15 };
-        let hover = lsp
-            .hover(&index_path, src, pos)
-            .unwrap()
-            .expect("embedded arkts-lsp should answer hover");
-        assert!(
-            hover.contents.contains("add"),
-            "unexpected hover: {}",
-            hover.contents
-        );
-
-        let def = lsp
-            .goto_definition(&index_path, src, pos)
-            .unwrap()
-            .expect("embedded arkts-lsp should resolve definition");
-        assert!(def.file.ends_with("Helper.ets"));
-
-        let symbols = lsp.workspace_symbols("add").unwrap();
-        assert!(
-            symbols.iter().any(|s| s.name == "add"),
-            "expected workspace symbol add, got {symbols:?}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

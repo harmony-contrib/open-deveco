@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -38,23 +38,36 @@ pub fn write_dap_frame<W: Write>(writer: &mut W, payload: &Value) -> CoreResult<
 pub fn read_dap_frame<R: BufRead>(reader: &mut R) -> CoreResult<Option<Value>> {
     let mut content_length: Option<usize> = None;
     let mut header_line = String::new();
+    let mut remaining = 8192_u64;
     loop {
         header_line.clear();
         let n = reader
+            .by_ref()
+            .take(remaining)
             .read_line(&mut header_line)
             .map_err(|e| CoreError::ProcessFailed(format!("failed to read DAP header: {e}")))?;
         if n == 0 {
             return Ok(None);
         }
+        remaining -= n as u64;
+        if remaining == 0 {
+            return Err(CoreError::ProcessFailed("Oversized DAP header".into()));
+        }
         let trimmed = header_line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("Content-Length") {
-                if let Ok(len) = v.trim().parse::<usize>() {
-                    content_length = Some(len);
-                }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.eq_ignore_ascii_case("Content-Length")
+        {
+            let len = v
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| CoreError::ProcessFailed("Invalid DAP content length".into()))?;
+            if len > 16 * 1024 * 1024 || content_length.replace(len).is_some() {
+                return Err(CoreError::ProcessFailed(
+                    "Invalid or oversized DAP frame".into(),
+                ));
             }
         }
     }
@@ -123,38 +136,58 @@ pub fn resolve_dap_adapter(toolchain: &ToolchainSettings, native_lldb: bool) -> 
     None
 }
 
-type PendingMap = HashMap<i64, mpsc::Sender<CoreResult<Value>>>;
+#[derive(Default)]
+struct PendingMap {
+    requests: HashMap<i64, mpsc::Sender<CoreResult<Value>>>,
+    // A child may close stdout before the very first request is enqueued.
+    closed: Option<CoreError>,
+}
 
 pub struct DapClient {
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: mpsc::SyncSender<Value>,
+    terminate_debuggee: bool,
     next_seq: AtomicI64,
     pending: Arc<Mutex<PendingMap>>,
     child: Mutex<Option<Child>>,
 }
 
 impl DapClient {
-    pub fn spawn_stdio(program: &Path, args: &[&str], cwd: Option<&Path>) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+    pub fn spawn_stdio(
+        program: &Path,
+        args: &[&str],
+        cwd: Option<&Path>,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::spawn_process(program, args, cwd, false)
+    }
+
+    pub(super) fn spawn_process(
+        program: &Path,
+        args: &[&str],
+        cwd: Option<&Path>,
+        terminate_debuggee: bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
         let mut child = cmd.spawn().map_err(|e| {
             CoreError::ProcessFailed(format!("failed to spawn {}: {e}", program.display()))
         })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            CoreError::ProcessFailed("DAP child stdin unavailable".to_owned())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            CoreError::ProcessFailed("DAP child stdout unavailable".to_owned())
-        })?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            reap(child);
+            return Err(CoreError::ProcessFailed(
+                "DAP child pipes unavailable".into(),
+            ));
+        };
         Ok(Self::from_streams(
             Box::new(stdin),
             Box::new(BufReader::new(stdout)),
             Some(child),
+            terminate_debuggee,
         ))
     }
 
@@ -168,25 +201,40 @@ impl DapClient {
             Box::new(stream),
             Box::new(BufReader::new(reader_stream)),
             None,
+            false,
         ))
     }
 
     fn from_streams(
-        writer: Box<dyn Write + Send>,
+        mut writer: Box<dyn Write + Send>,
         mut reader: Box<dyn BufRead + Send>,
         child: Option<Child>,
+        terminate_debuggee: bool,
     ) -> (Arc<Self>, mpsc::Receiver<Value>) {
-        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(PendingMap::default()));
         let pending_reader = Arc::clone(&pending);
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
 
+        // A sidecar may stop reading its stdin. Keep writes off the caller
+        // thread so the launch deadline can still cancel and reap that process.
+        let (outgoing, requests) = mpsc::sync_channel::<Value>(64);
         let client = Arc::new(Self {
-            writer: Arc::new(Mutex::new(writer)),
+            writer: outgoing,
+            terminate_debuggee,
             next_seq: AtomicI64::new(1),
             pending,
             child: Mutex::new(child),
         });
 
+        let pending_writer = Arc::clone(&client.pending);
+        thread::spawn(move || {
+            for message in requests {
+                if let Err(error) = write_dap_frame(&mut writer, &message) {
+                    fail_pending(&pending_writer, error);
+                    break;
+                }
+            }
+        });
         thread::spawn(move || {
             loop {
                 match read_dap_frame(&mut reader) {
@@ -194,10 +242,13 @@ impl DapClient {
                         let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
                         match msg_type {
                             "response" => {
-                                if let Some(req_seq) = msg.get("request_seq").and_then(Value::as_i64) {
+                                if let Some(req_seq) =
+                                    msg.get("request_seq").and_then(Value::as_i64)
+                                {
                                     let tx = pending_reader
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner())
+                                        .requests
                                         .remove(&req_seq);
                                     if let Some(tx) = tx {
                                         let ok = msg
@@ -205,7 +256,8 @@ impl DapClient {
                                             .and_then(Value::as_bool)
                                             .unwrap_or(false);
                                         if ok {
-                                            let body = msg.get("body").cloned().unwrap_or(Value::Null);
+                                            let body =
+                                                msg.get("body").cloned().unwrap_or(Value::Null);
                                             let _ = tx.send(Ok(body));
                                         } else {
                                             let err = msg
@@ -219,18 +271,26 @@ impl DapClient {
                                 }
                             }
                             "event" => {
-                                let _ = ev_tx.send(msg);
+                                let Ok(()) = ev_tx.send(msg) else {
+                                    fail_pending(
+                                        &pending_reader,
+                                        CoreError::ProcessFailed(
+                                            "DAP event receiver closed".into(),
+                                        ),
+                                    );
+                                    break;
+                                };
                             }
                             _ => {}
                         }
                     }
-                    Ok(None) | Err(_) => {
-                        let mut guard = pending_reader.lock().unwrap_or_else(|e| e.into_inner());
-                        for (_, tx) in guard.drain() {
-                            let _ = tx.send(Err(CoreError::ProcessFailed(
-                                "DAP transport closed".to_owned(),
-                            )));
-                        }
+                    result => {
+                        fail_pending(
+                            &pending_reader,
+                            result.err().unwrap_or_else(|| {
+                                CoreError::ProcessFailed("DAP transport closed".into())
+                            }),
+                        );
                         break;
                     }
                 }
@@ -240,55 +300,51 @@ impl DapClient {
         (client, ev_rx)
     }
 
-    pub fn request(&self, command: &str, arguments: Value) -> CoreResult<Value> {
+    pub(super) fn begin(&self, command: &str, arguments: Value) -> CoreResult<Pending<'_>> {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(seq, tx);
-
+        let (tx, response) = mpsc::channel();
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(error) = &pending.closed {
+                return Err(error.clone());
+            }
+            pending.requests.insert(seq, tx);
+        }
+        let request = Pending {
+            client: self,
+            seq,
+            response,
+        };
         let payload = json!({
             "seq": seq,
             "type": "request",
             "command": command,
-            "arguments": arguments,
+            "arguments": arguments
         });
+        self.writer
+            .try_send(payload)
+            .map_err(|e| CoreError::ProcessFailed(format!("DAP writer unavailable: {e}")))?;
+        Ok(request)
+    }
 
-        {
-            let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(err) = write_dap_frame(&mut *w, &payload) {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&seq);
-                return Err(err);
-            }
-        }
+    pub fn request(&self, command: &str, arguments: Value) -> CoreResult<Value> {
+        self.begin(command, arguments)?
+            .response
+            .recv_timeout(Duration::from_secs(8))
+            .map_err(|_| CoreError::ProcessFailed(format!("DAP request '{command}' timed out")))?
+    }
 
-        rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
-            self.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&seq);
-            CoreError::ProcessFailed(format!("DAP request '{command}' timed out"))
-        })?
+    pub(super) fn initialize_args(adapter_id: &str) -> Value {
+        json!({
+            "clientID":"open-deveco","clientName":"Open-DevEco","adapterID":adapter_id,
+            "linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path",
+            "supportsVariableType":true,"supportsRunInTerminalRequest":false,
+            "supportsStartDebuggingRequest":false
+        })
     }
 
     pub fn initialize(&self, adapter_id: &str) -> CoreResult<Value> {
-        self.request(
-            "initialize",
-            json!({
-                "clientID": "open-deveco",
-                "clientName": "Open-DevEco",
-                "adapterID": adapter_id,
-                "linesStartAt1": true,
-                "columnsStartAt1": true,
-                "pathFormat": "path",
-                "supportsVariableType": true,
-                "supportsRunInTerminalRequest": false
-            }),
-        )
+        self.request("initialize", Self::initialize_args(adapter_id))
     }
 
     pub fn attach(&self, args: Value) -> CoreResult<Value> {
@@ -299,11 +355,7 @@ impl DapClient {
         self.request("configurationDone", json!({}))
     }
 
-    pub fn set_breakpoints(
-        &self,
-        file: &Path,
-        lines: &[u32],
-    ) -> CoreResult<Vec<SourceBreakpoint>> {
+    pub fn set_breakpoints(&self, file: &Path, lines: &[u32]) -> CoreResult<Vec<SourceBreakpoint>> {
         let bps: Vec<Value> = lines.iter().map(|&line| json!({ "line": line })).collect();
         let body = self.request(
             "setBreakpoints",
@@ -443,7 +495,8 @@ impl DapClient {
                             .get("variablesReference")
                             .and_then(Value::as_i64)
                             .unwrap_or(0);
-                        let expensive = s.get("expensive").and_then(Value::as_bool).unwrap_or(false);
+                        let expensive =
+                            s.get("expensive").and_then(Value::as_bool).unwrap_or(false);
                         Some(DebugScope {
                             name,
                             variables_reference,
@@ -471,7 +524,11 @@ impl DapClient {
                 arr.iter()
                     .filter_map(|v| {
                         let name = v.get("name").and_then(Value::as_str)?.to_owned();
-                        let value = v.get("value").and_then(Value::as_str).unwrap_or("").to_owned();
+                        let value = v
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
                         let var_type = v.get("type").and_then(Value::as_str).map(str::to_owned);
                         let variables_reference = v
                             .get("variablesReference")
@@ -507,11 +564,87 @@ impl DapClient {
     }
 
     pub fn disconnect(&self) {
-        let _ = self.request("disconnect", json!({ "terminateDebuggee": true }));
-        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Ok(request) = self.begin(
+            "disconnect",
+            json!({"terminateDebuggee":self.terminate_debuggee}),
+        ) {
+            // A crashed adapter should not block UI teardown.
+            let _ = request.response.recv_timeout(Duration::from_secs(1));
         }
+        self.shutdown();
+    }
+
+    pub(super) fn shutdown(&self) {
+        if let Some(child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            reap(child);
+        }
+    }
+}
+
+impl Drop for DapClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn reap(mut child: Child) {
+    if let Err(error) = child.kill() {
+        log::debug!("DAP child termination: {error}");
+    }
+    if let Err(error) = child.wait() {
+        log::warn!("Failed to reap DAP child: {error}");
+    }
+}
+
+fn fail_pending(pending: &Mutex<PendingMap>, error: CoreError) {
+    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+    pending.closed.get_or_insert_with(|| error.clone());
+    for (_, tx) in pending.requests.drain() {
+        let _ = tx.send(Err(error.clone()));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn closing_event_receiver_releases_pending_requests() {
+    let (reader, mut adapter) = std::io::pipe().unwrap();
+    let (client, events) = DapClient::from_streams(
+        Box::new(std::io::sink()),
+        Box::new(BufReader::new(reader)),
+        None,
+        false,
+    );
+    let pending = client.begin("launch", json!({})).unwrap();
+    drop(events);
+    write_dap_frame(
+        &mut adapter,
+        &json!({"type":"event", "event":"initialized"}),
+    )
+    .unwrap();
+    let result = pending
+        .response
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    assert!(
+        matches!(result, Err(CoreError::ProcessFailed(message)) if message == "DAP event receiver closed")
+    );
+    assert!(client.begin("threads", json!({})).is_err());
+}
+
+pub(super) struct Pending<'a> {
+    client: &'a DapClient,
+    seq: i64,
+    pub(super) response: mpsc::Receiver<CoreResult<Value>>,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.client
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requests
+            .remove(&self.seq);
     }
 }
 
@@ -549,8 +682,9 @@ pub fn apply_dap_event(
             snap.frames = frames;
             snap.scopes = scopes;
             snap.variables = variables;
-            snap.console_lines
-                .push(format!("[dap] Paused (thread={thread_id}, reason={reason})"));
+            snap.console_lines.push(format!(
+                "[dap] Paused (thread={thread_id}, reason={reason})"
+            ));
         }
         "continued" => {
             let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());

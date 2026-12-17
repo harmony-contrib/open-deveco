@@ -90,25 +90,68 @@ pub fn active_content() -> SharedString {
     })
 }
 
-pub(super) fn language_for_editor(lang: LanguageId) -> SharedString {
-    match lang {
+fn editor_language(file: &FileEntry) -> SharedString {
+    crate::highlighter::editor_language_name(&file.full_path, file.language).into()
+}
+
+pub fn plugin_language_id(name: &str) -> String {
+    let path = Path::new(name);
+    let catalog = app_services().plugins.catalog();
+    match LanguageId::from_path(path, &catalog) {
         LanguageId::ArkTs => "arkts",
         LanguageId::TypeScript => "typescript",
-        LanguageId::Json5 => "json",
+        LanguageId::Json5 => "json5",
         LanguageId::Cpp => "cpp",
-        LanguageId::Cangjie | LanguageId::Rust => "rust",
+        LanguageId::Cangjie => "cangjie",
+        LanguageId::Rust => "rust",
+        LanguageId::PlainText => "plaintext",
+        LanguageId::Plugin => {
+            return catalog
+                .language_for_path(path)
+                .map(|l| l.id.clone())
+                .unwrap_or_default();
+        }
     }
-    .into()
+    .to_owned()
+}
+
+/// Rebind open files, inactive tabs and the explorer without recreating buffers.
+pub fn refresh_plugin_languages() {
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    crate::highlighter::register_plugin_languages(&catalog);
+    state().update(|s| {
+        s.plugin_preview = None;
+        s.show_workspace_symbol_modal = false;
+        s.workspace_symbol_results.clear();
+        for file in &mut s.files {
+            if matches!(file.language, LanguageId::Plugin | LanguageId::PlainText) {
+                file.language = LanguageId::from_path(&file.full_path, &catalog);
+            }
+        }
+        for node in &mut s.tree_nodes {
+            if let Some(file) = node.file_index.and_then(|idx| s.files.get(idx)) {
+                node.language = (file.language != LanguageId::PlainText).then_some(file.language);
+            }
+        }
+        // Auxiliary providers may serve native languages too.
+        if s.active_file_index.is_some() {
+            s.code_actions.clear();
+            s.show_code_actions_modal = false;
+            s.signature_help = None;
+            s.reference_results.clear();
+            refresh_active_lsp_analysis(&services, s);
+        }
+    });
+    super::lsp::update_plugin_inventory();
 }
 
 pub fn active_editor_language() -> SharedString {
     state().with(|s| {
-        let lang = s
-            .active_file_index
+        s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(|f| f.language)
-            .unwrap_or(LanguageId::ArkTs);
-        language_for_editor(lang)
+            .map(editor_language)
+            .unwrap_or_else(|| "plaintext".into())
     })
 }
 
@@ -144,12 +187,10 @@ pub fn split_content() -> SharedString {
 
 pub fn split_editor_language() -> SharedString {
     state().with(|s| {
-        let lang = s
-            .split_file_index
+        s.split_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(|f| f.language)
-            .unwrap_or(LanguageId::ArkTs);
-        language_for_editor(lang)
+            .map(editor_language)
+            .unwrap_or_else(|| "plaintext".into())
     })
 }
 
@@ -176,18 +217,27 @@ pub fn rename_target_rel_path() -> SharedString {
 
 pub fn active_language_label() -> SharedString {
     state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| match f.language {
-                LanguageId::ArkTs => "ArkTS",
-                LanguageId::TypeScript => "TypeScript",
-                LanguageId::Json5 => "JSON5",
-                LanguageId::Cpp => "C++",
-                LanguageId::Cangjie => "Cangjie",
-                LanguageId::Rust => "Rust",
-            })
-            .unwrap_or("Plain")
-            .into()
+        let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
+            return "Plain".into();
+        };
+        match file.language {
+            LanguageId::ArkTs => "ArkTS",
+            LanguageId::TypeScript => "TypeScript",
+            LanguageId::Json5 => "JSON5",
+            LanguageId::Cpp => "C++",
+            LanguageId::Cangjie => "Cangjie",
+            LanguageId::Rust => "Rust",
+            LanguageId::PlainText => "Plain",
+            LanguageId::Plugin => {
+                return app_services()
+                    .plugins
+                    .catalog()
+                    .language_for_path(&file.full_path)
+                    .map(|language| language.name.clone().into())
+                    .unwrap_or_else(|| "Plain".into());
+            }
+        }
+        .into()
     })
 }
 
@@ -267,13 +317,21 @@ pub fn select_file(index: usize) {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
-            if entry.content.is_none() {
+            if entry.content.is_none()
+                || (!s.open_tabs.contains(&index)
+                    && !entry.dirty
+                    && super::lsp::plugin_target(entry, &services.plugins.catalog()))
+            {
                 match services.project.read_project_file(&entry.full_path) {
                     Ok(text) => {
                         entry.content = Some(text.into());
                     }
                     Err(err) => {
-                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        let msg = format!(
+                            "{}: {} ({err})",
+                            nsh_core::t!("status.err_read_file"),
+                            entry.path
+                        );
                         s.status_message = StatusText::Custom(msg.clone().into());
                         push_log(s, format!("[fs] {msg}"));
                         return;
@@ -299,18 +357,13 @@ pub fn select_file(index: usize) {
         let _ = services
             .lsp
             .open_document(&full_path, language, loaded_text.as_str());
-        refresh_active_lsp_analysis(&services, s, &full_path, loaded_text.as_str());
-        s.outline = services
-            .project
-            .extract_outline(&full_path, loaded_text.as_str())
-            .unwrap_or_default();
-        s.status_message = StatusText::Custom(
-            format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into(),
-        );
+        refresh_active_lsp_analysis(&services, s);
+        s.status_message =
+            StatusText::Custom(format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into());
     });
 }
 
-pub(super) fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>) {
+fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
     if let Some(active) = s.active_file_index {
         if !s.open_tabs.contains(&active) {
             s.active_file_index = if s.open_tabs.is_empty() {
@@ -329,6 +382,17 @@ pub(super) fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>
             }
         }
     }
+    if previous != s.active_file_index {
+        s.outline.clear();
+        s.diagnostics.clear();
+        s.folding_ranges.clear();
+        if s.active_file_index
+            .and_then(|i| s.files.get(i))
+            .is_some_and(|file| file.content.is_some())
+        {
+            refresh_active_lsp_analysis(&app_services(), s);
+        }
+    }
 }
 
 pub fn close_tab(index: usize) {
@@ -336,11 +400,20 @@ pub fn close_tab(index: usize) {
     state().update(|s| {
         if let Some(file) = s.files.get_mut(index) {
             file.pinned = false;
+            if s.plugin_undo
+                .as_ref()
+                .is_some_and(|undo| undo.contains(&file.full_path))
+            {
+                s.plugin_undo = None;
+            }
+            s.workspace_symbol_results
+                .retain(|symbol| symbol.file != file.full_path);
             let _ = services.lsp.close_document(&file.full_path);
         }
         if let Some(pos) = s.open_tabs.iter().position(|&t| t == index) {
             s.open_tabs.remove(pos);
-            reconcile_open_tabs(s, Some(pos));
+            let previous = s.active_file_index;
+            reconcile_open_tabs(s, Some(pos), previous);
         }
     });
 }
@@ -351,41 +424,60 @@ pub fn close_active_tab() {
     }
 }
 
+/// Keep LSP snapshots (including plugin symbol indexes) in sync with bulk
+/// close operations. Pinned tabs always survive a bulk close.
+fn retain_tabs(s: &mut IdeState, keep: impl Fn(usize, &FileEntry) -> bool) -> usize {
+    let services = app_services();
+    let before = s.open_tabs.len();
+    s.open_tabs.retain(|&idx| {
+        let Some(file) = s.files.get(idx) else {
+            return false;
+        };
+        if file.pinned || keep(idx, file) {
+            return true;
+        }
+        if s.plugin_undo
+            .as_ref()
+            .is_some_and(|undo| undo.contains(&file.full_path))
+        {
+            s.plugin_undo = None;
+        }
+        s.workspace_symbol_results
+            .retain(|symbol| symbol.file != file.full_path);
+        if let Err(err) = services.lsp.close_document(&file.full_path) {
+            log::warn!("LSP close: {err}");
+        }
+        false
+    });
+    before - s.open_tabs.len()
+}
+
 pub fn close_other_tabs(keep_index: usize) {
     state().update(|s| {
-        s.open_tabs
-            .retain(|&idx| idx == keep_index || s.files.get(idx).is_some_and(|f| f.pinned));
+        let previous = s.active_file_index;
+        retain_tabs(s, |idx, _| idx == keep_index);
         if s.open_tabs.contains(&keep_index) {
             s.active_file_index = Some(keep_index);
         }
-        reconcile_open_tabs(s, None);
+        reconcile_open_tabs(s, None, previous);
         s.status_message = StatusText::Key("status.closed_other_tabs");
     });
 }
 
 pub fn close_all_tabs() {
     state().update(|s| {
-        s.open_tabs
-            .retain(|&idx| s.files.get(idx).is_some_and(|f| f.pinned));
-        reconcile_open_tabs(s, None);
+        let previous = s.active_file_index;
+        retain_tabs(s, |_, _| false);
+        reconcile_open_tabs(s, None, previous);
         s.status_message = StatusText::Key("status.closed_all_tabs");
     });
 }
 
 pub fn close_unmodified_tabs() {
     state().update(|s| {
-        let mut closed = 0usize;
-        s.open_tabs.retain(|&idx| {
-            let keep = s
-                .files
-                .get(idx)
-                .is_some_and(|f| f.pinned || f.dirty);
-            if !keep {
-                closed += 1;
-            }
-            keep
-        });
-        reconcile_open_tabs(s, None);
+        let previous = s.active_file_index;
+        let closed = retain_tabs(s, |_, file| file.dirty);
+        reconcile_open_tabs(s, None, previous);
         s.status_message = StatusText::Custom(
             format!("{}{closed}", nsh_core::t!("status.closed_unmodified_tabs")).into(),
         );
@@ -431,9 +523,15 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
             return;
         };
         let (value, label) = match kind {
-            CopyPathKind::Absolute => (file.full_path.display().to_string(), nsh_core::t!("status.copy_abs")),
+            CopyPathKind::Absolute => (
+                file.full_path.display().to_string(),
+                nsh_core::t!("status.copy_abs"),
+            ),
             CopyPathKind::Relative => (file.path.to_string(), nsh_core::t!("status.copy_rel")),
-            CopyPathKind::FileName => (file.display_name.to_string(), nsh_core::t!("status.copy_name")),
+            CopyPathKind::FileName => (
+                file.display_name.to_string(),
+                nsh_core::t!("status.copy_name"),
+            ),
         };
         let _ = set_clipboard_text(value.clone());
         s.status_message = StatusText::Custom(
@@ -454,7 +552,11 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
                 match services.project.read_project_file(&entry.full_path) {
                     Ok(text) => entry.content = Some(text.into()),
                     Err(err) => {
-                        let msg = format!("{}: {} ({err})", nsh_core::t!("status.err_read_file"), entry.path);
+                        let msg = format!(
+                            "{}: {} ({err})",
+                            nsh_core::t!("status.err_read_file"),
+                            entry.path
+                        );
                         s.status_message = StatusText::Custom(msg.clone().into());
                         push_log(s, format!("[fs] {msg}"));
                         return;
@@ -464,6 +566,14 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             (entry.display_name.clone(), entry.path.clone())
         };
         if !s.open_tabs.contains(&index) {
+            let entry = &s.files[index];
+            if let Err(err) = services.lsp.open_document(
+                &entry.full_path,
+                entry.language,
+                entry.content.as_deref().unwrap_or(""),
+            ) {
+                log::warn!("LSP split editor open: {err}");
+            }
             s.open_tabs.push(index);
         }
         s.split_mode = Some(dir);
@@ -472,9 +582,8 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             SplitDirection::Right => "status.split_right_done",
             SplitDirection::Down => "status.split_down_done",
         };
-        s.status_message = StatusText::Custom(
-            format!("{}{display_name}", nsh_core::t!(dir_key)).into(),
-        );
+        s.status_message =
+            StatusText::Custom(format!("{}{display_name}", nsh_core::t!(dir_key)).into());
         push_log(s, format!("[editor] Split -> {rel_path}"));
     });
 }
@@ -507,7 +616,12 @@ pub fn open_in_system_app(index: usize) {
         };
         let _ = nsh_core::element::open_path(&file.full_path);
         s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.opened_in_app"), file.display_name).into(),
+            format!(
+                "{}{}",
+                nsh_core::t!("status.opened_in_app"),
+                file.display_name
+            )
+            .into(),
         );
         push_log(s, format!("[os] Open path: {}", file.full_path.display()));
     });
@@ -613,7 +727,8 @@ pub fn commit_rename_tab() {
             .project
             .rename_project_file(&file.full_path, &new_full_path)
         {
-            s.rename_error = Some(format!("{}: {err}", nsh_core::t!("status.err_rename_failed")).into());
+            s.rename_error =
+                Some(format!("{}: {err}", nsh_core::t!("status.err_rename_failed")).into());
             return;
         }
 
@@ -622,47 +737,46 @@ pub fn commit_rename_tab() {
             Some((dir_prefix, _)) => format!("{dir_prefix}/{new_name}").into(),
             None => new_name.clone().into(),
         };
-        let new_lang = infer_language_from_name(&new_name);
+        let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
 
         if let Some(entry) = s.files.get_mut(idx) {
             entry.full_path = new_full_path;
             entry.path = new_rel.clone();
             entry.display_name = new_name.clone().into();
-            if let Some(lang) = new_lang {
-                entry.language = lang;
+            entry.language = new_lang;
+            if let Some(text) = &entry.content {
+                s.workspace_symbol_results
+                    .retain(|symbol| symbol.file != file.full_path);
+                let _ = services.lsp.close_document(&file.full_path);
+                let _ = services.lsp.open_document(&entry.full_path, new_lang, text);
             }
         }
         for node in &mut s.tree_nodes {
             if node.file_index == Some(idx) {
                 node.id = new_rel.clone();
                 node.name = new_name.clone().into();
-                if let Some(lang) = new_lang {
-                    node.language = Some(lang);
-                }
+                node.language = (new_lang != LanguageId::PlainText).then_some(new_lang);
             }
+        }
+
+        if s.active_file_index == Some(idx) {
+            refresh_active_lsp_analysis(&services, s);
         }
 
         s.rename_target = None;
         s.rename_draft.clear();
         s.rename_error = None;
         s.status_message = StatusText::Custom(
-            format!("{}{} -> {}", nsh_core::t!("status.renamed_file"), old_rel, new_rel).into(),
+            format!(
+                "{}{} -> {}",
+                nsh_core::t!("status.renamed_file"),
+                old_rel,
+                new_rel
+            )
+            .into(),
         );
         push_log(s, format!("[fs] Renamed {} -> {}", old_rel, new_rel));
     });
-}
-
-pub(super) fn infer_language_from_name(name: &str) -> Option<LanguageId> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "ets" => Some(LanguageId::ArkTs),
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(LanguageId::TypeScript),
-        "json5" | "json" => Some(LanguageId::Json5),
-        "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => Some(LanguageId::Cpp),
-        "cj" => Some(LanguageId::Cangjie),
-        "rs" => Some(LanguageId::Rust),
-        _ => None,
-    }
 }
 
 pub fn update_active_content(next: SharedString) {
@@ -682,26 +796,44 @@ pub fn update_active_content(next: SharedString) {
             file.dirty = true;
             (file.full_path.clone(), file.language)
         };
+        if s.plugin_undo
+            .as_ref()
+            .is_some_and(|undo| undo.contains(&full_path))
+        {
+            s.plugin_undo = None;
+        }
         let _ = services
             .lsp
             .change_document(&full_path, language, next.as_str());
-        refresh_active_lsp_analysis(&services, s, &full_path, next.as_str());
-        s.outline = services
-            .project
-            .extract_outline(&full_path, next.as_str())
-            .unwrap_or_default();
+        refresh_active_lsp_analysis(&services, s);
     });
     refresh_signature_help();
 }
 
 pub fn update_split_content(next: SharedString) {
+    let services = app_services();
     state().update(|s| {
-        if let Some(idx) = s.split_file_index {
-            if let Some(file) = s.files.get_mut(idx) {
-                if file.content.as_ref() != Some(&next) {
-                    file.content = Some(next);
-                    file.dirty = true;
-                }
+        if let Some(idx) = s.split_file_index
+            && let Some(file) = s.files.get_mut(idx)
+            && file.content.as_ref() != Some(&next)
+        {
+            if s.plugin_undo
+                .as_ref()
+                .is_some_and(|undo| undo.contains(&file.full_path))
+            {
+                s.plugin_undo = None;
+            }
+            if let Err(err) =
+                services
+                    .lsp
+                    .change_document(&file.full_path, file.language, next.as_str())
+            {
+                log::warn!("LSP split editor update: {err}");
+            }
+            file.content = Some(next);
+            file.dirty = true;
+            if s.active_file_index == Some(idx) {
+                refresh_active_lsp_analysis(&services, s);
             }
         }
     });
@@ -731,7 +863,11 @@ pub fn save_active_file() {
         };
         match write_res {
             Ok(()) => {
+                if let Some(history) = s.plugin_undo.as_mut() {
+                    history.saved(&full_path, &snapshot);
+                }
                 log::info!("Saved active file {}", rel_path);
+                crate::plugins::saved(&full_path);
                 let _ = services.project.save_local_history(
                     &s.project.root,
                     rel_path.as_str(),
@@ -739,9 +875,7 @@ pub fn save_active_file() {
                     None,
                 );
                 s.preview_revision = s.preview_revision.wrapping_add(1);
-                if let Ok(diags) = services.lsp.lint_document(&full_path, snapshot.as_str()) {
-                    s.diagnostics = diags;
-                }
+                refresh_active_lsp_analysis(&services, s);
                 s.status_message = StatusText::Custom(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
                 );
@@ -759,33 +893,32 @@ pub fn save_active_file() {
 }
 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
+    // Use the normal open path for indexed files as well. This registers
+    // the formerly unopened buffer with the LSP and reloads clean stale tabs.
+    let existing = state().with(|s| {
+        s.files
+            .iter()
+            .position(|f| f.full_path == file)
+            .or_else(|| {
+                let canonical = file.canonicalize().ok()?;
+                s.files
+                    .iter()
+                    .position(|f| f.full_path.canonicalize().is_ok_and(|p| p == canonical))
+            })
+    });
+    if let Some(idx) = existing {
+        select_file(idx);
+        state().update(|s| {
+            if s.active_file_index == Some(idx) {
+                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+                s.status_message =
+                    StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
+            }
+        });
+        return;
+    }
     let services = app_services();
     state().update(|s| {
-        let canon = file.canonicalize().unwrap_or_else(|_| file.clone());
-        if let Some(idx) = s.files.iter().position(|f| {
-            f.full_path == file
-                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
-        }) {
-            if let Some(entry) = s.files.get_mut(idx) {
-                if entry.content.is_none() {
-                    if let Ok(text) = services.project.read_project_file(&entry.full_path) {
-                        entry.content = Some(text.into());
-                    }
-                }
-            }
-            if !s.open_tabs.contains(&idx) {
-                s.open_tabs.push(idx);
-            }
-            s.active_file_index = Some(idx);
-            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
-            if let Some(content) = s.files.get(idx).and_then(|f| f.content.clone()) {
-                refresh_active_lsp_analysis(&services, s, &file, content.as_str());
-            }
-            s.status_message = StatusText::Custom(
-                format!("{}:{line}:{column}", file.display()).into(),
-            );
-            return;
-        }
         if file.is_file() {
             if let Ok(text) = services.project.read_project_file(&file) {
                 let rel = file
@@ -797,7 +930,7 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                     .and_then(|n| n.to_str())
                     .unwrap_or("file")
                     .to_owned();
-                let language = infer_language_from_name(&name).unwrap_or(LanguageId::ArkTs);
+                let language = LanguageId::from_path(&file, &services.plugins.catalog());
                 let idx = s.files.len();
                 s.files.push(FileEntry {
                     full_path: file.clone(),
@@ -812,10 +945,9 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 s.active_file_index = Some(idx);
                 s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
                 let _ = services.lsp.open_document(&file, language, &text);
-                refresh_active_lsp_analysis(&services, s, &file, &text);
-                s.status_message = StatusText::Custom(
-                    format!("{}:{line}:{column}", file.display()).into(),
-                );
+                refresh_active_lsp_analysis(&services, s);
+                s.status_message =
+                    StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
             }
         }
     });
@@ -847,11 +979,16 @@ pub fn take_pending_jump() -> Option<(u32, u32)> {
 }
 
 pub fn open_tab_by_path(full_path: &Path) {
-    let canon = full_path.canonicalize().unwrap_or_else(|_| full_path.to_path_buf());
+    let canon = full_path
+        .canonicalize()
+        .unwrap_or_else(|_| full_path.to_path_buf());
     let idx_opt = state().with(|s| {
         s.files.iter().position(|f| {
             f.full_path == full_path
-                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
+                || f.full_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| f.full_path.clone())
+                    == canon
         })
     });
     if let Some(idx) = idx_opt {
@@ -909,18 +1046,21 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
             s.status_message = StatusText::Custom(format!("{err}").into());
             return;
         }
+        if s.plugin_undo
+            .as_ref()
+            .is_some_and(|history| history.contains(&entry.full_path))
+        {
+            s.plugin_undo = None;
+        }
+        crate::plugins::saved(&entry.full_path);
         entry.content = Some(new_content.clone().into());
         entry.dirty = false;
         let full_path = entry.full_path.clone();
         let language = entry.language;
-        let _ = services.lsp.change_document(&full_path, language, &new_content);
-        if let Ok(diags) = services.lsp.lint_document(&full_path, &new_content) {
-            s.diagnostics = diags;
-        }
-        s.outline = services
-            .project
-            .extract_outline(&full_path, &new_content)
-            .unwrap_or_default();
+        let _ = services
+            .lsp
+            .change_document(&full_path, language, &new_content);
+        refresh_active_lsp_analysis(&services, s);
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.status_message = StatusText::Custom(status_msg.clone().into());
         push_log(s, status_msg);
@@ -952,4 +1092,50 @@ pub fn git_modal() -> Option<(usize, String)> {
 
 pub fn close_git_modal() {
     state().update(|s| s.git_modal = None);
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn closing_unmodified_tabs_retires_only_their_symbols() {
+        let mut s = IdeState::default();
+        for (i, name) in ["pinned.demo", "dirty.demo", "old.demo"]
+            .into_iter()
+            .enumerate()
+        {
+            s.open_tabs.push(i);
+            s.files.push(FileEntry {
+                full_path: PathBuf::from(name),
+                path: name.into(),
+                display_name: name.into(),
+                language: LanguageId::Plugin,
+                content: None,
+                dirty: i == 1,
+                pinned: i == 0,
+            });
+            s.workspace_symbol_results.push(WorkspaceSymbol {
+                file: PathBuf::from(name),
+                name: name.into(),
+                container: None,
+                kind: Default::default(),
+                range: Default::default(),
+            });
+        }
+        s.active_file_index = Some(2);
+        s.outline.push(OutlineSymbol {
+            name: "old".into(),
+            kind: "function".into(),
+            line: 1,
+            depth: 0,
+        });
+        assert_eq!(retain_tabs(&mut s, |_, file| file.dirty), 1);
+        reconcile_open_tabs(&mut s, None, Some(2));
+        assert_eq!(s.active_file_index, Some(0));
+        assert_eq!(s.open_tabs, vec![0, 1]);
+        assert!(s.outline.is_empty());
+        assert_eq!(s.workspace_symbol_results.len(), 2);
+        assert_eq!(s.workspace_symbol_results[1].name, "dirty.demo");
+    }
 }

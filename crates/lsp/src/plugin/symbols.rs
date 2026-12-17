@@ -1,0 +1,273 @@
+//! DocumentSymbol → structure view and a searchable index of open documents.
+use std::path::Path;
+
+use open_deveco_core::{
+    CoreError, CoreResult, OutlineSymbol, TextPosition, TextRange, WorkspaceSymbol,
+};
+use serde_json::{Value, json};
+
+use super::{Document, LspManager, jsonrpc};
+
+const MAX_SYMBOLS: usize = 4096;
+const MAX_DEPTH: usize = 32;
+
+impl Document<'_> {
+    pub(crate) fn read_symbols(&self) -> CoreResult<Symbols> {
+        let lang = self.language()?;
+        if !lang.queries.outline.is_empty()
+            && !lang.providers.iter().any(|kind| kind == "documentSymbol")
+            && let Some(syntax) = &self.manager.plugins.syntax
+        {
+            self.check_generation()?;
+            let tree = syntax.structure(&format!("plugin:{}", lang.id), self.path, self.text)?;
+            self.check_generation()?;
+            return Ok(Symbols {
+                outline: tree.outline,
+                index: tree.symbols,
+            });
+        }
+        self.query(
+            "documentSymbol",
+            TextPosition::default(),
+            json!({}),
+            |data| Symbols::decode(self.path, self.text, data),
+            |client| Symbols::decode(self.path, self.text, &client.document_symbols(self.path)?),
+        )
+    }
+}
+
+impl LspManager {
+    /// Keep externally supplied URIs inside this server's document grant.
+    /// Only an explicit workspaceSymbol subscription may launch a new process
+    /// for search alone. Implicit support is probed on live connections.
+    pub(crate) fn server_symbols(
+        &self,
+        registry: &crate::registry::Registry,
+        index: usize,
+        query: &str,
+    ) -> CoreResult<Vec<WorkspaceSymbol>> {
+        use crate::registry::{Method, Source};
+        let catalog = &registry.catalog;
+        let language = &catalog.languages[index];
+        let matches = |path: &Path| {
+            let kind = open_deveco_core::LanguageId::from_path(path, catalog);
+            registry
+                .chain(path, kind, Method::WorkspaceSymbol)
+                .iter()
+                .any(|b| b.source == Source::Extension(index))
+        };
+        let document = {
+            let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+            docs.iter()
+                .find(|(path, _)| matches(path))
+                .map(|(path, doc)| (path.clone(), doc.content.clone()))
+        };
+        let Some((path, content)) = document else {
+            return Ok(vec![]);
+        };
+        let doc = self.provider_document(&path, &content, catalog.clone(), index)?;
+        let Some(server) = &doc.server else {
+            return Ok(vec![]);
+        };
+        let client = if language.methods.is_empty() {
+            let conn = server.connection.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(Ok(client)) = conn.client.get() else {
+                return Ok(vec![]);
+            };
+            if !client.supports_workspace_symbols {
+                return Ok(vec![]);
+            }
+            client.clone()
+        } else {
+            doc.client(server)?
+        };
+        doc.check_generation()?;
+        let mut items = client.workspace_symbols(query)?;
+        doc.check_generation()?;
+        let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+        let disk = self.plugins.disk.read().unwrap_or_else(|e| e.into_inner());
+        items.truncate(MAX_SYMBOLS);
+        items.retain(|item| {
+            (docs.contains_key(&item.file)
+                || language.index_workspace
+                    && disk.generation == catalog.generation
+                    && disk.files.contains(&item.file))
+                && matches(&item.file)
+        });
+        Ok(items)
+    }
+
+    /// Symbol search never has to invoke or wait for Wasm providers.
+    pub(crate) fn indexed_plugin_symbols(&self, query: &str) -> Vec<WorkspaceSymbol> {
+        let Some(service) = &self.plugins.service else {
+            return Vec::new();
+        };
+        let generation = service.catalog().generation;
+        let query = query.trim().to_lowercase();
+        let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+        let mut indexed: Vec<_> = docs
+            .iter()
+            .filter_map(|(path, doc)| {
+                let (revision, symbols) = doc.plugin_symbols.as_ref()?;
+                (*revision == generation).then_some((path, symbols))
+            })
+            .collect();
+        let disk = self.plugins.disk.read().unwrap_or_else(|e| e.into_inner());
+        if disk.generation == generation && disk.ready {
+            indexed.extend(
+                disk.entries
+                    .iter()
+                    .filter(|(path, _)| !docs.contains_key(*path))
+                    .map(|(path, entry)| (path, &entry.symbols)),
+            );
+        }
+        indexed.sort_unstable_by_key(|(path, _)| *path);
+        indexed
+            .into_iter()
+            .flat_map(|(_, symbols)| symbols)
+            .filter(|item| query.is_empty() || item.name.to_lowercase().contains(&query))
+            .take(MAX_SYMBOLS)
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Symbols {
+    pub(crate) outline: Vec<OutlineSymbol>,
+    pub(crate) index: Vec<WorkspaceSymbol>,
+}
+
+fn invalid() -> CoreError {
+    CoreError::InvalidInput("invalid document symbol".into())
+}
+
+fn label(value: &str) -> CoreResult<&str> {
+    if value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+impl Symbols {
+    pub(super) fn decode(path: &Path, text: &str, data: &Value) -> CoreResult<Self> {
+        let mut symbols = Self::default();
+        if data.is_null() {
+            return Ok(symbols);
+        }
+        symbols.append(path, data, 0, None)?;
+        // Validate UTF-16 in one pass. Parent and child ranges may overlap,
+        // so validate sorted endpoints, not the ranges as disjoint spans.
+        let mut points: Vec<_> = symbols
+            .index
+            .iter()
+            .flat_map(|s| [s.range.start, s.range.end])
+            .collect();
+        points.sort_unstable_by_key(|p| (p.line, p.column));
+        TextRange::byte_ranges(
+            text,
+            points.into_iter().map(|p| TextRange { start: p, end: p }),
+        )?;
+        Ok(symbols)
+    }
+
+    fn append(
+        &mut self,
+        path: &Path,
+        data: &Value,
+        depth: usize,
+        parent: Option<&str>,
+    ) -> CoreResult<()> {
+        const KINDS: &[&str] = &[
+            "file",
+            "module",
+            "namespace",
+            "package",
+            "class",
+            "method",
+            "property",
+            "field",
+            "constructor",
+            "enum",
+            "interface",
+            "function",
+            "variable",
+            "constant",
+            "string",
+            "number",
+            "boolean",
+            "array",
+            "object",
+            "key",
+            "null",
+            "enumMember",
+            "struct",
+            "event",
+            "operator",
+            "typeParameter",
+        ];
+        for item in data.as_array().ok_or_else(invalid)? {
+            if depth >= MAX_DEPTH || self.index.len() >= MAX_SYMBOLS {
+                return Err(invalid());
+            }
+            let name = label(item["name"].as_str().ok_or_else(invalid)?)?;
+            let kind = item["kind"]
+                .as_u64()
+                .filter(|n| (1..=26).contains(n))
+                .ok_or_else(invalid)?;
+            // Accept both hierarchical DocumentSymbol and flat SymbolInformation,
+            // always binding the result to the local document, never a guest URI.
+            let value = item
+                .get("selectionRange")
+                .or_else(|| item.get("range"))
+                .unwrap_or(&item["location"]["range"]);
+            let range = jsonrpc::parse_range_value(value).ok_or_else(invalid)?;
+            if (range.start.line, range.start.column) > (range.end.line, range.end.column) {
+                return Err(invalid());
+            }
+            self.outline.push(OutlineSymbol {
+                name: name.into(),
+                kind: KINDS[kind as usize - 1].into(),
+                line: range.start.line.checked_add(1).ok_or_else(invalid)?,
+                depth,
+            });
+            let container = parent
+                .or_else(|| item["containerName"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(label)
+                .transpose()?;
+            self.index.push(WorkspaceSymbol {
+                name: name.into(),
+                kind: jsonrpc::completion_kind_from_symbol_kind(kind),
+                container: container.map(str::to_owned),
+                file: path.to_owned(),
+                range,
+            });
+            if !item["children"].is_null() {
+                self.append(path, &item["children"], depth + 1, Some(name))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flat_symbols_are_document_local_and_out_of_bounds_are_rejected() {
+        let path = Path::new("file.demo");
+        let mut data = json!([{
+            "name": "name", "kind": 12,
+            "location": { "uri":"file:///other", "range": {
+                "start": { "line": 0, "character": 2 }, "end": { "line": 0, "character": 6 }
+            }}
+        }]);
+        let symbols = Symbols::decode(path, "🌍name", &data).unwrap();
+        assert_eq!(symbols.index[0].file, path);
+        assert!(Symbols::decode(path, "🌍", &data).is_err());
+        data[0]["location"]["range"]["start"]["character"] = json!(1);
+        assert!(Symbols::decode(path, "🌍name", &data).is_err());
+    }
+}

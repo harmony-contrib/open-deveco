@@ -1,0 +1,17 @@
+# Tree Notes
+group 应用 {
+  标题 = "欢迎"
+  enabled = true
+
+  group 网络 {
+    retries = 3
+    timeout = 2.5
+  }
+
+  arkts ```
+    const ready: boolean = true;
+    function status(): string {
+      return ready ? 'Ready' : 'Waiting';
+    }
+  ```
+}

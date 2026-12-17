@@ -1,0 +1,664 @@
+//! Embedded Settings pages. The settings host owns navigation, padding and scrolling.
+use nsh_base::{button, theme, theme_overrides};
+use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use open_deveco_core::plugin::{Catalog, DependencyState, PluginInfo, Theme};
+
+use crate::{
+    controls::{
+        badge_pill, empty_state_card, lucide_icon, primary_button, primary_icon_button,
+        secondary_button, secondary_icon_button, text_field, version_badge,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+};
+
+use super::{
+    controller::{catalog, management_error, mutate, ui_state},
+    form::Form,
+    manager::{heading, note},
+};
+
+fn busy() -> bool {
+    ui_state().with(|state| state.busy)
+}
+
+fn install() {
+    let title = nsh_core::t!("plugins.install");
+    spawn(async move {
+        match pick_paths(OpenDialog::folders().title(title)).await {
+            Ok(Some(paths)) => {
+                if let Some(dir) = paths.into_iter().next() {
+                    mutate(move |service| service.install(&dir).map(|_| ()));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => management_error(error.to_string()),
+        }
+    });
+}
+
+fn permission_label(permission: &str) -> String {
+    let key = match permission {
+        "editor.read-selection" => "plugins.read_selection",
+        "editor.read-document" => "plugins.read_document",
+        "editor.replace-selection" => "plugins.replace_selection",
+        "editor.edit-document" => "plugins.edit_document",
+        "process.language-server" => "plugins.language_server",
+        "storage.private" => "plugin_tools.storage",
+        "editor.index-workspace" => "plugin_tools.index_workspace",
+        "extension.ide.events" => "plugin_tools.events",
+        "syntax.read" => "plugins.syntax_read",
+        "syntax.write" => "refactor.write",
+        "vcs.write" => "refactor.vcs_write",
+        "vcs.read" => "refactor.vcs_read",
+        "extension.vcs.provider" => "refactor.vcs_provider",
+        "project.read" => "plugins.project_read",
+        "workspace.read" => "plugins.workspace_read",
+        "workspace.write" => "plugins.workspace_write",
+        "network.https" => "plugins.network_https",
+        "host.events" => "plugins.host_events",
+        "extension.plugin.events" => "plugins.plugin_events",
+        _ if permission.starts_with("service.call.") => {
+            return format!(
+                "{} · {}",
+                nsh_core::t!("plugins.service_call"),
+                permission.trim_start_matches("service.call.")
+            );
+        }
+        "editor.read-workspace" => "plugin_tools.read_workspace",
+        "editor.edit-workspace" => "plugin_tools.edit_workspace",
+        "extension.debug.adapter" => "plugin_tools.adapter",
+        "extension.mcp.server" => "plugin_tools.mcp",
+        "extension.run.task" | "extension.vcs.action" | "extension.test.runner" => {
+            "plugin_tools.command"
+        }
+        _ => return permission.to_owned(),
+    };
+    nsh_core::t!(key)
+}
+
+fn preferences(
+    plugin: &PluginInfo,
+    generation: u64,
+    expanded: Signal<Option<String>>,
+    locale: &str,
+) -> impl IntoElement {
+    let provider = plugin.id.clone();
+    let checked = provider.clone();
+    let open = computed(move || expanded.with(|id| id.as_ref() == Some(&checked)));
+    let id = provider.clone();
+    let form = Form::settings(plugin, locale);
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .pt_2()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .child(view().flex_row().child(secondary_icon_button(
+            Lucide::Settings,
+            tr("plugins.configure"),
+            move || {
+                expanded.set((!open.get()).then(|| id.clone()));
+            },
+        )))
+        .child(when(
+            move || open.get(),
+            move || {
+                let mut body = view().w_full().min_w(px(0.0)).flex_col().gap_3();
+                for input in form.render(&provider, busy) {
+                    body = body.child(input);
+                }
+                let save_id = provider.clone();
+                let reset_id = provider.clone();
+                let draft = form.clone();
+                let valid = form.clone();
+                body.child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            primary_button(tr("plugins.save_settings"), move || {
+                                let Some(values) = draft.values() else { return };
+                                let id = save_id.clone();
+                                mutate(move |host| host.set_settings(&id, generation, values));
+                            })
+                            .disabled(move || busy() || valid.values().is_none()),
+                        )
+                        .child(
+                            secondary_button(tr("plugins.reset_settings"), move || {
+                                let id = reset_id.clone();
+                                mutate(move |host| {
+                                    host.set_settings(&id, generation, Default::default())
+                                });
+                            })
+                            .disabled(busy),
+                        ),
+                )
+            },
+        ))
+}
+
+fn plugin_card(
+    plugin: &PluginInfo,
+    snapshot: &Catalog,
+    expanded: Signal<Option<String>>,
+    locale: &str,
+) -> impl IntoElement {
+    let enabled = plugin.enabled;
+    let authorized = plugin.authorized || enabled;
+    let builtin = plugin.builtin;
+    let offer_workspace = !builtin && !authorized && snapshot.workspace_active;
+    let generation = snapshot.generation;
+    let scoped = plugin.id.clone();
+    let id = plugin.id.clone();
+    let reload = id.clone();
+    let uninstall = id.clone();
+    let mut card = view()
+        .w_full()
+        .min_w(px(0.0))
+        .p_4()
+        .rounded(|| theme().radius)
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(|| theme().border)
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(lucide_icon(Lucide::Puzzle, 16.0, || color(theme().ring)))
+                .child(heading(SharedString::from(
+                    plugin.localized_name(locale).to_owned(),
+                )))
+                .child(version_badge(SharedString::from(plugin.version.clone())))
+                .child(view().flex_1())
+                .child(badge_pill(
+                    tr(if enabled && plugin.workspace_only {
+                        "plugins.scoped"
+                    } else if enabled {
+                        "plugins.enabled"
+                    } else if authorized {
+                        "plugins.blocked"
+                    } else {
+                        "plugins.disabled"
+                    }),
+                    move || {
+                        if enabled {
+                            crate::theme::SUCCESS
+                        } else {
+                            theme().muted_foreground
+                        }
+                    },
+                )),
+        )
+        .child(note(SharedString::from(plugin.id.clone())));
+    if builtin {
+        card = card.child(note(tr("plugins.builtin_plugin")));
+    }
+    if plugin.signed {
+        card = card.child(note(tr("plugin_tools.verified")));
+    }
+    let description = plugin.localized_description(locale);
+    if !description.is_empty() {
+        card = card.child(note(SharedString::from(description.to_owned())));
+    }
+    if !plugin.dependencies.is_empty() {
+        card = card.child(heading(tr("plugins.dependencies")));
+        for dependency in &plugin.dependencies {
+            let state = match dependency.state {
+                DependencyState::Active => "plugins.enabled",
+                DependencyState::Disabled => "plugins.disabled",
+                DependencyState::Missing => "plugins.missing",
+                DependencyState::Incompatible => "plugins.incompatible",
+                DependencyState::Blocked => "plugins.blocked",
+                DependencyState::Cycle => "plugins.cycle",
+            };
+            let key = if dependency.optional {
+                "plugins.optional"
+            } else {
+                "plugins.required"
+            };
+            let version = dependency
+                .installed_version
+                .as_ref()
+                .map(|v| format!(" ({v})"))
+                .unwrap_or_default();
+            let label = format!("{} {}", dependency.id, dependency.version);
+            card = card.child(note(move || {
+                SharedString::from(format!(
+                    "{label} · {} · {}{version}",
+                    nsh_core::t!(key),
+                    nsh_core::t!(state)
+                ))
+            }));
+        }
+    }
+    if let Some(reason) = &plugin.error {
+        card = card.child(
+            text(SharedString::from(reason.clone()))
+                .text_size(px(12.5))
+                .text_color(|| theme().destructive),
+        );
+    }
+    if plugin.host.persistent {
+        card = card.child(note(tr("plugins.persistent_guest")));
+    }
+    if !plugin.permissions.is_empty() {
+        card = card.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(lucide_icon(Lucide::ShieldCheck, 13.0, || {
+                    color(theme().ring)
+                }))
+                .child(note(tr("plugins.permissions"))),
+        );
+        for permission in &plugin.permissions {
+            let scopes = match permission.as_str() {
+                "workspace.read" => Some(&plugin.host.read),
+                "workspace.write" => Some(&plugin.host.write),
+                "network.https" => Some(&plugin.host.hosts),
+                _ => None,
+            };
+            let permission = permission.clone();
+            card = card.child(note(move || {
+                SharedString::from(permission_label(&permission))
+            }));
+            for scope in scopes.into_iter().flatten() {
+                card = card.child(view().pl_4().child(note(SharedString::from(scope.clone()))));
+            }
+        }
+    }
+    let toggle_label = if authorized {
+        "plugins.disable"
+    } else if offer_workspace {
+        "plugins.global"
+    } else if plugin.permissions.is_empty() {
+        "plugins.enable"
+    } else {
+        "plugins.allow_enable"
+    };
+    let toggle = move || {
+        let id = id.clone();
+        mutate(move |host| host.set_enabled(&id, !authorized));
+    };
+    let button = if authorized || offer_workspace {
+        secondary_button(tr(toggle_label), toggle)
+    } else {
+        primary_icon_button(Lucide::Check, tr(toggle_label), toggle)
+    };
+    let mut card = card.child(
+        view()
+            .pt_1()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(when(
+                move || offer_workspace,
+                move || {
+                    let id = scoped.clone();
+                    primary_icon_button(Lucide::Check, tr("plugins.workspace"), move || {
+                        let id = id.clone();
+                        mutate(move |host| host.enable_in_workspace(&id, generation));
+                    })
+                    .disabled(busy)
+                },
+            ))
+            .child(button.disabled(busy))
+            .child(when(
+                move || !builtin,
+                move || {
+                    let reload = reload.clone();
+                    let uninstall = uninstall.clone();
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            secondary_icon_button(
+                                Lucide::RefreshCw,
+                                tr("plugins.reload"),
+                                move || {
+                                    let id = reload.clone();
+                                    mutate(move |host| host.reload(&id));
+                                },
+                            )
+                            .disabled(busy),
+                        )
+                        .child(
+                            secondary_icon_button(
+                                Lucide::Trash,
+                                tr("plugins.uninstall"),
+                                move || {
+                                    let id = uninstall.clone();
+                                    mutate(move |host| host.uninstall(&id));
+                                },
+                            )
+                            .disabled(busy),
+                        )
+                },
+            )),
+    );
+    if !plugin.settings.is_empty() {
+        card = card.child(preferences(plugin, generation, expanded, locale));
+    }
+    card
+}
+
+fn operation_status() -> impl IntoElement {
+    dynamic(|| {
+        ui_state().with(|state| {
+            if state.busy {
+                return vec![note(tr("plugins.busy")).into_element()];
+            }
+            let Some(message) = &state.error else {
+                return Vec::new();
+            };
+            vec![
+                text(SharedString::from(message.clone()))
+                    .text_size(px(12.5))
+                    .text_color(|| theme().destructive)
+                    .into_element(),
+            ]
+        })
+    })
+}
+
+pub(crate) fn settings_plugins() -> impl IntoElement {
+    let query = signal(String::new());
+    let expanded = signal(None::<String>);
+    let locale = computed(crate::store::ui_language);
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_col()
+        .gap_3()
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .test_id("plugin-search")
+                        .placeholder(tr_string("plugins.search"))
+                        .value(move || query.get())
+                        .on_change(move |value: &str| query.set(value.to_owned())),
+                )
+                .child(
+                    secondary_icon_button(
+                        Lucide::RefreshCw,
+                        tr("plugin_tools.sources"),
+                        scan_sources,
+                    )
+                    .disabled(busy),
+                )
+                .child(
+                    primary_icon_button(Lucide::FolderPlus, tr("plugins.install"), install)
+                        .disabled(busy),
+                ),
+        )
+        .child(operation_status())
+        .child(releases(query))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(heading(tr("plugins.installed")))
+                .child(version_badge(|| {
+                    SharedString::from(catalog().plugins.len().to_string())
+                })),
+        )
+        .child(dynamic(move || {
+            let snapshot = catalog();
+            if snapshot.plugins.is_empty() {
+                return vec![
+                    empty_state_card(Lucide::Puzzle, tr("plugins.empty"), tr("plugins.trust"))
+                        .into_element(),
+                ];
+            }
+            let search = query.get().trim().to_lowercase();
+            let mut cards = vec![note(tr("plugins.trust")).into_element()];
+            for plugin in &snapshot.plugins {
+                if search.is_empty()
+                    || [
+                        plugin.localized_name(locale.get().tag()),
+                        plugin.localized_description(locale.get().tag()),
+                        &plugin.name,
+                        &plugin.id,
+                        &plugin.description,
+                    ]
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(&search))
+                {
+                    cards.push(
+                        plugin_card(plugin, &snapshot, expanded, locale.get().tag()).into_element(),
+                    );
+                }
+            }
+            if cards.len() == 1 {
+                cards.push(note(tr("plugins.no_results")).into_element());
+            }
+            cards
+        }))
+}
+
+/// A tiny editor swatch uses the actual theme tokens. Missing colors inherit
+/// the IDE defaults, never the currently selected plugin's palette.
+fn theme_swatch(candidate: Option<&Theme>, base: &Tokens) -> impl IntoElement {
+    let swatch = |key: &str| {
+        candidate
+            .and_then(|t| t.colors.get(key))
+            .and_then(|color| color.strip_prefix('#'))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .map(|rgb| AdaptiveColor::rgb(rgb, rgb))
+            .or_else(|| base.color(key))
+            .expect("built-in theme requires colors for the swatch")
+    };
+    let line = |width, tint: AdaptiveColor| view().w(px(width)).h(px(3.0)).rounded_full().bg(tint);
+    view()
+        .w(px(64.0))
+        .h(px(40.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(|| theme().border)
+        .overflow_hidden()
+        .flex_row()
+        .bg(swatch("background"))
+        .child(view().w(px(12.0)).h_full().bg(swatch("sidebar")))
+        .child(
+            view()
+                .pl_1p5()
+                .h_full()
+                .flex_col()
+                .justify_center()
+                .gap_1()
+                .child(line(26.0, swatch("primary")))
+                .child(line(37.0, swatch("foreground")))
+                .child(line(18.0, swatch("ring"))),
+        )
+}
+
+fn theme_choice(candidate: Option<&Theme>, active: bool, base: &Tokens) -> impl IntoElement {
+    let id = candidate.map(|t| t.id.clone());
+    let (title, hint) = match candidate {
+        Some(t) => (t.name.clone(), t.plugin_id.clone()),
+        None => (
+            nsh_core::t!("plugins.builtin"),
+            nsh_core::t!("plugins.builtin_hint"),
+        ),
+    };
+    button()
+        .w_full()
+        .p_3()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .rounded(|| theme().radius)
+        .border_1()
+        .border_color(move || if active { theme().ring } else { theme().border })
+        .bg(move || {
+            if active {
+                theme().sidebar_primary
+            } else {
+                theme().card
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .selected(active)
+        .disabled(busy)
+        .on_press(move || {
+            if !active {
+                let id = id.clone();
+                mutate(move |host| host.set_theme(id.as_deref()));
+            }
+        })
+        .child(theme_swatch(candidate, base))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .gap_1()
+                .child(heading(SharedString::from(title)))
+                .child(note(SharedString::from(hint))),
+        )
+        .child(when(
+            move || active,
+            || lucide_icon(Lucide::Check, 17.0, || color(theme().ring)),
+        ))
+}
+
+pub(crate) fn settings_themes() -> impl IntoElement {
+    let base = theme_overrides(crate::theme::DEVECO_THEME_JSON).expect("invalid IDE theme");
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_col()
+        .gap_2()
+        .child(heading(tr("plugins.colors")))
+        .child(operation_status())
+        .child(dynamic(move || {
+            let snapshot = catalog();
+            let active = snapshot.active_theme.as_ref();
+            std::iter::once(None)
+                .chain(snapshot.themes.iter().map(Some))
+                .map(|theme| {
+                    theme_choice(theme, theme.map(|t| &t.id) == active, &base).into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
+}
+
+/// Only read user-configured sources on explicit request. This task outlives
+/// the tab if the user navigates elsewhere before verification completes.
+fn scan_sources() {
+    if busy() {
+        return;
+    }
+    let generation = catalog().generation;
+    ui_state().update(|s| {
+        s.busy = true;
+        s.error = None;
+        s.releases = None;
+    });
+    super::background_task(
+        |service| service.available_updates(),
+        move |result| {
+            let current = catalog().generation == generation;
+            ui_state().update(|s| {
+                s.busy = false;
+                if current {
+                    match result {
+                        Ok(releases) => s.releases = Some(releases),
+                        Err(err) => s.error = Some(err),
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn releases(query: Signal<String>) -> impl IntoElement {
+    dynamic(move || {
+        let Some(candidates) = ui_state().with(|s| s.releases.clone()) else {
+            return Vec::new();
+        };
+        let search = query.get().trim().to_lowercase();
+        let mut cards = vec![
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(heading(tr("plugin_tools.candidates")))
+                .child(secondary_button(tr("plugins.done"), || {
+                    ui_state().update(|s| s.releases = None)
+                }))
+                .into_element(),
+        ];
+        if candidates.is_empty() {
+            cards.push(note(tr("plugin_tools.no_updates")).into_element());
+            return cards;
+        }
+        for release in candidates {
+            if ![&release.id, &release.name, &release.description]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&search))
+            {
+                continue;
+            }
+            let button = if release.installed_version.is_some() {
+                "plugin_tools.upgrade"
+            } else {
+                "plugin_tools.install"
+            };
+            let mut card = view()
+                .w_full()
+                .p_3()
+                .flex_col()
+                .gap_2()
+                .rounded(|| theme().radius)
+                .border_1()
+                .border_color(|| theme().ring)
+                .child(heading(SharedString::from(format!(
+                    "{}  {}",
+                    release.name, release.version
+                ))))
+                .child(note(SharedString::from(release.id.clone())))
+                .child(note(tr("plugin_tools.verified")));
+            if !release.description.is_empty() {
+                card = card.child(note(SharedString::from(release.description.clone())));
+            }
+            for perm in &release.permissions {
+                let perm = perm.clone();
+                card = card.child(note(move || SharedString::from(permission_label(&perm))));
+            }
+            cards.push(
+                card.child(
+                    view().flex_row().child(
+                        primary_button(tr(button), move || {
+                            let selected = release.clone();
+                            mutate(move |service| service.install_release(&selected));
+                        })
+                        .disabled(busy),
+                    ),
+                )
+                .into_element(),
+            );
+        }
+        if cards.len() == 1 {
+            cards.push(note(tr("plugins.no_results")).into_element());
+        }
+        cards
+    })
+}

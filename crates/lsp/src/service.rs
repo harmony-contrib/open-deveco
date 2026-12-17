@@ -7,8 +7,9 @@ use open_deveco_core::{
 };
 
 use crate::json5_validator;
-use crate::manager::{LspManager, OpenDoc};
+use crate::manager::LspManager;
 use crate::oxc_engine;
+use crate::registry::{Adapter, Method, Source};
 
 impl LspService for LspManager {
     fn name(&self) -> &'static str {
@@ -16,182 +17,67 @@ impl LspService for LspManager {
     }
 
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
-        *self.workspace_root.write().unwrap_or_else(|e| e.into_inner()) =
-            Some(workspace_root.to_path_buf());
-        *self.toolchain.write().unwrap_or_else(|e| e.into_inner()) = toolchain.clone();
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        guard.arkts_generation = guard.arkts_generation.wrapping_add(1);
-        if let Some(old) = guard.arkts.take() {
-            old.shutdown();
-        }
-        if let Some(old) = guard.clangd.take() {
-            old.shutdown();
-        }
-        guard.arkts_probed = false;
-        guard.arkts_starting = false;
-        guard.clangd_probed = false;
-        log::info!(
-            "Configured LSP workspace at {}",
-            workspace_root.display()
-        );
+        self.configure_backends(Some(workspace_root), toolchain);
     }
 
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
-        log::info!("LSP open_document ({language:?}): {}", path.display());
-        self.docs.write().unwrap_or_else(|e| e.into_inner()).insert(
-            path.to_path_buf(),
-            OpenDoc {
-                language,
-                content: content.to_owned(),
-                version: 1,
-            },
-        );
-
-        match language {
-            LanguageId::ArkTs | LanguageId::TypeScript => {
-                let ready = self.ensure_arkts_sidecar();
-                if ready {
-                    if let Some(client) = self
-                        .sidecars
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .arkts
-                        .as_ref()
-                    {
-                        let _ = client.did_open(path, language, content);
-                    }
-                }
-            }
-            LanguageId::Cpp => {
-                self.ensure_clangd_sidecar();
-                if let Some(client) = self
-                    .sidecars
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clangd
-                    .as_ref()
-                {
-                    let _ = client.did_open(path, language, content);
-                }
-            }
-            LanguageId::Json5 | LanguageId::Cangjie | LanguageId::Rust => {}
-        }
+        self.sync_document(path, language, content);
         Ok(())
     }
 
     fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
-        let next_ver = {
-            let mut docs = self.docs.write().unwrap_or_else(|e| e.into_inner());
-            let entry = docs.entry(path.to_path_buf()).or_insert_with(|| OpenDoc {
-                language,
-                content: String::new(),
-                version: 0,
-            });
-            entry.language = language;
-            entry.content = content.to_owned();
-            entry.version += 1;
-            entry.version
-        };
-
-        let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        match language {
-            LanguageId::ArkTs | LanguageId::TypeScript => {
-                if let Some(c) = guard.arkts.as_ref() {
-                    let _ = c.did_change(path, next_ver, content);
-                }
-            }
-            LanguageId::Cpp => {
-                if let Some(c) = guard.clangd.as_ref() {
-                    let _ = c.did_change(path, next_ver, content);
-                }
-            }
-            _ => {}
-        }
+        self.sync_document(path, language, content);
         Ok(())
     }
 
     fn close_document(&self, path: &Path) -> CoreResult<()> {
-        let removed = self
-            .docs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(path);
-        if let Some(doc) = removed {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            match doc.language {
-                LanguageId::ArkTs | LanguageId::TypeScript => {
-                    if let Some(c) = guard.arkts.as_ref() {
-                        let _ = c.did_close(path);
-                    }
-                }
-                LanguageId::Cpp => {
-                    if let Some(c) = guard.clangd.as_ref() {
-                        let _ = c.did_close(path);
-                    }
-                }
-                _ => {}
-            }
-        }
+        self.remove_document(path);
         Ok(())
     }
 
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String> {
-        let lang = self.infer_language(path);
-        log::info!("LSP format_document ({lang:?}): {}", path.display());
-        match lang {
+        let route = self.dispatch(path, content);
+        if let Some(result) = route.first(
+            Method::Format,
+            |c| c.format(path, content, 4),
+            |d| d.format(),
+        )? {
+            return Ok(result);
+        }
+        if !route.local_enabled() {
+            return Ok(content.to_owned());
+        }
+        match route.kind {
+            LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
             LanguageId::Json5 => json5_validator::format_json5(content),
-            LanguageId::ArkTs
-            | LanguageId::TypeScript
-            | LanguageId::Cpp
-            | LanguageId::Cangjie
-            | LanguageId::Rust => {
-                oxc_engine::format_source_code(lang, content)
-            }
+            language => oxc_engine::format_source_code(path, language, content),
         }
     }
 
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>> {
-        let lang = self.infer_language(path);
-        let mut diags = match lang {
-            LanguageId::ArkTs | LanguageId::TypeScript => {
-                oxc_engine::lint_arkts_or_ts(path, lang, content)
-            }
-            LanguageId::Json5 => json5_validator::lint_json5(path, content),
-            LanguageId::Cpp => {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .clangd
-                    .as_ref()
-                    .map(|c| c.diagnostics_for(path))
-                    .unwrap_or_default()
-            }
-            LanguageId::Cangjie | LanguageId::Rust => Vec::new(),
-        };
-
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(c) = guard.arkts.as_ref() {
-                let mut sidecar_diags = c.diagnostics_for(path);
-                if c.supports_pull_diagnostics() {
-                    if let Ok(pulled) = c.pull_diagnostics(path) {
-                        sidecar_diags.extend(pulled);
-                    }
+        let route = self.dispatch(path, content);
+        let authoritative = std::cell::Cell::new(false);
+        route.merge(
+            Method::Diagnostics,
+            |adapter, client| {
+                let report = client.document_diagnostics(path);
+                // An empty report from the full typechecker is authoritative.
+                // Separate lint rules still run on top of that report.
+                if report.is_some() && adapter == Adapter::Arkts {
+                    authoritative.set(true);
                 }
-                for sd in sidecar_diags {
-                    if !diags.iter().any(|d| {
-                        d.line == sd.line
-                            && d.column == sd.column
-                            && d.message == sd.message
-                            && d.code == sd.code
-                    }) {
-                        diags.push(sd);
-                    }
+                Ok(report.unwrap_or_default())
+            },
+            |d| d.diagnostics(),
+            |_| match route.kind {
+                LanguageId::Json5 => json5_validator::lint_json5(path, content),
+                kind if route.script() && !authoritative.get() => {
+                    oxc_engine::lint_arkts_or_ts(path, kind, content)
                 }
-            }
-        }
-
-        Ok(diags)
+                _ => vec![],
+            },
+            |d| (d.line, d.column, d.message.clone()),
+        )
     }
 
     fn complete(
@@ -200,53 +86,54 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Vec<CompletionItem>> {
-        let lang = self.infer_language(path);
-        match lang {
-            LanguageId::Json5 => Ok(json5_validator::complete_json5(path, content, pos)),
-            LanguageId::ArkTs | LanguageId::TypeScript => {
-                self.ensure_arkts_sidecar();
-                let sidecar_items = {
-                    let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .arkts
-                        .as_ref()
-                        .and_then(|c| c.complete(path, pos).ok())
-                        .unwrap_or_default()
-                };
-                let docs = self.open_docs_snapshot();
-                let resources = self.resources_snapshot();
-                let sdk_ets_dirs = self.sdk_ets_dirs();
-                if let Some(items) = oxc_engine::refine_import_completions(
-                    path,
-                    content,
-                    pos,
-                    &docs,
-                    Some(&sidecar_items),
-                    &sdk_ets_dirs,
-                ) {
-                    return Ok(items);
+        let route = self.dispatch(path, content);
+        let docs = self.open_docs_snapshot();
+        let sdk_ets_dirs = self.sdk_ets_dirs();
+        let sidecar_items = std::cell::RefCell::new(Vec::<CompletionItem>::new());
+        let mut import_refined: Option<Vec<CompletionItem>> = None;
+        let result = route.merge(
+            Method::Completion,
+            |_, c| {
+                let items = c.complete(path, pos)?;
+                *sidecar_items.borrow_mut() = items.clone();
+                Ok(items)
+            },
+            |d| d.complete(pos),
+            |native| match route.kind {
+                _ if native => vec![],
+                LanguageId::Json5 => json5_validator::complete_json5(path, content, pos),
+                _ if route.script() => {
+                    let sidecar = sidecar_items.borrow();
+                    if let Some(items) = oxc_engine::refine_import_completions(
+                        path,
+                        content,
+                        pos,
+                        &docs,
+                        Some(&sidecar),
+                        &sdk_ets_dirs,
+                    ) {
+                        import_refined = Some(items);
+                        vec![]
+                    } else if !sidecar.is_empty() {
+                        sidecar.clone()
+                    } else {
+                        oxc_engine::complete_arkts(
+                            path,
+                            content,
+                            pos,
+                            &docs,
+                            &self.resources_snapshot(),
+                        )
+                    }
                 }
-                if !sidecar_items.is_empty() {
-                    return Ok(sidecar_items);
-                }
-                Ok(oxc_engine::complete_arkts(
-                    path,
-                    content,
-                    pos,
-                    &docs,
-                    &resources,
-                ))
-            }
-            LanguageId::Cpp => {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(guard
-                    .clangd
-                    .as_ref()
-                    .and_then(|c| c.complete(path, pos).ok())
-                    .unwrap_or_default())
-            }
-            LanguageId::Cangjie | LanguageId::Rust => Ok(Vec::new()),
+                _ => vec![],
+            },
+            |item| item.label.clone(),
+        )?;
+        if let Some(items) = import_refined {
+            return Ok(items);
         }
+        Ok(result)
     }
 
     fn hover(
@@ -255,35 +142,18 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Option<HoverInfo>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar_hover = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.hover(path, pos).ok())
-                    .flatten()
-            };
-            if sidecar_hover.is_some() {
-                return Ok(sidecar_hover);
-            }
-            let docs = self.open_docs_snapshot();
-            let resources = self.resources_snapshot();
+        let route = self.dispatch(path, content);
+        let result = route.first(Method::Hover, |c| c.hover(path, pos), |d| d.hover(pos))?;
+        if result.is_none() && route.script() {
             return Ok(oxc_engine::hover_arkts(
-                path, content, pos, &docs, &resources,
+                path,
+                content,
+                pos,
+                &self.open_docs_snapshot(),
+                &self.resources_snapshot(),
             ));
         }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.hover(path, pos).ok())
-                .flatten());
-        }
-        Ok(None)
+        Ok(result)
     }
 
     fn goto_definition(
@@ -292,35 +162,22 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Option<LocationLink>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar_def = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.goto_definition(path, pos).ok())
-                    .flatten()
-            };
-            if sidecar_def.is_some() {
-                return Ok(sidecar_def);
-            }
-            let docs = self.open_docs_snapshot();
-            let resources = self.resources_snapshot();
+        let route = self.dispatch(path, content);
+        let result = route.first(
+            Method::Definition,
+            |c| c.goto_definition(path, pos),
+            |d| d.goto_definition(pos),
+        )?;
+        if result.is_none() && route.script() {
             return Ok(oxc_engine::goto_definition_local(
-                path, content, pos, &docs, &resources,
+                path,
+                content,
+                pos,
+                &self.open_docs_snapshot(),
+                &self.resources_snapshot(),
             ));
         }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.goto_definition(path, pos).ok())
-                .flatten());
-        }
-        Err(CoreError::NotImplemented("goto_definition for language"))
+        Ok(result)
     }
 
     fn references(
@@ -330,39 +187,34 @@ impl LspService for LspManager {
         pos: TextPosition,
         include_declaration: bool,
     ) -> CoreResult<Vec<LocationLink>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.references(path, pos, include_declaration).ok())
-            };
-            if let Some(items) = sidecar
-                && !items.is_empty()
-            {
-                return Ok(items);
-            }
-            let docs = self.open_docs_snapshot();
-            return Ok(oxc_engine::references_local(
-                path,
-                content,
-                pos,
-                include_declaration,
-                &docs,
-            ));
-        }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.references(path, pos, include_declaration).ok())
-                .unwrap_or_default());
-        }
-        Ok(Vec::new())
+        let route = self.dispatch(path, content);
+        route.merge(
+            Method::References,
+            |_, c| c.references(path, pos, include_declaration),
+            |d| d.references(pos, include_declaration),
+            |native| {
+                if !native && route.script() {
+                    oxc_engine::references_local(
+                        path,
+                        content,
+                        pos,
+                        include_declaration,
+                        &self.open_docs_snapshot(),
+                    )
+                } else {
+                    vec![]
+                }
+            },
+            |v| {
+                (
+                    v.file.clone(),
+                    v.range.start.line,
+                    v.range.start.column,
+                    v.range.end.line,
+                    v.range.end.column,
+                )
+            },
+        )
     }
 
     fn rename(
@@ -372,30 +224,22 @@ impl LspService for LspManager {
         pos: TextPosition,
         new_name: &str,
     ) -> CoreResult<Option<WorkspaceEdit>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.rename(path, pos, new_name).ok().flatten())
-            };
-            if sidecar.is_some() {
-                return Ok(sidecar);
-            }
-            let docs = self.open_docs_snapshot();
-            return oxc_engine::rename_local(path, content, pos, new_name, &docs);
+        let route = self.dispatch(path, content);
+        let result = route.first(
+            Method::Rename,
+            |c| c.rename(path, pos, new_name),
+            |d| d.rename(pos, new_name),
+        )?;
+        if result.is_none() && route.script() {
+            return oxc_engine::rename_local(
+                path,
+                content,
+                pos,
+                new_name,
+                &self.open_docs_snapshot(),
+            );
         }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.rename(path, pos, new_name).ok().flatten()));
-        }
-        Ok(None)
+        Ok(result)
     }
 
     fn code_actions(
@@ -404,35 +248,26 @@ impl LspService for LspManager {
         content: &str,
         range: TextRange,
     ) -> CoreResult<Vec<CodeAction>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.code_actions(path, range).ok())
-            };
-            if let Some(items) = sidecar
-                && !items.is_empty()
-            {
-                return Ok(items);
-            }
-            let docs = self.open_docs_snapshot();
-            return Ok(oxc_engine::code_actions_local(
-                path, lang, content, range, &docs,
-            ));
-        }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.code_actions(path, range).ok())
-                .unwrap_or_default());
-        }
-        Ok(Vec::new())
+        let route = self.dispatch(path, content);
+        route.merge(
+            Method::CodeAction,
+            |_, c| c.code_actions(path, range),
+            |d| d.code_actions(range),
+            |native| {
+                if !native && route.script() {
+                    oxc_engine::code_actions_local(
+                        path,
+                        route.kind,
+                        content,
+                        range,
+                        &self.open_docs_snapshot(),
+                    )
+                } else {
+                    vec![]
+                }
+            },
+            |action| (action.title.clone(), action.kind.clone()),
+        )
     }
 
     fn signature_help(
@@ -441,32 +276,21 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Option<SignatureHelp>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.signature_help(path, pos).ok().flatten())
-            };
-            if sidecar.is_some() {
-                return Ok(sidecar);
-            }
-            let docs = self.open_docs_snapshot();
+        let route = self.dispatch(path, content);
+        let result = route.first(
+            Method::SignatureHelp,
+            |c| c.signature_help(path, pos),
+            |d| d.signature_help(pos),
+        )?;
+        if result.is_none() && route.script() {
             return Ok(oxc_engine::signature_help_local(
-                path, content, pos, &docs,
+                path,
+                content,
+                pos,
+                &self.open_docs_snapshot(),
             ));
         }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.signature_help(path, pos).ok().flatten()));
-        }
-        Ok(None)
+        Ok(result)
     }
 
     fn inlay_hints(
@@ -475,80 +299,165 @@ impl LspService for LspManager {
         content: &str,
         range: TextRange,
     ) -> CoreResult<Vec<InlayHint>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.inlay_hints(path, range).ok())
-            };
-            if let Some(items) = sidecar
-                && !items.is_empty()
-            {
-                return Ok(items);
-            }
-            return Ok(oxc_engine::inlay_hints_local(path, content, range));
-        }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.inlay_hints(path, range).ok())
-                .unwrap_or_default());
-        }
-        Ok(Vec::new())
+        let route = self.dispatch(path, content);
+        route.merge(
+            Method::InlayHint,
+            |_, c| c.inlay_hints(path, range),
+            |d| d.inlay_hints(range),
+            |native| {
+                if !native && route.script() {
+                    oxc_engine::inlay_hints_local(path, content, range)
+                } else {
+                    vec![]
+                }
+            },
+            |hint| (hint.position.line, hint.position.column, hint.label.clone()),
+        )
     }
 
     fn folding_ranges(&self, path: &Path, content: &str) -> CoreResult<Vec<FoldingRange>> {
-        let lang = self.infer_language(path);
-        if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
-            self.ensure_arkts_sidecar();
-            let sidecar = {
-                let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .arkts
-                    .as_ref()
-                    .and_then(|c| c.folding_ranges(path).ok())
-                    .filter(|ranges| !ranges.is_empty())
-            };
-            if let Some(ranges) = sidecar {
-                return Ok(ranges);
+        let route = self.dispatch(path, content);
+        route.merge(
+            Method::FoldingRange,
+            |_, c| c.folding_ranges(path),
+            |d| d.folding_ranges(),
+            |native| {
+                if !native && (route.script() || route.kind == LanguageId::Json5) {
+                    oxc_engine::folding_ranges_arkts(content)
+                } else {
+                    vec![]
+                }
+            },
+            |fold| (fold.start_line, fold.end_line),
+        )
+    }
+
+    fn set_workspace_files(&self, root: &Path, paths: Vec<std::path::PathBuf>) {
+        self.replace_workspace_files(root, paths);
+    }
+
+    fn index_workspace(&self) -> CoreResult<usize> {
+        self.index_plugin_files()
+    }
+
+    fn refactor(
+        &self,
+        path: &Path,
+        content: &str,
+        provider: &str,
+        range: TextRange,
+        parameter: &str,
+    ) -> CoreResult<WorkspaceEdit> {
+        self.plan_refactoring(path, content, provider, range, parameter)
+    }
+
+    fn validate_workspace_edit(&self, edit: &WorkspaceEdit) -> CoreResult<()> {
+        if let Some(snapshot) = &edit.snapshot {
+            self.validate_plugin_snapshot(snapshot)?;
+            if edit
+                .file_edits
+                .iter()
+                .any(|item| !snapshot.documents.contains_key(&item.file))
+            {
+                return Err(CoreError::InvalidInput(
+                    "edit exceeds the granted document set".into(),
+                ));
             }
-            return Ok(oxc_engine::folding_ranges_arkts(content));
         }
-        if lang == LanguageId::Json5 {
-            return Ok(oxc_engine::folding_ranges_arkts(content));
+        Ok(())
+    }
+
+    fn document_symbols(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::OutlineSymbol>> {
+        let route = self.dispatch(path, content);
+        let mut index = Vec::new();
+        let outline = route.merge(
+            Method::DocumentSymbol,
+            |_, c| crate::plugin::decode_outline(path, content, &c.document_symbols(path)?),
+            |d| {
+                let symbols = d.read_symbols()?;
+                index.extend(symbols.index);
+                Ok(symbols.outline)
+            },
+            |_| vec![],
+            |symbol| (symbol.name.clone(), symbol.line, symbol.depth),
+        )?;
+        // Publish the union in a single write. A pending query must not
+        // overwrite a newer document's index after a change or close.
+        if let Some(doc) = self
+            .docs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(path)
+            && doc.content == content
+        {
+            doc.plugin_symbols = Some((route.registry.catalog.generation, index));
         }
-        if lang == LanguageId::Cpp {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(guard
-                .clangd
-                .as_ref()
-                .and_then(|c| c.folding_ranges(path).ok())
-                .unwrap_or_default());
-        }
-        Ok(Vec::new())
+        Ok(outline)
     }
 
     fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
-        self.ensure_arkts_sidecar();
-        let sidecar = {
-            let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .arkts
-                .as_ref()
-                .and_then(|c| c.workspace_symbols(query).ok())
-                .filter(|symbols| !symbols.is_empty())
-        };
-        if let Some(symbols) = sidecar {
-            return Ok(symbols);
+        let registry = self.registry();
+        let mut symbols = Vec::new();
+        let mut fallback = false;
+        // A successful exclusive provider shadows only its own files. A
+        // TypeScript extension must never hide unrelated C++ search results.
+        let mut claimed = std::collections::HashSet::new();
+        for binding in &registry.workspace {
+            let result = match binding.source {
+                Source::Native(adapter) => {
+                    if adapter == Adapter::Arkts {
+                        fallback = true;
+                    }
+                    let Some(client) = self.client(adapter, None) else {
+                        continue;
+                    };
+                    client.workspace_symbols(query)
+                }
+                Source::Extension(index) => self.server_symbols(&registry, index, query),
+            };
+            match result {
+                Ok(mut items) => {
+                    if !items.is_empty() && binding.source == Source::Native(Adapter::Arkts) {
+                        fallback = false;
+                    }
+                    items.retain(|item| !claimed.contains(&item.file));
+                    if binding.exclusive {
+                        claimed.extend(items.iter().map(|item| item.file.clone()));
+                    }
+                    symbols.extend(items);
+                }
+                Err(err) => log::debug!("Workspace symbol provider failed: {err}"),
+            }
         }
-        let docs = self.open_docs_snapshot();
-        Ok(oxc_engine::workspace_symbols_local(query, &docs))
+        if self.registry().catalog.generation != registry.catalog.generation {
+            return Err(CoreError::InvalidInput("language providers changed".into()));
+        }
+        symbols.extend(
+            self.indexed_plugin_symbols(query)
+                .into_iter()
+                .filter(|item| !claimed.contains(&item.file)),
+        );
+        if fallback {
+            symbols.extend(
+                oxc_engine::workspace_symbols_local(query, &self.open_docs_snapshot())
+                    .into_iter()
+                    .filter(|item| !claimed.contains(&item.file)),
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        symbols.retain(|s| {
+            seen.insert((
+                s.file.clone(),
+                s.name.clone(),
+                s.range.start.line,
+                s.range.start.column,
+            ))
+        });
+        Ok(symbols)
     }
 
     fn update_resource_index(&self, entries: Vec<ResourceEntry>) {
@@ -557,13 +466,7 @@ impl LspService for LspManager {
     }
 
     fn shutdown(&self) -> CoreResult<()> {
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.arkts.take() {
-            c.shutdown();
-        }
-        if let Some(c) = guard.clangd.take() {
-            c.shutdown();
-        }
+        self.configure_backends(None, &ToolchainSettings::default());
         Ok(())
     }
 }

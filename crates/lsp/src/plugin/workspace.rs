@@ -1,0 +1,464 @@
+//! A request-scoped mapping from opaque guest URIs to open editor buffers.
+//! Plugins cannot create a file binding by returning a filesystem path.
+mod refactor;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use open_deveco_core::{
+    CodeAction, CoreError, CoreResult, FileEdit, LanguageId, LocationLink, TextEdit, TextPosition,
+    TextRange, WorkspaceEdit, WorkspaceEditSnapshot,
+};
+use serde_json::{Value, json};
+
+use super::{DOCUMENT_URI, Document, LspManager, index, jsonrpc};
+
+const MAX_DOCUMENTS: usize = 64;
+const MAX_BYTES: usize = 1024 * 1024;
+
+fn invalid() -> CoreError {
+    CoreError::InvalidInput("invalid or stale plugin document set".into())
+}
+
+impl LspManager {
+    // A reopen of the same path and text must not resurrect an old edit.
+    pub(crate) fn next_document_revision(&self) -> i64 {
+        self.document_clock
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
+    }
+
+    pub(crate) fn validate_plugin_snapshot(
+        &self,
+        snapshot: &WorkspaceEditSnapshot,
+    ) -> CoreResult<()> {
+        let generation = self
+            .plugins
+            .service
+            .as_ref()
+            .ok_or_else(invalid)?
+            .catalog()
+            .generation;
+        let root = self
+            .workspace_root
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if generation != snapshot.generation || root != snapshot.root {
+            return Err(invalid());
+        }
+        let (inventory_revision, files) = {
+            let disk = self.plugins.disk.read().unwrap_or_else(|e| e.into_inner());
+            (disk.revision, disk.files.clone())
+        };
+        if snapshot
+            .inventory_revision
+            .is_some_and(|revision| revision != inventory_revision)
+        {
+            return Err(invalid());
+        }
+        if let Some(root) = root {
+            let canonical = root.canonicalize().map_err(|_| invalid())?;
+            for (path, (version, text)) in &snapshot.documents {
+                if *version < 0
+                    && (snapshot.inventory_revision != version.checked_neg()
+                        || !files.contains(path)
+                        || index::read(&root, path)?.as_ref() != Some(text))
+                {
+                    return Err(invalid());
+                }
+                if !path.starts_with(&root)
+                    || !path.canonicalize().is_ok_and(|p| p.starts_with(&canonical))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+        for (path, (version, text)) in &snapshot.documents {
+            if *version < 0 {
+                if snapshot.root.is_none() || docs.contains_key(path) {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let doc = docs.get(path).ok_or_else(invalid)?;
+            if doc.version != *version || doc.content != *text {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Scope {
+    snapshot: Arc<WorkspaceEditSnapshot>,
+    uris: BTreeMap<String, PathBuf>,
+    workspace: bool,
+}
+
+impl Document<'_> {
+    fn matches_target(&self, path: &Path) -> bool {
+        let kind = LanguageId::from_path(path, &self.catalog);
+        // A plugin language ID may collide with a built-in wire alias.
+        // Keep each workspace snapshot in the initiating language family.
+        if kind != LanguageId::from_path(self.path, &self.catalog) {
+            return false;
+        }
+        if kind == LanguageId::Plugin {
+            return self
+                .catalog
+                .language_for_path(path)
+                .zip(self.catalog.language_for_path(self.path))
+                .is_some_and(|(a, b)| std::ptr::eq(a, b));
+        }
+        self.catalog
+            .language_targets(path, kind)
+            .is_some_and(|(base, alias)| self.target == base || self.target == alias)
+    }
+
+    fn scope(&self, kind: &str) -> CoreResult<Scope> {
+        let language = self.language()?;
+        let workspace = language.workspace
+            && kind != "codeAction"
+            && language.providers.iter().any(|p| p == kind);
+        let root = self
+            .manager
+            .workspace_root
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let docs = self.manager.docs.read().unwrap_or_else(|e| e.into_inner());
+        let current = docs.get(self.path);
+        if current.is_some_and(|doc| doc.content != self.text) {
+            return Err(invalid());
+        }
+        // Detached headless readers may inspect one snapshot. Writes require
+        // an open document, even when the plugin only changes one file.
+        if current.is_none() && (workspace || matches!(kind, "rename" | "codeAction" | "refactor"))
+        {
+            return Err(invalid());
+        }
+        let mut documents = BTreeMap::from([(
+            self.path.to_owned(),
+            (current.map_or(0, |d| d.version), self.text.to_owned()),
+        )]);
+        let mut inventory_revision = None;
+        let mut uris = BTreeMap::from([(DOCUMENT_URI.to_owned(), self.path.to_owned())]);
+        if workspace {
+            let root = root.as_deref().ok_or_else(invalid)?;
+            let canonical = root.canonicalize().map_err(|_| invalid())?;
+            if !self.path.starts_with(root)
+                || !self
+                    .path
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(&canonical))
+            {
+                return Err(invalid());
+            }
+            let mut total = self.text.len();
+            if total > MAX_BYTES {
+                return Err(CoreError::InvalidInput(
+                    "plugin workspace request exceeds the document limit".into(),
+                ));
+            }
+            for (path, doc) in docs.iter() {
+                if path == self.path
+                    || !path.starts_with(root)
+                    || !self.matches_target(path)
+                    || !path.canonicalize().is_ok_and(|p| p.starts_with(&canonical))
+                {
+                    continue;
+                }
+                total = total.saturating_add(doc.content.len());
+                if documents.len() >= MAX_DOCUMENTS || total > MAX_BYTES {
+                    return Err(CoreError::InvalidInput(
+                        "plugin workspace request exceeds the document limit".into(),
+                    ));
+                }
+                documents.insert(path.clone(), (doc.version, doc.content.clone()));
+            }
+            drop(docs);
+            if language.index_workspace {
+                let (revision, files) = {
+                    let disk = self
+                        .manager
+                        .plugins
+                        .disk
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner());
+                    (disk.revision, disk.files.clone())
+                };
+                inventory_revision = Some(revision);
+                for path in files.iter() {
+                    if documents.contains_key(path)
+                        || !index::eligible(root, path, &self.catalog)
+                        || !self.matches_target(path)
+                    {
+                        continue;
+                    }
+                    self.check_generation()?;
+                    let Some(text) = index::read(root, path)? else {
+                        continue;
+                    };
+                    total = total.saturating_add(text.len());
+                    if documents.len() >= MAX_DOCUMENTS || total > MAX_BYTES {
+                        return Err(CoreError::InvalidInput(
+                            "plugin workspace request exceeds the document limit".into(),
+                        ));
+                    }
+                    documents.insert(path.clone(), (-revision, text));
+                }
+            }
+            for (i, path) in documents
+                .keys()
+                .filter(|p| p.as_path() != self.path)
+                .enumerate()
+            {
+                uris.insert(format!("open-deveco:document-{i}"), path.clone());
+            }
+        }
+        Ok(Scope {
+            snapshot: Arc::new(WorkspaceEditSnapshot {
+                root,
+                generation: self.catalog.generation,
+                inventory_revision,
+                documents,
+            }),
+            uris,
+            workspace,
+        })
+    }
+
+    pub(crate) fn goto_definition(&self, pos: TextPosition) -> CoreResult<Option<LocationLink>> {
+        let scope = self.scope("definition")?;
+        let result = self.query(
+            "definition",
+            pos,
+            scope.params(json!({})),
+            |data| Ok(scope.locations(data)?.into_iter().next()),
+            |client| client.goto_definition(self.path, pos),
+        )?;
+        scope.check_links(self.manager, result.iter())?;
+        Ok(result)
+    }
+
+    pub(crate) fn references(
+        &self,
+        pos: TextPosition,
+        include: bool,
+    ) -> CoreResult<Vec<LocationLink>> {
+        let scope = self.scope("references")?;
+        let result = self.query(
+            "references",
+            pos,
+            scope.params(json!({"context":{"includeDeclaration":include}})),
+            |data| scope.locations(data),
+            |client| client.references(self.path, pos, include),
+        )?;
+        scope.check_links(self.manager, result.iter())?;
+        Ok(result)
+    }
+
+    pub(crate) fn rename(
+        &self,
+        pos: TextPosition,
+        name: &str,
+    ) -> CoreResult<Option<WorkspaceEdit>> {
+        let scope = self.scope("rename")?;
+        let mut result = self.query(
+            "rename",
+            pos,
+            scope.params(json!({"newName":name})),
+            |data| scope.guest_edit(data),
+            |client| client.rename(self.path, pos, name),
+        )?;
+        self.manager.validate_plugin_snapshot(&scope.snapshot)?;
+        if let Some(edit) = &mut result {
+            scope.bind_edit(edit)?;
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn code_actions(&self, range: TextRange) -> CoreResult<Vec<CodeAction>> {
+        let scope = self.scope("codeAction")?;
+        let mut actions = self.query(
+            "codeAction",
+            range.start,
+            scope.params(json!({"range":jsonrpc::range_to_json(range)})),
+            |data| {
+                let mut actions = Vec::new();
+                for item in data.as_array().into_iter().flatten() {
+                    let Some(title) = item["title"].as_str() else {
+                        continue;
+                    };
+                    actions.push(CodeAction {
+                        title: title.into(),
+                        kind: item["kind"].as_str().map(str::to_owned),
+                        is_preferred: item["isPreferred"].as_bool().unwrap_or(false),
+                        edit: scope.guest_edit(&item["edit"])?,
+                    });
+                }
+                Ok(actions)
+            },
+            |client| client.code_actions(self.path, range),
+        )?;
+        self.manager.validate_plugin_snapshot(&scope.snapshot)?;
+        for action in &mut actions {
+            if let Some(edit) = &mut action.edit {
+                scope.bind_edit(edit)?;
+            }
+        }
+        Ok(actions)
+    }
+}
+
+impl Scope {
+    fn params(&self, mut params: Value) -> Value {
+        let path = &self.uris[DOCUMENT_URI];
+        params["textDocument"] = json!({"version":self.snapshot.documents[path].0});
+        if self.workspace {
+            params["workspaceDocuments"] = Value::Array(
+                self.uris
+                    .iter()
+                    .filter(|(uri, _)| uri.as_str() != DOCUMENT_URI)
+                    .map(|(uri, path)| {
+                        let (version, text) = &self.snapshot.documents[path];
+                        json!({"uri":uri, "version":version, "text":text})
+                    })
+                    .collect(),
+            );
+        }
+        params
+    }
+
+    fn path(&self, uri: &Value) -> CoreResult<&PathBuf> {
+        self.uris
+            .get(uri.as_str().ok_or_else(invalid)?)
+            .ok_or_else(invalid)
+    }
+
+    fn locations(&self, data: &Value) -> CoreResult<Vec<LocationLink>> {
+        if data.is_null() {
+            return Ok(Vec::new());
+        }
+        let entries = data
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(data));
+        entries
+            .iter()
+            .map(|item| {
+                let uri = item.get("uri").unwrap_or(&item["targetUri"]);
+                let value = item
+                    .get("range")
+                    .or_else(|| item.get("targetSelectionRange"))
+                    .unwrap_or(&item["targetRange"]);
+                Ok(LocationLink {
+                    file: self.path(uri)?.clone(),
+                    range: jsonrpc::parse_range_value(value).ok_or_else(invalid)?,
+                })
+            })
+            .collect()
+    }
+
+    fn check_links<'a>(
+        &self,
+        manager: &LspManager,
+        links: impl Iterator<Item = &'a LocationLink>,
+    ) -> CoreResult<()> {
+        if self
+            .snapshot
+            .documents
+            .values()
+            .all(|(version, _)| *version != 0)
+        {
+            manager.validate_plugin_snapshot(&self.snapshot)?;
+        }
+        let mut points = BTreeMap::<&Path, Vec<TextPosition>>::new();
+        for link in links {
+            let TextRange { start, end } = link.range;
+            if (start.line, start.column) > (end.line, end.column) {
+                return Err(invalid());
+            }
+            points.entry(&link.file).or_default().extend([start, end]);
+        }
+        for (path, mut positions) in points {
+            let (_, text) = self.snapshot.documents.get(path).ok_or_else(invalid)?;
+            positions.sort_unstable_by_key(|pos| (pos.line, pos.column));
+            TextRange::byte_ranges(
+                text,
+                positions
+                    .into_iter()
+                    .map(|p| TextRange { start: p, end: p }),
+            )?;
+        }
+        Ok(())
+    }
+
+    // Reject a whole rename if even one edit is malformed. Resource operations
+    // and foreign URIs must never disappear into a partially applied change.
+    fn guest_edit(&self, data: &Value) -> CoreResult<Option<WorkspaceEdit>> {
+        if data.is_null() {
+            return Ok(None);
+        }
+        let mut file_edits = Vec::new();
+        let mut add = |file: &PathBuf, raw: &Value| -> CoreResult<()> {
+            let edits = raw
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|e| jsonrpc::parse_text_edit_value(e).ok_or_else(invalid))
+                .collect::<CoreResult<_>>()?;
+            file_edits.push(FileEdit {
+                file: file.clone(),
+                edits,
+            });
+            Ok(())
+        };
+        match (data.get("changes"), data.get("documentChanges")) {
+            (Some(Value::Object(changes)), None) => {
+                for (uri, edits) in changes {
+                    add(self.uris.get(uri).ok_or_else(invalid)?, edits)?;
+                }
+            }
+            (None, Some(Value::Array(changes))) => {
+                for change in changes {
+                    if change.get("kind").is_some() {
+                        return Err(invalid());
+                    }
+                    let doc = &change["textDocument"];
+                    let path = self.path(&doc["uri"])?;
+                    if !doc["version"].is_null()
+                        && doc["version"].as_i64() != Some(self.snapshot.documents[path].0)
+                    {
+                        return Err(invalid());
+                    }
+                    add(path, &change["edits"])?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(Some(WorkspaceEdit {
+            file_edits,
+            snapshot: None,
+        }))
+    }
+
+    fn bind_edit(&self, edit: &mut WorkspaceEdit) -> CoreResult<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &edit.file_edits {
+            if !seen.insert(&item.file) {
+                return Err(invalid());
+            }
+            let (_, text) = self
+                .snapshot
+                .documents
+                .get(&item.file)
+                .ok_or_else(invalid)?;
+            TextEdit::apply_all(text, &item.edits)?;
+        }
+        edit.snapshot = Some(self.snapshot.clone());
+        Ok(())
+    }
+}

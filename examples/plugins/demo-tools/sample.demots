@@ -1,0 +1,7 @@
+function normalize(name: string): string {
+  return name.trim()
+}
+
+function 计算总价(price: number, quantity: number): number {
+  return price * quantity
+}

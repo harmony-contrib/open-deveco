@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, HoverInfo, LanguageId, LocationLink,
+    BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState,
+    Diagnostic, DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
     LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
     ProjectInfo, RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint,
     ToolchainSettings, WorkspaceSymbol,
@@ -22,17 +22,29 @@ mod device;
 mod editor;
 mod lsp;
 mod ohpm;
+mod plugin;
 mod project;
+mod requests;
 mod settings;
+mod tools;
 
 pub use build::*;
 pub use debug::*;
 pub use device::*;
 pub use editor::*;
+pub(crate) use lsp::refactor;
 pub use lsp::*;
 pub use ohpm::*;
+#[cfg(test)]
+pub(crate) use plugin::seed_plugin_editor;
+pub(crate) use plugin::{plugin_file, split_file_index};
 pub use project::*;
+pub(crate) use requests::{cancel_annotations, request_annotations};
 pub use settings::*;
+pub(crate) use tools::{
+    cancel_tool, coverage_decorations, discover_tests, has_report, launch_tool, report_panel,
+    run_coverage, test_document_saved, tool_running,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppScreen {
@@ -102,16 +114,18 @@ pub enum BottomTab {
     Debug,
     Terminal,
     References,
+    Reports,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::BuildOutput,
         Self::Problems,
         Self::HiLog,
         Self::Debug,
         Self::Terminal,
         Self::References,
+        Self::Reports,
     ];
 
     pub fn i18n_key(self) -> &'static str {
@@ -122,6 +136,7 @@ impl BottomTab {
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
+            Self::Reports => "plugin_tools.results",
         }
     }
 
@@ -251,6 +266,7 @@ pub(super) struct IdeState {
     toolchain: ToolchainSettings,
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
+    settings_page: SettingsPage,
     show_ohpm_window: bool,
     show_device_window: bool,
     show_new_entry_modal: bool,
@@ -319,6 +335,9 @@ pub(super) struct IdeState {
     workspace_symbol_results: Vec<WorkspaceSymbol>,
     local_history: Vec<LocalHistorySnapshot>,
     hover_tooltip: Option<HoverTooltip>,
+    refactoring: Option<refactor::Dialog>,
+    plugin_undo: Option<lsp::history::History>,
+    plugin_preview: Option<lsp::PluginPreview>,
     ohpm_auto_loaded_root: Option<PathBuf>,
     git_branch: Option<String>,
     editor_cursor_line: u32,
@@ -515,6 +534,7 @@ impl Default for IdeState {
             toolchain_draft: toolchain.clone(),
             toolchain,
             show_settings_modal: false,
+            settings_page: SettingsPage::Appearance,
             show_ohpm_window: false,
             show_device_window: false,
             show_new_entry_modal: false,
@@ -583,6 +603,9 @@ impl Default for IdeState {
             workspace_symbol_results: Vec::new(),
             local_history: Vec::new(),
             hover_tooltip: None,
+            plugin_undo: None,
+            refactoring: None,
+            plugin_preview: None,
             ohpm_auto_loaded_root: None,
             git_branch: None,
             editor_cursor_line: 1,
@@ -596,7 +619,10 @@ impl Default for IdeState {
     }
 }
 
-pub(super) fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<&str>) -> SharedString {
+pub(super) fn format_device_summary(
+    devices: &[DeviceInfo],
+    selected_id: Option<&str>,
+) -> SharedString {
     if devices.is_empty() {
         return nsh_core::t!("status.no_device").into();
     }
@@ -626,4 +652,3 @@ pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
         s.output_logs.drain(0..overflow);
     }
 }
-
