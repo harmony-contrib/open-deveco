@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use open_deveco_core::{CompletionItem, CompletionKind, ResourceEntry, TextPosition};
 
 use super::constants::{ARKTS_DECORATORS, ARKTS_KEYWORDS, ARKUI_CHAIN_METHODS, ARKUI_COMPONENTS};
-use super::imports::{complete_import_specifiers, extract_import_specifier_prefix};
+use super::imports::{
+    complete_import_specifiers, complete_import_symbol_items, extract_import_specifier_prefix,
+    import_completion_context, ImportCompletionContext,
+};
 use super::resources::complete_resources;
 use super::snippets::ARKUI_SNIPPETS;
 use super::symbols::collect_workspace_symbols;
@@ -17,6 +20,9 @@ fn push_snippet_items(items: &mut Vec<CompletionItem>) {
             detail: Some("ArkUI snippet".to_owned()),
             documentation: Some((*doc).to_owned()),
             insert_text: Some((*insert_text).to_owned()),
+            range: None,
+            filter_text: None,
+            sort_text: None,
         });
     }
 }
@@ -47,6 +53,9 @@ pub fn complete_arkts(
                 detail: Some("ArkUI Decorator".to_owned()),
                 documentation: Some((*doc).to_owned()),
                 insert_text: Some(label.trim_start_matches('@').to_owned()),
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
         push_snippet_items(&mut items);
@@ -58,6 +67,9 @@ pub fn complete_arkts(
                 detail: Some("ArkUI CommonAttr".to_owned()),
                 documentation: Some((*doc).to_owned()),
                 insert_text: Some((*snippet).to_owned()),
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
     } else if trigger_char == Some('$') {
@@ -67,6 +79,9 @@ pub fn complete_arkts(
             detail: Some("Resource Lookup".to_owned()),
             documentation: Some("Reference localized string/color/media resource.".to_owned()),
             insert_text: Some("r('app.string.${1:name}')".to_owned()),
+            range: None,
+            filter_text: None,
+            sort_text: None,
         });
     } else {
         for (label, detail, doc) in ARKUI_COMPONENTS {
@@ -76,6 +91,9 @@ pub fn complete_arkts(
                 detail: Some((*detail).to_owned()),
                 documentation: Some((*doc).to_owned()),
                 insert_text: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
         push_snippet_items(&mut items);
@@ -86,6 +104,9 @@ pub fn complete_arkts(
                 detail: Some("ArkTS Keyword".to_owned()),
                 documentation: Some((*doc).to_owned()),
                 insert_text: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
         for sym in collect_workspace_symbols(open_docs) {
@@ -102,6 +123,9 @@ pub fn complete_arkts(
                 )),
                 documentation: Some(sym.signature),
                 insert_text: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
     }
@@ -116,4 +140,96 @@ pub fn complete_arkts(
     items.retain(|it| seen.insert(it.label.clone()));
     items.truncate(40);
     items
+}
+
+
+/// 针对 import 语境（`from '...'` 模块路径与 `{ ... }` 具名导入）细化补全：
+/// 按已输入内容过滤候选、设置精确替换范围，并补齐包导出符号与整模块默认导入支持。
+pub fn refine_import_completions(
+    current_path: &Path,
+    content: &str,
+    pos: TextPosition,
+    open_docs: &[(PathBuf, String)],
+    sidecar_items: Option<&[CompletionItem]>,
+    sdk_ets_dirs: &[PathBuf],
+) -> Option<Vec<CompletionItem>> {
+    let ctx = import_completion_context(content, pos)?;
+    match ctx {
+        ImportCompletionContext::Specifier { prefix, range } => {
+            let q = prefix.to_ascii_lowercase();
+            let mut items: Vec<CompletionItem> = match sidecar_items {
+                Some(items) if !items.is_empty() => items.to_vec(),
+                _ => complete_import_specifiers(current_path, &prefix),
+            };
+            if !q.is_empty() {
+                items.retain(|item| {
+                    let text = item
+                        .filter_text
+                        .as_deref()
+                        .unwrap_or(item.label.as_str())
+                        .to_ascii_lowercase();
+                    text.starts_with(&q) || text.contains(&q)
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            items.retain(|item| seen.insert(item.label.clone()));
+            items.sort_by_key(|item| {
+                let text = item
+                    .filter_text
+                    .as_deref()
+                    .unwrap_or(item.label.as_str())
+                    .to_ascii_lowercase();
+                (
+                    !text.starts_with(&q),
+                    item.sort_text.clone().unwrap_or_default(),
+                    item.label.to_ascii_lowercase(),
+                )
+            });
+            for item in &mut items {
+                item.range = Some(range);
+                if item.insert_text.is_none() {
+                    item.insert_text = Some(item.label.clone());
+                }
+            }
+            items.truncate(120);
+            Some(items)
+        }
+        ImportCompletionContext::NamedSymbol {
+            prefix,
+            range,
+            specifier,
+        } => {
+            let q = prefix.to_ascii_lowercase();
+            let mut items: Vec<CompletionItem> =
+                sidecar_items.map(ToOwned::to_owned).unwrap_or_default();
+            if !items.is_empty() {
+                items.retain(|item| {
+                    let text = item
+                        .filter_text
+                        .as_deref()
+                        .unwrap_or(item.label.as_str())
+                        .to_ascii_lowercase();
+                    q.is_empty()
+                        || text.starts_with(&q)
+                        || item.label.to_ascii_lowercase().starts_with(&q)
+                });
+                for item in &mut items {
+                    item.range = Some(range);
+                }
+                items.sort_by_key(|item| item.label.to_ascii_lowercase());
+                items.truncate(80);
+            }
+            if items.is_empty() {
+                items = complete_import_symbol_items(
+                    current_path,
+                    &specifier,
+                    &prefix,
+                    range,
+                    open_docs,
+                    sdk_ets_dirs,
+                );
+            }
+            Some(items)
+        }
+    }
 }

@@ -87,24 +87,53 @@ impl LspService for LspManager {
         pos: TextPosition,
     ) -> CoreResult<Vec<CompletionItem>> {
         let route = self.dispatch(path, content);
-        route.merge(
+        let docs = self.open_docs_snapshot();
+        let sdk_ets_dirs = self.sdk_ets_dirs();
+        let sidecar_items = std::cell::RefCell::new(Vec::<CompletionItem>::new());
+        let mut import_refined: Option<Vec<CompletionItem>> = None;
+        let result = route.merge(
             Method::Completion,
-            |_, c| c.complete(path, pos),
+            |_, c| {
+                let items = c.complete(path, pos)?;
+                *sidecar_items.borrow_mut() = items.clone();
+                Ok(items)
+            },
             |d| d.complete(pos),
             |native| match route.kind {
                 _ if native => vec![],
                 LanguageId::Json5 => json5_validator::complete_json5(path, content, pos),
-                _ if route.script() => oxc_engine::complete_arkts(
-                    path,
-                    content,
-                    pos,
-                    &self.open_docs_snapshot(),
-                    &self.resources_snapshot(),
-                ),
+                _ if route.script() => {
+                    let sidecar = sidecar_items.borrow();
+                    if let Some(items) = oxc_engine::refine_import_completions(
+                        path,
+                        content,
+                        pos,
+                        &docs,
+                        Some(&sidecar),
+                        &sdk_ets_dirs,
+                    ) {
+                        import_refined = Some(items);
+                        vec![]
+                    } else if !sidecar.is_empty() {
+                        sidecar.clone()
+                    } else {
+                        oxc_engine::complete_arkts(
+                            path,
+                            content,
+                            pos,
+                            &docs,
+                            &self.resources_snapshot(),
+                        )
+                    }
+                }
                 _ => vec![],
             },
             |item| item.label.clone(),
-        )
+        )?;
+        if let Some(items) = import_refined {
+            return Ok(items);
+        }
+        Ok(result)
     }
 
     fn hover(

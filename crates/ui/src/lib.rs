@@ -188,6 +188,47 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn TypeScriptEditorProbe() -> impl IntoElement {
+        crate::highlighter::register_ide_languages();
+        nsh_base::editor::editor()
+            .w(px(700.0))
+            .h(px(300.0))
+            .value(move || {
+                Some(SharedString::from(
+                    "import type { AsyncCallback } from './@ohos.base';\ndeclare namespace statfs {\n  function getFreeSize(): void;\n}\n",
+                ))
+            })
+            .language(move || Some(SharedString::from("typescript")))
+    }
+
+    #[test]
+    fn typescript_dts_uses_syntax_highlighting() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(800.0), Points(400.0)),
+            ..EngineConfig::new(Root::of::<TypeScriptEditorProbe>())
+        })
+        .map_err(|e| e.to_string())?;
+        app.wait_for("text:/AsyncCallback/")
+            .map_err(|e| e.to_string())?;
+        let mut highlighted = false;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            app.settle();
+            if let (Ok(keyword), Ok(title)) = (
+                app.screen().span_style("text:import"),
+                app.screen().span_style("text:AsyncCallback"),
+            ) {
+                if keyword.color != title.color {
+                    highlighted = true;
+                    break;
+                }
+            }
+        }
+        assert!(highlighted, "typescript tokens should have distinct colors");
+        Ok(())
+    }
+
     #[test]
     fn welcome_action_buttons_open_new_project_and_clone_repo_modals() -> Result<(), String> {
         let mut app = start_headless();

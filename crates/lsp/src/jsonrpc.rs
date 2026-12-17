@@ -777,6 +777,7 @@ fn parse_diagnostics(path: &Path, arr: &[Value]) -> Vec<Diagnostic> {
             severity,
             code,
             message,
+            range: d.get("range").and_then(parse_range_value),
         });
     }
     out
@@ -808,10 +809,44 @@ pub(super) fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
             let detail = item
                 .get("detail")
                 .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    item.pointer("/labelDetails/description")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+            let mut range = None;
+            let mut text_edit_new_text = None;
+            if let Some(edit) = item.get("textEdit") {
+                let range_val = edit
+                    .get("range")
+                    .or_else(|| edit.get("replace"))
+                    .or_else(|| edit.get("insert"));
+                if let Some(val) = range_val {
+                    range = parse_range_value(val);
+                }
+                text_edit_new_text = edit
+                    .get("newText")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+            }
+            let insert_text = text_edit_new_text
+                .or_else(|| {
+                    item.get("textEditText")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .or_else(|| {
+                    item.get("insertText")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+            let filter_text = item
+                .get("filterText")
+                .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let insert_text = item
-                .pointer("/textEdit/newText")
-                .or_else(|| item.get("insertText"))
+            let sort_text = item
+                .get("sortText")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
             let documentation = item.get("documentation").and_then(|d| match d {
@@ -828,6 +863,9 @@ pub(super) fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
                 detail,
                 documentation,
                 insert_text,
+                range,
+                filter_text,
+                sort_text,
             })
         })
         .collect()
@@ -1279,4 +1317,31 @@ mod tests {
         assert_eq!(symbols[0].kind, CompletionKind::Struct);
         assert!(symbols[0].file.ends_with("Helper.ets"));
     }
+
+    #[test]
+    fn parses_completion_filter_and_range_fields() {
+        let completions = parse_completion_response(&json!([
+            {
+                "label": "@ohos.file.fs",
+                "kind": 9,
+                "insertText": "@ohos.file.fs",
+                "filterText": "@ohos.file.fs",
+                "sortText": "11",
+                "textEdit": {
+                    "range": {
+                        "start": { "line": 0, "character": 20 },
+                        "end": { "line": 0, "character": 31 }
+                    },
+                    "newText": "@ohos.file.fs"
+                }
+            }
+        ]));
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].sort_text.as_deref(), Some("11"));
+        assert_eq!(completions[0].insert_text.as_deref(), Some("@ohos.file.fs"));
+        let range = completions[0].range.expect("textEdit range");
+        assert_eq!(range.start.column, 20);
+        assert_eq!(range.end.column, 31);
+    }
+
 }

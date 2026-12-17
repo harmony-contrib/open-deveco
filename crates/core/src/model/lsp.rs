@@ -66,6 +66,8 @@ pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
     pub code: Option<String>,
     pub message: String,
+    /// 0-based 精确范围（LSP 诊断或本地规则可提供时用于完整波浪线与悬浮提示）。
+    pub range: Option<TextRange>,
 }
 
 /// 编辑器文本位置（0-based 行/列）。
@@ -106,6 +108,9 @@ pub struct CompletionItem {
     pub detail: Option<String>,
     pub documentation: Option<String>,
     pub insert_text: Option<String>,
+    pub range: Option<TextRange>,
+    pub filter_text: Option<String>,
+    pub sort_text: Option<String>,
 }
 
 /// 跳转到定义位置链接 DTO。

@@ -95,6 +95,9 @@ fn parse_snippets(language: &Language) -> Result<Vec<CompletionItem>, String> {
                 insert_text: Some(body.clone()),
                 detail: Some(name.clone()),
                 documentation: description.clone(),
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
     }

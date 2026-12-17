@@ -201,6 +201,14 @@ pub struct FileEntry {
     pub pinned: bool,
 }
 
+/// 编辑器悬浮提示（诊断原因 / LSP Hover 内容）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoverTooltip {
+    pub text: SharedString,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// 本地历史快照（供重命名 / Code Action 等批量编辑回退追溯）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalHistorySnapshot {
@@ -326,6 +334,7 @@ pub(super) struct IdeState {
     workspace_symbol_query: String,
     workspace_symbol_results: Vec<WorkspaceSymbol>,
     local_history: Vec<LocalHistorySnapshot>,
+    hover_tooltip: Option<HoverTooltip>,
     refactoring: Option<refactor::Dialog>,
     plugin_undo: Option<lsp::history::History>,
     plugin_preview: Option<lsp::PluginPreview>,
@@ -413,10 +422,38 @@ impl Default for IdeState {
             }
         };
 
-        let toolchain = match services.project.load_toolchain_settings() {
+        let mut toolchain = match services.project.load_toolchain_settings() {
             Ok(saved) => saved,
             Err(_) => ToolchainSettings::default(),
         };
+        if toolchain.sdk_path.is_none()
+            || toolchain.ohpm_path.is_none()
+            || toolchain.hvigorw_path.is_none()
+            || toolchain.hdc_path.is_none()
+            || toolchain.node_path.is_none()
+            || toolchain.java_home.is_none()
+        {
+            if let Ok(detected) = services.project.detect_toolchain_settings() {
+                if toolchain.sdk_path.is_none() {
+                    toolchain.sdk_path = detected.sdk_path;
+                }
+                if toolchain.ohpm_path.is_none() {
+                    toolchain.ohpm_path = detected.ohpm_path;
+                }
+                if toolchain.hvigorw_path.is_none() {
+                    toolchain.hvigorw_path = detected.hvigorw_path;
+                }
+                if toolchain.hdc_path.is_none() {
+                    toolchain.hdc_path = detected.hdc_path;
+                }
+                if toolchain.node_path.is_none() {
+                    toolchain.node_path = detected.node_path;
+                }
+                if toolchain.java_home.is_none() {
+                    toolchain.java_home = detected.java_home;
+                }
+            }
+        }
         services.device.configure_toolchain(&toolchain);
 
         let (devices, selected_device_id, device_summary): (
@@ -565,6 +602,7 @@ impl Default for IdeState {
             workspace_symbol_query: String::new(),
             workspace_symbol_results: Vec::new(),
             local_history: Vec::new(),
+            hover_tooltip: None,
             plugin_undo: None,
             refactoring: None,
             plugin_preview: None,

@@ -445,6 +445,9 @@ impl Document<'_> {
                 insert_text: Some(insert_text.clone()),
                 detail: None,
                 documentation: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
         if !language.snippet_source.is_empty() {
@@ -460,6 +463,9 @@ impl Document<'_> {
             insert_text: None,
             detail: None,
             documentation: None,
+            range: None,
+            filter_text: None,
+            sort_text: None,
         }));
         Ok(items)
     }

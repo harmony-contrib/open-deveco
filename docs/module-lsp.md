@@ -13,7 +13,7 @@
 | 文件 | 职责 |
 | :--- | :--- |
 | [../crates/lsp/src/lib.rs](../crates/lsp/src/lib.rs) | 模块入口：声明 `json5_validator` / `jsonrpc` / `oxc_engine` 公共模块与内部 `manager` / `service` 子模块，重导出 `LspManager`，并保留跨层集成测试 |
-| [../crates/lsp/src/manager.rs](../crates/lsp/src/manager.rs) | `LspManager` 状态与 `OpenDoc` / `Sidecars` 定义，提供语言推断、打开文档快照与 Sidecar 惰性探测启动等内部方法 |
+| [../crates/lsp/src/manager.rs](../crates/lsp/src/manager.rs) | `LspManager` 状态与 `OpenDoc` / `Sidecars` 定义，提供语言推断、打开文档快照、嵌入式 `arkts-lsp` 惰性启动（含 SDK/HMS 路径归一化与打开文档重放）及 `clangd` Sidecar 探测 |
 | [../crates/lsp/src/service.rs](../crates/lsp/src/service.rs) | `impl LspService for LspManager`，实现文档生命周期、格式化、诊断、补全、悬浮与跳转接口，并协调双层结果聚合 |
 | [../crates/lsp/src/oxc_engine/mod.rs](../crates/lsp/src/oxc_engine/mod.rs) | 第一层 Rust 原生引擎入口：声明各职责子模块并 `pub use` 重导出 `lint_arkts_or_ts` / `format_source_code` / `complete_arkts` / `hover_arkts` / `goto_definition_local` / `references_local` / `rename_local` / `code_actions_local` / `signature_help_local` / `inlay_hints_local` / `folding_ranges_arkts` / `workspace_symbols_local` / `byte_offset_to_line_col_1based` |
 | [../crates/lsp/src/oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | `SourceType::ets()` 直接解析 ArkUI、`oxc_parser` 解析诊断与 ArkTS Code Linter 规则检查（`arkts-no-var` / `arkts-no-any-unknown` / `arkts-no-loose-eq` / `arkts-no-ts-ignore` / `arkui-entry-build`） |

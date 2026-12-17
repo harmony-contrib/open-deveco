@@ -17,7 +17,7 @@ mod symbols;
 mod text;
 
 pub use actions::{code_actions_local, inlay_hints_local, signature_help_local};
-pub use complete::complete_arkts;
+pub use complete::{complete_arkts, refine_import_completions};
 pub use folding::folding_ranges_arkts;
 pub use format::format_source_code;
 pub use goto::goto_definition_local;

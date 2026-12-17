@@ -115,6 +115,52 @@ impl LspManager {
             .collect()
     }
 
+    pub(super) fn sdk_ets_dirs(&self) -> Vec<PathBuf> {
+        let settings = self
+            .sidecars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone();
+        let Some(raw) = settings
+            .sdk_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || !path.is_dir() {
+            return Vec::new();
+        }
+        let sdk = [
+            path.clone(),
+            path.join("default").join("openharmony"),
+            path.join("openharmony"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets"))
+        .unwrap_or(path);
+        let mut dirs = Vec::new();
+        for root in [Some(sdk.clone()), sdk.parent().map(|p| p.join("hms"))]
+            .into_iter()
+            .flatten()
+        {
+            let ets = if root.file_name().is_some_and(|n| n == "ets") {
+                root
+            } else {
+                root.join("ets")
+            };
+            if ets.is_dir() {
+                dirs.push(ets);
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
     pub(super) fn resources_snapshot(&self) -> Vec<ResourceEntry> {
         self.resources
             .read()

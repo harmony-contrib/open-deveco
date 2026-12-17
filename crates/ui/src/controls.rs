@@ -272,6 +272,54 @@ pub fn config_chip(
         )
 }
 
+/// 顶部运行配置下拉框（带图标与下拉箭头，外观与配置芯片一致）。
+pub fn config_menu(
+    icon: Lucide,
+    label: impl IntoReactive<SharedString>,
+    items: Vec<AnyElement>,
+) -> impl IntoElement {
+    let mut m = menu()
+        .offset(px(4.0))
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(220.0))
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_md()
+        })
+        .trigger(
+            view()
+                .h(px(28.0))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .rounded(move || theme().radius)
+                .bg(move || theme().muted)
+                .border_1()
+                .border_color(move || theme().border)
+                .hover(|s| s.bg(move || theme().accent))
+                .child(lucide_icon(icon, 13.0, move || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 12.0, move || {
+                    color(theme().muted_foreground)
+                })),
+        );
+    for item in items {
+        m = m.child(item);
+    }
+    m
+}
+
 /// 只读状态胶囊。
 pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     view()

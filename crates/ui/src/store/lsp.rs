@@ -212,11 +212,21 @@ pub fn request_completions_async(
     );
 }
 
-pub fn request_hover(line: u32, column: u32, inline_diag: Option<&str>) {
+pub fn request_hover(
+    line: u32,
+    column: u32,
+    diagnostics: &[String],
+    page_x: f32,
+    page_y: f32,
+) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
-    let inline_diag = inline_diag.map(str::to_owned);
+    let diagnostics: Vec<String> = diagnostics
+        .iter()
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+        .collect();
     query_document(
         Query::Hover,
         &path,
@@ -224,25 +234,47 @@ pub fn request_hover(line: u32, column: u32, inline_diag: Option<&str>) {
         move |lsp, path, text| lsp.hover(path, text, TextPosition { line, column }),
         move |result| {
             let info = result.ok().flatten();
-            let summary = inline_diag.or_else(|| {
-                info.as_ref().map(|h| {
-                    h.contents
-                        .lines()
-                        .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
-                        .unwrap_or(h.contents.as_str())
-                        .trim()
-                        .to_owned()
-                })
-            });
-            if let Some(text) = summary {
-                state().update(|s| {
-                    s.status_message = StatusText::Custom(
-                        format!("{}{text}", nsh_core::t!("status.hover_prefix")).into(),
-                    );
-                });
+            let mut parts = diagnostics;
+            if let Some(hover) = &info {
+                let hover_text = hover.contents.trim();
+                if !hover_text.is_empty() && !parts.iter().any(|p| p == hover_text) {
+                    parts.push(hover_text.to_owned());
+                }
             }
+            if parts.is_empty() {
+                state().update(|s| s.hover_tooltip = None);
+                return;
+            }
+            let combined = parts.join("\n");
+            let first_line = parts
+                .first()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
+                        .or(Some(s.as_str()))
+                })
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            state().update(|s| {
+                s.hover_tooltip = Some(HoverTooltip {
+                    text: combined.into(),
+                    x: page_x + 12.0,
+                    y: page_y + 14.0,
+                });
+                s.status_message = StatusText::Custom(
+                    format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
+                );
+            });
         },
     );
+}
+
+pub fn hover_tooltip() -> Option<HoverTooltip> {
+    state().with(|s| s.hover_tooltip.clone())
+}
+
+pub fn clear_hover_tooltip() {
+    state().update(|s| s.hover_tooltip = None);
 }
 
 pub fn lookup_definition_async(
