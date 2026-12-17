@@ -39,7 +39,11 @@ fn device_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(Lucide::Cpu, tr("panels.device_title"), None))
+        .child(window_title_bar(
+            Lucide::Cpu,
+            tr("panels.device_title"),
+            None,
+        ))
         .child(
             view()
                 .w_full()
@@ -89,126 +93,126 @@ fn device_window_content() -> impl IntoElement {
                 ),
         )
         .child(
-            scroll()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .gap_2()
-                        .child(when(
-                            move || store::devices().is_empty(),
-                            || {
-                                text(tr("panels.device_none"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground)
-                            },
-                        ))
-                        .child(each(
-                            store::devices,
-                            |d| d.id.clone(),
-                            |item, _| {
-                                let dev = item.get_untracked();
-                                let id_match = dev.id.clone();
-                                let id_press = dev.id.clone();
-                                let state_key = match dev.state {
-                                    DeviceState::Online => "panels.device_online",
-                                    DeviceState::Offline => "panels.device_offline",
-                                    DeviceState::Unauthorized => "panels.device_unauthorized",
-                                };
-                                let dev_id_display = dev.id.clone();
-                                let selected = computed(move || {
-                                    store::selected_device_id().as_deref() == Some(id_match.as_str())
-                                });
-                                nsh_base::button()
-                                    .selected(move || selected.get())
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.0)).outline_color(move || theme().ring)
-                                    })
-                                    .on_press(move || store::select_device(id_press.clone()))
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .p_3()
-                                    .rounded(move || theme().radius)
-                                    .bg(move || {
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
+                view()
+                    .w_full()
+                    .p_3()
+                    .flex_col()
+                    .gap_2()
+                    .child(when(
+                        move || store::devices().is_empty(),
+                        || {
+                            text(tr("panels.device_none"))
+                                .text_size(px(12.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground)
+                        },
+                    ))
+                    .child(each(
+                        store::devices,
+                        |d| d.id.clone(),
+                        |item, _| {
+                            let dev = item.get_untracked();
+                            let id_match = dev.id.clone();
+                            let id_press = dev.id.clone();
+                            let state_key = match dev.state {
+                                DeviceState::Online => "panels.device_online",
+                                DeviceState::Offline => "panels.device_offline",
+                                DeviceState::Unauthorized => "panels.device_unauthorized",
+                            };
+                            let dev_id_display = dev.id.clone();
+                            let selected = computed(move || {
+                                store::selected_device_id().as_deref() == Some(id_match.as_str())
+                            });
+                            nsh_base::button()
+                                .selected(move || selected.get())
+                                .focus_visible(|s| {
+                                    s.outline(px(2.0)).outline_color(move || theme().ring)
+                                })
+                                .on_press(move || store::select_device(id_press.clone()))
+                                .w_full()
+                                .min_w(px(0.0))
+                                .p_3()
+                                .rounded(move || theme().radius)
+                                .bg(move || {
+                                    if selected.get() {
+                                        theme().sidebar_primary
+                                    } else {
+                                        theme().card
+                                    }
+                                })
+                                .border_1()
+                                .border_color(move || {
+                                    if selected.get() {
+                                        theme().ring
+                                    } else {
+                                        theme().border
+                                    }
+                                })
+                                .hover(|s| {
+                                    s.bg(move || {
                                         if selected.get() {
                                             theme().sidebar_primary
                                         } else {
-                                            theme().card
+                                            theme().accent
                                         }
                                     })
-                                    .border_1()
-                                    .border_color(move || {
-                                        if selected.get() { theme().ring } else { theme().border }
-                                    })
-                                    .hover(|s| {
-                                        s.bg(move || {
+                                })
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            text(dev.name.clone())
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(px(13.0))
+                                                .line_height(LineHeight::Normal)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || {
+                                                    if selected.get() {
+                                                        theme().sidebar_primary_foreground
+                                                    } else {
+                                                        theme().foreground
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            text(dev_id_display)
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || {
+                                                    if selected.get() {
+                                                        theme().sidebar_primary_foreground
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    }
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    text(tr(state_key))
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || {
                                             if selected.get() {
-                                                theme().sidebar_primary
+                                                theme().sidebar_primary_foreground
                                             } else {
-                                                theme().accent
+                                                theme().foreground
                                             }
-                                        })
-                                    })
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                text(dev.name.clone())
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(13.0))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || {
-                                                        if selected.get() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().foreground
-                                                        }
-                                                    }),
-                                            )
-                                            .child(
-                                                text(dev_id_display)
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || {
-                                                        if selected.get() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().muted_foreground
-                                                        }
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        text(tr(state_key))
-                                            .text_size(px(11.5))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || {
-                                                if selected.get() {
-                                                    theme().sidebar_primary_foreground
-                                                } else {
-                                                    theme().foreground
-                                                }
-                                            }),
-                                    )
-                            },
-                        )),
-                ),
+                                        }),
+                                )
+                        },
+                    )),
+            ),
         )
 }

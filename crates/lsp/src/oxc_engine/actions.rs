@@ -103,11 +103,7 @@ fn find_loose_eq_span(line: &str) -> Option<(u32, u32, &'static str)> {
         if i > 0 && (chars[i - 1] == '=' || chars[i - 1] == '!') {
             continue;
         }
-        return Some((
-            i as u32,
-            (i + 2) as u32,
-            if eq { "===" } else { "!==" },
-        ));
+        return Some((i as u32, (i + 2) as u32, if eq { "===" } else { "!==" }));
     }
     None
 }
@@ -295,7 +291,8 @@ pub fn code_actions_local(
     }
 
     if let Some(word) = word_in_range(content, range) {
-        let local_symbols = collect_workspace_symbols(&[(current_path.to_path_buf(), content.to_owned())]);
+        let local_symbols =
+            collect_workspace_symbols(&[(current_path.to_path_buf(), content.to_owned())]);
         let declared_here = local_symbols.iter().any(|sym| sym.name == word);
         let already_imported = content
             .lines()
@@ -304,9 +301,7 @@ pub fn code_actions_local(
             if let Some(sym) = open_docs
                 .iter()
                 .filter(|(path, _)| path.as_path() != current_path)
-                .flat_map(|(path, text)| {
-                    collect_workspace_symbols(&[(path.clone(), text.clone())])
-                })
+                .flat_map(|(path, text)| collect_workspace_symbols(&[(path.clone(), text.clone())]))
                 .find(|sym| sym.name == word)
             {
                 let spec = relative_import_specifier(current_path, &sym.file);
@@ -401,7 +396,12 @@ fn split_params(raw: &str) -> Vec<String> {
     out
 }
 
-fn signature_from_line(callee: &str, line: &str, file: &Path, line_idx: usize) -> Option<SignatureInfo> {
+fn signature_from_line(
+    callee: &str,
+    line: &str,
+    file: &Path,
+    line_idx: usize,
+) -> Option<SignatureInfo> {
     let trimmed = line.trim();
     let needle = format!("{callee}(");
     let byte_pos = trimmed.find(&needle)?;
@@ -442,10 +442,7 @@ fn signature_from_line(callee: &str, line: &str, file: &Path, line_idx: usize) -
         return None;
     }
     let params = split_params(&params_raw);
-    let file_name = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     Some(SignatureInfo {
         label: format!("{callee}({params_raw})"),
         documentation: Some(format!("Declared in {file_name}:{}", line_idx + 1)),
@@ -601,11 +598,7 @@ fn infer_literal_type(init: &str) -> Option<&'static str> {
 }
 
 /// 本地内联提示：为未显式标注类型的 `const` / `let` 字面量推断类型提示。
-pub fn inlay_hints_local(
-    _path: &Path,
-    content: &str,
-    range: TextRange,
-) -> Vec<InlayHint> {
+pub fn inlay_hints_local(_path: &Path, content: &str, range: TextRange) -> Vec<InlayHint> {
     let lines: Vec<&str> = content.lines().collect();
     if lines.is_empty() {
         return Vec::new();
@@ -636,8 +629,7 @@ pub fn inlay_hints_local(
             continue;
         };
         let leading_chars = raw[..raw.len() - trimmed.len()].chars().count();
-        let ident_end =
-            leading_chars + kw.chars().count() + ident.chars().count();
+        let ident_end = leading_chars + kw.chars().count() + ident.chars().count();
         hints.push(InlayHint {
             position: TextPosition {
                 line: line_idx,

@@ -9,9 +9,7 @@ use nsh_base::{DiffLayout, button, diff_view, theme};
 use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
-use open_deveco_core::{
-    GitCommitEntry, LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind,
-};
+use open_deveco_core::{GitCommitEntry, LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind};
 
 use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
@@ -58,11 +56,7 @@ fn pick_confirm_label() -> &'static str {
     }
 }
 
-fn open_folder_picker(
-    title_text: String,
-    initial_value: String,
-    on_picked: fn(String),
-) {
+fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
     let confirm_label = pick_confirm_label();
     spawn(async move {
         let mut dialog = OpenDialog::folders()
@@ -252,7 +246,9 @@ fn submit_new_project() {
 
 fn template_meta(kind: ProjectTemplateKind) -> (&'static str, Lucide, &'static str) {
     match kind {
-        ProjectTemplateKind::EmptyAbility => ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage"),
+        ProjectTemplateKind::EmptyAbility => {
+            ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage")
+        }
         ProjectTemplateKind::AtomicService => {
             ("modals.tpl_atomic", Lucide::LayoutGrid, "Service Card")
         }
@@ -280,7 +276,12 @@ pub fn new_project_modal() -> impl IntoElement {
             }
         });
 
-        let mut tpl_grid = view().w_full().min_w(px(0.0)).flex_row().flex_wrap().gap_2();
+        let mut tpl_grid = view()
+            .w_full()
+            .min_w(px(0.0))
+            .flex_row()
+            .flex_wrap()
+            .gap_2();
         for kind in ProjectTemplateKind::ALL {
             let (label_key, icon, tag) = template_meta(kind);
             let selected = move || new_project_state().with(|s| s.template == kind);
@@ -469,8 +470,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                         )
                                         .child(styled_modal_input(
                                             move || {
-                                                new_project_state()
-                                                    .with(|s| s.project_name.clone())
+                                                new_project_state().with(|s| s.project_name.clone())
                                             },
                                             move |val: &str| {
                                                 new_project_state().update(|s| {
@@ -973,8 +973,8 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                                         {
                                                             return;
                                                         }
-                                                        let current = clone_state()
-                                                            .with_untracked(|s| {
+                                                        let current =
+                                                            clone_state().with_untracked(|s| {
                                                                 s.parent_dir.clone()
                                                             });
                                                         open_folder_picker(
@@ -1169,7 +1169,8 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
+                s.language =
+                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries = entries;
                 s.selected_id = selected_id;
@@ -1182,7 +1183,8 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
+                s.language =
+                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries.clear();
                 s.selected_id = None;
@@ -1248,7 +1250,8 @@ fn selected_history_entry() -> Option<LocalHistoryEntry> {
 }
 
 fn restore_selected_history() {
-    let (idx, rel_path) = local_history_state().with_untracked(|s| (s.file_idx, s.rel_path.clone()));
+    let (idx, rel_path) =
+        local_history_state().with_untracked(|s| (s.file_idx, s.rel_path.clone()));
     let Some(entry) = untracked(selected_history_entry) else {
         return;
     };
@@ -1272,8 +1275,9 @@ pub fn local_history_modal() -> impl IntoElement {
             effect(move || {
                 if let Some((idx, action)) = store::local_history_modal() {
                     untracked(move || {
-                        let needs_load = local_history_state()
-                            .with_untracked(|s| s.loaded_key.as_ref() != Some(&(idx, action.clone())));
+                        let needs_load = local_history_state().with_untracked(|s| {
+                            s.loaded_key.as_ref() != Some(&(idx, action.clone()))
+                        });
                         if needs_load {
                             load_local_history_for(idx, action);
                         }
@@ -1287,8 +1291,8 @@ pub fn local_history_modal() -> impl IntoElement {
                 }
             });
 
-            let is_put_label = store::local_history_modal()
-                .is_some_and(|(_, action)| action == "put_label");
+            let is_put_label =
+                store::local_history_modal().is_some_and(|(_, action)| action == "put_label");
 
             let label_input = styled_modal_input(
                 move || local_history_state().with(|s| s.label_draft.clone()),
@@ -1340,9 +1344,11 @@ pub fn local_history_modal() -> impl IntoElement {
                                             .border_color(move || theme().border)
                                             .items_center()
                                             .justify_center()
-                                            .child(lucide_icon(Lucide::RotateCcwClock, 15.0, move || {
-                                                color(theme().ring)
-                                            })),
+                                            .child(lucide_icon(
+                                                Lucide::RotateCcwClock,
+                                                15.0,
+                                                move || color(theme().ring),
+                                            )),
                                     )
                                     .child(
                                         view()
@@ -1410,9 +1416,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                     .child(empty_state_card(
                                         Lucide::RotateCcwClock,
                                         tr("modals.history_empty"),
-                                        move || {
-                                            local_history_state().with(|s| s.rel_path.clone())
-                                        },
+                                        move || local_history_state().with(|s| s.rel_path.clone()),
                                     ))
                             },
                         )
@@ -1432,127 +1436,108 @@ pub fn local_history_modal() -> impl IntoElement {
                                         .bg(move || theme().sidebar)
                                         .border_r_1()
                                         .border_color(move || theme().border)
-                                        .child(
-                                            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                                view().w_full().p_2().flex_col().gap_1().child(
-                                                    each(
-                                                        move || {
-                                                            local_history_state()
-                                                                .with(|s| s.entries.clone())
-                                                        },
-                                                        |entry| entry.id,
-                                                        |item, _| {
-                                                            let entry = item.get_untracked();
-                                                            let entry_id = entry.id;
-                                                            let ts_label = format_timestamp_ms(
-                                                                entry.timestamp_ms,
-                                                            );
-                                                            let size_label =
-                                                                format_byte_size(entry.byte_len);
-                                                            let label_opt = entry.label.clone();
-                                                            let selected = move || {
-                                                                local_history_state().with(|s| {
-                                                                    s.selected_id == Some(entry_id)
-                                                                        || (s.selected_id.is_none()
-                                                                            && s.entries
-                                                                                .first()
-                                                                                .is_some_and(|e| {
-                                                                                    e.id == entry_id
-                                                                                }))
-                                                                })
-                                                            };
-                                                            button()
-                                                                .selected(selected)
-                                                                .on_press(move || {
-                                                                    local_history_state().update(
-                                                                        |s| {
-                                                                            s.selected_id =
-                                                                                Some(entry_id);
-                                                                        },
-                                                                    );
-                                                                })
+                                        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                            view().w_full().p_2().flex_col().gap_1().child(each(
+                                                move || {
+                                                    local_history_state()
+                                                        .with(|s| s.entries.clone())
+                                                },
+                                                |entry| entry.id,
+                                                |item, _| {
+                                                    let entry = item.get_untracked();
+                                                    let entry_id = entry.id;
+                                                    let ts_label =
+                                                        format_timestamp_ms(entry.timestamp_ms);
+                                                    let size_label =
+                                                        format_byte_size(entry.byte_len);
+                                                    let label_opt = entry.label.clone();
+                                                    let selected = move || {
+                                                        local_history_state().with(|s| {
+                                                            s.selected_id == Some(entry_id)
+                                                                || (s.selected_id.is_none()
+                                                                    && s.entries
+                                                                        .first()
+                                                                        .is_some_and(|e| {
+                                                                            e.id == entry_id
+                                                                        }))
+                                                        })
+                                                    };
+                                                    button()
+                                                        .selected(selected)
+                                                        .on_press(move || {
+                                                            local_history_state().update(|s| {
+                                                                s.selected_id = Some(entry_id);
+                                                            });
+                                                        })
+                                                        .w_full()
+                                                        .min_w(px(0.0))
+                                                        .p_2()
+                                                        .flex_col()
+                                                        .items_start()
+                                                        .gap_1()
+                                                        .rounded(move || theme().radius)
+                                                        .bg(move || {
+                                                            if selected() {
+                                                                theme().accent
+                                                            } else {
+                                                                theme().card
+                                                            }
+                                                        })
+                                                        .border_1()
+                                                        .border_color(move || {
+                                                            if selected() {
+                                                                theme().ring
+                                                            } else {
+                                                                theme().border
+                                                            }
+                                                        })
+                                                        .hover(|s| s.bg(move || theme().accent))
+                                                        .when_some(label_opt, |btn, lbl| {
+                                                            btn.child(badge_pill(lbl, move || {
+                                                                theme().ring
+                                                            }))
+                                                        })
+                                                        .child(
+                                                            view()
                                                                 .w_full()
-                                                                .min_w(px(0.0))
-                                                                .p_2()
-                                                                .flex_col()
-                                                                .items_start()
+                                                                .flex_row()
+                                                                .items_center()
                                                                 .gap_1()
-                                                                .rounded(move || theme().radius)
-                                                                .bg(move || {
-                                                                    if selected() {
-                                                                        theme().accent
-                                                                    } else {
-                                                                        theme().card
-                                                                    }
-                                                                })
-                                                                .border_1()
-                                                                .border_color(move || {
-                                                                    if selected() {
-                                                                        theme().ring
-                                                                    } else {
-                                                                        theme().border
-                                                                    }
-                                                                })
-                                                                .hover(|s| {
-                                                                    s.bg(move || theme().accent)
-                                                                })
-                                                                .when_some(
-                                                                    label_opt,
-                                                                    |btn, lbl| {
-                                                                        btn.child(badge_pill(
-                                                                            lbl,
-                                                                            move || theme().ring,
-                                                                        ))
+                                                                .child(lucide_icon(
+                                                                    Lucide::Clock,
+                                                                    11.0,
+                                                                    move || {
+                                                                        color(
+                                                                            theme()
+                                                                                .muted_foreground,
+                                                                        )
                                                                     },
-                                                                )
+                                                                ))
                                                                 .child(
-                                                                    view()
-                                                                        .w_full()
-                                                                        .flex_row()
-                                                                        .items_center()
-                                                                        .gap_1()
-                                                                        .child(lucide_icon(
-                                                                            Lucide::Clock,
-                                                                            11.0,
-                                                                            move || {
-                                                                                color(
-                                                                                    theme()
-                                                                                        .muted_foreground,
-                                                                                )
-                                                                            },
-                                                                        ))
-                                                                        .child(
-                                                                            text(ts_label)
-                                                                                .flex_1()
-                                                                                .min_w(px(0.0))
-                                                                                .truncate()
-                                                                                .text_size(px(11.5))
-                                                                                .line_height(
-                                                                                    LineHeight::Normal,
-                                                                                )
-                                                                                .text_color(
-                                                                                    move || {
-                                                                                        theme()
-                                                                                            .foreground
-                                                                                    },
-                                                                                ),
-                                                                        ),
-                                                                )
-                                                                .child(
-                                                                    text(size_label)
-                                                                        .text_size(px(10.5))
+                                                                    text(ts_label)
+                                                                        .flex_1()
+                                                                        .min_w(px(0.0))
+                                                                        .truncate()
+                                                                        .text_size(px(11.5))
                                                                         .line_height(
                                                                             LineHeight::Normal,
                                                                         )
                                                                         .text_color(move || {
-                                                                            theme().muted_foreground
+                                                                            theme().foreground
                                                                         }),
-                                                                )
-                                                        },
-                                                    ),
-                                                ),
-                                            ),
-                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            text(size_label)
+                                                                .text_size(px(10.5))
+                                                                .line_height(LineHeight::Normal)
+                                                                .text_color(move || {
+                                                                    theme().muted_foreground
+                                                                }),
+                                                        )
+                                                },
+                                            )),
+                                        )),
                                 )
                                 .child(
                                     view()
@@ -1620,32 +1605,30 @@ pub fn local_history_modal() -> impl IntoElement {
                             .gap_3()
                             .border_t_1()
                             .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(when(
-                                        move || local_history_state().with(|s| s.error.is_some()),
-                                        || {
-                                            text(move || {
-                                                local_history_state()
-                                                    .with(|s| s.error.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().destructive)
-                                        },
-                                    )),
-                            )
+                            .child(view().flex_1().min_w(px(0.0)).child(when(
+                                move || local_history_state().with(|s| s.error.is_some()),
+                                || {
+                                    text(move || {
+                                        local_history_state()
+                                            .with(|s| s.error.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().destructive)
+                                },
+                            )))
                             .child(
                                 view()
                                     .flex_shrink_0()
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(secondary_button(tr("modals.close"), close_local_history))
+                                    .child(secondary_button(
+                                        tr("modals.close"),
+                                        close_local_history,
+                                    ))
                                     .child(
                                         button()
                                             .disabled(move || selected_history_entry().is_none())
@@ -1668,9 +1651,11 @@ pub fn local_history_modal() -> impl IntoElement {
                                                 s.outline(px(2.0))
                                                     .outline_color(move || theme().ring)
                                             })
-                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
-                                                color(theme().primary_foreground)
-                                            }))
+                                            .child(lucide_icon(
+                                                Lucide::RotateCcw,
+                                                13.5,
+                                                move || color(theme().primary_foreground),
+                                            ))
                                             .child(
                                                 text(tr("modals.history_restore"))
                                                     .text_size(px(12.5))
@@ -1785,9 +1770,10 @@ fn load_git_modal_for(idx: usize, action: String) {
             }
             Err(err) => {
                 selected_commit = Some(first_hash.clone());
-                if let Ok(patch) = services
-                    .project
-                    .git_diff_file(&root, &rel_path, Some(&first_hash))
+                if let Ok(patch) =
+                    services
+                        .project
+                        .git_diff_file(&root, &rel_path, Some(&first_hash))
                     && !patch.trim().is_empty()
                 {
                     fallback_patch = Some(patch);
@@ -1972,7 +1958,10 @@ fn active_git_view_mode() -> GitViewMode {
         if s.selected_commit.is_some() {
             if s.commit_old_content.is_some() {
                 GitViewMode::TwoTexts
-            } else if s.fallback_patch.as_ref().is_some_and(|p| !p.trim().is_empty())
+            } else if s
+                .fallback_patch
+                .as_ref()
+                .is_some_and(|p| !p.trim().is_empty())
                 || !s.workspace_patch.trim().is_empty()
             {
                 GitViewMode::Patch
@@ -2007,8 +1996,9 @@ pub fn git_modal() -> impl IntoElement {
             effect(move || {
                 if let Some((idx, action)) = store::git_modal() {
                     untracked(move || {
-                        let needs_load = git_state()
-                            .with_untracked(|s| s.loaded_key.as_ref() != Some(&(idx, action.clone())));
+                        let needs_load = git_state().with_untracked(|s| {
+                            s.loaded_key.as_ref() != Some(&(idx, action.clone()))
+                        });
                         if needs_load {
                             load_git_modal_for(idx, action);
                         }
@@ -2058,9 +2048,11 @@ pub fn git_modal() -> impl IntoElement {
                                             .border_color(move || theme().border)
                                             .items_center()
                                             .justify_center()
-                                            .child(lucide_icon(Lucide::GitBranch, 15.0, move || {
-                                                color(theme().ring)
-                                            })),
+                                            .child(lucide_icon(
+                                                Lucide::GitBranch,
+                                                15.0,
+                                                move || color(theme().ring),
+                                            )),
                                     )
                                     .child(
                                         view()
@@ -2077,11 +2069,13 @@ pub fn git_modal() -> impl IntoElement {
                                                     .text_color(move || theme().popover_foreground),
                                             )
                                             .child(
-                                                text(move || git_state().with(|s| s.rel_path.clone()))
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || theme().muted_foreground),
+                                                text(move || {
+                                                    git_state().with(|s| s.rel_path.clone())
+                                                })
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || theme().muted_foreground),
                                             ),
                                     ),
                             )
@@ -2189,9 +2183,7 @@ pub fn git_modal() -> impl IntoElement {
                                                                     theme().border
                                                                 }
                                                             })
-                                                            .hover(|s| {
-                                                                s.bg(move || theme().accent)
-                                                            })
+                                                            .hover(|s| s.bg(move || theme().accent))
                                                             .child(
                                                                 view()
                                                                     .w_full()
@@ -2201,9 +2193,7 @@ pub fn git_modal() -> impl IntoElement {
                                                                     .child(lucide_icon(
                                                                         Lucide::GitCommitHorizontal,
                                                                         12.0,
-                                                                        move || {
-                                                                            color(theme().ring)
-                                                                        },
+                                                                        move || color(theme().ring),
                                                                     ))
                                                                     .child(version_badge(
                                                                         short_hash,
@@ -2244,20 +2234,26 @@ pub fn git_modal() -> impl IntoElement {
                                     .flex_col()
                                     .child(diff_layout_toggle_bar(
                                         move || -> SharedString {
-                                            git_state().with(|s| {
-                                                if let Some(ref hash) = s.selected_commit {
-                                                    if let Some(c) =
-                                                        s.commits.iter().find(|c| &c.hash == hash)
-                                                    {
-                                                        format!("{} — {}", c.short_hash, c.message)
+                                            git_state()
+                                                .with(|s| {
+                                                    if let Some(ref hash) = s.selected_commit {
+                                                        if let Some(c) = s
+                                                            .commits
+                                                            .iter()
+                                                            .find(|c| &c.hash == hash)
+                                                        {
+                                                            format!(
+                                                                "{} — {}",
+                                                                c.short_hash, c.message
+                                                            )
+                                                        } else {
+                                                            hash.clone()
+                                                        }
                                                     } else {
-                                                        hash.clone()
+                                                        nsh_core::t!("modals.git_compare_ws")
                                                     }
-                                                } else {
-                                                    nsh_core::t!("modals.git_compare_ws")
-                                                }
-                                            })
-                                            .into()
+                                                })
+                                                .into()
                                         },
                                         || git_state().with(|s| s.diff_layout),
                                         |layout| {
@@ -2293,16 +2289,14 @@ pub fn git_modal() -> impl IntoElement {
                                                 .h_full()
                                                 .min_w(px(0.0))
                                                 .min_h(px(0.0))
-                                                .layout(move || {
-                                                    git_state().with(|s| s.diff_layout)
-                                                })
+                                                .layout(move || git_state().with(|s| s.diff_layout))
                                                 .language(move || {
                                                     git_state().with(|s| s.language.clone())
                                                 })
                                                 .patch(move || -> Option<SharedString> {
-                                                    Some(SharedString::from(
-                                                        active_git_patch_text(),
-                                                    ))
+                                                    Some(
+                                                        SharedString::from(active_git_patch_text()),
+                                                    )
                                                 })
                                         },
                                     ))
@@ -2315,9 +2309,7 @@ pub fn git_modal() -> impl IntoElement {
                                                 .h_full()
                                                 .min_w(px(0.0))
                                                 .min_h(px(0.0))
-                                                .layout(move || {
-                                                    git_state().with(|s| s.diff_layout)
-                                                })
+                                                .layout(move || git_state().with(|s| s.diff_layout))
                                                 .language(move || {
                                                     git_state().with(|s| s.language.clone())
                                                 })
@@ -2350,25 +2342,18 @@ pub fn git_modal() -> impl IntoElement {
                             .gap_3()
                             .border_t_1()
                             .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(when(
-                                        move || git_state().with(|s| s.error.is_some()),
-                                        || {
-                                            text(move || {
-                                                git_state()
-                                                    .with(|s| s.error.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().destructive)
-                                        },
-                                    )),
-                            )
+                            .child(view().flex_1().min_w(px(0.0)).child(when(
+                                move || git_state().with(|s| s.error.is_some()),
+                                || {
+                                    text(move || {
+                                        git_state().with(|s| s.error.clone()).unwrap_or_default()
+                                    })
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().destructive)
+                                },
+                            )))
                             .child(
                                 view()
                                     .flex_shrink_0()
@@ -2393,18 +2378,18 @@ pub fn git_modal() -> impl IntoElement {
                                             .hover(|s| s.opacity(0.9))
                                             .active(|s| s.opacity(0.8))
                                             .style_when(
-                                                move || {
-                                                    git_state().with(|s| s.rel_path.is_empty())
-                                                },
+                                                move || git_state().with(|s| s.rel_path.is_empty()),
                                                 |s| s.opacity(0.45),
                                             )
                                             .focus_visible(|s| {
                                                 s.outline(px(2.0))
                                                     .outline_color(move || theme().ring)
                                             })
-                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
-                                                color(theme().primary_foreground)
-                                            }))
+                                            .child(lucide_icon(
+                                                Lucide::RotateCcw,
+                                                13.5,
+                                                move || color(theme().primary_foreground),
+                                            ))
                                             .child(
                                                 text(tr("modals.git_rollback"))
                                                     .text_size(px(12.5))
@@ -2583,7 +2568,10 @@ mod tests {
                     id: next_id,
                     file_path: rel.to_owned(),
                     timestamp_ms: 1_700_000_000_000 + next_id * 1000,
-                    label: label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned),
+                    label: label
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned),
                     byte_len: content.len(),
                     content: content.to_owned(),
                 },
@@ -2598,7 +2586,8 @@ mod tests {
             if let Some(ref err) = st.clone_error {
                 return Err(CoreError::ProcessFailed(err.clone()));
             }
-            st.cloned.push((repo_url.to_owned(), target_dir.to_path_buf()));
+            st.cloned
+                .push((repo_url.to_owned(), target_dir.to_path_buf()));
             let _ = fs::create_dir_all(target_dir);
             Ok(())
         }
@@ -2608,12 +2597,7 @@ mod tests {
         fn git_diff_file(&self, _: &Path, _: &str, _: Option<&str>) -> CoreResult<String> {
             Ok(self.0.lock().unwrap().diff_patch.clone())
         }
-        fn git_show_file_at_commit(
-            &self,
-            _: &Path,
-            _: &str,
-            commit: &str,
-        ) -> CoreResult<String> {
+        fn git_show_file_at_commit(&self, _: &Path, _: &str, commit: &str) -> CoreResult<String> {
             self.0
                 .lock()
                 .unwrap()
@@ -2759,7 +2743,11 @@ mod tests {
                 notes: String::new(),
             }
         }
-        fn build_command_preview(&self, _: &Path, _: &ToolchainSettings) -> CoreResult<Vec<String>> {
+        fn build_command_preview(
+            &self,
+            _: &Path,
+            _: &ToolchainSettings,
+        ) -> CoreResult<Vec<String>> {
             Err(CoreError::NotImplemented(self.1))
         }
     }
@@ -2844,7 +2832,10 @@ mod tests {
         assert_eq!(derive_repo_dir_name("   "), None);
 
         assert_eq!(format_timestamp_ms(0), "--");
-        assert_eq!(format_timestamp_ms(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
+        assert_eq!(
+            format_timestamp_ms(1_700_000_000_000),
+            "2023-11-14 22:13:20 UTC"
+        );
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KB");
     }
@@ -2911,10 +2902,7 @@ mod tests {
         app.wait_until("clone finished", Duration::from_secs(3), |_| {
             !state.lock().unwrap().cloned.is_empty()
         })?;
-        assert_eq!(
-            state.lock().unwrap().cloned[0].1,
-            temp_dir.join("docs")
-        );
+        assert_eq!(state.lock().unwrap().cloned[0].1, temp_dir.join("docs"));
 
         let _ = fs::remove_dir_all(&temp_dir);
         Ok(())

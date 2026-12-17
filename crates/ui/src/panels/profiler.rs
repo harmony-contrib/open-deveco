@@ -472,16 +472,12 @@ fn profiler_report_section() -> impl IntoElement {
                     .border_1()
                     .border_color(move || theme().border)
                     .child(
-                        text(move || {
-                            profiler_report()
-                                .map(|r| r.summary)
-                                .unwrap_or_default()
-                        })
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                        text(move || profiler_report().map(|r| r.summary).unwrap_or_default())
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground),
                     )
             },
         ))

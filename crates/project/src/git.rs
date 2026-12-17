@@ -351,7 +351,11 @@ fn is_git_work_tree(root: &Path) -> CoreResult<bool> {
 }
 
 fn has_head_commit(root: &Path) -> CoreResult<bool> {
-    let out = run_git(Some(root), ["rev-parse", "--verify", "-q", "HEAD"], GIT_CMD_TIMEOUT)?;
+    let out = run_git(
+        Some(root),
+        ["rev-parse", "--verify", "-q", "HEAD"],
+        GIT_CMD_TIMEOUT,
+    )?;
     Ok(out.success())
 }
 
@@ -374,7 +378,11 @@ pub fn git_branch(workspace_root: &Path) -> CoreResult<Option<String>> {
         }
     }
 
-    let head = run_git(Some(&root), ["rev-parse", "--short", "HEAD"], GIT_CMD_TIMEOUT)?;
+    let head = run_git(
+        Some(&root),
+        ["rev-parse", "--short", "HEAD"],
+        GIT_CMD_TIMEOUT,
+    )?;
     if head.success() {
         let short = head.stdout.trim();
         if !short.is_empty() {

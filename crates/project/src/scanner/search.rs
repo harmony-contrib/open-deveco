@@ -81,7 +81,15 @@ fn search_dir_recursive(
             None => name,
         };
         if is_dir {
-            search_dir_recursive(&path, Some(&rel), depth + 1, query, case_sensitive, limit, out)?;
+            search_dir_recursive(
+                &path,
+                Some(&rel),
+                depth + 1,
+                query,
+                case_sensitive,
+                limit,
+                out,
+            )?;
         } else {
             search_single_file(&path, &rel, query, case_sensitive, limit, out);
         }

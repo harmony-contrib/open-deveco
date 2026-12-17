@@ -2,8 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreError, CoreResult, FileEdit, LocationLink, TextEdit, TextPosition, TextRange,
-    WorkspaceEdit,
+    CoreError, CoreResult, FileEdit, LocationLink, TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 
 use super::symbols::collect_workspace_symbols;
@@ -184,5 +183,8 @@ pub fn rename_local(
             });
         }
     }
-    Ok(Some(WorkspaceEdit { file_edits, snapshot: None }))
+    Ok(Some(WorkspaceEdit {
+        file_edits,
+        snapshot: None,
+    }))
 }

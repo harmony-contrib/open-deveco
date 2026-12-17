@@ -140,7 +140,9 @@ impl LspManager {
             path.join("openharmony"),
         ]
         .into_iter()
-        .find(|candidate| candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets"))
+        .find(|candidate| {
+            candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets")
+        })
         .unwrap_or(path);
         let mut dirs = Vec::new();
         for root in [Some(sdk.clone()), sdk.parent().map(|p| p.join("hms"))]

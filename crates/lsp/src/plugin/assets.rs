@@ -2,9 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use open_deveco_core::{
-    CompletionItem, CompletionKind, plugin::Language,
-};
+use open_deveco_core::{CompletionItem, CompletionKind, plugin::Language};
 use serde_json::Value;
 
 use super::PluginLanguages;

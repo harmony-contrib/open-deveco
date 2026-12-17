@@ -83,7 +83,9 @@ pub fn rename_project_file(old_path: &Path, new_path: &Path) -> CoreResult<()> {
 
 fn resolve_safe_relative(workspace_root: &Path, relative_path: &Path) -> CoreResult<PathBuf> {
     if relative_path.as_os_str().is_empty() {
-        return Err(CoreError::InvalidInput("relative path cannot be empty".into()));
+        return Err(CoreError::InvalidInput(
+            "relative path cannot be empty".into(),
+        ));
     }
     for comp in relative_path.components() {
         match comp {
@@ -114,7 +116,10 @@ pub fn create_project_entry(
     }
     if is_dir {
         fs::create_dir_all(&full).map_err(|err| {
-            CoreError::ProcessFailed(format!("failed to create directory {}: {err}", full.display()))
+            CoreError::ProcessFailed(format!(
+                "failed to create directory {}: {err}",
+                full.display()
+            ))
         })
     } else {
         if let Some(parent) = full.parent() {
@@ -142,7 +147,10 @@ pub fn delete_project_entry(workspace_root: &Path, relative_path: &Path) -> Core
     }
     if full.is_dir() {
         fs::remove_dir_all(&full).map_err(|err| {
-            CoreError::ProcessFailed(format!("failed to delete directory {}: {err}", full.display()))
+            CoreError::ProcessFailed(format!(
+                "failed to delete directory {}: {err}",
+                full.display()
+            ))
         })
     } else {
         fs::remove_file(&full).map_err(|err| {

@@ -479,8 +479,11 @@ fn module_config_menu() -> impl IntoElement {
         .collect();
     items.push(menu_divider().into_element());
     items.push(
-        menu_action(tr("menu.edit_configurations"), store::edit_run_configuration_stub)
-            .into_element(),
+        menu_action(
+            tr("menu.edit_configurations"),
+            store::edit_run_configuration_stub,
+        )
+        .into_element(),
     );
     config_menu(Lucide::Layers, store::selected_module_label, items)
 }

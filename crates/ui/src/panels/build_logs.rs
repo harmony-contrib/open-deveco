@@ -26,23 +26,21 @@ pub fn logs_panel() -> impl IntoElement {
                     store::clear_output_logs,
                 )),
         )
-        .child(
-            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                view().w_full().p_3().flex_col().gap_1().child(each(
-                    move || {
-                        store::output_logs()
-                            .into_iter()
-                            .enumerate()
-                            .collect::<Vec<_>>()
-                    },
-                    |(idx, _)| *idx,
-                    |item, _| {
-                        text(move || item.get().1)
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground)
-                    },
-                )),
-            ),
-        )
+        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+            view().w_full().p_3().flex_col().gap_1().child(each(
+                move || {
+                    store::output_logs()
+                        .into_iter()
+                        .enumerate()
+                        .collect::<Vec<_>>()
+                },
+                |(idx, _)| *idx,
+                |item, _| {
+                    text(move || item.get().1)
+                        .text_size(px(12.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                },
+            )),
+        ))
 }

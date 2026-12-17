@@ -14,7 +14,12 @@ pub fn detect_toolchain_settings() -> ToolchainSettings {
     if let Some(sdk) = sdk_path.as_deref() {
         let sdk_dir = Path::new(sdk);
         extra_bins.push(sdk_dir.join("toolchains"));
-        extra_bins.push(sdk_dir.join("default").join("openharmony").join("toolchains"));
+        extra_bins.push(
+            sdk_dir
+                .join("default")
+                .join("openharmony")
+                .join("toolchains"),
+        );
         extra_bins.push(sdk_dir.join("default").join("hms").join("toolchains"));
     }
     if let Some(java) = java_home.as_deref() {

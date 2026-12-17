@@ -142,7 +142,10 @@ fn invalid_reload_preserves_the_verified_copy_and_new_resources_change_the_diges
 
     let registry = host(&profile);
     let installed = registry.catalog();
-    assert_eq!(installed.languages[0].queries.highlights, "(number) @number");
+    assert_eq!(
+        installed.languages[0].queries.highlights,
+        "(number) @number"
+    );
     let file = profile
         .path()
         .join("packages")
@@ -175,10 +178,7 @@ fn host_grammars_and_text_resources_preserve_legacy_permissions() {
         src.path(),
         "",
         &[
-            (
-                "ark",
-                "grammar='arkts'",
-            ),
+            ("ark", "grammar='arkts'"),
             ("ns", "grammar='typescript'"),
             ("rules", "grammar_file='lang/syntax.json'"),
             (

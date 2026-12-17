@@ -17,7 +17,10 @@ impl DapService for DapManager {
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session_id = format!("dap-{id}");
-        let toolchain = config.toolchain.clone().unwrap_or_else(ToolchainSettings::default);
+        let toolchain = config
+            .toolchain
+            .clone()
+            .unwrap_or_else(ToolchainSettings::default);
 
         if config.enable_native_lldb {
             let adapter = resolve_dap_adapter(&toolchain, true).ok_or_else(|| {
@@ -225,6 +228,12 @@ impl DapService for DapManager {
             .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
             .cloned()?;
-        Some(session.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        Some(
+            session
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
     }
 }

@@ -50,7 +50,12 @@ impl RustOhosManager {
     /// 扫描工作区中的 `Cargo.toml`、`ohrs` 或 NAPI Rust 原生子工程。
     pub fn discover_rust_manifests(workspace_root: &Path) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        for rel in ["Cargo.toml", "rust/Cargo.toml", "native/Cargo.toml", "ohos/Cargo.toml"] {
+        for rel in [
+            "Cargo.toml",
+            "rust/Cargo.toml",
+            "native/Cargo.toml",
+            "ohos/Cargo.toml",
+        ] {
             let p = workspace_root.join(rel);
             if p.is_file() {
                 found.push(p);
@@ -176,7 +181,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_rs_{uniq}"));
         let native_dir = dir.join("native");
         fs::create_dir_all(&native_dir).unwrap();
-        fs::write(native_dir.join("Cargo.toml"), "[package]\nname = \"ohos_native\"\n").unwrap();
+        fs::write(
+            native_dir.join("Cargo.toml"),
+            "[package]\nname = \"ohos_native\"\n",
+        )
+        .unwrap();
 
         let mgr = RustOhosManager::new();
         assert_eq!(mgr.language(), LanguageId::Rust);

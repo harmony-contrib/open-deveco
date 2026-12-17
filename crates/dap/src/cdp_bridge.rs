@@ -126,8 +126,7 @@ impl CdpClient {
                                             .to_owned();
                                         let _ = tx.send(Err(CoreError::ProcessFailed(m)));
                                     } else {
-                                        let res =
-                                            msg.get("result").cloned().unwrap_or(Value::Null);
+                                        let res = msg.get("result").cloned().unwrap_or(Value::Null);
                                         let _ = tx.send(Ok(res));
                                     }
                                 }
@@ -186,11 +185,7 @@ impl CdpClient {
         Ok(())
     }
 
-    pub fn set_breakpoints(
-        &self,
-        file: &Path,
-        lines: &[u32],
-    ) -> CoreResult<Vec<SourceBreakpoint>> {
+    pub fn set_breakpoints(&self, file: &Path, lines: &[u32]) -> CoreResult<Vec<SourceBreakpoint>> {
         if let Some(old_ids) = self
             .breakpoint_ids
             .lock()
@@ -198,7 +193,10 @@ impl CdpClient {
             .remove(file)
         {
             for bp_id in old_ids {
-                let _ = self.request("Debugger.removeBreakpoint", json!({ "breakpointId": bp_id }));
+                let _ = self.request(
+                    "Debugger.removeBreakpoint",
+                    json!({ "breakpointId": bp_id }),
+                );
             }
         }
 
@@ -297,13 +295,18 @@ impl CdpClient {
                     .filter_map(|prop| {
                         let name = prop.get("name").and_then(Value::as_str)?.to_owned();
                         let val_obj = prop.get("value")?;
-                        let var_type = val_obj.get("type").and_then(Value::as_str).map(str::to_owned);
+                        let var_type = val_obj
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         let value = val_obj
                             .get("description")
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                             .or_else(|| val_obj.get("value").map(|v| v.to_string()))
-                            .unwrap_or_else(|| var_type.clone().unwrap_or_else(|| "undefined".to_owned()));
+                            .unwrap_or_else(|| {
+                                var_type.clone().unwrap_or_else(|| "undefined".to_owned())
+                            });
                         Some(DebugVariable {
                             name,
                             value,
@@ -486,7 +489,9 @@ pub fn apply_cdp_event(
                             a.get("value")
                                 .map(|v| v.to_string().trim_matches('"').to_owned())
                                 .or_else(|| {
-                                    a.get("description").and_then(Value::as_str).map(str::to_owned)
+                                    a.get("description")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
                                 })
                         })
                         .collect::<Vec<_>>()

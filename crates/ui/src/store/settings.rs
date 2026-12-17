@@ -23,7 +23,12 @@ pub fn log_level() -> LogRecordLevel {
 
 pub fn log_dir_summary() -> SharedString {
     let dir = app_services().log.log_dir();
-    format!("{}{}", nsh_core::t!("welcome.log_dir_prefix"), dir.display()).into()
+    format!(
+        "{}{}",
+        nsh_core::t!("welcome.log_dir_prefix"),
+        dir.display()
+    )
+    .into()
 }
 
 pub fn set_log_level(level: LogRecordLevel) {
@@ -197,7 +202,8 @@ pub fn ensure_terminal_session(cols: u16, rows: u16) -> Option<u64> {
         return Some(existing);
     }
     let services = app_services();
-    let (cwd, pending_cd) = state().with(|s| (s.project.root.clone(), s.pending_terminal_cd.clone()));
+    let (cwd, pending_cd) =
+        state().with(|s| (s.project.root.clone(), s.pending_terminal_cd.clone()));
     match services.terminal.open_session(&cwd, cols, rows) {
         Ok(sid) => {
             if let Some(cmd) = pending_cd {

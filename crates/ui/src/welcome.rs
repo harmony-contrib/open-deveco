@@ -8,8 +8,9 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
-    app_icon, badge_pill, field_frame, inline_input, item_background, lucide_icon,
-    language_choices, log_choices, primary_icon_button, secondary_icon_button, section_header, version_badge,
+    app_icon, badge_pill, field_frame, inline_input, item_background, language_choices,
+    log_choices, lucide_icon, primary_icon_button, secondary_icon_button, section_header,
+    version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
@@ -479,144 +480,149 @@ fn recent_project_row(
 }
 
 fn customize_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_3()
-            .child(
-                text(tr("welcome.customize"))
-                    .text_size(px(16.0))
-                    .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().foreground),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_4()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                text(tr("welcome.language_title"))
-                                    .text_size(px(14.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(tr("welcome.language_desc"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(language_choices()),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_4()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                text(tr("welcome.log_level_title"))
-                                    .text_size(px(14.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(tr("welcome.log_level_desc"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                text(store::log_dir_summary)
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(log_choices()),
-            )
-            .child(
-                button()
-                    .w_full()
-                    .on_press(store::open_preferences)
-                    .child(info_card(
-                        tr("welcome.appearance_title"),
-                        tr("welcome.appearance_desc"),
-                    )),
-            )
-            .child(
-                button()
-                    .w_full()
-                    .on_press(store::open_toolchain_settings)
-                    .child(
-                        view()
-                            .w_full()
-                            .p_4()
-                            .rounded(move || theme().radius)
-                            .bg(move || theme().card)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        text(tr("welcome.toolchain_title"))
-                                            .text_size(px(14.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(
-                                        text(store::toolchain_summary)
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                text(tr("welcome.configure_action"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().ring),
-                            ),
-                    ),
-            ),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(tr("welcome.customize"))
+                        .text_size(px(16.0))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    text(tr("welcome.language_title"))
+                                        .text_size(px(14.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(tr("welcome.language_desc"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(language_choices()),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    text(tr("welcome.log_level_title"))
+                                        .text_size(px(14.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(tr("welcome.log_level_desc"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    text(store::log_dir_summary)
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(log_choices()),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .on_press(store::open_preferences)
+                        .child(info_card(
+                            tr("welcome.appearance_title"),
+                            tr("welcome.appearance_desc"),
+                        )),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .on_press(store::open_toolchain_settings)
+                        .child(
+                            view()
+                                .w_full()
+                                .p_4()
+                                .rounded(move || theme().radius)
+                                .bg(move || theme().card)
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            text(tr("welcome.toolchain_title"))
+                                                .text_size(px(14.0))
+                                                .line_height(LineHeight::Normal)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(
+                                            text(store::toolchain_summary)
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || theme().muted_foreground),
+                                        ),
+                                )
+                                .child(
+                                    text(tr("welcome.configure_action"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().ring),
+                                ),
+                        ),
+                ),
+        )
 }
 
 fn diag_icon_for_key(key: &str) -> Lucide {
@@ -813,72 +819,77 @@ fn diagnose_panel() -> impl IntoElement {
         ));
     }
 
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_4()
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text(tr("welcome.diagnose"))
-                                    .text_size(px(16.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(version_badge(format!("{total_ready} / {total_modules}"))),
-                    )
-                    .child(secondary_icon_button(
-                        Lucide::Wrench,
-                        tr("welcome.configure_action"),
-                        store::open_toolchain_settings,
-                    )),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .gap_2()
-                    .child(section_header(
-                        diag_core_section_title,
-                        Some(
-                            version_badge(format!("{core_ready_count}/{core_total_count}"))
-                                .into_element(),
-                        ),
-                    ))
-                    .child(core_list),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .gap_2()
-                    .child(section_header(
-                        diag_toolchain_section_title,
-                        Some(
-                            version_badge(format!("{lang_ready_count}/{lang_total_count}"))
-                                .into_element(),
-                        ),
-                    ))
-                    .child(lang_list),
-            ),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_4()
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text(tr("welcome.diagnose"))
+                                        .text_size(px(16.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(version_badge(format!("{total_ready} / {total_modules}"))),
+                        )
+                        .child(secondary_icon_button(
+                            Lucide::Wrench,
+                            tr("welcome.configure_action"),
+                            store::open_toolchain_settings,
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_2()
+                        .child(section_header(
+                            diag_core_section_title,
+                            Some(
+                                version_badge(format!("{core_ready_count}/{core_total_count}"))
+                                    .into_element(),
+                            ),
+                        ))
+                        .child(core_list),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_2()
+                        .child(section_header(
+                            diag_toolchain_section_title,
+                            Some(
+                                version_badge(format!("{lang_ready_count}/{lang_total_count}"))
+                                    .into_element(),
+                            ),
+                        ))
+                        .child(lang_list),
+                ),
+        )
 }
 
 fn diag_card(
@@ -959,29 +970,34 @@ fn diag_card(
 }
 
 fn learn_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_3()
-            .child(
-                text(tr("welcome.learn"))
-                    .text_size(px(16.0))
-                    .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().foreground),
-            )
-            .child(info_card(
-                tr("welcome.learn_arch_title"),
-                tr("welcome.learn_arch_desc"),
-            ))
-            .child(info_card(
-                tr("welcome.learn_roadmap_title"),
-                tr("welcome.learn_roadmap_desc"),
-            )),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(tr("welcome.learn"))
+                        .text_size(px(16.0))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(info_card(
+                    tr("welcome.learn_arch_title"),
+                    tr("welcome.learn_arch_desc"),
+                ))
+                .child(info_card(
+                    tr("welcome.learn_roadmap_title"),
+                    tr("welcome.learn_roadmap_desc"),
+                )),
+        )
 }
 
 fn info_card(

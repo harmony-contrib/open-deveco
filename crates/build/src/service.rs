@@ -221,7 +221,9 @@ impl BuildService for BuildRunner {
                     ) {
                         Ok(signed_art) => Some(signed_art),
                         Err(err) => {
-                            log::warn!("Artifact signing failed, falling back to unsigned output: {err}");
+                            log::warn!(
+                                "Artifact signing failed, falling back to unsigned output: {err}"
+                            );
                             push_stream_line(
                                 &self.stream_output,
                                 format!("[sign] Signing skipped/failed: {err}"),
@@ -242,7 +244,9 @@ impl BuildService for BuildRunner {
                 }
             }
             None => {
-                log::warn!("Build succeeded but no .{target:?} artifact was found under build/outputs");
+                log::warn!(
+                    "Build succeeded but no .{target:?} artifact was found under build/outputs"
+                );
                 None
             }
         };

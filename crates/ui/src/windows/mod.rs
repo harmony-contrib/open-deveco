@@ -99,10 +99,7 @@ pub fn window_title_bar(
                         move || has_sub
                     },
                     move || {
-                        let sub = subtitle
-                            .as_ref()
-                            .map(|f| f())
-                            .unwrap_or_default();
+                        let sub = subtitle.as_ref().map(|f| f()).unwrap_or_default();
                         text(sub)
                             .min_w(px(0.0))
                             .truncate()

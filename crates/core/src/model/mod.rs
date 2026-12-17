@@ -11,8 +11,7 @@ pub use debug::{
     DebugSessionStatus, DebugStackFrame, DebugVariable, SourceBreakpoint,
 };
 pub use device::{
-    DeviceInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig,
-    UiInspectorNode,
+    DeviceInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig, UiInspectorNode,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,
@@ -20,8 +19,9 @@ pub use event::{
 };
 pub use lsp::{
     CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
-    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight, SignatureHelp,
-    SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
+    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight,
+    SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit,
+    WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     GitCommitEntry, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,

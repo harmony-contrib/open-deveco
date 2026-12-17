@@ -88,11 +88,7 @@ impl DeviceService for DeviceManager {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
     }
 
-    fn pull_fault_logs(
-        &self,
-        device_id: &str,
-        limit: usize,
-    ) -> CoreResult<Vec<FaultLogSummary>> {
+    fn pull_fault_logs(&self, device_id: &str, limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         inspector::pull_fault_logs(&self.current_toolchain(), device_id, limit)
     }
 }
@@ -149,7 +145,11 @@ mod tests {
             hdc_path: Some("/nonexistent/bin/hdc".to_owned()),
             ..ToolchainSettings::default()
         });
-        assert!(dm.list_devices().expect("missing hdc should not panic").is_empty());
+        assert!(
+            dm.list_devices()
+                .expect("missing hdc should not panic")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -184,10 +184,11 @@ mod tests {
             .expect_err("missing hdc should return ProcessFailed");
         assert!(matches!(fault_err, CoreError::ProcessFailed(_)));
 
-        assert!(dm
-            .pull_fault_logs("emulator-5554", 0)
-            .expect("zero limit should return empty")
-            .is_empty());
+        assert!(
+            dm.pull_fault_logs("emulator-5554", 0)
+                .expect("zero limit should return empty")
+                .is_empty()
+        );
     }
 
     #[cfg(unix)]
@@ -292,10 +293,11 @@ esac
             dm.pull_fault_logs("no-device", 5),
             Err(CoreError::ProcessFailed(_))
         ));
-        assert!(dm
-            .pull_fault_logs("no-faults", 5)
-            .expect("missing faultlogger dir should return empty vec")
-            .is_empty());
+        assert!(
+            dm.pull_fault_logs("no-faults", 5)
+                .expect("missing faultlogger dir should return empty vec")
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

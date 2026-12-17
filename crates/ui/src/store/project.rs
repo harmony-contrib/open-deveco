@@ -549,7 +549,10 @@ pub fn edit_run_configuration_stub() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Key("status.edit_config_stub");
-        push_log(s, "[run] Edit configurations is reserved for a future release");
+        push_log(
+            s,
+            "[run] Edit configurations is reserved for a future release",
+        );
     });
 }
 

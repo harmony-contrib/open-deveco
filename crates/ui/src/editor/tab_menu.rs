@@ -42,20 +42,42 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(Lucide::Copy), tr("tab_menu.copy_path"), [
-            context_menu_action(None, tr("tab_menu.copy_abs"), None, || false, move || {
-                store::copy_tab_path(idx, CopyPathKind::Absolute);
-            })
-            .into_element(),
-            context_menu_action(None, tr("tab_menu.copy_rel"), None, || false, move || {
-                store::copy_tab_path(idx, CopyPathKind::Relative);
-            })
-            .into_element(),
-            context_menu_action(None, tr("tab_menu.copy_name"), None, || false, move || {
-                store::copy_tab_path(idx, CopyPathKind::FileName);
-            })
-            .into_element(),
-        ])
+        context_submenu(
+            Some(Lucide::Copy),
+            tr("tab_menu.copy_path"),
+            [
+                context_menu_action(
+                    None,
+                    tr("tab_menu.copy_abs"),
+                    None,
+                    || false,
+                    move || {
+                        store::copy_tab_path(idx, CopyPathKind::Absolute);
+                    },
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("tab_menu.copy_rel"),
+                    None,
+                    || false,
+                    move || {
+                        store::copy_tab_path(idx, CopyPathKind::Relative);
+                    },
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("tab_menu.copy_name"),
+                    None,
+                    || false,
+                    move || {
+                        store::copy_tab_path(idx, CopyPathKind::FileName);
+                    },
+                )
+                .into_element(),
+            ],
+        )
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(
@@ -90,79 +112,91 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
         )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(Lucide::FolderOpen), tr("tab_menu.open_in"), [
-            context_menu_action(
-                Some(Lucide::FolderOpen),
-                tr("tab_menu.open_file_manager"),
-                None,
-                || false,
-                move || store::open_in_file_manager(idx),
-            )
-            .into_element(),
-            context_menu_action(
-                Some(Lucide::FileText),
-                tr("tab_menu.open_system_app"),
-                None,
-                || false,
-                move || store::open_in_system_app(idx),
-            )
-            .into_element(),
-            context_menu_action(
-                Some(Lucide::Terminal),
-                tr("tab_menu.open_terminal"),
-                None,
-                || false,
-                move || store::open_in_terminal(idx),
-            )
-            .into_element(),
-        ])
+        context_submenu(
+            Some(Lucide::FolderOpen),
+            tr("tab_menu.open_in"),
+            [
+                context_menu_action(
+                    Some(Lucide::FolderOpen),
+                    tr("tab_menu.open_file_manager"),
+                    None,
+                    || false,
+                    move || store::open_in_file_manager(idx),
+                )
+                .into_element(),
+                context_menu_action(
+                    Some(Lucide::FileText),
+                    tr("tab_menu.open_system_app"),
+                    None,
+                    || false,
+                    move || store::open_in_system_app(idx),
+                )
+                .into_element(),
+                context_menu_action(
+                    Some(Lucide::Terminal),
+                    tr("tab_menu.open_terminal"),
+                    None,
+                    || false,
+                    move || store::open_in_terminal(idx),
+                )
+                .into_element(),
+            ],
+        )
         .into_element(),
         menu_divider().into_element(),
-        context_submenu(Some(Lucide::RotateCcwClock), tr("tab_menu.local_history"), [
-            context_menu_action(
-                Some(Lucide::RotateCcwClock),
-                tr("tab_menu.show_local_history"),
-                None,
-                || false,
-                move || store::open_local_history_stub(idx, "show_history"),
-            )
-            .into_element(),
-            context_menu_action(
-                None,
-                tr("tab_menu.put_label"),
-                None,
-                || false,
-                move || store::open_local_history_stub(idx, "put_label"),
-            )
-            .into_element(),
-        ])
+        context_submenu(
+            Some(Lucide::RotateCcwClock),
+            tr("tab_menu.local_history"),
+            [
+                context_menu_action(
+                    Some(Lucide::RotateCcwClock),
+                    tr("tab_menu.show_local_history"),
+                    None,
+                    || false,
+                    move || store::open_local_history_stub(idx, "show_history"),
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("tab_menu.put_label"),
+                    None,
+                    || false,
+                    move || store::open_local_history_stub(idx, "put_label"),
+                )
+                .into_element(),
+            ],
+        )
         .into_element(),
-        context_submenu(Some(Lucide::GitBranch), tr("tab_menu.git"), [
-            context_menu_action(
-                Some(Lucide::GitBranch),
-                tr("tab_menu.git_history"),
-                None,
-                || false,
-                move || store::open_git_stub(idx, "git_history"),
-            )
-            .into_element(),
-            context_menu_action(
-                None,
-                tr("tab_menu.git_compare"),
-                None,
-                || false,
-                move || store::open_git_stub(idx, "git_compare"),
-            )
-            .into_element(),
-            context_menu_action(
-                None,
-                tr("tab_menu.git_rollback"),
-                None,
-                || false,
-                move || store::open_git_stub(idx, "git_rollback"),
-            )
-            .into_element(),
-        ])
+        context_submenu(
+            Some(Lucide::GitBranch),
+            tr("tab_menu.git"),
+            [
+                context_menu_action(
+                    Some(Lucide::GitBranch),
+                    tr("tab_menu.git_history"),
+                    None,
+                    || false,
+                    move || store::open_git_stub(idx, "git_history"),
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("tab_menu.git_compare"),
+                    None,
+                    || false,
+                    move || store::open_git_stub(idx, "git_compare"),
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("tab_menu.git_rollback"),
+                    None,
+                    || false,
+                    move || store::open_git_stub(idx, "git_rollback"),
+                )
+                .into_element(),
+            ],
+        )
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(

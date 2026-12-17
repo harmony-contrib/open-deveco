@@ -53,13 +53,8 @@ fn toggle_case_sensitive() {
 
 fn trigger_search() {
     let root = store::current_project_root();
-    let (query, case_sensitive, next_job) = search_state().with_untracked(|s| {
-        (
-            s.query.clone(),
-            s.case_sensitive,
-            s.job_id.wrapping_add(1),
-        )
-    });
+    let (query, case_sensitive, next_job) = search_state()
+        .with_untracked(|s| (s.query.clone(), s.case_sensitive, s.job_id.wrapping_add(1)));
 
     if query.is_empty() {
         *search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -261,118 +256,127 @@ pub fn search_panel_body() -> impl IntoElement {
                 ),
         )
         .child(
-            scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_1p5()
-                    .flex_col()
-                    .gap_1()
-                    .child(when(
-                        move || search_state().with(|s| s.error.is_some()),
-                        || {
-                            text(move || {
-                                search_state()
-                                    .with(|s| s.error.clone())
-                                    .unwrap_or_default()
-                            })
-                            .p_2()
-                            .text_size(px(11.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().destructive)
-                        },
-                    ))
-                    .child(when(
-                        move || {
-                            search_state().with(|s| {
-                                !s.searched && !s.busy && s.results.is_empty() && s.error.is_none()
-                            })
-                        },
-                        || {
-                            empty_state_card(
-                                Lucide::FileSearch,
-                                tr("panels.search_btn"),
-                                tr("panels.search_empty"),
-                            )
-                        },
-                    ))
-                    .child(when(
-                        move || {
-                            search_state().with(|s| {
-                                s.searched && !s.busy && s.results.is_empty() && s.error.is_none()
-                            })
-                        },
-                        || {
-                            empty_state_card(
-                                Lucide::SearchCode,
-                                tr("panels.search_no_matches"),
-                                move || search_state().with(|s| s.query.clone()),
-                            )
-                        },
-                    ))
-                    .child(each(
-                        move || search_state().with(|s| s.results.clone()),
-                        |m| format!("{}:{}:{}", m.relative_path, m.line, m.column),
-                        |item, _| {
-                            let m = item.get_untracked();
-                            let loc_label =
-                                format!("{}:{}:{}", m.relative_path, m.line, m.column);
-                            let preview = m.preview.clone();
-                            let full_path = m.full_path.clone();
-                            let line = m.line;
-                            let column = m.column;
-
-                            button()
-                                .on_press(move || {
-                                    store::open_diagnostic_location(
-                                        full_path.clone(),
-                                        line,
-                                        column,
-                                    );
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_1p5()
+                        .flex_col()
+                        .gap_1()
+                        .child(when(
+                            move || search_state().with(|s| s.error.is_some()),
+                            || {
+                                text(move || {
+                                    search_state().with(|s| s.error.clone()).unwrap_or_default()
                                 })
-                                .w_full()
-                                .min_w(px(0.0))
-                                .px_2()
-                                .py_1p5()
-                                .flex_col()
-                                .items_start()
-                                .gap_0p5()
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(move || theme().sidebar_accent))
-                                .active(|s| s.opacity(0.84))
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(lucide_icon(Lucide::FileCode, 11.5, move || {
-                                            color(theme().ring)
-                                        }))
-                                        .child(
-                                            text(loc_label)
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .truncate()
-                                                .text_size(px(11.5))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().sidebar_foreground),
-                                        ),
+                                .p_2()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().destructive)
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                search_state().with(|s| {
+                                    !s.searched
+                                        && !s.busy
+                                        && s.results.is_empty()
+                                        && s.error.is_none()
+                                })
+                            },
+                            || {
+                                empty_state_card(
+                                    Lucide::FileSearch,
+                                    tr("panels.search_btn"),
+                                    tr("panels.search_empty"),
                                 )
-                                .child(
-                                    text(preview)
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(11.0))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().muted_foreground),
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                search_state().with(|s| {
+                                    s.searched
+                                        && !s.busy
+                                        && s.results.is_empty()
+                                        && s.error.is_none()
+                                })
+                            },
+                            || {
+                                empty_state_card(
+                                    Lucide::SearchCode,
+                                    tr("panels.search_no_matches"),
+                                    move || search_state().with(|s| s.query.clone()),
                                 )
-                        },
-                    )),
-            ),
+                            },
+                        ))
+                        .child(each(
+                            move || search_state().with(|s| s.results.clone()),
+                            |m| format!("{}:{}:{}", m.relative_path, m.line, m.column),
+                            |item, _| {
+                                let m = item.get_untracked();
+                                let loc_label =
+                                    format!("{}:{}:{}", m.relative_path, m.line, m.column);
+                                let preview = m.preview.clone();
+                                let full_path = m.full_path.clone();
+                                let line = m.line;
+                                let column = m.column;
+
+                                button()
+                                    .on_press(move || {
+                                        store::open_diagnostic_location(
+                                            full_path.clone(),
+                                            line,
+                                            column,
+                                        );
+                                    })
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .px_2()
+                                    .py_1p5()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_0p5()
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(move || theme().sidebar_accent))
+                                    .active(|s| s.opacity(0.84))
+                                    .child(
+                                        view()
+                                            .w_full()
+                                            .min_w(px(0.0))
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(lucide_icon(Lucide::FileCode, 11.5, move || {
+                                                color(theme().ring)
+                                            }))
+                                            .child(
+                                                text(loc_label)
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .line_height(LineHeight::Normal)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().sidebar_foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        text(preview)
+                                            .w_full()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || theme().muted_foreground),
+                                    )
+                            },
+                        )),
+                ),
         )
 }
 
@@ -648,7 +652,11 @@ mod tests {
                 notes: String::new(),
             }
         }
-        fn build_command_preview(&self, _: &Path, _: &ToolchainSettings) -> CoreResult<Vec<String>> {
+        fn build_command_preview(
+            &self,
+            _: &Path,
+            _: &ToolchainSettings,
+        ) -> CoreResult<Vec<String>> {
             Err(CoreError::NotImplemented(self.1))
         }
     }

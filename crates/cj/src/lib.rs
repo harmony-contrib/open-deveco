@@ -175,10 +175,7 @@ impl LanguageToolchainService for CangjieManager {
                     .to_owned(),
             ));
         };
-        Ok(vec![
-            cjpm.display().to_string(),
-            "build".to_owned(),
-        ])
+        Ok(vec![cjpm.display().to_string(), "build".to_owned()])
     }
 }
 
@@ -197,8 +194,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_cj_{uniq}"));
         let cj_dir = dir.join("entry/src/main/cangjie");
         fs::create_dir_all(&cj_dir).unwrap();
-        fs::write(cj_dir.join("cjpm.toml"), "[package]\nname = \"ohos_app_cangjie_entry\"\n")
-            .unwrap();
+        fs::write(
+            cj_dir.join("cjpm.toml"),
+            "[package]\nname = \"ohos_app_cangjie_entry\"\n",
+        )
+        .unwrap();
 
         let mgr = CangjieManager::new();
         assert_eq!(mgr.language(), LanguageId::Cangjie);
