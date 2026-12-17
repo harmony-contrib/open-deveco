@@ -8,17 +8,20 @@ use serde_json::{Value, json};
 use super::LspClient;
 
 fn executable(path: &Path) -> bool {
-    if !path.is_absolute() || !path.is_file() {
+    if !path.is_absolute() {
         return false;
     }
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
     }
-    #[cfg(not(unix))]
-    true
+    metadata.is_file()
 }
 
 fn resolve(name: &str, directories: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
