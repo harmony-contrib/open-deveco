@@ -364,22 +364,22 @@ pub fn select_file(index: usize) {
 }
 
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
-    if let Some(active) = s.active_file_index {
-        if !s.open_tabs.contains(&active) {
-            s.active_file_index = if s.open_tabs.is_empty() {
-                None
-            } else {
-                let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
-                Some(s.open_tabs[pos])
-            };
-        }
+    if let Some(active) = s.active_file_index
+        && !s.open_tabs.contains(&active)
+    {
+        s.active_file_index = if s.open_tabs.is_empty() {
+            None
+        } else {
+            let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
+            Some(s.open_tabs[pos])
+        };
     }
-    if let Some(split_idx) = s.split_file_index {
-        if !s.open_tabs.contains(&split_idx) {
-            s.split_file_index = s.active_file_index;
-            if s.split_file_index.is_none() {
-                s.split_mode = None;
-            }
+    if let Some(split_idx) = s.split_file_index
+        && !s.open_tabs.contains(&split_idx)
+    {
+        s.split_file_index = s.active_file_index;
+        if s.split_file_index.is_none() {
+            s.split_mode = None;
         }
     }
     if previous != s.active_file_index {
@@ -533,7 +533,7 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
                 nsh_core::t!("status.copy_name"),
             ),
         };
-        let _ = set_clipboard_text(value.clone());
+        drop(set_clipboard_text(value.clone()));
         s.status_message = StatusText::Custom(
             format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
         );
@@ -601,7 +601,7 @@ pub fn open_in_file_manager(index: usize) {
         let Some(file) = s.files.get(index) else {
             return;
         };
-        let _ = nsh_core::element::reveal_path(&file.full_path);
+        drop(nsh_core::element::reveal_path(&file.full_path));
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
         );
@@ -614,7 +614,7 @@ pub fn open_in_system_app(index: usize) {
         let Some(file) = s.files.get(index) else {
             return;
         };
-        let _ = nsh_core::element::open_path(&file.full_path);
+        drop(nsh_core::element::open_path(&file.full_path));
         s.status_message = StatusText::Custom(
             format!(
                 "{}{}",
@@ -916,36 +916,36 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     }
     let services = app_services();
     state().update(|s| {
-        if file.is_file() {
-            if let Ok(text) = services.project.read_project_file(&file) {
-                let rel = file
-                    .strip_prefix(&s.project.root)
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| file.to_string_lossy().to_string());
-                let name = file
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-                    .to_owned();
-                let language = LanguageId::from_path(&file, &services.plugins.catalog());
-                let idx = s.files.len();
-                s.files.push(FileEntry {
-                    full_path: file.clone(),
-                    path: rel.into(),
-                    display_name: name.into(),
-                    language,
-                    content: Some(text.clone().into()),
-                    dirty: false,
-                    pinned: false,
-                });
-                s.open_tabs.push(idx);
-                s.active_file_index = Some(idx);
-                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
-                let _ = services.lsp.open_document(&file, language, &text);
-                refresh_active_lsp_analysis(&services, s);
-                s.status_message =
-                    StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
-            }
+        if file.is_file()
+            && let Ok(text) = services.project.read_project_file(&file)
+        {
+            let rel = file
+                .strip_prefix(&s.project.root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| file.to_string_lossy().to_string());
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let language = LanguageId::from_path(&file, &services.plugins.catalog());
+            let idx = s.files.len();
+            s.files.push(FileEntry {
+                full_path: file.clone(),
+                path: rel.into(),
+                display_name: name.into(),
+                language,
+                content: Some(text.clone().into()),
+                dirty: false,
+                pinned: false,
+            });
+            s.open_tabs.push(idx);
+            s.active_file_index = Some(idx);
+            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            let _ = services.lsp.open_document(&file, language, &text);
+            refresh_active_lsp_analysis(&services, s);
+            s.status_message =
+                StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
         }
     });
 }
@@ -969,9 +969,8 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
 
 /// 读取并消费待跳转的光标行列位置（0-based）。
 pub fn take_pending_jump() -> Option<(u32, u32)> {
-    state().with(|s| s.pending_jump).and_then(|pos| {
+    state().with(|s| s.pending_jump).inspect(|_| {
         state().update(|s| s.pending_jump = None);
-        Some(pos)
     })
 }
 

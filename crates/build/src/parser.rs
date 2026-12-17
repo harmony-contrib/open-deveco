@@ -151,7 +151,7 @@ fn split_path_line_col_msg(input: &str) -> Option<(String, u32, u32, String)> {
     }
     let col_num: u32 = after2[..col_digits_len].parse().ok()?;
     let msg = after2[col_digits_len..]
-        .trim_start_matches(|c: char| c == ' ' || c == '-' || c == ':')
+        .trim_start_matches([' ', '-', ':'])
         .trim()
         .to_owned();
 
@@ -172,10 +172,10 @@ fn parse_severity_and_message(rest: &str) -> (DiagnosticSeverity, Option<String>
         let prefix = rest[..colon].trim();
         let after = rest[colon + 1..].trim();
         let tokens: Vec<&str> = prefix.split_whitespace().collect();
-        if let Some(last) = tokens.last() {
-            if last.starts_with("TS") || last.chars().all(|c| c.is_ascii_digit()) {
-                code = Some((*last).to_owned());
-            }
+        if let Some(last) = tokens.last()
+            && (last.starts_with("TS") || last.chars().all(|c| c.is_ascii_digit()))
+        {
+            code = Some((*last).to_owned());
         }
         if !after.is_empty() {
             msg = after.to_owned();

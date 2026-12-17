@@ -191,20 +191,20 @@ fn validate_module_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
             });
         }
     }
-    if let Some(mtype) = module.get("type").and_then(Value::as_str) {
-        if !matches!(mtype, "entry" | "feature" | "har" | "hsp" | "shared") {
-            out.push(Diagnostic {
-                file: path.to_path_buf(),
-                line: 1,
-                column: 1,
-                severity: DiagnosticSeverity::Error,
-                code: Some("ohos-module-type".to_owned()),
-                message: format!(
-                    "Unsupported module.type '{mtype}' (expected entry, feature, har, hsp, or shared)."
-                ),
-                range: None,
-            });
-        }
+    if let Some(mtype) = module.get("type").and_then(Value::as_str)
+        && !matches!(mtype, "entry" | "feature" | "har" | "hsp" | "shared")
+    {
+        out.push(Diagnostic {
+            file: path.to_path_buf(),
+            line: 1,
+            column: 1,
+            severity: DiagnosticSeverity::Error,
+            code: Some("ohos-module-type".to_owned()),
+            message: format!(
+                "Unsupported module.type '{mtype}' (expected entry, feature, har, hsp, or shared)."
+            ),
+            range: None,
+        });
     }
 }
 

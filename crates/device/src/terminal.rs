@@ -201,10 +201,10 @@ impl TerminalService for PtyTerminalManager {
 fn detect_default_shell() -> String {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(comspec) = std::env::var("COMSPEC") {
-            if !comspec.trim().is_empty() {
-                return comspec;
-            }
+        if let Ok(comspec) = std::env::var("COMSPEC")
+            && !comspec.trim().is_empty()
+        {
+            return comspec;
         }
         "powershell.exe".to_owned()
     }

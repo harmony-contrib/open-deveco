@@ -107,9 +107,7 @@ pub(super) fn extract_completion_prefix(
     }
     let trigger = if start > 0 && chars[start - 1] == '.' {
         Some('.')
-    } else if start < end && chars[start] == '@' {
-        Some('@')
-    } else if start > 0 && chars[start - 1] == '@' {
+    } else if (start < end && chars[start] == '@') || (start > 0 && chars[start - 1] == '@') {
         Some('@')
     } else if start < end && chars[start] == '$' {
         Some('$')

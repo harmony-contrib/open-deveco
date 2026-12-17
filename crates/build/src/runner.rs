@@ -83,12 +83,11 @@ pub(crate) fn toolchain_env_and_paths(
         &toolchain.ohpm_path,
         &toolchain.hvigorw_path,
     ] {
-        if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty()) {
-            if let Some(parent) = Path::new(tool).parent() {
-                if !parent.as_os_str().is_empty() {
-                    path_dirs.push(parent.to_path_buf());
-                }
-            }
+        if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty())
+            && let Some(parent) = Path::new(tool).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            path_dirs.push(parent.to_path_buf());
         }
     }
     if let Some(cargo_home) = env::var_os("CARGO_HOME")

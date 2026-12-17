@@ -84,13 +84,13 @@ impl CppNdkManager {
                 found.push(p);
             }
         }
-        if found.is_empty() {
-            if let Ok(entries) = fs::read_dir(workspace_root) {
-                for entry in entries.flatten() {
-                    let cmake = entry.path().join("src/main/cpp/CMakeLists.txt");
-                    if cmake.is_file() {
-                        found.push(cmake);
-                    }
+        if found.is_empty()
+            && let Ok(entries) = fs::read_dir(workspace_root)
+        {
+            for entry in entries.flatten() {
+                let cmake = entry.path().join("src/main/cpp/CMakeLists.txt");
+                if cmake.is_file() {
+                    found.push(cmake);
                 }
             }
         }

@@ -52,10 +52,11 @@ pub fn uri_to_path(uri: &str) -> PathBuf {
             cursor += 1;
         }
     }
-    let path = String::from_utf8_lossy(&bytes);
+    let decoded = String::from_utf8_lossy(&bytes);
+    let path = decoded.as_ref();
     #[cfg(windows)]
-    let path = path.strip_prefix('/').unwrap_or(&path);
-    PathBuf::from(&*path)
+    let path = path.strip_prefix('/').unwrap_or(path);
+    PathBuf::from(path)
 }
 
 pub(super) fn server_reply(request: &Value, options: &Value, folders: &Value) -> Value {

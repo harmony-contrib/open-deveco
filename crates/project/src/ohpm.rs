@@ -78,22 +78,21 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
     }
 
     let profile_path = workspace_root.join("build-profile.json5");
-    if let Ok(raw) = fs::read_to_string(&profile_path) {
-        if let Ok(profile) = json5::from_str::<Value>(&raw) {
-            if let Some(modules) = profile.get("modules").and_then(Value::as_array) {
-                for m in modules {
-                    let name = m
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("module")
-                        .to_owned();
-                    if let Some(src) = m.get("srcPath").and_then(Value::as_str) {
-                        let clean = src.trim_start_matches("./");
-                        let pkg = workspace_root.join(clean).join("oh-package.json5");
-                        if pkg.is_file() {
-                            candidates.push((name, pkg));
-                        }
-                    }
+    if let Ok(raw) = fs::read_to_string(&profile_path)
+        && let Ok(profile) = json5::from_str::<Value>(&raw)
+        && let Some(modules) = profile.get("modules").and_then(Value::as_array)
+    {
+        for m in modules {
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("module")
+                .to_owned();
+            if let Some(src) = m.get("srcPath").and_then(Value::as_str) {
+                let clean = src.trim_start_matches("./");
+                let pkg = workspace_root.join(clean).join("oh-package.json5");
+                if pkg.is_file() {
+                    candidates.push((name, pkg));
                 }
             }
         }
@@ -117,10 +116,10 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
     let mut out = Vec::new();
     for (fallback, path) in candidates {
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if seen.insert(canon) {
-            if let Some(item) = read_oh_package_module(&path, &fallback) {
-                out.push(item);
-            }
+        if seen.insert(canon)
+            && let Some(item) = read_oh_package_module(&path, &fallback)
+        {
+            out.push(item);
         }
     }
     Ok(out)

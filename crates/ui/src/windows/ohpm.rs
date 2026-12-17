@@ -105,11 +105,8 @@ fn is_version_updatable(installed: &str, latest: &str) -> bool {
     {
         return false;
     }
-    let clean_inst = inst_trim
-        .trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | '>' | '<' | 'v' | ' '));
-    let clean_latest = latest
-        .trim()
-        .trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | 'v' | ' '));
+    let clean_inst = inst_trim.trim_start_matches(['^', '~', '=', '>', '<', 'v', ' ']);
+    let clean_latest = latest.trim().trim_start_matches(['^', '~', '=', 'v', ' ']);
     !clean_latest.is_empty() && clean_inst != clean_latest
 }
 

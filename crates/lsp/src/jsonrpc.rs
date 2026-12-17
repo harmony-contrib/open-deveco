@@ -44,10 +44,10 @@ pub fn read_lsp_frame(reader: &mut impl BufRead) -> CoreResult<Option<Value>> {
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("Content-Length") {
-                content_length = v.trim().parse::<usize>().ok();
-            }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("Content-Length")
+        {
+            content_length = v.trim().parse::<usize>().ok();
         }
     }
 

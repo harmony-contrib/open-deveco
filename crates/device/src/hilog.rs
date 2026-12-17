@@ -32,38 +32,36 @@ pub fn parse_hilog_line(raw: &str) -> Option<HiLogEntry> {
 
     if let (Some(d), Some(t), Some(ps), Some(ts), Some(ls), Some(dt)) =
         (date, time, pid_str, tid_str, lvl_str, domain_tag)
+        && d.contains('-')
+        && t.contains(':')
+        && ls.len() == 1
+        && let (Ok(pid), Ok(tid), Some(level)) = (
+            ps.parse::<u32>(),
+            ts.parse::<u32>(),
+            ls.chars().next().and_then(HiLogLevel::parse_char),
+        )
     {
-        if d.contains('-')
-            && t.contains(':')
-            && ls.len() == 1
-            && let (Ok(pid), Ok(tid), Some(level)) = (
-                ps.parse::<u32>(),
-                ts.parse::<u32>(),
-                ls.chars().next().and_then(HiLogLevel::parse_char),
-            )
-        {
-            let msg = if let Some(pos) = trimmed.find(dt) {
-                let after = &trimmed[pos + dt.len()..];
-                after.trim_start_matches(':').trim_start().to_owned()
-            } else {
-                String::new()
-            };
-            let clean_dt = dt.trim_end_matches(':');
-            let (domain, tag) = match clean_dt.split_once('/') {
-                Some((dom, tg)) => (dom.to_owned(), tg.to_owned()),
-                None => (String::new(), clean_dt.to_owned()),
-            };
-            return Some(HiLogEntry {
-                timestamp: format!("{d} {t}"),
-                pid,
-                tid,
-                level,
-                domain,
-                tag,
-                message: msg,
-                raw: trimmed.to_owned(),
-            });
-        }
+        let msg = if let Some(pos) = trimmed.find(dt) {
+            let after = &trimmed[pos + dt.len()..];
+            after.trim_start_matches(':').trim_start().to_owned()
+        } else {
+            String::new()
+        };
+        let clean_dt = dt.trim_end_matches(':');
+        let (domain, tag) = match clean_dt.split_once('/') {
+            Some((dom, tg)) => (dom.to_owned(), tg.to_owned()),
+            None => (String::new(), clean_dt.to_owned()),
+        };
+        return Some(HiLogEntry {
+            timestamp: format!("{d} {t}"),
+            pid,
+            tid,
+            level,
+            domain,
+            tag,
+            message: msg,
+            raw: trimmed.to_owned(),
+        });
     }
 
     Some(HiLogEntry {

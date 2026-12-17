@@ -1,8 +1,8 @@
 //! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复。
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use nsh_base::{DiffLayout, button, diff_view, theme};
@@ -641,11 +641,7 @@ struct CloneOutcome {
     result: Result<(), String>,
 }
 
-static PENDING_CLONE_RX: OnceLock<Mutex<Option<(u64, Receiver<CloneOutcome>)>>> = OnceLock::new();
-
-fn clone_rx_slot() -> &'static Mutex<Option<(u64, Receiver<CloneOutcome>)>> {
-    PENDING_CLONE_RX.get_or_init(|| Mutex::new(None))
-}
+static PENDING_CLONE_RX: Mutex<Option<(u64, Receiver<CloneOutcome>)>> = Mutex::new(None);
 
 fn clone_state() -> Signal<CloneRepoModalState> {
     global::<CloneRepoModalState>()
@@ -710,7 +706,7 @@ fn resolve_clone_target(
 }
 
 fn close_clone_repo() {
-    *clone_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
     clone_state().update(|s| {
         s.job_id = s.job_id.wrapping_add(1);
         s.busy = false;
@@ -755,7 +751,7 @@ fn start_clone_repo() {
 
     let services = app_services();
     let (tx, rx) = mpsc::channel();
-    *clone_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
+    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
     std::thread::spawn(move || {
         let result = services
             .project
@@ -771,7 +767,7 @@ fn start_clone_repo() {
 
 fn poll_clone_repo_result() {
     let outcome = {
-        let mut guard = clone_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner());
         let Some((rx_job, rx)) = guard.as_ref() else {
             return;
         };

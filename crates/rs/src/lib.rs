@@ -61,13 +61,13 @@ impl RustOhosManager {
                 found.push(p);
             }
         }
-        if found.is_empty() {
-            if let Ok(entries) = fs::read_dir(workspace_root) {
-                for entry in entries.flatten() {
-                    let p = entry.path().join("Cargo.toml");
-                    if p.is_file() {
-                        found.push(p);
-                    }
+        if found.is_empty()
+            && let Ok(entries) = fs::read_dir(workspace_root)
+        {
+            for entry in entries.flatten() {
+                let p = entry.path().join("Cargo.toml");
+                if p.is_file() {
+                    found.push(p);
                 }
             }
         }

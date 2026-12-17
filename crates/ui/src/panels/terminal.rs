@@ -16,10 +16,10 @@ pub fn terminal_panel() -> impl IntoElement {
     let _ = store::ensure_terminal_session(80, 24);
     let _pump = set_interval(Duration::from_millis(24), move || {
         let bytes = store::drain_terminal_output();
-        if !bytes.is_empty() {
-            if let Some(api) = term_ref.api::<TerminalApi>() {
-                api.write_bytes(&bytes);
-            }
+        if !bytes.is_empty()
+            && let Some(api) = term_ref.api::<TerminalApi>()
+        {
+            api.write_bytes(&bytes);
         }
     });
 

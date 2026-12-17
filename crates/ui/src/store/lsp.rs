@@ -1338,15 +1338,13 @@ pub fn apply_workspace_edit(
                 previous_content: original.clone(),
                 reason: reason.into(),
             });
-            if *open {
-                if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == *file) {
-                    entry.content = Some(updated.clone().into());
-                    entry.dirty = true;
-                    let language = entry.language;
-                    let _ = services
-                        .lsp
-                        .change_document(file, language, updated.as_str());
-                }
+            if *open && let Some(entry) = s.files.iter_mut().find(|f| f.full_path == *file) {
+                entry.content = Some(updated.clone().into());
+                entry.dirty = true;
+                let language = entry.language;
+                let _ = services
+                    .lsp
+                    .change_document(file, language, updated.as_str());
             }
         }
         if s.local_history.len() > 200 {

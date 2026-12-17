@@ -94,8 +94,9 @@ cargo check --workspace --tests -j 1
 # 全工作区单元测试（含 NSH 无头 UI 测试，串行执行避免单机资源争抢）
 cargo test --workspace -j 1 -- --test-threads=1
 
-# 静态 lint 检查
-cargo clippy --workspace --all-targets -j 1
+# 与 CI 一致的格式和静态检查
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
 
 # 桌面宿主构建与无头 12 服务装配自检
 cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless

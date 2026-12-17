@@ -169,16 +169,15 @@ mod tests {
 
         let mut paused = false;
         for _ in 0..30 {
-            if let Some(snap) = dap.snapshot(&handle.session_id) {
-                if matches!(snap.status, DebugSessionStatus::Paused { .. })
-                    && !snap.variables.is_empty()
-                {
-                    paused = true;
-                    assert_eq!(snap.frames[0].name, "Index.build");
-                    assert_eq!(snap.frames[0].line, 12);
-                    assert_eq!(snap.variables[0].name, "message");
-                    break;
-                }
+            if let Some(snap) = dap.snapshot(&handle.session_id)
+                && matches!(snap.status, DebugSessionStatus::Paused { .. })
+                && !snap.variables.is_empty()
+            {
+                paused = true;
+                assert_eq!(snap.frames[0].name, "Index.build");
+                assert_eq!(snap.frames[0].line, 12);
+                assert_eq!(snap.variables[0].name, "message");
+                break;
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -305,17 +304,16 @@ mod tests {
 
         let mut hit = false;
         for _ in 0..30 {
-            if let Some(snap) = dap.snapshot(&handle.session_id) {
-                if matches!(snap.status, DebugSessionStatus::Paused { .. })
-                    && !snap.variables.is_empty()
-                {
-                    hit = true;
-                    assert_eq!(snap.backend, DebugBackendKind::ArkCdp);
-                    assert_eq!(snap.frames[0].line, 10);
-                    assert_eq!(snap.variables[0].name, "count");
-                    assert_eq!(snap.variables[0].value, "42");
-                    break;
-                }
+            if let Some(snap) = dap.snapshot(&handle.session_id)
+                && matches!(snap.status, DebugSessionStatus::Paused { .. })
+                && !snap.variables.is_empty()
+            {
+                hit = true;
+                assert_eq!(snap.backend, DebugBackendKind::ArkCdp);
+                assert_eq!(snap.frames[0].line, 10);
+                assert_eq!(snap.variables[0].name, "count");
+                assert_eq!(snap.variables[0].value, "42");
+                break;
             }
             thread::sleep(Duration::from_millis(20));
         }

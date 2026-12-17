@@ -499,7 +499,7 @@ fn primary_editor_view() -> impl IntoElement {
                         ev.page_position.y.0,
                     );
                 })
-                .on_hover_end(move || store::clear_hover_tooltip())
+                .on_hover_end(store::clear_hover_tooltip)
                 .on_line_number_press(move |line0: &u32| {
                     store::toggle_breakpoint_at_line(*line0);
                 }),
@@ -602,7 +602,7 @@ fn split_editor_view() -> impl IntoElement {
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(
-                    text(move || store::split_file_title())
+                    text(store::split_file_title)
                         .flex_1()
                         .min_w(px(0.0))
                         .truncate()

@@ -402,5 +402,5 @@ pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
     } else {
         format!("https://ohpm.openharmony.cn/#/cn/detail/{encoded}")
     };
-    let _ = nsh_core::element::open_url(url);
+    drop(nsh_core::element::open_url(url));
 }

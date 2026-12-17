@@ -297,31 +297,31 @@ pub fn code_actions_local(
         let already_imported = content
             .lines()
             .any(|line| line.trim_start().starts_with("import") && line.contains(&word));
-        if !declared_here && !already_imported {
-            if let Some(sym) = open_docs
+        if !declared_here
+            && !already_imported
+            && let Some(sym) = open_docs
                 .iter()
                 .filter(|(path, _)| path.as_path() != current_path)
                 .flat_map(|(path, text)| collect_workspace_symbols(&[(path.clone(), text.clone())]))
                 .find(|sym| sym.name == word)
-            {
-                let spec = relative_import_specifier(current_path, &sym.file);
-                if !spec.is_empty() && spec != "." {
-                    actions.push(CodeAction {
-                        title: format!("Import '{{ {word} }}' from '{spec}'"),
-                        kind: Some("quickfix".to_owned()),
-                        edit: Some(WorkspaceEdit {
-                            snapshot: None,
-                            file_edits: vec![FileEdit {
-                                file: current_path.to_path_buf(),
-                                edits: vec![TextEdit {
-                                    range: TextRange::default(),
-                                    new_text: format!("import {{ {word} }} from '{spec}';\n"),
-                                }],
+        {
+            let spec = relative_import_specifier(current_path, &sym.file);
+            if !spec.is_empty() && spec != "." {
+                actions.push(CodeAction {
+                    title: format!("Import '{{ {word} }}' from '{spec}'"),
+                    kind: Some("quickfix".to_owned()),
+                    edit: Some(WorkspaceEdit {
+                        snapshot: None,
+                        file_edits: vec![FileEdit {
+                            file: current_path.to_path_buf(),
+                            edits: vec![TextEdit {
+                                range: TextRange::default(),
+                                new_text: format!("import {{ {word} }} from '{spec}';\n"),
                             }],
-                        }),
-                        is_preferred: false,
-                    });
-                }
+                        }],
+                    }),
+                    is_preferred: false,
+                });
             }
         }
     }
