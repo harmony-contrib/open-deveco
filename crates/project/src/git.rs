@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use open_deveco_core::{CoreError, CoreResult, GitCommitEntry};
 
+pub(crate) mod roots;
 pub(crate) mod vcs;
 
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -57,6 +58,20 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_git_input(cwd, args, timeout, limit, None)
+}
+
+fn run_git_input<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
     if limit.is_some() {
         // Never let the IDE's own environment redirect a user-selected
@@ -87,7 +102,11 @@ where
         ]);
     }
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -100,6 +119,11 @@ where
         .spawn()
         .map_err(|err| CoreError::ProcessFailed(format!("failed to spawn git CLI: {err}")))?;
 
+    let writer = input.map(|text| {
+        let data = text.to_owned();
+        let mut pipe = child.stdin.take().expect("piped Git input");
+        thread::spawn(move || pipe.write_all(data.as_bytes()))
+    });
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
@@ -162,6 +186,15 @@ where
         }
         Ok(output)
     };
+    if let Some(worker) = writer {
+        let result = worker
+            .join()
+            .map_err(|_| CoreError::ProcessFailed("Git input worker failed".into()))?;
+        // Git can close stdin early on failure. Prefer its own diagnostic.
+        if exit_code == Some(0) {
+            result.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+        }
+    }
     let stdout_bytes = collect(stdout_handle)?;
     let stderr_bytes = collect(stderr_handle)?;
     if limit.is_some() && std::str::from_utf8(&stdout_bytes).is_err() {

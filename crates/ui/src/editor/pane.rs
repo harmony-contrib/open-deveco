@@ -377,6 +377,7 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(to_editor_decorations(breakpoints, paused_line));
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
+                    decorations.extend(store::git::decorations(false));
                     decorations
                 })
                 .blocks(plugins::annotations::blocks)
@@ -630,6 +631,7 @@ fn split_editor_view() -> impl IntoElement {
                 .component_ref(&editor_ref)
                 .decorations(move || {
                     let mut decorations = coverage.get();
+                    decorations.extend(store::git::decorations(true));
                     decorations.extend(syntax.get());
                     decorations
                 })

@@ -6,6 +6,10 @@ use open_deveco_core::plugin::vcs::BlameLine;
 impl Repository<'_> {
     pub(super) fn blame(&self, path: &str) -> CoreResult<Vec<BlameLine>> {
         let data = self.git(&["blame", "--line-porcelain", "--no-textconv", "--", path])?;
+        Self::parse_blame(&data)
+    }
+
+    pub(super) fn parse_blame(data: &str) -> CoreResult<Vec<BlameLine>> {
         if data.contains('\0') {
             return Err(invalid("Cannot annotate binary content"));
         }

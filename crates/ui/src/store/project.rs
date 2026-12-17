@@ -67,16 +67,14 @@ pub fn open_project_dialog() {
     spawn(async move {
         let picked = pick_paths(
             OpenDialog::folders()
-                .title("打开或导入鸿蒙项目")
-                .button_label("打开"),
+                .multiple(true)
+                .title(nsh_core::t!("menu.open_project")),
         )
         .await;
 
         match picked {
             Ok(Some(paths)) => {
-                if let Some(folder) = paths.into_iter().next() {
-                    import_and_open_project(folder);
-                }
+                open_folders(paths);
             }
             Ok(None) => {}
             Err(err) => {
@@ -96,8 +94,61 @@ pub fn create_project_stub() {
 
 /// 识别并持久化项目到 SQLite，同时从磁盘扫描该路径下的真实文件树。
 pub fn import_and_open_project(folder: PathBuf) {
+    open_folders(vec![folder]);
+}
+
+pub(crate) fn workspace_folders() -> Vec<PathBuf> {
+    state().with(|s| {
+        if s.folders.is_empty() {
+            vec![s.project.root.clone()]
+        } else {
+            s.folders.clone()
+        }
+    })
+}
+
+pub(crate) fn attach_folders() {
+    let mut folders = workspace_folders();
+    spawn(async move {
+        match pick_paths(
+            OpenDialog::folders()
+                .multiple(true)
+                .title(nsh_core::t!("vcs.attach")),
+        )
+        .await
+        {
+            Ok(Some(paths)) if folders == workspace_folders() => {
+                if let Err(e) = extend_roots(&mut folders, paths)
+                    .and_then(|_| app_services().project.watch_folders(&folders))
+                {
+                    set_status_custom(e.to_string());
+                    return;
+                }
+                state().update(|s| s.folders = folders);
+                refresh_workspace_tree();
+            }
+            Err(e) => set_status_custom(e.to_string()),
+            _ => {}
+        }
+    });
+}
+
+fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()> {
+    for path in paths {
+        let next = app_services().project.detect_project(&path)?.root;
+        if !roots.iter().any(|r| next.starts_with(r)) {
+            roots.push(next);
+        }
+    }
+    Ok(())
+}
+
+fn open_folders(paths: Vec<PathBuf>) {
+    let Some((folder, rest)) = paths.split_first() else {
+        return;
+    };
     let services = app_services();
-    let project = match services.project.detect_project(&folder) {
+    let project = match services.project.detect_project(folder) {
         Ok(info) => info,
         Err(err) => {
             state().update(|s| {
@@ -109,10 +160,11 @@ pub fn import_and_open_project(folder: PathBuf) {
     };
 
     let db_err = services.project.save_recent_project(&project).err();
-    let scanned = services.project.list_project_files(&project.root);
+    let mut folders = vec![project.root.clone()];
+    let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));
 
-    let items = match scanned {
-        Ok(items) => items,
+    let (tree_nodes, mut files, collapsed_dirs) = match scanned {
+        Ok(tree) => tree,
         Err(err) => {
             state().update(|s| {
                 s.welcome_notice =
@@ -124,13 +176,13 @@ pub fn import_and_open_project(folder: PathBuf) {
 
     let toolchain = state().with(|s| s.toolchain.clone());
     release_workspace_documents(&services);
+    crate::plugins::vcs::reset_workspace();
     services.plugins.set_workspace(Some(&project.root));
     services
         .plugins
         .set_project(&project.root, Some((&project).into()));
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
-    let (tree_nodes, mut files, collapsed_dirs) = build_tree_and_files(&project.root, items);
     let initial_file_idx = pick_initial_file_index(&files);
     let mut open_tabs = Vec::new();
     let mut active_file_index = None;
@@ -178,12 +230,12 @@ pub fn import_and_open_project(folder: PathBuf) {
         .index_resources(&project.root)
         .unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
-    let watch_err = services.project.watch_workspace(&project.root).err();
+    let watch_err = services.project.watch_folders(&folders).err();
     let ohpm_modules = services
         .project
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
-    let git_branch = services.project.git_branch(&project.root).ok().flatten();
+    super::git::reset();
 
     let root_display = project.root.display().to_string();
 
@@ -209,13 +261,19 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
         s.ohpm_auto_loaded_root = None;
-        s.git_branch = git_branch;
+        s.folders = folders;
+        s.git_branch = None;
+        if s.active_left_tab == LeftToolTab::Git {
+            s.active_left_tab = LeftToolTab::Project;
+        }
+        if s.active_bottom_tab == BottomTab::Git {
+            s.active_bottom_tab = BottomTab::BuildOutput;
+        }
         s.editor_cursor_line = 1;
         s.editor_cursor_col = 1;
         s.show_new_project_modal = false;
         s.show_clone_repo_modal = false;
         s.local_history_modal = None;
-        s.git_modal = None;
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
@@ -242,6 +300,79 @@ pub fn import_and_open_project(folder: PathBuf) {
         }
     });
     super::lsp::update_plugin_inventory();
+}
+
+type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, Vec<SharedString>);
+
+/// Tree IDs are namespaced independently of disk paths. Identical folder
+/// names and files in sibling repositories must not alias one another.
+fn scan_folders(roots: &[PathBuf]) -> CoreResult<FolderTree> {
+    let mut tree = Vec::new();
+    let mut files = Vec::new();
+    let mut collapsed = Vec::new();
+    for (slot, root) in roots.iter().enumerate() {
+        let mut items = app_services().project.list_project_files(root)?;
+        items.retain(|item| {
+            !roots[..slot]
+                .iter()
+                .any(|prior| root.join(&item.relative_path).starts_with(prior))
+        });
+        let (nodes, mut entries, hidden) = build_tree_and_files(root, items);
+        if roots.len() == 1 {
+            return Ok((nodes, entries, hidden));
+        }
+        let id = SharedString::from(slot.to_string());
+        let name = root.file_name().unwrap_or_default();
+        let label = if roots.iter().filter(|r| r.file_name() == Some(name)).count() > 1 {
+            root.display().to_string()
+        } else {
+            name.to_string_lossy().into_owned()
+        };
+        tree.push(ProjectTreeNode {
+            id: id.clone(),
+            name: label.into(),
+            parent_id: None,
+            depth: 0,
+            is_dir: true,
+            file_index: None,
+            language: None,
+        });
+        for mut node in nodes {
+            node.id = format!("{slot}/{}", node.id).into();
+            node.parent_id = Some(
+                node.parent_id
+                    .map_or_else(|| id.clone(), |p| format!("{slot}/{p}").into()),
+            );
+            node.depth += 1;
+            node.file_index = node.file_index.map(|i| i + files.len());
+            tree.push(node);
+        }
+        if slot != 0 {
+            for file in &mut entries {
+                file.path = file.full_path.to_string_lossy().replace('\\', "/").into();
+            }
+        }
+        files.extend(entries);
+        collapsed.extend(
+            hidden
+                .into_iter()
+                .map(|path| SharedString::from(format!("{slot}/{path}"))),
+        );
+    }
+    Ok((tree, files, collapsed))
+}
+
+fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+    let roots = workspace_folders();
+    if roots.len() == 1 {
+        return Some((roots[0].clone(), id.into()));
+    }
+    let (slot, path) = id.split_once('/')?;
+    Some((roots.get(slot.parse::<usize>().ok()?)?.clone(), path.into()))
+}
+
+pub(crate) fn folder_header(id: &str) -> bool {
+    workspace_folders().len() > 1 && !id.contains('/')
 }
 
 pub(super) fn build_tree_and_files(
@@ -345,12 +476,6 @@ pub fn current_project_root() -> PathBuf {
 
 pub fn git_branch() -> Option<String> {
     state().with(|s| s.git_branch.clone())
-}
-
-pub fn refresh_git_branch() {
-    let root = current_project_root();
-    let branch = app_services().project.git_branch(&root).ok().flatten();
-    state().update(|s| s.git_branch = branch);
 }
 
 pub fn show_new_project_modal() -> bool {
@@ -616,10 +741,12 @@ pub fn open_resource_entry(entry: ResourceEntry) {
 
 pub fn poll_workspace_fs_changes() {
     let services = app_services();
-    if !services.project.take_workspace_changed() {
-        return;
+    let git_changed = services.project.take_git_changed();
+    if services.project.take_workspace_changed() {
+        refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
+    } else if git_changed {
+        super::git::rescan();
     }
-    refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
 }
 
 pub fn refresh_workspace_tree() {
@@ -633,19 +760,21 @@ pub(crate) fn refresh_after_branch_switch() {
     let services = app_services();
     let project = services.project.clone();
     let root = current_project_root();
-    let source = root.clone();
+    let git_root = super::git::root();
     let previous = state().with(|s| {
         s.open_tabs
             .iter()
             .filter_map(|i| s.files.get(*i))
-            .filter(|f| !f.dirty)
+            .filter(|f| {
+                !f.dirty
+                    && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
+            })
             .map(|f| (f.full_path.clone(), f.content.clone()))
             .collect::<std::collections::HashMap<_, _>>()
     });
     let paths = previous.keys().cloned().collect::<Vec<_>>();
     crate::plugins::background_task(
         move |_| {
-            let branch = project.git_branch(&source).map_err(|e| e.to_string())?;
             let mut loaded = Vec::new();
             for path in paths {
                 match project.read_project_file(&path) {
@@ -653,13 +782,13 @@ pub(crate) fn refresh_after_branch_switch() {
                     Err(err) => log::warn!("Failed to reload {}: {err}", path.display()),
                 }
             }
-            Ok((branch, loaded))
+            Ok(loaded)
         },
         move |result| {
             if root != current_project_root() || current_screen() != AppScreen::Workspace {
                 return;
             }
-            let (branch, loaded) = match result {
+            let loaded = match result {
                 Ok(value) => value,
                 Err(err) => {
                     set_status_custom(err);
@@ -667,7 +796,6 @@ pub(crate) fn refresh_after_branch_switch() {
                 }
             };
             state().update(|s| {
-                s.git_branch = branch;
                 for (path, text) in loaded {
                     if let Some((idx, file)) = s
                         .files
@@ -692,16 +820,20 @@ pub(crate) fn refresh_after_branch_switch() {
 }
 
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
+    super::git::rescan();
     super::tools::invalidate_coverage();
     let services = app_services();
     let log_owned = log_msg.to_owned();
     let root = state().with(|s| s.project.root.clone());
-    let Ok(items) = services.project.list_project_files(&root) else {
-        return;
+    let (tree_nodes, mut new_files, _) = match scan_folders(&workspace_folders()) {
+        Ok(tree) => tree,
+        Err(e) => {
+            set_status_custom(e.to_string());
+            return;
+        }
     };
     let resources = services.project.index_resources(&root).unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
-    let (tree_nodes, mut new_files, _) = build_tree_and_files(&root, items);
 
     state().update(|s| {
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
@@ -835,7 +967,14 @@ pub fn commit_new_entry() {
     } else {
         format!("{parent}/{name}")
     };
-    let rel_path = PathBuf::from(&rel_str);
+    let (root, rel_path) = if parent.is_empty() {
+        (root, PathBuf::from(&rel_str))
+    } else {
+        let Some(target) = tree_target(&rel_str) else {
+            return;
+        };
+        target
+    };
     if let Err(err) = services
         .project
         .create_project_entry(&root, &rel_path, is_dir)
@@ -857,7 +996,11 @@ pub fn commit_new_entry() {
     });
     refresh_workspace_tree_inner("[fs] Created entry");
     if !is_dir {
-        let idx = state().with(|s| s.files.iter().position(|f| f.path.as_str() == rel_str));
+        let idx = state().with(|s| {
+            s.files
+                .iter()
+                .position(|f| f.full_path == root.join(&rel_path))
+        });
         if let Some(i) = idx {
             select_file(i);
         }
@@ -880,14 +1023,14 @@ pub fn cancel_delete_entry() {
 
 pub fn commit_delete_entry() {
     let services = app_services();
-    let (root, target) = state().with(|s| (s.project.root.clone(), s.delete_target_rel.clone()));
+    let target = state().with(|s| s.delete_target_rel.clone());
     let Some(rel) = target else {
         return;
     };
-    match services
-        .project
-        .delete_project_entry(&root, Path::new(&rel))
-    {
+    let Some((root, path)) = tree_target(&rel) else {
+        return;
+    };
+    match services.project.delete_project_entry(&root, &path) {
         Ok(()) => {
             state().update(|s| {
                 s.delete_target_rel = None;

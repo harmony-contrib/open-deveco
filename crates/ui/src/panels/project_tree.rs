@@ -86,6 +86,10 @@ pub fn left_explorer_panel() -> impl IntoElement {
                                     ))
                             },
                         ))
+                        .child(when(
+                            move || store::active_left_tab() == LeftToolTab::Git,
+                            crate::plugins::vcs::toolbar,
+                        ))
                         .child(icon_button(
                             Lucide::X,
                             tr("explorer.hide_panel"),
@@ -97,6 +101,10 @@ pub fn left_explorer_panel() -> impl IntoElement {
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Project,
             project_tree_body,
+        ))
+        .child(when(
+            move || store::active_left_tab() == LeftToolTab::Git,
+            crate::plugins::vcs::sidebar,
         ))
         .child(when(
             move || store::active_left_tab() == LeftToolTab::Resource,
@@ -127,7 +135,7 @@ fn project_tree_body() -> impl IntoElement {
                 .gap_0p5()
                 .child(each(
                     store::visible_tree_nodes,
-                    |node| node.id.clone(),
+                    |node| (node.id.clone(), node.file_index),
                     |node, _| {
                         let snapshot = node.get_untracked();
                         let indent = px((snapshot.depth * 14) as f32 + 6.0);
@@ -177,6 +185,7 @@ fn project_tree_body() -> impl IntoElement {
                                 .unwrap_or_default()
                         };
                         let rel_for_delete = snapshot.id.to_string();
+                        let folder_header = store::folder_header(&rel_for_delete);
 
                         let row_btn = nsh_base::button()
                             .selected(selected)
@@ -241,7 +250,10 @@ fn project_tree_body() -> impl IntoElement {
                                         if selected() {
                                             theme().sidebar_primary_foreground
                                         } else {
-                                            theme().sidebar_foreground
+                                            file_idx
+                                                .and_then(store::git::status)
+                                                .map(crate::plugins::vcs::change_color)
+                                                .unwrap_or_else(|| theme().sidebar_foreground)
                                         }
                                     }),
                             );
@@ -269,6 +281,7 @@ fn project_tree_body() -> impl IntoElement {
                         ];
                         if let Some(idx) = file_idx {
                             menu_items.push(menu_divider().into_element());
+                            menu_items.push(crate::plugins::vcs::file_menu(idx));
                             menu_items.push(
                                 context_menu_action(
                                     Some(Lucide::Pencil),
@@ -280,18 +293,19 @@ fn project_tree_body() -> impl IntoElement {
                                 .into_element(),
                             );
                         }
-                        menu_items.push(menu_divider().into_element());
-                        menu_items.push(
-                            context_menu_action(
-                                Some(Lucide::Trash),
-                                tr("tree_menu.delete"),
-                                None,
-                                || false,
-                                move || store::begin_delete_entry(rel_for_delete.clone()),
-                            )
-                            .into_element(),
-                        );
-
+                        if !folder_header {
+                            menu_items.push(menu_divider().into_element());
+                            menu_items.push(
+                                context_menu_action(
+                                    Some(Lucide::Trash),
+                                    tr("tree_menu.delete"),
+                                    None,
+                                    || false,
+                                    move || store::begin_delete_entry(rel_for_delete.clone()),
+                                )
+                                .into_element(),
+                            );
+                        }
                         menu_items.push(crate::plugins::menu_items(
                             "projectTree.context",
                             crate::plugins::Target::Tree {

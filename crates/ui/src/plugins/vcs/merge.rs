@@ -1,0 +1,706 @@
+//! A three-way editor. Range anchors live in the result buffer, so resolving
+//! one conflict cannot replace manual edits in another part of the file.
+use super::*;
+use crate::{
+    controls::{icon_button, primary_button},
+    icons::Lucide,
+    windows::{tool_window, window_title_bar},
+};
+use nsh_base::{
+    editor,
+    editor::{Editor, EditorApi, EditorDecoration, EditorGutterMark, EditorPosition, EditorRange},
+    theme,
+};
+use nsh_core::desktop::WindowKind;
+use std::ops::Range;
+use vcs::MergeDocument;
+
+#[derive(Clone, Default)]
+struct Session {
+    text: String,
+    spans: Vec<Range<usize>>,
+    resolved: Vec<bool>,
+    joined: std::collections::BTreeSet<usize>,
+    at: usize,
+    dirty: bool,
+    cancelling: bool,
+    sync: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FileSide {
+    Yours,
+    Theirs,
+}
+
+impl FileSide {
+    fn content(self, source: &MergeDocument) -> &Option<String> {
+        match self {
+            Self::Yours => &source.ours,
+            Self::Theirs => &source.theirs,
+        }
+    }
+
+    pub(super) fn resolution(self, path: String, original: Arc<MergeDocument>) -> Operation {
+        Operation::SaveResolution {
+            result: self.content(&original).clone(),
+            path,
+            original,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+    Both,
+    Base,
+}
+
+impl Session {
+    fn new(doc: &MergeDocument) -> Self {
+        let working = doc.working.as_deref().unwrap_or_default();
+        let mut s = Self {
+            sync: true,
+            ..Default::default()
+        };
+        let mut prev = 0;
+        for r in &doc.regions {
+            s.text.push_str(&working[prev..r.range.start]);
+            let start = s.text.len();
+            s.text.push_str(r.base.as_deref().unwrap_or_default());
+            s.spans.push(start..s.text.len());
+            s.resolved.push(false);
+            prev = r.range.end;
+        }
+        s.text.push_str(&working[prev..]);
+        s
+    }
+
+    fn can_choose(&self) -> bool {
+        self.at < self.spans.len() && !self.joined.contains(&self.at)
+    }
+
+    fn accept(&mut self, doc: &MergeDocument, side: Side) {
+        let i = self.at;
+        let Some(r) = doc.regions.get(i) else { return };
+        if !self.can_choose() {
+            return;
+        }
+        let value = match side {
+            Side::Left => r.ours.clone(),
+            Side::Right => r.theirs.clone(),
+            Side::Both => format!("{}{}", r.ours, r.theirs),
+            Side::Base => r.base.clone().unwrap_or_default(),
+        };
+        let range = self.spans[i].clone();
+        self.text.replace_range(range.clone(), &value);
+        self.spans[i].end = range.start + value.len();
+        let delta = value.len() as isize - range.len() as isize;
+        for rest in &mut self.spans[i + 1..] {
+            rest.start = rest.start.saturating_add_signed(delta);
+            rest.end = rest.end.saturating_add_signed(delta);
+        }
+        self.resolved[i] = true;
+        self.dirty = true;
+    }
+
+    fn edit(&mut self, next: &str) {
+        if self.text == next {
+            return;
+        }
+        let prefix = self
+            .text
+            .chars()
+            .zip(next.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        let suffix = self.text[prefix..]
+            .chars()
+            .rev()
+            .zip(next[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        let old_end = self.text.len() - suffix;
+        let new_end = next.len() - suffix;
+        let shift = next.len() as isize - self.text.len() as isize;
+        let mut touched = Vec::new();
+        for (i, span) in self.spans.iter_mut().enumerate() {
+            if span.end <= prefix && span.start != span.end {
+                continue;
+            }
+            if span.start >= old_end && span.start != prefix {
+                span.start = span.start.saturating_add_signed(shift);
+                span.end = span.end.saturating_add_signed(shift);
+            } else if span.end >= prefix {
+                span.start = span.start.min(prefix);
+                span.end = span.end.saturating_add_signed(shift).max(new_end);
+                self.resolved[i] = true;
+                touched.push(i);
+            }
+        }
+        // A manual edit spanning several blocks no longer has individual
+        // boundaries. Keep the unrelated anchors and their unresolved state.
+        if touched.len() > 1 {
+            self.joined.extend(touched);
+        }
+        self.text = next.to_owned();
+        self.dirty = true;
+    }
+}
+
+pub(super) fn load(doc: &MergeDocument) {
+    global::<Session>().set(Session::new(doc));
+}
+pub(super) fn reset() {
+    global::<Session>().set(Default::default());
+    global::<List>().set(Default::default());
+}
+
+fn cancel() {
+    let state = global::<Session>();
+    if state.with_untracked(|s| s.dirty) {
+        state.update(|s| s.cancelling = true);
+    } else {
+        close_detail();
+    }
+}
+
+fn active() -> bool {
+    global::<Window>()
+        .with(|w| current(w) && matches!(w.result.as_deref(), Some(Response::MergeEditor(_))))
+}
+
+pub(crate) fn window() -> impl IntoElement {
+    // on_open_change fires after the native window has already disappeared.
+    // Keep it mounted until the user explicitly discards the edited result.
+    let mut attrs = nsh_core::desktop::WindowAttributes::default();
+    attrs.close_on_press = Some(false);
+    attrs.close_on_escape = Some(false);
+    tool_window(
+        "git-merge",
+        WindowKind::Dialog,
+        (1120., 680.),
+        crate::i18n::tr_string("vcs.merge_title"),
+        active,
+        |open| {
+            if !open && active() {
+                close_detail();
+            }
+        },
+        || {
+            nsh_core::element::on_key_with(
+                "escape",
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                |_| cancel(),
+            );
+            dynamic(|| {
+                let w = global::<Window>().get();
+                if let (Some(Response::MergeEditor(doc)), Some(Operation::MergeEditor { path })) =
+                    (w.result.as_deref(), w.operation)
+                {
+                    return editor_view(path, doc.clone());
+                }
+                view().into_element()
+            })
+        },
+    )
+    .attributes(attrs)
+    .on_close_press(|_| cancel())
+}
+
+fn line(text: &str, offset: usize) -> u32 {
+    text[..offset].bytes().filter(|&b| b == b'\n').count() as u32
+}
+
+fn anchors(doc: &MergeDocument, left: bool) -> Vec<Range<usize>> {
+    let text = if left { &doc.ours } else { &doc.theirs }
+        .as_deref()
+        .unwrap_or_default();
+    let mut start = 0;
+    doc.regions
+        .iter()
+        .map(|r| {
+            let fragment = if left { &r.ours } else { &r.theirs };
+            let offset = text[start..].find(fragment).map_or(start, |n| n + start);
+            start = if text[offset..].starts_with(fragment) {
+                offset + fragment.len()
+            } else {
+                offset
+            };
+            offset..start
+        })
+        .collect()
+}
+
+fn mark(text: &str, span: Option<&Range<usize>>, done: bool) -> Vec<EditorDecoration> {
+    let Some(span) = span else { return vec![] };
+    let first = line(text, span.start);
+    let end = line(text, span.end)
+        .saturating_sub(u32::from(text[span.clone()].ends_with('\n')))
+        .max(first);
+    let mut d = EditorDecoration::default();
+    d.range = EditorRange::new(EditorPosition::new(first, 0), EditorPosition::new(end, 0));
+    let mut gutter = EditorGutterMark::default();
+    gutter.class = Some(
+        if done {
+            "bg-green-500"
+        } else {
+            "bg-orange-500"
+        }
+        .into(),
+    );
+    d.gutter = Some(gutter);
+    d.line_class = Some(
+        if done {
+            "bg-green-500/20"
+        } else {
+            "bg-orange-500/20"
+        }
+        .into(),
+    );
+    vec![d]
+}
+
+type Handles = [ComponentRef<Editor>; 3];
+
+fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedString) -> AnyElement {
+    let title = match id {
+        0 => format!("{} · {}", nsh_core::t!("vcs.ours"), doc.current),
+        1 => nsh_core::t!("vcs.result"),
+        _ if !doc.incoming.is_empty() => {
+            format!("{} · {}", nsh_core::t!("vcs.theirs"), doc.incoming)
+        }
+        _ => nsh_core::t!("vcs.theirs"),
+    };
+    let side = if id == 0 {
+        doc.ours.clone()
+    } else {
+        doc.theirs.clone()
+    };
+    let source = SharedString::from(side.unwrap_or_else(|| nsh_core::t!("vcs.absent")));
+    let value = source.clone();
+    let session = global::<Session>();
+    let ranges = anchors(&doc, id == 0);
+    let mut header = view()
+        .w_full()
+        .h(px(32.))
+        .px_2()
+        .gap_1()
+        .flex_row()
+        .items_center()
+        .bg(|| theme().sidebar);
+    let choose =
+        move || session.update(|s| s.accept(&doc, if id == 0 { Side::Left } else { Side::Right }));
+    let disable = move || session.with(|s| !s.can_choose());
+    if id == 2 {
+        header = header.child(
+            icon_button(
+                Lucide::ChevronsLeft,
+                tr("vcs.take_right"),
+                || false,
+                choose.clone(),
+            )
+            .disabled(disable),
+        );
+    }
+    header = header.child(
+        text(SharedString::from(title))
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(12.))
+            .text_color(|| theme().foreground),
+    );
+    if id == 0 {
+        header = header.child(
+            icon_button(Lucide::ChevronsRight, tr("vcs.take_left"), || false, choose)
+                .disabled(disable),
+        );
+    }
+    view()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex_col()
+        .border_r_1()
+        .border_color(|| theme().border)
+        .child(header)
+        .child(
+            editor()
+                .component_ref(&refs[id])
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .read_only(id != 1)
+                .language(Some(language))
+                .line_numbers(true)
+                .folding(false)
+                .font_size(px(12.5))
+                .line_height(px(20.))
+                .value(move || {
+                    Some(if id == 1 {
+                        session.with(|s| SharedString::from(s.text.clone()))
+                    } else {
+                        value.clone()
+                    })
+                })
+                .decorations(move || {
+                    session.with(|s| {
+                        let done = s.resolved.get(s.at) == Some(&true);
+                        if id == 1 {
+                            mark(&s.text, s.spans.get(s.at), done)
+                        } else {
+                            mark(&source, ranges.get(s.at), done)
+                        }
+                    })
+                })
+                .on_change(move |next: &SharedString| {
+                    if id == 1 {
+                        session.update(|s| s.edit(next))
+                    }
+                })
+                .on_scroll(move |event: &nsh_base::editor::EditorEvent| {
+                    let nsh_base::editor::EditorEvent::Scroll(pt, _, _) = event else {
+                        return;
+                    };
+                    if session.with_untracked(|s| s.sync) {
+                        for (i, handle) in refs.iter().enumerate() {
+                            if i != id
+                                && let Some(api) = handle.api::<EditorApi>()
+                            {
+                                let mut offset = api.scroll_offset();
+                                if offset.y != pt.y {
+                                    offset.y = pt.y;
+                                    api.set_scroll_offset(offset);
+                                }
+                            }
+                        }
+                    }
+                }),
+        )
+        .into_element()
+}
+
+fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
+    let session = global::<Session>();
+    let refs = std::array::from_fn(|_| component_ref::<Editor>());
+    let target = std::path::Path::new(&path);
+    let lang = crate::highlighter::editor_language_name(
+        target,
+        open_deveco_core::LanguageId::from_path(target, &catalog()),
+    );
+    let nav = |forward: bool| {
+        icon_button(
+            if forward {
+                Lucide::ArrowDown
+            } else {
+                Lucide::ArrowUp
+            },
+            tr(if forward {
+                "vcs.next_hunk"
+            } else {
+                "vcs.prev_hunk"
+            }),
+            || false,
+            move || {
+                session.update(|s| {
+                    let n = s.spans.len();
+                    if n > 0 {
+                        s.at = (s.at + if forward { 1 } else { n - 1 }) % n;
+                    }
+                });
+                let line = session.with_untracked(|s| {
+                    s.spans
+                        .get(s.at)
+                        .map(|p| line(&s.text, p.start))
+                        .unwrap_or_default()
+                });
+                for handle in refs {
+                    if let Some(api) = handle.api::<EditorApi>() {
+                        api.scroll_to_line(line);
+                    }
+                }
+            },
+        )
+        .disabled(move || session.with(|s| s.spans.len() < 2))
+    };
+    let title = SharedString::from(path.clone());
+    let both = doc.clone();
+    let base = doc.clone();
+    let base_available = doc.clone();
+    let original = doc.clone();
+    let no_blocks = move || session.with(|s| !s.can_choose());
+    let tools = view()
+        .flex_row()
+        .h(px(36.))
+        .px_2()
+        .w_full()
+        .gap_1()
+        .items_center()
+        .child(nav(false))
+        .child(nav(true))
+        .child(
+            text(move || {
+                session.with(|s| {
+                    if s.spans.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} / {}", s.at + 1, s.spans.len())
+                    }
+                })
+            })
+            .text_size(px(12.))
+            .text_color(|| theme().foreground),
+        )
+        .child(
+            secondary_button(tr("vcs.both"), move || {
+                session.update(|s| s.accept(&both, Side::Both))
+            })
+            .disabled(no_blocks),
+        )
+        .child(
+            secondary_button(tr("vcs.base"), move || {
+                session.update(|s| s.accept(&base, Side::Base))
+            })
+            .disabled(move || {
+                session.with(|s| !s.can_choose() || base_available.regions[s.at].base.is_none())
+            }),
+        )
+        .child(icon_button(
+            Lucide::Link,
+            tr("vcs.sync_scroll"),
+            move || session.with(|s| s.sync),
+            move || session.update(|s| s.sync = !s.sync),
+        ))
+        .child(icon_button(
+            Lucide::RotateCcw,
+            tr("vcs.reset_result"),
+            || false,
+            move || load(&original),
+        ))
+        .child(view().flex_1())
+        .child(
+            text(move || {
+                session.with(|s| {
+                    format!(
+                        "{} / {} {}",
+                        s.resolved.iter().filter(|x| **x).count(),
+                        s.resolved.len(),
+                        nsh_core::t!("vcs.resolved")
+                    )
+                })
+            })
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        );
+    let mut body = view().flex_1().min_h(px(0.)).w_full().flex_row();
+    for id in 0..3 {
+        body = body.child(pane(doc.clone(), id, refs, lang.into()));
+    }
+    let all = |side: FileSide| {
+        let source = doc.clone();
+        let file = path.clone();
+        let label = match (side, side.content(&source)) {
+            (_, None) => "vcs.delete_side",
+            (FileSide::Yours, _) => "vcs.all_left",
+            (FileSide::Theirs, _) => "vcs.all_right",
+        };
+        secondary_button(tr(label), move || {
+            run(side.resolution(file.clone(), source.clone()));
+        })
+    };
+    let footer = view()
+        .h(px(48.))
+        .w_full()
+        .flex_row()
+        .gap_2()
+        .px_3()
+        .items_center()
+        .bg(|| theme().sidebar)
+        .child(all(FileSide::Yours))
+        .child(all(FileSide::Theirs))
+        .child(view().flex_1())
+        .child(secondary_button(tr("modals.cancel"), cancel))
+        .child(
+            primary_button(tr("vcs.save_resolution"), move || {
+                run(Operation::SaveResolution {
+                    path: path.clone(),
+                    original: doc.clone(),
+                    result: Some(session.with_untracked(|s| s.text.clone())),
+                })
+            })
+            .disabled(move || session.with(|s| s.resolved.contains(&false))),
+        );
+    view()
+        .relative()
+        .size_full()
+        .flex_col()
+        .bg(|| theme().background)
+        .child(window_title_bar(
+            Lucide::GitMerge,
+            tr("vcs.merge_title"),
+            Some(Box::new(move || title.clone())),
+        ))
+        .child(tools)
+        .child(body)
+        .child(footer)
+        .child(when(
+            move || session.with(|s| s.cancelling),
+            move || {
+                crate::controls::modal_backdrop(
+                    crate::controls::modal_shell(430.)
+                        .child(text(tr("vcs.discard_prompt")).text_color(|| theme().foreground))
+                        .child(
+                            view()
+                                .flex_row()
+                                .gap_2()
+                                .justify_end()
+                                .child(secondary_button(tr("vcs.discard_result"), close_detail))
+                                .child(primary_button(tr("vcs.continue_merge"), move || {
+                                    session.update(|s| s.cancelling = false)
+                                })),
+                        ),
+                )
+            },
+        ))
+        .into_element()
+}
+
+#[derive(Default, Clone)]
+struct List(bool);
+
+pub(crate) fn conflicts() -> AnyElement {
+    let visible = global::<List>();
+    let window = global::<Window>().get();
+    let mut names = view().flex_col().w_full();
+    let mut conflicts = window
+        .changes
+        .iter()
+        .filter(|c| c.status == ChangeKind::Conflicted)
+        .peekable();
+    if window.busy {
+        names = names.child(panel::hint(tr("vcs.busy")()));
+    } else if let Some(error) = window.error {
+        names = names.child(panel::hint(SharedString::from(error)));
+    } else if conflicts.peek().is_none() {
+        names = names.child(panel::hint(tr("vcs.no_conflicts")()));
+    }
+    for c in conflicts.filter(|_| !window.busy) {
+        let path = c.path.clone();
+        let accept = |label, side| {
+            let path = c.path.clone();
+            secondary_button(tr(label), move || {
+                visible.set(List(false));
+                submit(
+                    Operation::MergeEditor { path: path.clone() },
+                    Intent::Accept(side),
+                );
+            })
+        };
+        names = names.child(
+            view()
+                .flex_row()
+                .gap_2()
+                .w_full()
+                .items_center()
+                .py_1()
+                .child(
+                    text(SharedString::from(path.clone()))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(accept("vcs.accept_yours", FileSide::Yours))
+                .child(accept("vcs.accept_theirs", FileSide::Theirs))
+                .child(secondary_button(tr("vcs.manual"), move || {
+                    visible.set(List(false));
+                    run(Operation::MergeEditor { path: path.clone() });
+                })),
+        );
+    }
+    crate::controls::modal_backdrop(
+        crate::controls::modal_shell(680.)
+            .child(
+                text(tr("vcs.conflict_list"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(|| theme().foreground),
+            )
+            .child(scroll().w_full().max_h(px(350.)).child(names))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .child(secondary_button(tr("modals.close"), move || {
+                        visible.set(List(false))
+                    })),
+            ),
+    )
+    .into_element()
+}
+
+pub(crate) fn listing() -> bool {
+    global::<List>().with(|s| s.0)
+}
+pub(super) fn show_conflicts() {
+    global::<List>().set(List(true));
+}
+
+#[test]
+fn choosing_a_side_preserves_manual_edits_and_other_regions() {
+    let doc = MergeDocument {
+        current: "main".into(),
+        incoming: "topic".into(),
+        working: Some("prefix\nx\nmid\ny\nend\n".into()),
+        ours: None,
+        theirs: None,
+        base: None,
+        regions: vec![
+            vcs::ConflictRegion {
+                range: 7..9,
+                ours: "a\n".into(),
+                theirs: "b\n".into(),
+                base: Some("original\n".into()),
+            },
+            vcs::ConflictRegion {
+                range: 13..15,
+                ours: "second\n".into(),
+                theirs: "third\n".into(),
+                base: Some("original\n".into()),
+            },
+        ],
+    };
+    let mut s = Session::new(&doc);
+    assert_eq!(s.text, "prefix\noriginal\nmid\noriginal\nend\n");
+    s.edit("📝\noriginal\nmid\noriginal\nend\n");
+    s.accept(&doc, Side::Both);
+    s.at = 1;
+    s.accept(&doc, Side::Right);
+    assert_eq!(s.text, "📝\na\nb\nmid\nthird\nend\n");
+    assert_eq!(s.resolved, [true, true]);
+}
+
+#[test]
+fn editing_across_two_conflicts_keeps_the_third_unresolved() {
+    let mut s = Session {
+        text: "a\n-\nb\n-\nc\n".into(),
+        spans: vec![0..2, 4..6, 8..10],
+        resolved: vec![false; 3],
+        ..Default::default()
+    };
+    s.edit("手动\n-\nc\n");
+    assert_eq!(s.resolved, [true, true, false]);
+    assert!(!s.can_choose());
+    s.at = 2;
+    assert!(s.can_choose());
+    assert_eq!(&s.text[s.spans[2].clone()], "c\n");
+}

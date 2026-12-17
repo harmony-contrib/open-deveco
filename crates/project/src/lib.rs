@@ -226,6 +226,22 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        self.watcher.watch_folders(folders)
+    }
+
+    fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        git::roots::discover(folders)
+    }
+
+    fn git_init(&self, folder: &Path) -> CoreResult<()> {
+        git::roots::init(folder)
+    }
+
+    fn take_git_changed(&self) -> bool {
+        self.watcher.take_git_changed()
+    }
+
     fn take_workspace_changed(&self) -> bool {
         self.watcher.take_changed()
     }
@@ -358,6 +374,16 @@ impl ProjectService for ProjectManager {
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
         git::vcs::execute(workspace_root, request)
+    }
+
+    fn git_line_changes(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        buffer: &str,
+        annotate: bool,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
+        git::vcs::editor_info(workspace_root, relative_path, buffer, annotate)
     }
 
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {

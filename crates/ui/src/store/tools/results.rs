@@ -152,7 +152,7 @@ pub(super) fn navigate(action: &ToolAction, file: &str, line: u32, diff: bool) {
     });
     if let Some((idx, path)) = item {
         if diff {
-            store::open_git_stub(idx, "git_compare");
+            crate::plugins::vcs::compare(idx);
         } else {
             store::open_diagnostic_location(path, line, 1);
         }

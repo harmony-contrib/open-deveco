@@ -41,4 +41,22 @@
 
 ## 插件 API 1.6
 
-`ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突文件须在编辑器中处理并保存后再确认标记。
+`ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突可在三栏合并窗口处理，也可以从列表选取一侧的完整文件。两条路径均需要预览和确认。
+
+## Git 工作流
+
+[Issue #11](https://github.com/harmony-contrib/open-deveco/issues/11) 跟踪工作区 Git 改造。入口参考 [DevEco Studio 文件提交说明](https://developer.huawei.com/consumer/cn/doc/doccenter-tools-faq/faqs-coding-3)、[IntelliJ 分支管理](https://www.jetbrains.com/help/idea/manage-branches.html)和[历史与行追溯](https://www.jetbrains.com/help/idea/investigate-changes.html)。实际交互见 [Git 双入口](module-ui.md#git-双入口)。
+
+- [仓库发现与初始化](../crates/project/src/git/roots.rs)按打开的目录查找上层工作树与嵌套仓库，识别 `.git` 文件和目录，以 `rev-parse --show-toplevel` 核实根路径，跳过目录符号链接和工程扫描器排除项。只对用户确认的普通目录执行 `git init -b main`。不自动暂存、提交或设置远端。
+- [状态与差异](../crates/project/src/git/vcs.rs)通过 NUL 分隔的 porcelain 记录读取路径。一个文件在索引和工作树都存在变更时显示两次。重命名取消暂存会同时处理原路径和目标路径。文件撤销以索引为基线，保留已暂存内容，未跟踪文件不支持直接删除。
+- [分块与行标记](../crates/project/src/git/vcs/changes.rs)仅对普通文本修改开放分块暂存、取消暂存和撤销。选择时保留完整补丁，确认时重新生成并比对后将选中块传给 `git apply`。编辑器通过 Histogram 比较 HEAD 和未保存的缓冲区。按需用 `git blame --contents -` 追溯内存中的行。
+- [提交与合并](../crates/project/src/git/vcs/review.rs)支持暂存区提交、修改上次提交和已跟踪文件的单文件提交。单文件模式使用 `git commit --only`，包含该文件已保存的修改，其他暂存文件保留。新文件应先暂存，重命名从暂存区提交。切换和合并需干净工作树。可快进时直接快进，分叉时内置合并停在 `--no-commit` 状态。插件提供方 v1 的 `mergeBranch` 仍只允许快进。删除分支只使用 `-d` 并检查已合入 HEAD。
+- [冲突解决](../crates/project/src/git/vcs/merge.rs)读取索引各阶段和当前文件。支持普通文本冲突、diff3、逐块选择、保留双方、手动修改和接受删除。预览后若文件或索引阶段变化，旧结果失效。确认后写入并暂存，解决所有冲突后提交，或预览并中止合并。二进制冲突需使用外部工具。
+- [历史](../crates/project/src/git/vcs/history.rs)每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
+- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交后仅快进，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
+
+### 验证范围
+
+支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
+
+运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。

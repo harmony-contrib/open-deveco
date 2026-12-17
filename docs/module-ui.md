@@ -18,7 +18,7 @@
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区骨架装配（菜单标题栏、配置条、左/右工具条、底栏容器、状态栏 Git 分支/光标/诊断计数及弹窗挂载） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
-| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复、Git 历史差异与回滚） |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
@@ -72,7 +72,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ### 插件测试和变更面板
 
-[结果面板](../crates/ui/src/store/tools/results.rs)按测试组或暂存状态展示结果。运行单个用例只更新原组内的同名行。用户开启保存时发现后，已授权的 Wasm 订阅在保存事件处理完毕时刷新当前报告。后台刷新不会选中面板。本机调试绑定使用用户指定的名称。版本控制结果只能跳转到工程文件列表中的路径，文件比较沿用现有 Git 弹窗。操作字段和例子见[本机工具](module-plugin.md#发现运行和调试单个测试)。
+[结果面板](../crates/ui/src/store/tools/results.rs)按测试组或暂存状态展示结果。运行单个用例只更新原组内的同名行。用户开启保存时发现后，已授权的 Wasm 订阅在保存事件处理完毕时刷新当前报告。后台刷新不会选中面板。本机调试绑定使用用户指定的名称。版本控制结果只能跳转到工程文件列表中的路径，文件比较打开中间编辑区的 Git 差异视图。操作字段和例子见[本机工具](module-plugin.md#发现运行和调试单个测试)。
 
 ## 4. 语法高亮
 
@@ -98,4 +98,22 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## 插件 API 1.6
 
-通过代码菜单或主编辑器右键菜单选择适用的重构。申请预览时保留原始文档和授权代次，参数变化使旧结果失效。确认后按事务更新缓冲区，保留最多 20 批撤销记录及 16 MiB 历史预算。用户编辑相关文件会使旧历史失效。测试报告可筛选未完全覆盖的文件、导航或重跑。工具菜单中的版本控制窗口可选择提供方，写操作分预览和确认两步。
+通过代码菜单或主编辑器右键菜单选择适用的重构。申请预览时保留原始文档和授权代次，参数变化使旧结果失效。确认后按事务更新缓冲区，保留最多 20 批撤销记录及 16 MiB 历史预算。用户编辑相关文件会使旧历史失效。测试报告可筛选未完全覆盖的文件、导航或重跑。左侧提交面板可选择提供方，写操作分预览和确认两步。
+
+## Git 双入口
+
+| 入口 | 行为 |
+| --- | --- |
+| 左侧「提交」或 `⌘K` / `Ctrl+K` | 和项目树共用侧栏。按冲突、已暂存、工作区更改、未跟踪分组，目录可折叠。勾选文件进入暂存或取消暂存预览。提交消息支持多行，可选修改上次提交。 |
+| 底部 Git 或 `⌘9` / `Ctrl+9` | 全宽工具窗口。左列按本地、远程、标签划分，按 `/` 逐级折叠。点击叶子筛选历史。中列绘制父子连线与合并节点。右列展示所选提交的文件。 |
+| 项目树和编辑器标签的 Git 子菜单 | 单文件提交、暂存、取消暂存、历史、工作区比较、逐行追溯及撤销。 |
+| 中间编辑区 | 文件名打开差异，可切换并排和统一视图。多块差异默认展示完整补丁，可进入逐块审阅。 |
+| 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。未解决块会禁用应用，取消时提示丢弃手动编辑。 |
+| 无仓库或多仓库 | 底部「版本控制」提供初始化及刷新。打开或追加多个文件夹后共享仓库选择，按最深工作树匹配文件，提交草稿分仓库保存。 |
+| 状态栏分支 | 快速切换、创建分支、同步和当前行作者开关。主编辑器和分屏支持绿色新增、蓝色修改、红色删除标记。 |
+
+[提交控制器](../crates/ui/src/plugins/vcs.rs)通过 `ProjectService` 访问内置 Git，仅插件提供方走插件服务。确认按钮留在侧栏，关闭差异或返回列表不会执行变更。独立的[提交图](../crates/ui/src/plugins/vcs/graph.rs)保留选中提交，图钉固定比较基准，随后选择另一个提交查看两者间的变更。[筛选栏](../crates/ui/src/plugins/vcs/graph/filters.rs)提供分支、用户、日期、路径和合并类型。多仓库在路径下勾选范围，具体分支属于活动仓库。文本搜索支持区分大小写和正则表达式，在已加载的提交中匹配作者、提交说明、哈希与引用。搜索结果用独立图标标明提交和合并，避免把不相邻的命中项错误连线。单文件历史沿文件的可见修订连线，通过路径菜单可解除过滤。
+
+[后台任务](../crates/ui/src/store/git.rs)合并连续磁盘事件，分别对主编辑器和分屏做 180 ms 防抖。光标移动只需查询已缓存的行作者。切换工程后废弃过期响应，并清空上个工程的草稿、筛选和冲突结果。
+
+[DevEco 实机对照与回归步骤](git-deveco-alignment.md)区分实际操作、只查看菜单的功能和剩余差异。

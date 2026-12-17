@@ -162,7 +162,30 @@ pub trait ProjectService: Send + Sync {
     fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        match folders {
+            [root] => self.watch_workspace(root),
+            _ => Err(crate::CoreError::NotImplemented("watch multiple folders")),
+        }
+    }
+    /// Native Git only. Extra folders never expand plugin workspace grants.
+    fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        let mut roots = Vec::new();
+        for root in folders {
+            if self.git_branch(root)?.is_some() {
+                roots.push(root.clone());
+            }
+        }
+        Ok(roots)
+    }
+    fn git_init(&self, _folder: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("git init"))
+    }
     fn take_workspace_changed(&self) -> bool;
+    /// Index and ref events do not require re-scanning the entire project.
+    fn take_git_changed(&self) -> bool {
+        false
+    }
     fn resolve_resource(
         &self,
         workspace_root: &Path,
@@ -241,6 +264,16 @@ pub trait ProjectService: Send + Sync {
         _request: &crate::plugin::vcs::Request,
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
+    }
+    /// Compare an editor snapshot (including unsaved edits) to HEAD.
+    fn git_line_changes(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _buffer: &str,
+        _annotate: bool,
+    ) -> CoreResult<crate::plugin::vcs::GitEditorInfo> {
+        Ok(Default::default())
     }
     fn git_branch(&self, _workspace_root: &Path) -> CoreResult<Option<String>> {
         Ok(None)

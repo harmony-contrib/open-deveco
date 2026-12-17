@@ -20,6 +20,7 @@ mod build;
 mod debug;
 mod device;
 mod editor;
+pub(crate) mod git;
 mod lsp;
 mod ohpm;
 mod plugin;
@@ -89,6 +90,7 @@ pub enum LeftToolTab {
     Resource,
     Structure,
     Search,
+    Git,
 }
 
 impl LeftToolTab {
@@ -98,6 +100,7 @@ impl LeftToolTab {
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
+            Self::Git => "vcs.commit_tab",
         }
     }
 
@@ -114,17 +117,19 @@ pub enum BottomTab {
     Debug,
     Terminal,
     References,
+    Git,
     Reports,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::BuildOutput,
         Self::Problems,
         Self::HiLog,
         Self::Debug,
         Self::Terminal,
         Self::References,
+        Self::Git,
         Self::Reports,
     ];
 
@@ -136,6 +141,7 @@ impl BottomTab {
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
+            Self::Git => "vcs.git",
             Self::Reports => "plugin_tools.results",
         }
     }
@@ -339,13 +345,13 @@ pub(super) struct IdeState {
     plugin_undo: Option<lsp::history::History>,
     plugin_preview: Option<lsp::PluginPreview>,
     ohpm_auto_loaded_root: Option<PathBuf>,
+    folders: Vec<PathBuf>,
     git_branch: Option<String>,
     editor_cursor_line: u32,
     editor_cursor_col: u32,
     show_new_project_modal: bool,
     show_clone_repo_modal: bool,
     local_history_modal: Option<(usize, String)>,
-    git_modal: Option<(usize, String)>,
     preview_revision: u64,
 }
 
@@ -607,13 +613,13 @@ impl Default for IdeState {
             refactoring: None,
             plugin_preview: None,
             ohpm_auto_loaded_root: None,
+            folders: Vec::new(),
             git_branch: None,
             editor_cursor_line: 1,
             editor_cursor_col: 1,
             show_new_project_modal: false,
             show_clone_repo_modal: false,
             local_history_modal: None,
-            git_modal: None,
             preview_revision: 0,
         }
     }

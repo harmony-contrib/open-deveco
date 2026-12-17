@@ -661,12 +661,6 @@ pub fn open_local_history_stub(index: usize, action: &'static str) {
     });
 }
 
-pub fn open_git_stub(index: usize, action: &'static str) {
-    state().update(|s| {
-        s.git_modal = Some((index, action.to_owned()));
-    });
-}
-
 pub fn begin_rename_tab(index: usize) {
     state().update(|s| {
         let Some(file) = s.files.get(index) else {
@@ -753,7 +747,10 @@ pub fn commit_rename_tab() {
         }
         for node in &mut s.tree_nodes {
             if node.file_index == Some(idx) {
-                node.id = new_rel.clone();
+                node.id = node.id.rsplit_once('/').map_or_else(
+                    || new_name.clone().into(),
+                    |(prefix, _)| format!("{prefix}/{new_name}").into(),
+                );
                 node.name = new_name.clone().into();
                 node.language = (new_lang != LanguageId::PlainText).then_some(new_lang);
             }
@@ -1084,14 +1081,6 @@ pub fn local_history_modal() -> Option<(usize, String)> {
 
 pub fn close_local_history_modal() {
     state().update(|s| s.local_history_modal = None);
-}
-
-pub fn git_modal() -> Option<(usize, String)> {
-    state().with(|s| s.git_modal.clone())
-}
-
-pub fn close_git_modal() {
-    state().update(|s| s.git_modal = None);
 }
 
 #[cfg(test)]

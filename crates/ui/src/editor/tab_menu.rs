@@ -167,37 +167,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
             ],
         )
         .into_element(),
-        context_submenu(
-            Some(Lucide::GitBranch),
-            tr("tab_menu.git"),
-            [
-                context_menu_action(
-                    Some(Lucide::GitBranch),
-                    tr("tab_menu.git_history"),
-                    None,
-                    || false,
-                    move || store::open_git_stub(idx, "git_history"),
-                )
-                .into_element(),
-                context_menu_action(
-                    None,
-                    tr("tab_menu.git_compare"),
-                    None,
-                    || false,
-                    move || store::open_git_stub(idx, "git_compare"),
-                )
-                .into_element(),
-                context_menu_action(
-                    None,
-                    tr("tab_menu.git_rollback"),
-                    None,
-                    || false,
-                    move || store::open_git_stub(idx, "git_rollback"),
-                )
-                .into_element(),
-            ],
-        )
-        .into_element(),
+        crate::plugins::vcs::file_menu(idx),
         menu_divider().into_element(),
         context_menu_action(
             Some(Lucide::Pencil),

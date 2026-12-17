@@ -105,3 +105,14 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 插件 API 1.6
 
 `plugin::psi` 和 `plugin::refactor` 定义节点身份、编辑动作、输入快照、修改计划和冲突。`plugin::coverage` 统一行、分支、函数位置与命中统计。`plugin::vcs` 定义读写操作和结果，确认凭证不跨 Wasm 边界。SDK 只依赖可移植协议。启用 IDE 功能后，通过 `SyntaxService::syntax_tree`、`LspService::refactor`、`ToolService::vcs` 和 `ProjectService::git_vcs` 连接实现。
+
+## Git 工作区契约
+
+内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数和合并状态过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
+
+- `ProjectService::watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()>` 监听打开的目录。默认实现只支持单目录。
+- `ProjectService::git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>>` 返回去重的工作树根目录。内置 Git 访问这些根目录，插件授权范围仍限于主工程。
+- `ProjectService::git_init(&self, folder: &Path) -> CoreResult<()>` 在指定目录初始化空仓库。
+- `ProjectService::take_git_changed(&self) -> bool` 消费索引和引用变化。默认返回 `false`。
+- `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
+- 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。

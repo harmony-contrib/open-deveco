@@ -1,7 +1,7 @@
 //! 真实磁盘工程解析、目录树扫描与文件读写。
 
 mod detect;
-mod files;
+pub(crate) mod files;
 mod outline;
 mod resources;
 mod search;

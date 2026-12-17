@@ -1,16 +1,35 @@
 use super::super::manager::{heading, note};
 use super::*;
 use crate::{
-    controls::{modal_layer, modal_shell, primary_button, text_field},
+    controls::{icon_button, lucide_icon, primary_button, tab_item, text_field},
     i18n::tr_string,
+    icons::Lucide,
 };
 use nsh_base::{DiffLayout, diff_view, theme};
 use nsh_core::LineHeight;
 
-const PAGE: usize = 40;
+pub(super) const PAGE: usize = 40;
 
 fn action(key: &'static str, operation: Operation) -> AnyElement {
     secondary_button(tr(key), move || run(operation.clone())).into_element()
+}
+
+pub(super) fn hint(value: SharedString) -> AnyElement {
+    view()
+        .max_w(px(380.))
+        .px_2()
+        .py_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().popover)
+        .shadow_md()
+        .child(
+            text(value)
+                .text_size(px(12.))
+                .text_color(|| theme().popover_foreground),
+        )
+        .into_element()
 }
 
 fn code(value: &str) -> AnyElement {
@@ -22,84 +41,7 @@ fn code(value: &str) -> AnyElement {
         .into_element()
 }
 
-fn change_row(provider: &Provider, c: &VcsChange) -> AnyElement {
-    let label = match c.status {
-        ChangeKind::Modified => "plugin_tools.modified",
-        ChangeKind::Added => "plugin_tools.added",
-        ChangeKind::Deleted => "plugin_tools.deleted",
-        ChangeKind::Renamed => "plugin_tools.renamed",
-        ChangeKind::Copied => "plugin_tools.copied",
-        ChangeKind::Untracked => "plugin_tools.untracked",
-        ChangeKind::Conflicted => "plugin_tools.conflicted",
-    };
-    let mut item = view()
-        .w_full()
-        .flex_row()
-        .gap_2()
-        .items_center()
-        .child(note(tr(label)))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.))
-                .child(heading(SharedString::from(c.path.clone()))),
-        );
-    if c.status == ChangeKind::Conflicted {
-        if provider.supports("conflict") {
-            item = item.child(action(
-                "vcs.conflict",
-                Operation::Conflict {
-                    path: c.path.clone(),
-                },
-            ));
-        }
-        if provider.supports("resolve") {
-            item = item.child(action(
-                "vcs.resolve",
-                Operation::Resolve {
-                    path: c.path.clone(),
-                },
-            ));
-        }
-    } else {
-        if provider.supports("history") {
-            item = item.child(action(
-                "vcs.history",
-                Operation::History {
-                    path: Some(c.path.clone()),
-                },
-            ));
-        }
-        if provider.supports("diff") {
-            item = item.child(action(
-                "vcs.diff",
-                Operation::Diff {
-                    path: c.path.clone(),
-                    staged: c.staged,
-                },
-            ));
-        }
-        if c.staged && provider.supports("unstage") {
-            item = item.child(action(
-                "vcs.unstage",
-                Operation::Unstage {
-                    path: c.path.clone(),
-                },
-            ));
-        }
-        if !c.staged && provider.supports("stage") {
-            item = item.child(action(
-                "vcs.stage",
-                Operation::Stage {
-                    path: c.path.clone(),
-                },
-            ));
-        }
-    }
-    item.into_element()
-}
-
-fn page_controls(page: usize, count: usize) -> AnyElement {
+pub(super) fn page_controls(page: usize, count: usize) -> AnyElement {
     let mut controls = view().flex_row().gap_2().items_center();
     if page > 0 {
         controls = controls.child(secondary_button(tr("vcs.previous"), || {
@@ -114,7 +56,7 @@ fn page_controls(page: usize, count: usize) -> AnyElement {
     controls.into_element()
 }
 
-fn form(branch: bool) -> AnyElement {
+pub(super) fn branch_form(native: bool) -> AnyElement {
     let field = global::<Draft>();
     view()
         .flex_row()
@@ -126,42 +68,24 @@ fn form(branch: bool) -> AnyElement {
                 .flex_1()
                 .min_w(px(0.))
                 .h(px(32.))
-                .max_length(if branch { 240 } else { 8192 })
-                .placeholder(tr_string(if branch {
-                    "vcs.branch_name"
-                } else {
-                    "vcs.message"
-                }))
-                .value(move || {
-                    field.with(|v| {
-                        if branch {
-                            v.branch.clone()
-                        } else {
-                            v.message.clone()
-                        }
-                    })
-                })
-                .on_change(move |input: &str| {
-                    field.update(|v| {
-                        if branch {
-                            v.branch = input.into();
-                        } else {
-                            v.message = input.into();
-                        }
-                    })
-                }),
+                .max_length(240)
+                .placeholder(tr_string("vcs.branch_name"))
+                .value(move || field.with(|d| d.branch.clone()))
+                .on_change(move |text: &str| field.update(|d| d.branch = text.into())),
         )
-        .child(secondary_button(
-            tr(if branch { "vcs.create" } else { "vcs.commit" }),
+        .child(icon_button(
+            Lucide::Plus,
+            tr("vcs.create"),
+            || false,
             move || {
-                let draft = field.get_untracked();
-                run(if branch {
-                    Operation::CreateBranch { name: draft.branch }
+                let op = Operation::CreateBranch {
+                    name: field.get_untracked().branch,
+                };
+                if native {
+                    begin(Provider::git(), op)
                 } else {
-                    Operation::Commit {
-                        message: draft.message,
-                    }
-                });
+                    run(op)
+                }
             },
         ))
         .into_element()
@@ -171,53 +95,6 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
     let mut content = view().w_full().flex_col().gap_2().min_w(px(0.));
     let start = page * PAGE;
     match result {
-        Response::Status { branch, changes } => {
-            content = content.child(heading(SharedString::from(format!(
-                "{branch} · {}",
-                changes.len()
-            ))));
-            if changes.is_empty() {
-                content = content.child(note(tr("vcs.clean")));
-            }
-            if provider.supports("commit") && changes.iter().any(|c| c.staged) {
-                content = content.child(form(false));
-            }
-            for staged in [true, false] {
-                let rows = changes
-                    .iter()
-                    .skip(start)
-                    .take(PAGE)
-                    .filter(|c| c.staged == staged);
-                if rows.clone().next().is_some() {
-                    content = content.child(note(tr(if staged {
-                        "plugin_tools.staged"
-                    } else {
-                        "plugin_tools.unstaged"
-                    })));
-                    for change in rows {
-                        content = content.child(change_row(provider, change));
-                    }
-                }
-            }
-            content = content.child(page_controls(page, changes.len()));
-        }
-        Response::Diff { patch } => {
-            if patch.is_empty() {
-                content = content.child(note(tr("modals.git_empty")));
-            } else if patch.contains("\n@@ ") {
-                let patch = SharedString::from(patch.clone());
-                content = content.child(
-                    diff_view()
-                        .w_full()
-                        .min_w(px(0.))
-                        .h(px(360.))
-                        .layout(DiffLayout::Unified)
-                        .patch(move || Some(patch.clone())),
-                );
-            } else {
-                content = content.child(code(patch));
-            }
-        }
         Response::Blame { lines } => {
             for line in lines.iter().skip(start).take(PAGE) {
                 let id = if line.commit.chars().all(|c| c == '0') {
@@ -256,7 +133,7 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
         Response::Branches { current, names } => {
             content = content.child(heading(SharedString::from(current.clone())));
             if provider.supports("createBranch") {
-                content = content.child(form(true));
+                content = content.child(branch_form(false));
             }
             for name in names.iter().skip(start).take(PAGE) {
                 let mut line = view()
@@ -266,14 +143,23 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
                     .gap_2()
                     .child(heading(SharedString::from(name.clone())))
                     .child(view().flex_1());
+                if name != current && provider.supports("deleteBranch") {
+                    line = line.child(tool(
+                        Lucide::Trash,
+                        "vcs.delete_branch",
+                        Operation::DeleteBranch { name: name.clone() },
+                    ));
+                }
                 if name != current && provider.supports("mergeBranch") {
-                    line = line.child(action(
+                    line = line.child(tool(
+                        Lucide::GitMerge,
                         "vcs.merge",
                         Operation::MergeBranch { name: name.clone() },
                     ));
                 }
                 if name != current && provider.supports("switchBranch") {
-                    line = line.child(action(
+                    line = line.child(tool(
+                        Lucide::ArrowRight,
                         "vcs.switch",
                         Operation::SwitchBranch { name: name.clone() },
                     ));
@@ -325,125 +211,452 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
                 }
             }
         }
-        Response::Preview(preview) => {
-            let title = match preview.operation {
-                Operation::Stage { .. } => "vcs.stage",
-                Operation::Unstage { .. } => "vcs.unstage",
-                Operation::Resolve { .. } => "vcs.resolve",
-                Operation::Commit { .. } => "vcs.commit",
-                Operation::CreateBranch { .. } => "vcs.create",
-                Operation::SwitchBranch { .. } => "vcs.switch",
-                Operation::MergeBranch { .. } => "vcs.merge",
-                _ => "vcs.status",
-            };
-            content = content
-                .child(heading(tr(title)))
-                .child(note(tr("vcs.review")))
-                .child(code(&preview.detail));
-        }
-        Response::Applied { .. } | Response::DelegateGit => {}
+        _ => {}
     }
     content.into_element()
 }
 
-pub(super) fn render(window: Window) -> AnyElement {
-    let Some(provider) = window.provider else {
+fn tool(icon: Lucide, key: &'static str, operation: Operation) -> AnyElement {
+    icon_button(icon, tr(key), || false, move || run(operation.clone())).into_element()
+}
+
+pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {
+    match kind {
+        ChangeKind::Modified | ChangeKind::Renamed => theme().ring,
+        ChangeKind::Added | ChangeKind::Copied => crate::theme::SUCCESS,
+        ChangeKind::Deleted | ChangeKind::Conflicted => theme().destructive,
+        ChangeKind::Untracked => crate::theme::WARNING,
+    }
+}
+
+fn diff(patch: &str) -> AnyElement {
+    if patch.is_empty() {
+        return note(tr("vcs.no_diff")).into_element();
+    }
+    if !patch.contains("\n@@ ") {
+        return scroll().size_full().child(code(patch)).into_element();
+    }
+    let value = SharedString::from(patch.to_owned());
+    diff_view()
+        .soft_wrap(true)
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .layout(if global::<Window>().with_untracked(|w| w.unified) {
+            DiffLayout::Unified
+        } else {
+            DiffLayout::Split
+        })
+        .patch(move || Some(value.clone()))
+        .into_element()
+}
+
+fn inspect(w: &Window, patch: &Arc<str>, hunks: &[vcs::GitHunk]) -> AnyElement {
+    let Some(Operation::Inspect { path, staged }) = &w.operation else {
+        return diff(patch);
+    };
+    if hunks.is_empty() {
+        return diff(patch);
+    }
+    if hunks.len() > 1 && w.hunk.is_none() {
+        return view()
+            .size_full()
+            .flex_col()
+            .min_h(px(0.))
+            .child(
+                view()
+                    .flex_row()
+                    .px_2()
+                    .h(px(32.))
+                    .items_center()
+                    .child(secondary_button(tr("vcs.review_hunks"), || {
+                        global::<Window>().update(|w| w.hunk = Some(0))
+                    })),
+            )
+            .child(view().flex_1().w_full().min_h(px(0.)).child(diff(patch)))
+            .into_element();
+    }
+    let index = w.hunk.unwrap_or(0).min(hunks.len() - 1);
+    let selected = |action| Operation::Hunk {
+        path: path.clone(),
+        index,
+        snapshot: patch.clone(),
+        action,
+    };
+    let mut strip = view()
+        .w_full()
+        .h(px(32.))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            icon_button(
+                Lucide::ChevronLeft,
+                tr("vcs.prev_hunk"),
+                || false,
+                move || global::<Window>().update(|w| w.hunk = Some(index.saturating_sub(1))),
+            )
+            .disabled(index == 0),
+        )
+        .child(note(SharedString::from(format!(
+            "{} / {}",
+            index + 1,
+            hunks.len()
+        ))))
+        .child(
+            icon_button(
+                Lucide::ChevronRight,
+                tr("vcs.next_hunk"),
+                || false,
+                move || global::<Window>().update(|w| w.hunk = Some(index + 1)),
+            )
+            .disabled(index + 1 == hunks.len()),
+        )
+        .child(
+            text(SharedString::from(hunks[index].header.clone()))
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    if hunks.len() > 1 {
+        strip = strip.child(icon_button(
+            Lucide::List,
+            tr("vcs.all_hunks"),
+            || false,
+            || global::<Window>().update(|w| w.hunk = None),
+        ));
+    }
+    strip = if *staged {
+        strip.child(action("vcs.unstage_hunk", selected(HunkAction::Unstage)))
+    } else {
+        strip
+            .child(action("vcs.stage_hunk", selected(HunkAction::Stage)))
+            .child(action("vcs.discard_hunk", selected(HunkAction::Discard)))
+    };
+    let displayed = format!(
+        "{}{}",
+        &patch[..hunks[0].range.start],
+        &patch[hunks[index].range.clone()]
+    );
+    view()
+        .flex_col()
+        .size_full()
+        .min_h(px(0.))
+        .child(strip)
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(diff(&displayed)),
+        )
+        .into_element()
+}
+
+fn back_label(operation: Option<&Operation>) -> &'static str {
+    if matches!(operation, Some(Operation::SaveResolution { .. })) {
+        "vcs.back_merge"
+    } else {
+        "vcs.back"
+    }
+}
+
+pub(super) fn review(plan: &vcs::Preview, error: Option<String>) -> AnyElement {
+    let title = match plan.operation {
+        Operation::Stage { .. } => "vcs.stage",
+        Operation::Unstage { .. } => "vcs.unstage",
+        Operation::Resolve { .. } => "vcs.resolve",
+        Operation::Commit { .. } => "vcs.commit",
+        Operation::CreateBranch { .. } => "vcs.create",
+        Operation::SwitchBranch { .. } => "vcs.switch",
+        Operation::MergeBranch { .. } => "vcs.merge",
+        Operation::Amend { .. } => "vcs.amend",
+        Operation::Track { .. } => "vcs.track",
+        Operation::Merge { .. } => "vcs.merge_into",
+        Operation::SaveResolution { .. } => "vcs.save_resolution",
+        Operation::AbortMerge => "vcs.abort",
+        Operation::CommitFile { .. } => "vcs.commit_only",
+        Operation::Discard { .. } => "vcs.discard",
+        Operation::Hunk {
+            action: HunkAction::Discard,
+            ..
+        } => "vcs.discard_hunk",
+        Operation::Hunk {
+            action: HunkAction::Stage,
+            ..
+        } => "vcs.stage_hunk",
+        Operation::Hunk {
+            action: HunkAction::Unstage,
+            ..
+        } => "vcs.unstage_hunk",
+        Operation::DeleteBranch { .. } => "vcs.delete_branch",
+        Operation::Fetch => "vcs.fetch",
+        Operation::Push => "vcs.push",
+        Operation::Pull => "vcs.pull",
+        _ => "vcs.status",
+    };
+    let summary = &plan.detail;
+    let mut form = view()
+        .flex_col()
+        .size_full()
+        .min_h(px(0.))
+        .p_2()
+        .gap_2()
+        .child(heading(tr(title)))
+        .child(note(tr("vcs.review")))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(code(summary)),
+        );
+    if let Some(message) = error {
+        form = form.child(note(SharedString::from(message)));
+    }
+    form.child(primary_button(tr("vcs.confirm"), confirm))
+        .child(secondary_button(
+            tr(back_label(Some(&plan.operation))),
+            back,
+        ))
+        .into_element()
+}
+
+pub(crate) fn toolbar() -> AnyElement {
+    dynamic(|| {
+        let mut bar = view().flex_row().items_center();
+        let providers = vcs::providers(&catalog());
+        if !providers.is_empty() {
+            let selected = global::<Window>()
+                .with(|w| w.provider.as_ref().map(|p| p.title.clone()))
+                .unwrap_or_else(|| "Git".into());
+            let options = std::iter::once(Provider::git())
+                .chain(providers)
+                .map(|p| {
+                    crate::controls::menu_action(SharedString::from(p.title.clone()), move || {
+                        begin(p.clone(), Operation::Status)
+                    })
+                    .into_element()
+                })
+                .collect();
+            bar = bar.child(crate::controls::top_menu(
+                SharedString::from(selected),
+                options,
+            ));
+        }
+        if store::git::selected().is_some()
+            && global::<Window>().with(|w| w.provider.as_ref().is_none_or(|p| p.id.is_empty()))
+        {
+            bar = bar
+                .child(tool(Lucide::CloudDownload, "vcs.fetch", Operation::Fetch))
+                .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
+                .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
+        }
+        bar.child(icon_button(
+            Lucide::RefreshCw,
+            tr("explorer.refresh"),
+            || false,
+            || {
+                store::git::rescan();
+                if global::<Window>().with_untracked(current) {
+                    run(Operation::Status);
+                }
+            },
+        ))
+        .into_element()
+    })
+    .into_element()
+}
+
+pub(super) fn render(w: Window) -> AnyElement {
+    let Some(provider) = w.provider.as_ref() else {
         return view().into_element();
+    };
+    let native = provider.id.is_empty();
+    let mut tabs = view().flex_row().items_center().gap_1().h(px(32.)).px_1();
+    for (key, op) in [
+        ("vcs.changes", Operation::Status),
+        ("vcs.log", Operation::History { path: None }),
+        ("vcs.branches", Operation::Branches),
+    ] {
+        if provider.supports(op.name()) {
+            let active = matches!(
+                (&op, w.sidebar.as_deref()),
+                (Operation::Status, None | Some(Response::Status { .. }))
+                    | (
+                        Operation::Graph | Operation::History { .. },
+                        Some(Response::Graph { .. } | Response::History { .. })
+                    )
+                    | (Operation::Branches, Some(Response::Branches { .. }))
+            );
+            tabs = tabs.child(tab_item(tr(key), move || active, move || run(op.clone())));
+        }
+    }
+    let mut shell = view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col();
+    if native && repositories::multiple() {
+        shell = shell.child(repositories::picker());
+    }
+    if !native {
+        shell = shell.child(tabs);
+    } else if store::git::merging() && !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
+        shell = shell.child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .p_1()
+                .child(note(tr("vcs.merging")))
+                .child(action("vcs.abort", Operation::AbortMerge)),
+        );
+    }
+    if native
+        && w.changes.iter().any(|c| c.status == ChangeKind::Conflicted)
+        && !matches!(w.result.as_deref(), Some(Response::Preview(_)))
+    {
+        shell = shell.child(view().w_full().px_2().py_1().child(secondary_button(
+            tr("vcs.conflict_list"),
+            merge::show_conflicts,
+        )));
+    }
+    if w.busy {
+        shell = shell.child(note(tr("vcs.busy")));
+    }
+    let content = if let Some(Response::Preview(plan)) = w.result.as_deref() {
+        review(plan, w.error.clone())
+    } else if let Some(error) = &w.error {
+        view()
+            .size_full()
+            .min_h(px(0.))
+            .p_2()
+            .gap_2()
+            .flex_col()
+            .child(
+                scroll().flex_1().w_full().child(
+                    text(SharedString::from(error.clone()))
+                        .text_size(px(12.))
+                        .text_color(|| theme().destructive),
+                ),
+            )
+            .child(secondary_button(tr(back_label(w.operation.as_ref())), back))
+            .into_element()
+    } else {
+        match w.sidebar.as_deref() {
+            Some(data @ (Response::History { .. } | Response::Branches { .. })) => scroll()
+                .size_full()
+                .child(view().w_full().p_2().child(body(provider, data, w.page)))
+                .into_element(),
+            _ => tree::changes(&w, provider),
+        }
+    };
+    shell = shell.child(
+        view()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.))
+            .min_w(px(0.))
+            .child(content),
+    );
+    if let Some(message) = w.notice {
+        shell = shell.child(note(SharedString::from(message)));
+    }
+    shell.into_element()
+}
+
+pub(super) fn detail(w: &Window) -> AnyElement {
+    let (Some(provider), Some(data)) = (&w.provider, &w.result) else {
+        return view().into_element();
+    };
+    let path = w.operation.as_ref().and_then(Operation::path).unwrap_or("");
+    let label = if path.is_empty() {
+        provider.title.clone()
+    } else {
+        path.to_owned()
     };
     let mut header = view()
         .flex_row()
-        .items_center()
-        .gap_2()
         .w_full()
-        .child(heading(tr("vcs.open")))
-        .child(view().flex_1())
+        .px_2()
+        .h(px(36.))
+        .gap_2()
+        .items_center()
+        .bg(|| theme().card)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(lucide_icon(Lucide::GitCompare, 15., || color(theme().ring)))
         .child(
-            secondary_button(tr("modals.cancel"), close)
-                .disabled(window.busy && window.operation.as_ref().is_some_and(Operation::writes)),
+            text(SharedString::from(label))
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
         );
-    if window.busy {
-        header = header.child(note(tr("vcs.busy")));
-    }
-    let mut shell = modal_shell(840.).child(header);
-    if !window.busy {
-        let mut controls = view()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(action("vcs.status", Operation::Status));
-        if provider.supports("history") {
-            controls = controls.child(action("vcs.history", Operation::History { path: None }));
-        }
-        if provider.supports("branches") {
-            controls = controls.child(action("vcs.branches", Operation::Branches));
-        }
-        if provider.supports("blame") {
-            let file = window
-                .operation
-                .as_ref()
-                .and_then(Operation::path)
-                .map(str::to_owned)
-                .or_else(|| {
-                    store::active_file_index()
-                        .and_then(store::plugin_file)
-                        .map(|file| file.path.to_string().replace('\\', "/"))
-                });
-            if let Some(path) = file.filter(|p| vcs::valid_path(p)) {
-                controls = controls.child(action("vcs.blame", Operation::Blame { path }));
-            }
-        }
-        let mut choices = view()
-            .flex_row()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(note(tr("vcs.provider")));
-        for option in std::iter::once(Provider::git()).chain(vcs::providers(&catalog())) {
-            let title = if option.id.is_empty() {
-                option.title.clone()
+    let patch = match data.as_ref() {
+        Response::Diff { patch } => Some(patch.as_str()),
+        Response::Patch { patch, .. } => Some(patch.as_ref()),
+        Response::Preview(plan) => plan.patch.as_deref(),
+        _ => None,
+    };
+    if patch.is_some_and(|text| text.contains("\n@@ ")) {
+        let unified = w.unified;
+        header = header.child(icon_button(
+            if unified {
+                Lucide::Columns2
             } else {
-                format!("{} · {}", option.title, option.id)
-            };
-            let active = option.id == provider.id;
-            choices = choices.child(
-                secondary_button(SharedString::from(title), move || {
-                    begin(option.clone(), Operation::Status)
-                })
-                .disabled(active),
-            );
-        }
-        shell = shell.child(choices).child(controls);
+                Lucide::Rows2
+            },
+            tr(if unified { "vcs.split" } else { "vcs.unified" }),
+            || false,
+            || global::<Window>().update(|w| w.unified = !w.unified),
+        ));
     }
-    if let Some(message) = window.notice {
-        shell = shell.child(note(SharedString::from(message)));
+    if !path.is_empty()
+        && provider.supports("blame")
+        && !matches!(data.as_ref(), Response::Preview(_))
+    {
+        header = header.child(tool(
+            Lucide::UserRound,
+            "vcs.blame",
+            Operation::Blame {
+                path: path.to_owned(),
+            },
+        ));
     }
-    if let Some(error) = window.error {
-        shell = shell.child(
-            text(SharedString::from(error))
-                .text_size(px(12.))
-                .text_color(|| theme().destructive),
-        );
-    }
-    if let Some(result) = window.result {
-        if let Some(path) = window.operation.as_ref().and_then(Operation::path) {
-            shell = shell.child(note(SharedString::from(path.to_owned())));
-        }
-        shell = shell.child(scroll().min_h(px(0.)).max_h(px(400.)).w_full().child(body(
-            &provider,
-            &result,
-            window.page,
-        )));
-        if matches!(result.as_ref(), Response::Preview(_)) {
-            shell = shell.child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(action("vcs.back", Operation::Status))
-                    .child(primary_button(tr("vcs.confirm"), confirm)),
-            );
-        }
-    }
-    modal_layer(155).child(shell).into_element()
+    header = header.child(icon_button(
+        Lucide::X,
+        tr("modals.close"),
+        || false,
+        close_detail,
+    ));
+    let content = match data.as_ref() {
+        Response::Diff { patch } => diff(patch),
+        Response::Patch { patch, hunks } => inspect(w, patch, hunks),
+        Response::Preview(plan) => match &plan.patch {
+            Some(patch) => diff(patch),
+            None => scroll()
+                .size_full()
+                .child(code(&plan.detail))
+                .into_element(),
+        },
+        _ => scroll()
+            .size_full()
+            .child(view().w_full().p_2().child(body(provider, data, w.page)))
+            .into_element(),
+    };
+    view()
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .child(header)
+        .child(view().w_full().flex_1().min_h(px(0.)).child(content))
+        .into_element()
 }

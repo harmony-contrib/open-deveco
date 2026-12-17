@@ -30,7 +30,7 @@ pub fn tool_window<F, E>(
     open: impl IntoReactive<bool>,
     on_open_change: impl Fn(bool) + 'static,
     content: F,
-) -> impl IntoElement
+) -> nsh_core::element::desktop::Window
 where
     F: Fn() -> E + 'static,
     E: IntoElements,
