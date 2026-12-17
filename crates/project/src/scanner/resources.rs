@@ -67,18 +67,18 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
             }
 
             let element_dir = q_path.join("element");
-            if element_dir.is_dir() {
-                if let Ok(files) = fs::read_dir(&element_dir) {
-                    for f in files.flatten() {
-                        let path = f.path();
-                        if path.is_file()
-                            && matches!(
-                                path.extension().and_then(|e| e.to_str()),
-                                Some("json" | "json5")
-                            )
-                        {
-                            collect_element_json(&module_name, &qualifier, &path, &mut out);
-                        }
+            if element_dir.is_dir()
+                && let Ok(files) = fs::read_dir(&element_dir)
+            {
+                for f in files.flatten() {
+                    let path = f.path();
+                    if path.is_file()
+                        && matches!(
+                            path.extension().and_then(|e| e.to_str()),
+                            Some("json" | "json5")
+                        )
+                    {
+                        collect_element_json(&module_name, &qualifier, &path, &mut out);
                     }
                 }
             }

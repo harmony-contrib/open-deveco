@@ -427,28 +427,28 @@ pub fn apply_cdp_event(
                     column: col0 + 1,
                 });
 
-                if idx == 0 {
-                    if let Some(scope_arr) = cf.get("scopeChain").and_then(Value::as_array) {
-                        for (sidx, sc) in scope_arr.iter().enumerate() {
-                            let sname = sc
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("local")
-                                .to_owned();
-                            let obj_id = sc
-                                .get("object")
-                                .and_then(|o| o.get("objectId"))
-                                .and_then(Value::as_str);
-                            first_scopes.push(DebugScope {
-                                name: sname.clone(),
-                                variables_reference: (sidx as i64) + 1,
-                                expensive: sname == "global",
-                            });
-                            if sidx == 0 {
-                                if let Some(oid) = obj_id {
-                                    first_vars = client.object_properties(oid).unwrap_or_default();
-                                }
-                            }
+                if idx == 0
+                    && let Some(scope_arr) = cf.get("scopeChain").and_then(Value::as_array)
+                {
+                    for (sidx, sc) in scope_arr.iter().enumerate() {
+                        let sname = sc
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("local")
+                            .to_owned();
+                        let obj_id = sc
+                            .get("object")
+                            .and_then(|o| o.get("objectId"))
+                            .and_then(Value::as_str);
+                        first_scopes.push(DebugScope {
+                            name: sname.clone(),
+                            variables_reference: (sidx as i64) + 1,
+                            expensive: sname == "global",
+                        });
+                        if sidx == 0
+                            && let Some(oid) = obj_id
+                        {
+                            first_vars = client.object_properties(oid).unwrap_or_default();
                         }
                     }
                 }

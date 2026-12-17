@@ -141,12 +141,12 @@ fn candidate_locale_dirs() -> Vec<PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd.join("locales"));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.join("locales"));
-            if let Some(grandparent) = parent.parent() {
-                dirs.push(grandparent.join("locales"));
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        dirs.push(parent.join("locales"));
+        if let Some(grandparent) = parent.parent() {
+            dirs.push(grandparent.join("locales"));
         }
     }
     dirs

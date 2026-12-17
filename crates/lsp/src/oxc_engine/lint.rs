@@ -90,19 +90,17 @@ fn run_arkts_lint_rules(path: &Path, is_ets: bool, content: &str, out: &mut Vec<
             });
         }
 
-        if is_ets {
-            if let Some(col) = find_type_annotation_keyword(&code_only, "any") {
-                out.push(Diagnostic {
-                    file: path.to_path_buf(),
-                    line: line_num,
-                    column: col,
-                    severity: DiagnosticSeverity::Warning,
-                    code: Some("arkts-no-any-unknown".to_owned()),
-                    message: "Explicit 'any' violates strict ArkTS typing (arkts-no-any-unknown)."
-                        .to_owned(),
-                    range: None,
-                });
-            }
+        if is_ets && let Some(col) = find_type_annotation_keyword(&code_only, "any") {
+            out.push(Diagnostic {
+                file: path.to_path_buf(),
+                line: line_num,
+                column: col,
+                severity: DiagnosticSeverity::Warning,
+                code: Some("arkts-no-any-unknown".to_owned()),
+                message: "Explicit 'any' violates strict ArkTS typing (arkts-no-any-unknown)."
+                    .to_owned(),
+                range: None,
+            });
         }
 
         if let Some(col) = find_loose_equality(&code_only) {

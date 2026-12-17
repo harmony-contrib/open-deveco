@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use open_deveco_core::{
     CoreError, CoreResult, DapService, DebugBackendKind, DebugSessionConfig, DebugSessionHandle,
-    DebugSessionSnapshot, DebugSessionStatus, SourceBreakpoint, ToolchainSettings,
+    DebugSessionSnapshot, DebugSessionStatus, SourceBreakpoint,
 };
 
 use crate::dap_client::{DapClient, resolve_dap_adapter};
@@ -17,10 +17,7 @@ impl DapService for DapManager {
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let session_id = format!("dap-{id}");
-        let toolchain = config
-            .toolchain
-            .clone()
-            .unwrap_or_else(ToolchainSettings::default);
+        let toolchain = config.toolchain.clone().unwrap_or_default();
 
         if config.enable_native_lldb {
             let adapter = resolve_dap_adapter(&toolchain, true).ok_or_else(|| {

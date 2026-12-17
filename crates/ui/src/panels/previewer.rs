@@ -1011,10 +1011,10 @@ fn prop_font_weight(props: &[(String, String)]) -> Option<FontWeight> {
 
 fn prop_color(props: &[(String, String)], names: &[&str]) -> Option<Hsla> {
     for name in names {
-        if let Some(raw) = prop_val(props, name) {
-            if let Some(c) = parse_arkui_color(raw) {
-                return Some(c);
-            }
+        if let Some(raw) = prop_val(props, name)
+            && let Some(c) = parse_arkui_color(raw)
+        {
+            return Some(c);
         }
     }
     None
@@ -1039,25 +1039,25 @@ fn parse_arkui_color(raw: &str) -> Option<Hsla> {
         _ => {}
     }
     // ArkUI `#AARRGGBB` 8-digit hex
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let (Ok(a), Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&hex[0..2], 16),
-                u8::from_str_radix(&hex[2..4], 16),
-                u8::from_str_radix(&hex[4..6], 16),
-                u8::from_str_radix(&hex[6..8], 16),
-            ) {
-                return Some(
-                    Rgba {
-                        r: r as f32 / 255.0,
-                        g: g as f32 / 255.0,
-                        b: b as f32 / 255.0,
-                        a: a as f32 / 255.0,
-                    }
-                    .to_hsla(),
-                );
+    if let Some(hex) = trimmed.strip_prefix('#')
+        && hex.len() == 8
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && let (Ok(a), Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[0..2], 16),
+            u8::from_str_radix(&hex[2..4], 16),
+            u8::from_str_radix(&hex[4..6], 16),
+            u8::from_str_radix(&hex[6..8], 16),
+        )
+    {
+        return Some(
+            Rgba {
+                r: r as f32 / 255.0,
+                g: g as f32 / 255.0,
+                b: b as f32 / 255.0,
+                a: a as f32 / 255.0,
             }
-        }
+            .to_hsla(),
+        );
     }
     trimmed.parse::<Hsla>().ok()
 }
@@ -1075,9 +1075,7 @@ fn extract_object_prop(label: &str, key: &str) -> Option<String> {
         let end = rest.find(q)?;
         return Some(rest[..end].to_owned());
     }
-    let end = after_colon
-        .find(|c: char| c == ',' || c == '}')
-        .unwrap_or(after_colon.len());
+    let end = after_colon.find([',', '}']).unwrap_or(after_colon.len());
     let val = after_colon[..end].trim();
     (!val.is_empty()).then(|| val.to_owned())
 }

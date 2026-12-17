@@ -86,13 +86,13 @@ impl CangjieManager {
                 found.push(p);
             }
         }
-        if found.is_empty() {
-            if let Ok(entries) = fs::read_dir(workspace_root) {
-                for entry in entries.flatten() {
-                    let sub = entry.path().join("cjpm.toml");
-                    if sub.is_file() {
-                        found.push(sub);
-                    }
+        if found.is_empty()
+            && let Ok(entries) = fs::read_dir(workspace_root)
+        {
+            for entry in entries.flatten() {
+                let sub = entry.path().join("cjpm.toml");
+                if sub.is_file() {
+                    found.push(sub);
                 }
             }
         }

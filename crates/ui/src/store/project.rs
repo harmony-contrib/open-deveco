@@ -192,20 +192,20 @@ fn open_folders(paths: Vec<PathBuf>) {
         tree_nodes.len()
     );
 
-    if let Some(idx) = initial_file_idx {
-        if let Some(entry) = files.get_mut(idx) {
-            match services.project.read_project_file(&entry.full_path) {
-                Ok(text) => {
-                    let _ = services
-                        .lsp
-                        .open_document(&entry.full_path, entry.language, &text);
-                    entry.content = Some(text.into());
-                    open_tabs.push(idx);
-                    active_file_index = Some(idx);
-                }
-                Err(err) => {
-                    initial_log = format!("[project] Failed to read {}: {err}", entry.path);
-                }
+    if let Some(idx) = initial_file_idx
+        && let Some(entry) = files.get_mut(idx)
+    {
+        match services.project.read_project_file(&entry.full_path) {
+            Ok(text) => {
+                let _ = services
+                    .lsp
+                    .open_document(&entry.full_path, entry.language, &text);
+                entry.content = Some(text.into());
+                open_tabs.push(idx);
+                active_file_index = Some(idx);
+            }
+            Err(err) => {
+                initial_log = format!("[project] Failed to read {}: {err}", entry.path);
             }
         }
     }
@@ -714,12 +714,11 @@ pub fn open_resource_entry(entry: ResourceEntry) {
     let services = app_services();
     state().update(|s| {
         if let Some(idx) = s.files.iter().position(|f| f.full_path == entry.file_path) {
-            if let Some(file) = s.files.get_mut(idx) {
-                if file.content.is_none() {
-                    if let Ok(text) = services.project.read_project_file(&file.full_path) {
-                        file.content = Some(text.into());
-                    }
-                }
+            if let Some(file) = s.files.get_mut(idx)
+                && file.content.is_none()
+                && let Ok(text) = services.project.read_project_file(&file.full_path)
+            {
+                file.content = Some(text.into());
             }
             if !s.open_tabs.contains(&idx) {
                 s.open_tabs.push(idx);

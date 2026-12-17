@@ -25,10 +25,9 @@ pub(super) fn entry_inner(entry: &ResourceEntry) -> Option<(ResourceKind, String
     let expr = entry.resource_expr.trim();
     let (kind, rest) = if let Some(rest) = expr.strip_prefix("$r(") {
         (ResourceKind::R, rest)
-    } else if let Some(rest) = expr.strip_prefix("$rawfile(") {
-        (ResourceKind::Rawfile, rest)
     } else {
-        return None;
+        let rest = expr.strip_prefix("$rawfile(")?;
+        (ResourceKind::Rawfile, rest)
     };
     let rest = rest.strip_suffix(')').unwrap_or(rest).trim();
     let inner = rest.trim_matches(|c| c == '\'' || c == '"' || c == '`');
@@ -68,7 +67,7 @@ fn resource_completion_context(
         .filter_map(|(kind, found)| found.map(|(_, after)| (kind, after)))
         .max_by_key(|(_, after)| *after)?;
 
-    if chars[after_open..caret].iter().any(|c| *c == ')') {
+    if chars[after_open..caret].contains(&')') {
         return None;
     }
     let mut i = after_open;
@@ -87,7 +86,7 @@ fn resource_completion_context(
         return None;
     }
     let inner_chars = &chars[i + 1..caret];
-    if inner_chars.iter().any(|c| *c == quote) {
+    if inner_chars.contains(&quote) {
         return None;
     }
     Some(ResourceCompletionContext {

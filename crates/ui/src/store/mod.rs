@@ -428,36 +428,35 @@ impl Default for IdeState {
             }
         };
 
-        let mut toolchain = match services.project.load_toolchain_settings() {
-            Ok(saved) => saved,
-            Err(_) => ToolchainSettings::default(),
-        };
-        if toolchain.sdk_path.is_none()
+        let mut toolchain = services
+            .project
+            .load_toolchain_settings()
+            .unwrap_or_default();
+        if (toolchain.sdk_path.is_none()
             || toolchain.ohpm_path.is_none()
             || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
             || toolchain.node_path.is_none()
-            || toolchain.java_home.is_none()
+            || toolchain.java_home.is_none())
+            && let Ok(detected) = services.project.detect_toolchain_settings()
         {
-            if let Ok(detected) = services.project.detect_toolchain_settings() {
-                if toolchain.sdk_path.is_none() {
-                    toolchain.sdk_path = detected.sdk_path;
-                }
-                if toolchain.ohpm_path.is_none() {
-                    toolchain.ohpm_path = detected.ohpm_path;
-                }
-                if toolchain.hvigorw_path.is_none() {
-                    toolchain.hvigorw_path = detected.hvigorw_path;
-                }
-                if toolchain.hdc_path.is_none() {
-                    toolchain.hdc_path = detected.hdc_path;
-                }
-                if toolchain.node_path.is_none() {
-                    toolchain.node_path = detected.node_path;
-                }
-                if toolchain.java_home.is_none() {
-                    toolchain.java_home = detected.java_home;
-                }
+            if toolchain.sdk_path.is_none() {
+                toolchain.sdk_path = detected.sdk_path;
+            }
+            if toolchain.ohpm_path.is_none() {
+                toolchain.ohpm_path = detected.ohpm_path;
+            }
+            if toolchain.hvigorw_path.is_none() {
+                toolchain.hvigorw_path = detected.hvigorw_path;
+            }
+            if toolchain.hdc_path.is_none() {
+                toolchain.hdc_path = detected.hdc_path;
+            }
+            if toolchain.node_path.is_none() {
+                toolchain.node_path = detected.node_path;
+            }
+            if toolchain.java_home.is_none() {
+                toolchain.java_home = detected.java_home;
             }
         }
         services.device.configure_toolchain(&toolchain);
@@ -632,10 +631,10 @@ pub(super) fn format_device_summary(
     if devices.is_empty() {
         return nsh_core::t!("status.no_device").into();
     }
-    if let Some(id) = selected_id {
-        if let Some(dev) = devices.iter().find(|d| d.id == id) {
-            return format!("{} ({})", dev.id, devices.len()).into();
-        }
+    if let Some(id) = selected_id
+        && let Some(dev) = devices.iter().find(|d| d.id == id)
+    {
+        return format!("{} ({})", dev.id, devices.len()).into();
     }
     format!("{} ({})", devices.len(), devices.len()).into()
 }

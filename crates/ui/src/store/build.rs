@@ -244,41 +244,41 @@ pub fn trigger_run() {
         let mut deploy_note = None;
         let mut started_hilog = false;
 
-        if let Ok(ref rep) = report {
-            if rep.success {
-                if let Some(ref artifact) = rep.artifact {
-                    let install_res = services
-                        .device
-                        .install_package(&device_id, &artifact.output_path);
-                    match install_res {
-                        Ok(()) => {
-                            let launch_res = services.device.launch_ability(&LaunchConfig {
-                                device_id: device_id.clone(),
-                                bundle_name: bundle_name.clone(),
-                                ability_name: ability_name.clone(),
-                                module_name: Some(selected_module.clone()),
-                                debug_mode: false,
-                            });
-                            match launch_res {
-                                Ok(_) => {
-                                    started_hilog =
-                                        services.device.start_hilog(&device_id, None).is_ok();
-                                    deploy_note = Some(Ok(format!(
-                                        "Installed & launched {bundle_name}/{ability_name}"
-                                    )));
-                                }
-                                Err(err) => {
-                                    deploy_note = Some(Err(format!("Launch failed: {err}")));
-                                }
+        if let Ok(ref rep) = report
+            && rep.success
+        {
+            if let Some(ref artifact) = rep.artifact {
+                let install_res = services
+                    .device
+                    .install_package(&device_id, &artifact.output_path);
+                match install_res {
+                    Ok(()) => {
+                        let launch_res = services.device.launch_ability(&LaunchConfig {
+                            device_id: device_id.clone(),
+                            bundle_name: bundle_name.clone(),
+                            ability_name: ability_name.clone(),
+                            module_name: Some(selected_module.clone()),
+                            debug_mode: false,
+                        });
+                        match launch_res {
+                            Ok(_) => {
+                                started_hilog =
+                                    services.device.start_hilog(&device_id, None).is_ok();
+                                deploy_note = Some(Ok(format!(
+                                    "Installed & launched {bundle_name}/{ability_name}"
+                                )));
+                            }
+                            Err(err) => {
+                                deploy_note = Some(Err(format!("Launch failed: {err}")));
                             }
                         }
-                        Err(err) => {
-                            deploy_note = Some(Err(format!("Install failed: {err}")));
-                        }
                     }
-                } else {
-                    deploy_note = Some(Err("No artifact found to install".to_owned()));
+                    Err(err) => {
+                        deploy_note = Some(Err(format!("Install failed: {err}")));
+                    }
                 }
+            } else {
+                deploy_note = Some(Err("No artifact found to install".to_owned()));
             }
         }
 

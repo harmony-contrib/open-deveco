@@ -219,11 +219,10 @@ mod tests {
             if let (Ok(keyword), Ok(title)) = (
                 app.screen().span_style("text:import"),
                 app.screen().span_style("text:AsyncCallback"),
-            ) {
-                if keyword.color != title.color {
-                    highlighted = true;
-                    break;
-                }
+            ) && keyword.color != title.color
+            {
+                highlighted = true;
+                break;
             }
         }
         assert!(highlighted, "typescript tokens should have distinct colors");

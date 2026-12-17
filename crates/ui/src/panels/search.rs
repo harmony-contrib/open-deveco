@@ -1,8 +1,8 @@
 //! 工作区全文检索面板（支持大小写敏感切换、后台线程检索与点击跳转定位）。
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use nsh_base::{button, theme};
@@ -37,11 +37,7 @@ struct SearchOutcome {
     result: Result<Vec<WorkspaceSearchMatch>, String>,
 }
 
-static PENDING_SEARCH_RX: OnceLock<Mutex<Option<(u64, Receiver<SearchOutcome>)>>> = OnceLock::new();
-
-fn search_rx_slot() -> &'static Mutex<Option<(u64, Receiver<SearchOutcome>)>> {
-    PENDING_SEARCH_RX.get_or_init(|| Mutex::new(None))
-}
+static PENDING_SEARCH_RX: Mutex<Option<(u64, Receiver<SearchOutcome>)>> = Mutex::new(None);
 
 fn search_state() -> Signal<SearchPanelState> {
     global::<SearchPanelState>()
@@ -57,7 +53,7 @@ fn trigger_search() {
         .with_untracked(|s| (s.query.clone(), s.case_sensitive, s.job_id.wrapping_add(1)));
 
     if query.is_empty() {
-        *search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
         search_state().update(|s| {
             s.results.clear();
             s.busy = false;
@@ -78,7 +74,7 @@ fn trigger_search() {
 
     let services = app_services();
     let (tx, rx) = mpsc::channel();
-    *search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
+    *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
     std::thread::spawn(move || {
         let result = services
             .project
@@ -93,7 +89,7 @@ fn trigger_search() {
 
 fn poll_search_results() {
     let outcome = {
-        let mut guard = search_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner());
         let Some((rx_job, rx)) = guard.as_ref() else {
             return;
         };
@@ -149,7 +145,7 @@ pub fn search_panel_body() -> impl IntoElement {
         untracked(move || {
             let sig = search_state();
             if sig.with_untracked(|s| s.last_root.as_ref() != Some(&root)) {
-                *search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 sig.update(|s| {
                     s.last_root = Some(root);
                     s.results.clear();
