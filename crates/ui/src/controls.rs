@@ -178,13 +178,58 @@ pub fn icon_button<M>(
     tool_button(icon, label, active, on_press, 26.0, 14.5)
 }
 
-pub fn stripe_button<M>(
+pub fn stripe_button(
+    focused: Signal<bool>,
     icon: Lucide,
-    label: impl IntoProp<Option<SharedString>, M>,
+    label: impl Fn() -> SharedString + Copy + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    tool_button(icon, label, active, on_press, 32.0, 16.0)
+    let highlighted = move || active() && focused.get();
+    button()
+        .accessibility_label(label)
+        .tooltip(nsh_base::tooltip().child(text(label)))
+        .selected(active)
+        .on_press(on_press)
+        .w(px(30.))
+        .h(px(36.))
+        .min_h(px(27.))
+        .items_center()
+        .justify_center()
+        .child(
+            view()
+                .w(px(30.))
+                .h(px(30.))
+                .rounded(px(6.))
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    if highlighted() {
+                        theme().primary
+                    } else if active() {
+                        theme().accent
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(|s| {
+                    s.bg(move || {
+                        if highlighted() {
+                            theme().primary
+                        } else {
+                            theme().accent
+                        }
+                    })
+                })
+                .child(lucide_icon(icon, 18., move || {
+                    color(if highlighted() {
+                        theme().primary_foreground
+                    } else {
+                        theme().sidebar_foreground
+                    })
+                })),
+        )
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
 }
 
 fn tool_button<M>(
@@ -392,37 +437,6 @@ pub fn menu_action(
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().popover_foreground),
-        )
-}
-
-/// 底部工具窗口条切换按钮（DevEco 4.1 Classic 带图标+文字样式）。
-pub fn bottom_stripe_button(
-    icon: Lucide,
-    label: impl IntoReactive<SharedString>,
-    selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .selected(selected)
-        .on_press(on_press)
-        .h(px(25.0))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .rounded(move || theme().radius)
-        .bg(move || item_background(selected(), false))
-        .hover(|s| s.bg(move || item_background(selected(), true)))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(icon, 13.0, move || {
-            color(item_color(selected()))
-        }))
-        .child(
-            text(label)
-                .text_size(px(12.0))
-                .line_height(LineHeight::Normal)
-                .text_color(move || item_color(selected())),
         )
 }
 

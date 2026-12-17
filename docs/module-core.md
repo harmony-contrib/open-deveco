@@ -44,6 +44,9 @@
 - `preview: Arc<dyn PreviewService>` — 预览器状态、启停与结构化快照渲染 `render_snapshot`（Phase 6）
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
 - `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
+  - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。
+  - `open_session(&self, cwd: &Path, shell: Option<&Path>, cols: u16, rows: u16) -> CoreResult<u64>` 在指定目录启动会话。传入 `None` 使用默认 Shell。
+  - `drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>` 返回原始字节。空数组表示暂时无输出，`None` 表示所有尾部数据已读完且会话结束。
 - `log: Arc<dyn LogService>` — 日志记录等级切换、目录查询与文件日志读写
 - `cj: Arc<dyn LanguageToolchainService>` — 仓颉（`open-deveco-cj`）工具链探测与命令预览
 - `rs: Arc<dyn LanguageToolchainService>` — 鸿蒙 Rust（`open-deveco-rs`）工具链探测与命令预览

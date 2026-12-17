@@ -35,15 +35,16 @@ pub fn references_panel() -> impl IntoElement {
                     .flex_1()
                     .min_w(px(0.0))
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(move || theme().foreground),
                 )
                 .child(secondary_button(
                     tr("panels.references_clear"),
                     store::clear_reference_results,
-                )),
+                ))
+                .child(super::hide_tool()),
         )
         .child(when(
             move || store::reference_results().is_empty(),

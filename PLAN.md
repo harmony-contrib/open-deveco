@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 全部 Workspace Crate（16 个产品模块和 1 个插件示例） | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成** |
-| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` + `nsh-ghostty` 多会话终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 3** | 构建、签名与设备日志闭环 | `ohpm`/`ohpm-rs`、`hvigorw`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
@@ -41,7 +41,7 @@
 ### Phase 2：工程深度模型、工具链配置与内置终端（已完成）
 
 - `crates/project`：完成多模块/Target 与 SDK 版本解析、文件树增删改与 `notify` 监听、`resources/` `$r()` 索引、ArkTS/TS/JSON5/C++/Cangjie 大纲提取以及 SQLite 工具链配置持久化与自动探测。
-- `crates/device` + `crates/ui`：完成 `portable-pty` 后端与 `nsh_base::terminal()` 前后端桥接、左/底/右三栏真实交互及 `TitleBarStyle::Hidden` 跨平台集成标题栏。
+- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持 Shell 选择、多标签、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
 
 ---
 

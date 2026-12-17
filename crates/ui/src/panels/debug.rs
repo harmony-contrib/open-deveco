@@ -19,10 +19,11 @@ pub fn debug_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
+                .child(super::panel_title("tabs.debug"))
                 .child(
                     view()
                         .min_w(px(0.0))
-                        .max_w(relative(1.0))
+                        .flex_1()
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -114,7 +115,8 @@ pub fn debug_panel() -> impl IntoElement {
                             tr("panels.debug_evaluate"),
                             store::debug_evaluate_expr,
                         )),
-                ),
+                )
+                .child(super::hide_tool()),
         )
         .child(
             view()

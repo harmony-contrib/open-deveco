@@ -27,6 +27,7 @@ mod plugin;
 mod project;
 mod requests;
 mod settings;
+pub(crate) mod terminal;
 mod tools;
 
 pub use build::*;
@@ -281,15 +282,13 @@ pub(super) struct IdeState {
     new_entry_draft: String,
     new_entry_error: Option<SharedString>,
     delete_target_rel: Option<String>,
-    terminal_session_id: Option<u64>,
-    terminal_status: StatusText,
-    pending_terminal_cd: Option<String>,
     active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
     show_left_sidebar: bool,
     show_right_panel: bool,
     show_bottom_panel: bool,
+    maximized_bottom_tab: Option<BottomTab>,
     selected_module: SharedString,
     selected_target: BuildTarget,
     devices: Vec<DeviceInfo>,
@@ -548,15 +547,13 @@ impl Default for IdeState {
             new_entry_draft: String::new(),
             new_entry_error: None,
             delete_target_rel: None,
-            terminal_session_id: None,
-            terminal_status: StatusText::Key("status.terminal_idle"),
-            pending_terminal_cd: None,
             active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
             show_left_sidebar: true,
             show_right_panel: true,
-            show_bottom_panel: true,
+            show_bottom_panel: false,
+            maximized_bottom_tab: None,
             selected_module: "entry | default".into(),
             selected_target: BuildTarget::Hap,
             devices,

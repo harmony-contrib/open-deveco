@@ -201,18 +201,8 @@ fn counters(summary: CoverageSummary) -> impl IntoElement {
 const PAGE: usize = 40;
 pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
     let rerun = action.clone();
-    let heading = view()
-        .flex_row()
-        .w_full()
-        .gap_2()
-        .items_center()
-        .px_3()
-        .py_1()
-        .child(
-            text(tr("coverage.title"))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
+    let heading = crate::panels::panel_toolbar()
+        .child(crate::panels::panel_title("coverage.title"))
         .child(
             text(SharedString::from(action.title.clone()))
                 .truncate()
@@ -224,7 +214,8 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                 run_coverage(rerun.clone())
             })
             .disabled(tool_running),
-        );
+        )
+        .child(crate::panels::hide_tool());
     let mut body = view()
         .flex_col()
         .flex_1()

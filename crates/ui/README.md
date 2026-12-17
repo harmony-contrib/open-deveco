@@ -1,8 +1,8 @@
 # `open-deveco-ui`（`crates/ui`）
 
-基于 **NSH（`nsh-core` + `nsh-base`）** 的平台无关 IDE 界面层：负责欢迎启动页、DevEco 风格三栏工作区、独立工具窗口、多标签/拆分编辑器、停靠功能面板与全局响应式状态仓库。
+基于 **NSH（`nsh-core` + `nsh-base` + `nsh-ghostty`）** 的平台无关 IDE 界面层：负责欢迎启动页、DevEco 风格三栏工作区、独立工具窗口、多标签/拆分编辑器、停靠功能面板与全局响应式状态仓库。
 
-- **依赖边界**：仅依赖 `open-deveco-core` 抽象层与 `nsh-core` / `nsh-base`（以及 `log`、`serde-saphyr`、`serde_json`），不直接依赖 `nsh-platform-*`，不启动子进程、不解析 AST / LSP / 设备协议。
+- **依赖边界**：仅依赖 `open-deveco-core` 抽象层与 `nsh-core` / `nsh-base` / `nsh-ghostty`（以及 `log`、`serde-saphyr`、`serde_json`），不直接依赖 `nsh-platform-*`，不启动子进程、不解析 AST / LSP / 设备协议。
 - **宿主关系**：桌面端由 `crates/desktop` 通过 `nsh-platform-gpui` 驱动；未来鸿蒙端可复用同一套 `crates/ui` 接入 `nsh-platform-harmonyos`。
 - **服务注入**：所有后端能力通过 `open_deveco_core::AppServices` 注入（见 [src/services.rs](src/services.rs)），无头运行时使用 `FallbackStub`。
 
@@ -41,6 +41,7 @@ crates/ui/
     │   ├── hilog.rs
     │   ├── debug.rs
     │   ├── terminal.rs
+    │   ├── terminal/               # Ghostty 网格、PTY 会话与无头测试
     │   ├── references.rs
     │   ├── previewer.rs
     │   ├── inspector.rs
@@ -63,6 +64,7 @@ crates/ui/
         ├── debug.rs
         ├── lsp.rs
         ├── ohpm.rs
+        ├── terminal.rs
         └── settings.rs
 ```
 
@@ -80,7 +82,7 @@ crates/ui/
 | [src/highlighter.rs](src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（`import`/`from`/`as`、包名字符串、装饰器、ArkTS 类型关键字），通过 `register_ide_languages()` 注册。 |
 | [src/services.rs](src/services.rs) | `set_app_services` / `app_services` 全局注入点、`WorkspaceShellState` 后端状态快照与无头默认 `FallbackStub`。 |
 | [src/welcome.rs](src/welcome.rs) | 欢迎启动页 `welcome_screen()`：左侧导航 `Projects / Customize / Diagnose / Learn`，右侧对应内容区（新建/打开/克隆工程、最近项目搜索与移除、语言与日志等级、工具链入口、LSP 诊断、架构说明）。 |
-| [src/workspace.rs](src/workspace.rs) | 主工作区骨架装配 `workspace_shell()`：菜单标题栏（`menu_bar_row`）、面包屑与运行配置工具栏（`run_toolbar`）、左右工具竖条、`h_resizable` 左/中/右三栏、`v_resizable` 编辑区与底部面板、底部工具窗口切换条、状态栏（Git 分支、光标行列、诊断计数与状态提示）；挂载文件操作、本地历史与 Git 弹窗；注册快捷键（`Ctrl+F4` / `Mod+S` / `Ctrl+Alt+L`）与 500ms / 120ms 轮询定时器。 |
+| [src/workspace.rs](src/workspace.rs) | 主工作区骨架装配 `workspace_shell()`：菜单标题栏（`menu_bar_row`）、面包屑与运行配置工具栏（`run_toolbar`）、左右工具竖条、`h_resizable` 左/中/右三栏、`v_resizable` 三栏与全宽底部面板、左侧工具条下方的工具窗口入口、状态栏（Git 分支、光标行列、诊断计数与状态提示）；挂载文件操作、本地历史与 Git 弹窗；注册快捷键（`Ctrl+F4` / `Mod+S` / `Ctrl+Alt+L`）与 500ms / 120ms 轮询定时器。 |
 
 ### 使用具名图标
 
@@ -131,7 +133,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 | [src/panels/problems.rs](src/panels/problems.rs) | `problems_panel()`：诊断问题列表与点击定位。 |
 | [src/panels/hilog.rs](src/panels/hilog.rs) | `hilog_panel()`：HiLog 实时日志流、级别/关键字过滤与启停控制。 |
 | [src/panels/debug.rs](src/panels/debug.rs) | `debug_panel()`：断点调试面板，含求值输入条与可拖拽三栏（调用栈 / 变量 / 控制台）。 |
-| [src/panels/terminal.rs](src/panels/terminal.rs) | `terminal_panel()`：内置 PTY 终端视图。 |
+| [src/panels/terminal.rs](src/panels/terminal.rs) | `terminal_panel()`：多会话工具栏与查找。[session.rs](src/panels/terminal/session.rs) 通过 `TerminalService` 连接 Ghostty 画布和 PTY。 |
 | [src/panels/references.rs](src/panels/references.rs) | `references_panel()`：LSP 查找引用结果列表，点击跳转到对应文件行列。 |
 | [src/panels/previewer.rs](src/panels/previewer.rs) | `previewer_body()`：ArkUI Previewer 面板（Phone/Foldable/Tablet 设备形态切换、`.ets` 声明式快照树渲染、`@State` 徽章与 `rich_previewer` 探测状态）。 |
 | [src/panels/inspector.rs](src/panels/inspector.rs) | `inspector_body()`：ArkUI Inspector 面板（异步 `uitest dumpLayout` 抓取、节点过滤、`v_resizable` 组件树与选中节点属性表）。 |
@@ -161,13 +163,14 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 | :--- | :--- |
 | [src/store/mod.rs](src/store/mod.rs) | `IdeState` 聚合字段、共享枚举（`AppScreen` / `WelcomeTab` / `LeftToolTab` / `BottomTab` / `RightPanelTab` / `SplitDirection` / `CopyPathKind`）、`ProjectTreeNode` / `FileEntry` / `RecentProject`、`Default` 初始化、后台任务 `mpsc` 接收槽（构建、OHPM 检索/操作）与共享 `state()` / `push_log()` 等辅助函数。 |
 | [src/store/project.rs](src/store/project.rs) | 欢迎页、最近项目搜索、工程导入/打开/返回、文件树与目录折叠、资源/大纲、文件与目录新建/删除、工作区文件刷新轮询。 |
-| [src/store/editor.rs](src/store/editor.rs) | 标签页状态与关闭/固定/拆分/路径复制、系统打开、重命名弹窗状态与提交、内容更新与保存、诊断定位与待跳转状态。 |
+| [src/store/editor.rs](src/store/editor.rs) | 标签页状态与关闭/固定/拆分/路径复制、系统打开、重命名弹窗状态与提交、内容更新与保存、诊断定位与待跳转状态、面板切换和最大化。 |
 | [src/store/build.rs](src/store/build.rs) | 模块/产物目标切换、Sync/Build/Run 流水线触发与结果处理、输出日志/诊断/状态消息、运行时流轮询（`poll_runtime_streams`）、Preview/Profiler 入口。 |
 | [src/store/device.rs](src/store/device.rs) | 设备列表刷新与选择、HiLog 级别/关键字过滤、清空与启停、独立设备窗口状态、跳转到 HiLog 面板。 |
 | [src/store/debug.rs](src/store/debug.rs) | 断点增删查、DAP 调试会话启动/停止、暂停/继续/单步、调用栈选择、变量与表达式求值。 |
 | [src/store/lsp.rs](src/store/lsp.rs) | Lint、格式化、补全、Hover、定义跳转、折叠范围、查找引用、符号重命名（多文件 `WorkspaceEdit` 应用 + 本地历史快照）、Code Actions、Signature Help、工作区符号与资源索引同步。 |
 | [src/store/ohpm.rs](src/store/ohpm.rs) | OHPM 窗口开关、模块与依赖查询、仓库检索/分页、安装/更新/移除、详情页 URL 打开。 |
-| [src/store/settings.rs](src/store/settings.rs) | 界面语言与日志等级、设置窗口开关、工具链草稿探测与保存、终端会话管理。 |
+| [src/store/settings.rs](src/store/settings.rs) | 界面语言与日志等级、设置窗口开关、工具链草稿探测与保存。 |
+| [src/store/terminal.rs](src/store/terminal.rs) | 终端会话、工作目录、Shell、选中标签和重启次数。 |
 
 ---
 

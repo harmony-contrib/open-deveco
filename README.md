@@ -30,7 +30,8 @@
   - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
   - 异步执行 `ohpm` / `ohpm-rs` 与 `./hvigorw` Sync/Build 并提取诊断；本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
 - **设备管理、终端与调试（`crates/device` + `crates/dap`）**
-  - 基于 `hdc` CLI 实现设备枚举、端口转发、安装启动、`hilog` 实时日志流过滤着色与 `portable-pty` 内置终端。
+  - 基于 `hdc` CLI 实现设备枚举、端口转发、安装启动、`hilog` 实时日志流过滤着色。
+  - 内置终端通过 `portable-pty` 启动 Shell，使用 `nsh-ghostty` 渲染。按 `Alt+F12` 或点击左侧终端图标打开全宽面板，支持多会话和历史查找。
   - 支持标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 双模式断点调试，支持行号槽断点、调用栈、作用域变量与表达式求值。
 - **预览、UI 检查与性能分析（`crates/preview` + `crates/profiler` + `crates/device::inspector`）**
   - **ArkUI 结构化预览**：解析 `@Entry` / `@Component` / `@State` / `build()` 声明式节点树并自动探测 SDK `rich_previewer` / `lite_previewer`。
@@ -50,6 +51,8 @@
 在「文件 → 设置… → 插件」选择本地插件目录。也可从欢迎页点击「插件」，或按 `Mod+,` 打开设置。可先安装无需编译的 [Sea Glass 主题](examples/plugins/sea-glass)，也可以按[插件作者指南](docs/module-plugin-sdk.md)运行 [Demo Tools](examples/plugins/demo-tools)，体验自定义语言、工程索引、跨文件重命名、可编辑视图、测试树、主题、图标和右键操作。各项验收步骤及限制见[本地插件能力验收](docs/phase-7-platform.md#本地插件能力验收)。详见[插件宿主](docs/module-plugin.md)与[扩展协议](docs/module-core.md#4-插件协议)。
 
 ## 快速开始（Quick Start）
+
+内置终端使用 `nsh-ghostty`。Linux 和 Windows MSVC 默认从源码构建 `libghostty-vt`，请将 Zig 0.17.0 加入 `PATH`。macOS 默认下载并校验官方预编译库。离线构建时可用 `GHOSTTY_RELEASE_DIR` 指向已下载的发行归档目录。
 
 > **注意**：为避免并发编译导致本地内存溢出，所有 `cargo` 命令请默认附加 `-j 1`；如磁盘空间紧张，可附带 `CARGO_PROFILE_DEV_DEBUG=0`。
 

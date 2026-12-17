@@ -133,7 +133,7 @@ pub fn tab_context_menu_items(idx: usize) -> Vec<AnyElement> {
                 )
                 .into_element(),
                 context_menu_action(
-                    Some(Lucide::Terminal),
+                    Some(Lucide::SquareTerminal),
                     tr("tab_menu.open_terminal"),
                     None,
                     || false,

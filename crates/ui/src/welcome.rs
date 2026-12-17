@@ -634,7 +634,7 @@ fn diag_icon_for_key(key: &str) -> Lucide {
         "diag.dap" => Lucide::Bug,
         "diag.preview" => Lucide::ScanEye,
         "diag.profiler" => Lucide::Activity,
-        "diag.terminal" => Lucide::Terminal,
+        "diag.terminal" => Lucide::SquareTerminal,
         _ => Lucide::Server,
     }
 }

@@ -274,7 +274,21 @@ pub fn toggle_right_panel() {
 }
 
 pub fn toggle_bottom_panel() {
-    state().update(|s| s.show_bottom_panel = !s.show_bottom_panel);
+    state().update(|s| {
+        s.show_bottom_panel = !s.show_bottom_panel;
+        s.maximized_bottom_tab = None;
+    });
+}
+
+pub(crate) fn bottom_panel_maximized() -> bool {
+    state().with(|s| s.show_bottom_panel && s.maximized_bottom_tab == Some(s.active_bottom_tab))
+}
+
+pub(crate) fn toggle_bottom_maximize() {
+    state().update(|s| {
+        s.maximized_bottom_tab =
+            (s.maximized_bottom_tab != Some(s.active_bottom_tab)).then_some(s.active_bottom_tab);
+    });
 }
 
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
@@ -301,12 +315,9 @@ pub fn select_right_stripe_tab(tab: RightPanelTab) {
 
 pub fn select_bottom_stripe_tab(tab: BottomTab) {
     state().update(|s| {
-        if s.show_bottom_panel && s.active_bottom_tab == tab {
-            s.show_bottom_panel = false;
-        } else {
-            s.active_bottom_tab = tab;
-            s.show_bottom_panel = true;
-        }
+        s.show_bottom_panel = !s.show_bottom_panel || s.active_bottom_tab != tab;
+        s.active_bottom_tab = tab;
+        s.maximized_bottom_tab = None;
     });
 }
 
@@ -628,31 +639,22 @@ pub fn open_in_system_app(index: usize) {
 }
 
 pub fn open_in_terminal(index: usize) {
-    let services = app_services();
-    state().update(|s| {
-        let Some(file) = s.files.get(index) else {
-            return;
-        };
-        let parent = file
-            .full_path
-            .parent()
-            .unwrap_or(&s.project.root)
-            .display()
-            .to_string();
-        let escaped = parent.replace('\'', "'\\''");
-        let cmd = format!("cd '{escaped}'\r");
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Terminal;
-        if let Some(sid) = s.terminal_session_id {
-            let _ = services.terminal.write_input(sid, cmd.as_bytes());
-        } else {
-            s.pending_terminal_cd = Some(cmd);
-        }
-        s.status_message = StatusText::Custom(
-            format!("{}{parent}", nsh_core::t!("status.located_in_terminal")).into(),
-        );
-        push_log(s, format!("[terminal] cd {parent}"));
+    let dir = state().with(|s| {
+        let file = s.files.get(index)?;
+        Some(
+            file.full_path
+                .parent()
+                .unwrap_or(&s.project.root)
+                .to_owned(),
+        )
     });
+    if let Some(dir) = dir {
+        terminal::open(dir);
+        state().update(|s| {
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Terminal;
+        });
+    }
 }
 
 pub fn open_local_history_stub(index: usize, action: &'static str) {

@@ -1916,7 +1916,7 @@ mod tests {
         fn name(&self) -> &'static str {
             "mock-terminal"
         }
-        fn open_session(&self, _: &Path, _: u16, _: u16) -> CoreResult<u64> {
+        fn open_session(&self, _: &Path, _: Option<&Path>, _: u16, _: u16) -> CoreResult<u64> {
             Err(CoreError::NotImplemented("terminal"))
         }
         fn write_input(&self, _: u64, _: &[u8]) -> CoreResult<()> {
@@ -1925,8 +1925,8 @@ mod tests {
         fn resize_session(&self, _: u64, _: u16, _: u16) -> CoreResult<()> {
             Ok(())
         }
-        fn drain_output(&self, _: u64) -> CoreResult<Vec<u8>> {
-            Ok(Vec::new())
+        fn drain_output(&self, _: u64) -> CoreResult<Option<Vec<u8>>> {
+            Ok(None)
         }
         fn close_session(&self, _: u64) -> CoreResult<()> {
             Ok(())
