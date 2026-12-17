@@ -1,51 +1,625 @@
-//! `open-deveco-preview` 独立预览器占位模块（`PLACEHOLDER-02`）。
+//! `open-deveco-preview` 独立 ArkUI 实时预览引擎模块。
 //!
-//! 预留 ArkUI Previewer / 热重载渲染适配接口，不耦合 UI 视图层。
+//! 负责探测 OpenHarmony/HarmonyOS SDK 中的 `rich_previewer` / `lite_previewer`、
+//! 维护预览会话运行状态与入口文件，并将 ArkTS `.ets` 源码解析为结构化
+//! `PreviewSnapshot` 组件树（状态变量、嵌套深度与链式修饰符属性），供 UI 层消费。
 
-use std::path::Path;
+pub mod parser;
 
-use open_deveco_core::{CoreError, CoreResult, PreviewService, PreviewState};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-/// 预览器占位实现。
-#[derive(Debug, Default)]
-pub struct PlaceholderPreviewService;
+use open_deveco_core::{
+    CoreError, CoreResult, PreviewService, PreviewSnapshot, PreviewState, ToolchainSettings,
+};
 
-impl PlaceholderPreviewService {
-    pub fn new() -> Self {
-        Self
+use parser::parse_arkui_source;
+
+const PREVIEWER_REL_DIRS: &[&str] = &[
+    "ide/tools/previewer",
+    "toolchains/previewer",
+    "toolchains",
+    "previewer/common/bin",
+    "previewer/bin",
+    "previewer",
+    "default/openharmony/ide/tools/previewer",
+    "default/openharmony/toolchains/previewer",
+    "default/openharmony/toolchains",
+    "default/openharmony/previewer/common/bin",
+    "default/openharmony/previewer/bin",
+    "default/openharmony/previewer",
+    "default/hms/ide/tools/previewer",
+    "default/hms/toolchains/previewer",
+    "default/hms/toolchains",
+    "default/hms/previewer/common/bin",
+    "default/hms/previewer",
+    "openharmony/ide/tools/previewer",
+    "openharmony/toolchains/previewer",
+    "openharmony/toolchains",
+    "openharmony/previewer/common/bin",
+    "openharmony/previewer",
+    "hms/ide/tools/previewer",
+    "hms/toolchains/previewer",
+    "hms/previewer/common/bin",
+    "",
+];
+
+const API_SUBDIR_SUFFIXES: &[&str] = &[
+    "ide/tools/previewer",
+    "toolchains/previewer",
+    "toolchains",
+    "previewer/common/bin",
+    "previewer",
+];
+
+#[derive(Debug)]
+struct PreviewRuntimeState {
+    state: PreviewState,
+    entry_file: Option<PathBuf>,
+    last_snapshot: Option<PreviewSnapshot>,
+}
+
+impl Default for PreviewRuntimeState {
+    fn default() -> Self {
+        Self {
+            state: PreviewState::Stopped,
+            entry_file: None,
+            last_snapshot: None,
+        }
     }
 }
 
-impl PreviewService for PlaceholderPreviewService {
+/// ArkUI 结构化实时预览引擎与 SDK Previewer 适配器。
+#[derive(Debug, Default)]
+pub struct ArkPreviewService {
+    runtime: Mutex<PreviewRuntimeState>,
+}
+
+/// 向后兼容旧占位类型名。
+pub type PlaceholderPreviewService = ArkPreviewService;
+
+impl ArkPreviewService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 返回当前正在预览的入口文件路径（若预览处于停止状态则为 `None`）。
+    pub fn active_entry_file(&self) -> Option<PathBuf> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry_file
+            .clone()
+    }
+
+    /// 返回最近一次渲染的预览快照缓存。
+    pub fn last_snapshot(&self) -> Option<PreviewSnapshot> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_snapshot
+            .clone()
+    }
+
+    /// 探测 `toolchain.sdk_path` 下是否存在 `rich_previewer` 或 `lite_previewer`。
+    pub fn detect_previewer(toolchain: &ToolchainSettings) -> Option<PathBuf> {
+        let sdk = toolchain
+            .sdk_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let sdk_root = Path::new(sdk);
+
+        if sdk_root.is_file() {
+            let stem = sdk_root
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if stem == "rich_previewer" || stem == "lite_previewer" {
+                return Some(sdk_root.to_path_buf());
+            }
+            return None;
+        }
+
+        if !sdk_root.is_dir() {
+            return None;
+        }
+
+        let rich_names: &[&str] = if cfg!(target_os = "windows") {
+            &["rich_previewer.exe", "rich_previewer"]
+        } else {
+            &["rich_previewer", "rich_previewer.exe"]
+        };
+        let lite_names: &[&str] = if cfg!(target_os = "windows") {
+            &["lite_previewer.exe", "lite_previewer"]
+        } else {
+            &["lite_previewer", "lite_previewer.exe"]
+        };
+
+        let mut candidate_dirs: Vec<PathBuf> = PREVIEWER_REL_DIRS
+            .iter()
+            .map(|rel| {
+                if rel.is_empty() {
+                    sdk_root.to_path_buf()
+                } else {
+                    sdk_root.join(rel)
+                }
+            })
+            .collect();
+
+        // 兼容指向多 API 版本根目录（如 `<sdk>/12/previewer/...`）
+        if let Ok(entries) = fs::read_dir(sdk_root) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                for suffix in API_SUBDIR_SUFFIXES {
+                    candidate_dirs.push(sub.join(suffix));
+                }
+            }
+        }
+
+        for names in [rich_names, lite_names] {
+            for dir in &candidate_dirs {
+                for name in names {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+
+        None
+    }
+}
+
+impl PreviewService for ArkPreviewService {
     fn name(&self) -> &'static str {
-        "preview-service(placeholder)"
+        "preview-service(arkui-ast+rich)"
     }
 
     fn state(&self) -> PreviewState {
-        PreviewState::Stopped
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
     }
 
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()> {
-        log::warn!(
-            "Preview start_preview unavailable (placeholder): {}",
-            entry_file.display()
-        );
-        Err(CoreError::NotImplemented("ArkUI Previewer backend"))
+        if entry_file.as_os_str().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "preview entry file path cannot be empty".to_owned(),
+            ));
+        }
+
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.state = PreviewState::Running;
+        rt.entry_file = Some(entry_file.to_path_buf());
+        log::info!("ArkUI Previewer started for {}", entry_file.display());
+        Ok(())
     }
 
     fn stop_preview(&self) -> CoreResult<()> {
-        log::info!("Preview stop_preview (placeholder)");
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.state = PreviewState::Stopped;
+        rt.entry_file = None;
+        log::info!("ArkUI Previewer stopped");
         Ok(())
+    }
+
+    fn render_snapshot(
+        &self,
+        entry_file: &Path,
+        source: Option<&str>,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<PreviewSnapshot> {
+        let owned_source: String;
+        let content = match source {
+            Some(s) => s,
+            None => {
+                if entry_file.as_os_str().is_empty() {
+                    return Err(CoreError::InvalidInput(
+                        "preview entry file path cannot be empty".to_owned(),
+                    ));
+                }
+                owned_source = fs::read_to_string(entry_file).map_err(|err| {
+                    CoreError::InvalidInput(format!(
+                        "failed to read ArkTS entry file '{}': {err}",
+                        entry_file.display()
+                    ))
+                })?;
+                &owned_source
+            }
+        };
+
+        let fallback_name = entry_file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Component");
+        let parsed = parse_arkui_source(content, fallback_name);
+        let rich_previewer_path = Self::detect_previewer(toolchain);
+
+        let notes = match &rich_previewer_path {
+            Some(bin) => format!(
+                "Parsed '{}' ({} nodes, {} state vars); previewer binary detected at {}",
+                parsed.component_name,
+                parsed.nodes.len(),
+                parsed.state_vars.len(),
+                bin.display()
+            ),
+            None => format!(
+                "Parsed '{}' ({} nodes, {} state vars); rich_previewer not found in SDK path (using ArkUI AST structural preview)",
+                parsed.component_name,
+                parsed.nodes.len(),
+                parsed.state_vars.len()
+            ),
+        };
+
+        let snapshot = PreviewSnapshot {
+            entry_file: entry_file.to_path_buf(),
+            component_name: parsed.component_name,
+            state_vars: parsed.state_vars,
+            nodes: parsed.nodes,
+            rich_previewer_path,
+            notes,
+        };
+
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.last_snapshot = Some(snapshot.clone());
+        Ok(snapshot)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
+    fn temp_dir(tag: &str) -> PathBuf {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("open_deveco_preview_{tag}_{uniq}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    fn preview_placeholder_defaults_to_stopped() {
+    fn preview_lifecycle_tracks_state_and_entry_file() {
         let preview = PlaceholderPreviewService::new();
+        assert_eq!(preview.name(), "preview-service(arkui-ast+rich)");
         assert_eq!(preview.state(), PreviewState::Stopped);
+        assert!(preview.active_entry_file().is_none());
+
+        let err = preview
+            .start_preview(Path::new(""))
+            .expect_err("empty path should fail");
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let entry = Path::new("entry/src/main/ets/pages/Index.ets");
+        preview.start_preview(entry).expect("start preview");
+        assert_eq!(preview.state(), PreviewState::Running);
+        assert_eq!(preview.active_entry_file().as_deref(), Some(entry));
+
+        preview.stop_preview().expect("stop preview");
+        assert_eq!(preview.state(), PreviewState::Stopped);
+        assert!(preview.active_entry_file().is_none());
+    }
+
+    #[test]
+    fn detects_rich_and_lite_previewer_in_sdk_paths() {
+        let sdk = temp_dir("sdk");
+        let rich_dir = sdk.join("default/openharmony/toolchains/previewer");
+        fs::create_dir_all(&rich_dir).unwrap();
+        let rich_bin = rich_dir.join("rich_previewer");
+        fs::write(&rich_bin, b"stub").unwrap();
+
+        let tc = ToolchainSettings {
+            sdk_path: Some(sdk.display().to_string()),
+            ..ToolchainSettings::default()
+        };
+        assert_eq!(ArkPreviewService::detect_previewer(&tc), Some(rich_bin.clone()));
+
+        // 验证当仅存在 lite_previewer 时回退探测成功
+        let _ = fs::remove_file(&rich_bin);
+        let lite_dir = sdk.join("ide/tools/previewer");
+        fs::create_dir_all(&lite_dir).unwrap();
+        let lite_bin = lite_dir.join("lite_previewer");
+        fs::write(&lite_bin, b"stub").unwrap();
+        assert_eq!(ArkPreviewService::detect_previewer(&tc), Some(lite_bin));
+
+        // 空 sdk_path 返回 None
+        assert_eq!(
+            ArkPreviewService::detect_previewer(&ToolchainSettings::default()),
+            None
+        );
+
+        let _ = fs::remove_dir_all(&sdk);
+    }
+
+    #[test]
+    fn parses_component_state_vars_nested_nodes_and_modifiers() {
+        let src = r#"
+@Component
+struct HelperCard {
+  build() {
+    Text('Helper')
+  }
+}
+
+@Entry
+@Component
+struct Index {
+  @State message: string = 'Hello Open-DevEco';
+  @Prop count: number = 3
+  @Link active: boolean;
+  private ignoredField: string = 'skip';
+
+  build() {
+    Column({ space: 12 }) {
+      // 文本节点与链式字体修饰符
+      Text(this.message)
+        .fontSize(24)
+        .fontColor('#182431')
+        .fontWeight(FontWeight.Bold)
+      Row({ space: 8 }) {
+        Stack() {
+          Image($r('app.media.icon'))
+            .width(48)
+            .height(48)
+          Text('Badge')
+            .fontSize(12)
+        }
+        Button('Submit')
+          .width('60%')
+          .height(44)
+          .backgroundColor('#0A59F7')
+          .padding({ left: 16, right: 16 })
+          .margin({ top: 8 })
+      }
+      .width('100%')
+      .padding(12)
+      List({ space: 4 }) {
+        ListItem() {
+          Flex() {
+            TextInput({ placeholder: 'Name' })
+            Toggle({ type: ToggleType.Switch, isOn: true })
+          }
+        }
+      }
+      Scroll() {
+        Progress({ value: 50, total: 100 })
+      }
+      Divider()
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#F1F3F5')
+    .margin(4)
+  }
+}
+"#;
+
+        let preview = ArkPreviewService::new();
+        let snap = preview
+            .render_snapshot(
+                Path::new("entry/src/main/ets/pages/Index.ets"),
+                Some(src),
+                &ToolchainSettings::default(),
+            )
+            .expect("render snapshot");
+
+        assert_eq!(snap.component_name, "Index");
+        assert_eq!(
+            snap.state_vars,
+            vec![
+                ("message".to_owned(), "'Hello Open-DevEco'".to_owned()),
+                ("count".to_owned(), "3".to_owned()),
+                ("active".to_owned(), String::new()),
+            ]
+        );
+
+        let find_node = |kind: &str| {
+            snap.nodes
+                .iter()
+                .find(|n| n.kind == kind)
+                .unwrap_or_else(|| panic!("missing node {kind}"))
+        };
+
+        let col = find_node("Column");
+        assert_eq!(col.depth, 0);
+        assert_eq!(col.label, "{ space: 12 }");
+        assert_eq!(
+            col.props,
+            vec![
+                ("width".to_owned(), "100%".to_owned()),
+                ("height".to_owned(), "100%".to_owned()),
+                ("backgroundColor".to_owned(), "#F1F3F5".to_owned()),
+                ("margin".to_owned(), "4".to_owned()),
+            ]
+        );
+
+        let text_main = find_node("Text");
+        assert_eq!(text_main.depth, 1);
+        assert_eq!(text_main.label, "Hello Open-DevEco");
+        assert_eq!(
+            text_main.props,
+            vec![
+                ("fontSize".to_owned(), "24".to_owned()),
+                ("fontColor".to_owned(), "#182431".to_owned()),
+                ("fontWeight".to_owned(), "FontWeight.Bold".to_owned()),
+            ]
+        );
+
+        let row = find_node("Row");
+        assert_eq!(row.depth, 1);
+        assert_eq!(
+            row.props,
+            vec![
+                ("width".to_owned(), "100%".to_owned()),
+                ("padding".to_owned(), "12".to_owned()),
+            ]
+        );
+
+        let stack = find_node("Stack");
+        assert_eq!(stack.depth, 2);
+
+        let image = find_node("Image");
+        assert_eq!(image.depth, 3);
+        assert_eq!(image.label, "$r('app.media.icon')");
+        assert_eq!(
+            image.props,
+            vec![
+                ("width".to_owned(), "48".to_owned()),
+                ("height".to_owned(), "48".to_owned()),
+            ]
+        );
+
+        let badge = snap
+            .nodes
+            .iter()
+            .find(|n| n.kind == "Text" && n.label == "Badge")
+            .expect("missing Badge text node");
+        assert_eq!(badge.depth, 3);
+        assert_eq!(badge.props, vec![("fontSize".to_owned(), "12".to_owned())]);
+
+        let button = find_node("Button");
+        assert_eq!(button.depth, 2);
+        assert_eq!(button.label, "Submit");
+        assert!(button
+            .props
+            .contains(&("backgroundColor".to_owned(), "#0A59F7".to_owned())));
+        assert!(button
+            .props
+            .contains(&("padding".to_owned(), "{ left: 16, right: 16 }".to_owned())));
+        assert!(button
+            .props
+            .contains(&("margin".to_owned(), "{ top: 8 }".to_owned())));
+
+        assert_eq!(find_node("List").depth, 1);
+        assert_eq!(find_node("ListItem").depth, 2);
+        assert_eq!(find_node("Flex").depth, 3);
+        assert_eq!(find_node("TextInput").depth, 4);
+        assert_eq!(find_node("Toggle").depth, 4);
+        assert_eq!(find_node("Scroll").depth, 1);
+        assert_eq!(find_node("Progress").depth, 2);
+        assert_eq!(find_node("Divider").depth, 1);
+        assert!(preview.last_snapshot().is_some());
+    }
+
+    #[test]
+    fn renders_snapshot_from_disk_and_ignores_fake_comments_or_strings() {
+        let dir = temp_dir("disk");
+        let file = dir.join("Home.ets");
+        let src = r#"
+@Entry
+@Component
+struct Home {
+  @State title: string = "ArkUI {Demo}"
+  build() {
+    Column() {
+      // Text('CommentedOut')
+      /* Row() { Button('Ignored') } */
+      Text('Brace } inside string')
+        .fontSize(18)
+      if (true) {
+        ForEach(['a', 'b'], (item: string) => {
+          Row() {
+            Text(item)
+          }
+        })
+      }
+    }
+  }
+}
+"#;
+        fs::write(&file, src).unwrap();
+
+        let previewer_dir = dir.join("ide/tools/previewer");
+        fs::create_dir_all(&previewer_dir).unwrap();
+        let previewer_bin = previewer_dir.join("rich_previewer");
+        fs::write(&previewer_bin, b"bin").unwrap();
+
+        let tc = ToolchainSettings {
+            sdk_path: Some(dir.display().to_string()),
+            ..ToolchainSettings::default()
+        };
+
+        let preview = ArkPreviewService::new();
+        let snap = preview
+            .render_snapshot(&file, None, &tc)
+            .expect("read from disk and parse");
+
+        assert_eq!(snap.component_name, "Home");
+        assert_eq!(snap.rich_previewer_path, Some(previewer_bin));
+        assert_eq!(
+            snap.state_vars,
+            vec![("title".to_owned(), "\"ArkUI {Demo}\"".to_owned())]
+        );
+        assert!(snap.nodes.iter().any(|n| n.kind == "Text" && n.label == "Brace } inside string"));
+        assert!(!snap.nodes.iter().any(|n| n.label == "CommentedOut" || n.label == "Ignored"));
+        assert!(snap.nodes.iter().any(|n| n.kind == "Row" && n.depth == 1));
+        assert!(snap.nodes.iter().any(|n| n.kind == "Text" && n.label == "item" && n.depth == 2));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_watch_multiline_state_and_missing_file_error() {
+        let src = r#"
+@Component
+struct Panel {
+  @Watch('onItems')
+  @State
+  items: Array<string> = [
+    'one',
+    'two'
+  ]
+  @Builder
+  header() {
+    Text('IgnoredBuilderNode')
+  }
+  build() {
+    Column() {
+      Button('Refresh')
+        .onClick(() => { this.items.push('three') })
+        .width(120)
+    }
+  }
+}
+"#;
+        let preview = ArkPreviewService::new();
+        let snap = preview
+            .render_snapshot(
+                Path::new("Panel.ets"),
+                Some(src),
+                &ToolchainSettings::default(),
+            )
+            .expect("parse @Watch multiline state");
+        assert_eq!(snap.component_name, "Panel");
+        assert_eq!(
+            snap.state_vars,
+            vec![("items".to_owned(), "[ 'one', 'two' ]".to_owned())]
+        );
+        assert_eq!(snap.nodes.len(), 2);
+        assert_eq!(snap.nodes[1].kind, "Button");
+        assert_eq!(snap.nodes[1].depth, 1);
+        assert!(snap.nodes[1].props.contains(&("width".to_owned(), "120".to_owned())));
+
+        let err = preview
+            .render_snapshot(
+                Path::new("/nonexistent/path/DoesNotExist.ets"),
+                None,
+                &ToolchainSettings::default(),
+            )
+            .expect_err("missing disk file should error");
+        assert!(matches!(err, CoreError::InvalidInput(_)));
     }
 }

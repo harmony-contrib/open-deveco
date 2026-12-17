@@ -5,13 +5,15 @@
 
 pub mod hdc;
 pub mod hilog;
+pub mod inspector;
 pub mod terminal;
 
 use std::path::Path;
 use std::sync::RwLock;
 
 use open_deveco_core::{
-    CoreResult, DeviceInfo, DeviceService, HiLogEntry, LaunchConfig, ToolchainSettings,
+    CoreResult, DeviceInfo, DeviceService, FaultLogSummary, HiLogEntry, LaunchConfig,
+    ToolchainSettings, UiInspectorNode,
 };
 pub use terminal::PtyTerminalManager;
 
@@ -81,11 +83,23 @@ impl DeviceService for DeviceManager {
     fn stop_hilog(&self) -> CoreResult<()> {
         self.hilog.stop()
     }
+
+    fn dump_ui_layout(&self, device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
+        inspector::dump_ui_layout(&self.current_toolchain(), device_id)
+    }
+
+    fn pull_fault_logs(
+        &self,
+        device_id: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<FaultLogSummary>> {
+        inspector::pull_fault_logs(&self.current_toolchain(), device_id, limit)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use open_deveco_core::{DeviceState, HiLogLevel};
+    use open_deveco_core::{CoreError, DeviceState, HiLogLevel};
 
     use super::*;
 
@@ -150,5 +164,139 @@ mod tests {
         assert!(args.contains(&"-D".to_owned()));
         assert_eq!(hdc::parse_pidof_output("  4321  4322\n"), Some(4321));
         assert_eq!(hdc::parse_pidof_output(""), None);
+    }
+
+    #[test]
+    fn dump_ui_layout_and_pull_fault_logs_fail_cleanly_without_hdc() {
+        let dm = DeviceManager::new();
+        dm.configure_toolchain(&ToolchainSettings {
+            hdc_path: Some("/nonexistent/bin/hdc".to_owned()),
+            ..ToolchainSettings::default()
+        });
+
+        let layout_err = dm
+            .dump_ui_layout("emulator-5554")
+            .expect_err("missing hdc should return ProcessFailed");
+        assert!(matches!(layout_err, CoreError::ProcessFailed(_)));
+
+        let fault_err = dm
+            .pull_fault_logs("emulator-5554", 5)
+            .expect_err("missing hdc should return ProcessFailed");
+        assert!(matches!(fault_err, CoreError::ProcessFailed(_)));
+
+        assert!(dm
+            .pull_fault_logs("emulator-5554", 0)
+            .expect("zero limit should return empty")
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_manager_dumps_layout_and_pulls_fault_logs_with_mock_hdc() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "opendeveco_mock_hdc_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let mock_hdc = dir.join("hdc");
+
+        let script = r#"#!/bin/sh
+cmd="$*"
+case "$cmd" in
+  *"-t no-device "*)
+    echo "[Fail]ExecuteCommand need connect-key"
+    exit 0
+    ;;
+  *"-t uitest-missing shell uitest dumpLayout"*)
+    echo "sh: uitest: inaccessible or not found"
+    exit 0
+    ;;
+  *"-t no-faults shell ls -1t /data/log/faultlog/faultlogger"*)
+    echo "ls: /data/log/faultlog/faultlogger: No such file or directory"
+    exit 1
+    ;;
+  *"shell uitest dumpLayout -p /data/local/tmp/opendeveco_layout.json"*)
+    echo "DumpLayout saved to:/data/local/tmp/opendeveco_layout.json"
+    exit 0
+    ;;
+  *"shell cat /data/local/tmp/opendeveco_layout.json"*)
+    printf '%s\n' '{"attributes":{"id":"root","type":"Column","bounds":"[0,0][1080,2400]","clickable":"false","visible":"true"},"children":[{"attributes":{"id":"err_lbl","type":"Text","text":"Error: failed to connect","bounds":"[10,20][300,80]","clickable":"true","visible":"true"},"children":[]}]}'
+    exit 0
+    ;;
+  *"shell ls -1t /data/log/faultlog/faultlogger"*)
+    printf '%s\n' 'jscrash-com.example.app-20010045-20261216094210'
+    printf '%s\n' 'cppcrash-render-1003-20261216093005'
+    exit 0
+    ;;
+  *"shell head -n 40 /data/log/faultlog/faultlogger/jscrash-com.example.app-20010045-20261216094210"*)
+    printf '%s\n' 'Module name:com.example.app'
+    printf '%s\n' 'Reason:TypeError'
+    printf '%s\n' 'Error message:failed to read property'
+    exit 0
+    ;;
+  *"shell head -n 40 /data/log/faultlog/faultlogger/cppcrash-render-1003-20261216093005"*)
+    printf '%s\n' 'Process name:render'
+    printf '%s\n' 'Reason:Signal:SIGSEGV'
+    exit 0
+    ;;
+  *)
+    echo "[Fail]unexpected command: $cmd"
+    exit 1
+    ;;
+esac
+"#;
+        std::fs::write(&mock_hdc, script).expect("write mock hdc");
+        let mut perms = std::fs::metadata(&mock_hdc).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&mock_hdc, perms).expect("chmod mock hdc");
+
+        let dm = DeviceManager::new();
+        dm.configure_toolchain(&ToolchainSettings {
+            hdc_path: Some(mock_hdc.display().to_string()),
+            ..ToolchainSettings::default()
+        });
+
+        let nodes = dm
+            .dump_ui_layout("dev-mock")
+            .expect("mock dump_ui_layout should succeed");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[1].text, "Error: failed to connect");
+        assert!(nodes[1].clickable);
+
+        let logs = dm
+            .pull_fault_logs("dev-mock", 1)
+            .expect("mock pull_fault_logs should succeed");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].kind, "jscrash");
+        assert_eq!(logs[0].timestamp, "2026-12-16 09:42:10");
+        assert_eq!(
+            logs[0].summary,
+            "[com.example.app] TypeError: failed to read property"
+        );
+
+        assert!(matches!(
+            dm.dump_ui_layout("no-device"),
+            Err(CoreError::ProcessFailed(_))
+        ));
+        assert!(matches!(
+            dm.dump_ui_layout("uitest-missing"),
+            Err(CoreError::ProcessFailed(_))
+        ));
+        assert!(matches!(
+            dm.pull_fault_logs("no-device", 5),
+            Err(CoreError::ProcessFailed(_))
+        ));
+        assert!(dm
+            .pull_fault_logs("no-faults", 5)
+            .expect("missing faultlogger dir should return empty vec")
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -37,6 +37,6 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
 3. **HDC 与 HiLog（[../crates/device/](../crates/device/)）**：
    - `hdc.rs` 解析 `hdc list targets -v` 的 `Online` / `Offline` / `Unauthorized` 与模拟器目标，安装、端口转发与 Ability 拉起均校验 `[Fail]` / `Failure` / `error:` 文本输出。
    - `hilog.rs` 解析标准 `MM-DD HH:MM:SS.mmm PID TID LEVEL DOMAIN/TAG: MESSAGE` 格式，后台队列上限 2000 条防止内存膨胀。
-4. **UI 异步联动（[../crates/ui/src/store.rs](../crates/ui/src/store.rs) & [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs)）**：
+4. **UI 异步联动（[../crates/ui/src/store/](../crates/ui/src/store/mod.rs) & [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs)）**：
    - 构建任务全部在工作线程执行，UI 通过 `120ms` `poll_runtime_streams` 定时器实时消费构建日志、完成状态与 HiLog 流，不阻塞界面渲染。
    - 底部 `Build` 新增「停止 / 清空日志」，`Problems` 支持点击报错跳转文件，`HiLog` 支持启停/等级过滤（`All/I/W/E/F`）/关键字过滤/清空，右侧 `Device` 支持多设备切换目标。

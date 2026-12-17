@@ -1,13 +1,15 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use open_deveco_core::{
-    CoreError, CoreResult, ProjectInfo, RecentProjectRecord, ToolchainSettings,
+    CoreError, CoreResult, LocalHistoryEntry, ProjectInfo, RecentProjectRecord, ToolchainSettings,
 };
 use rusqlite::{Connection, params};
+
+const MAX_LOCAL_HISTORY_PER_FILE: usize = 50;
 
 /// 计算默认 SQLite 数据库文件路径（跨平台位于本地应用数据目录）。
 pub fn default_db_path() -> PathBuf {
@@ -47,7 +49,17 @@ impl ProjectDb {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS local_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_root TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                label TEXT,
+                content TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_history_ws_file_ts
+                ON local_history (workspace_root, file_path, timestamp_ms DESC, id DESC);",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
         Ok(conn)
@@ -102,6 +114,25 @@ impl ProjectDb {
             );
         }
         Ok(out)
+    }
+
+    pub fn remove_recent_project(&self, root: &Path) -> CoreResult<()> {
+        let conn = self.open_conn()?;
+        let raw_str = root.to_string_lossy().to_string();
+        if let Ok(canon) = fs::canonicalize(root) {
+            let canon_str = canon.to_string_lossy().to_string();
+            conn.execute(
+                "DELETE FROM recent_projects WHERE root_path = ?1 OR root_path = ?2",
+                params![raw_str, canon_str],
+            )
+        } else {
+            conn.execute(
+                "DELETE FROM recent_projects WHERE root_path = ?1",
+                params![raw_str],
+            )
+        }
+        .map_err(|err| CoreError::Internal(format!("failed to remove recent project: {err}")))?;
+        Ok(())
     }
 
     pub fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
@@ -227,9 +258,149 @@ impl ProjectDb {
         self.save_setting("log.level", Some(level))
     }
 
+    pub fn load_ohpm_custom_host(&self) -> CoreResult<Option<String>> {
+        self.load_setting("ohpm.custom_host")
+    }
+
+    pub fn save_ohpm_custom_host(&self, host: Option<&str>) -> CoreResult<()> {
+        self.save_setting("ohpm.custom_host", host)
+    }
+
+    pub fn save_local_history(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        content: &str,
+        label: Option<&str>,
+    ) -> CoreResult<()> {
+        let file_key = normalize_history_rel_path(relative_path)?;
+        let ws_key = normalize_workspace_key(workspace_root);
+        let clean_label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let now_ms = current_epoch_ms();
+
+        let mut conn = self.open_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| CoreError::Internal(format!("failed to begin local history tx: {err}")))?;
+        tx.execute(
+            "INSERT INTO local_history (workspace_root, file_path, timestamp_ms, label, content)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![ws_key, file_key, now_ms, clean_label, content],
+        )
+        .map_err(|err| CoreError::Internal(format!("failed to insert local history: {err}")))?;
+
+        tx.execute(
+            "DELETE FROM local_history
+             WHERE workspace_root = ?1
+               AND file_path = ?2
+               AND id NOT IN (
+                   SELECT id FROM local_history
+                   WHERE workspace_root = ?1 AND file_path = ?2
+                   ORDER BY timestamp_ms DESC, id DESC
+                   LIMIT ?3
+               )",
+            params![ws_key, file_key, MAX_LOCAL_HISTORY_PER_FILE as i64],
+        )
+        .map_err(|err| CoreError::Internal(format!("failed to prune local history: {err}")))?;
+
+        tx.commit()
+            .map_err(|err| CoreError::Internal(format!("failed to commit local history: {err}")))?;
+        Ok(())
+    }
+
+    pub fn list_local_history(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+    ) -> CoreResult<Vec<LocalHistoryEntry>> {
+        let trimmed = relative_path.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let file_key = normalize_history_rel_path(trimmed)?;
+        let ws_key = normalize_workspace_key(workspace_root);
+        let conn = self.open_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, file_path, timestamp_ms, label, content
+                 FROM local_history
+                 WHERE workspace_root = ?1 AND file_path = ?2
+                 ORDER BY timestamp_ms DESC, id DESC",
+            )
+            .map_err(|err| CoreError::Internal(format!("failed to prepare local history query: {err}")))?;
+
+        let rows = stmt
+            .query_map(params![ws_key, file_key], |row| {
+                let id: i64 = row.get(0)?;
+                let file_path: String = row.get(1)?;
+                let timestamp_ms: i64 = row.get(2)?;
+                let label: Option<String> = row.get(3)?;
+                let content: String = row.get(4)?;
+                let byte_len = content.len();
+                Ok(LocalHistoryEntry {
+                    id,
+                    file_path,
+                    timestamp_ms,
+                    label,
+                    byte_len,
+                    content,
+                })
+            })
+            .map_err(|err| CoreError::Internal(format!("failed to query local history: {err}")))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(
+                row.map_err(|err| CoreError::Internal(format!("sqlite local history decode: {err}")))?,
+            );
+        }
+        Ok(out)
+    }
+
     pub fn db_path(&self) -> &Path {
         &self.db_path
     }
+}
+
+fn normalize_workspace_key(workspace_root: &Path) -> String {
+    fs::canonicalize(workspace_root)
+        .unwrap_or_else(|_| workspace_root.to_path_buf())
+        .to_string_lossy()
+        .to_string()
+}
+
+fn normalize_history_rel_path(relative_path: &str) -> CoreResult<String> {
+    let trimmed = relative_path.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid relative history file path: '{relative_path}'"
+        )));
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut parts = Vec::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if !s.is_empty() {
+                    parts.push(s.to_string());
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CoreError::InvalidInput(format!(
+                    "unsafe history file path outside workspace: '{relative_path}'"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(CoreError::InvalidInput("file path cannot be empty".to_owned()));
+    }
+    Ok(parts.join("/"))
 }
 
 fn current_epoch_ms() -> i64 {

@@ -704,3 +704,38 @@ pub fn trigger_profiler() {
     });
 }
 
+pub fn set_status_custom(msg: impl Into<SharedString>) {
+    let msg = msg.into();
+    state().update(|s| {
+        s.status_message = StatusText::Custom(msg);
+    });
+}
+
+pub fn push_workspace_log(line: impl Into<String>) {
+    let line = line.into();
+    state().update(|s| push_log(s, line));
+}
+
+pub fn diagnostics_counts() -> (usize, usize) {
+    state().with(|s| {
+        let mut errs = 0usize;
+        let mut warns = 0usize;
+        for d in &s.diagnostics {
+            match d.severity {
+                DiagnosticSeverity::Error => errs += 1,
+                DiagnosticSeverity::Warning => warns += 1,
+                _ => {}
+            }
+        }
+        (errs, warns)
+    })
+}
+
+pub fn preview_revision() -> u64 {
+    state().with(|s| s.preview_revision)
+}
+
+pub fn bump_preview_revision() {
+    state().update(|s| s.preview_revision = s.preview_revision.wrapping_add(1));
+}
+

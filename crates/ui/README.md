@@ -13,12 +13,13 @@
 ```text
 crates/ui/
 ├── Cargo.toml
+├── build.rs                        # 生成具名 Lucide SVG 常量
 ├── README.md
 └── src/
     ├── lib.rs                      # App() 根组件、全局初始化、主窗口属性与独立窗口挂载
     ├── controls.rs                 # 通用 NSH 基础控件封装
     ├── theme.rs                    # DevEco 暗色语义主题
-    ├── icons.rs                    # 内嵌 Lucide 字体与 SVG 图标常量
+    ├── icons.rs                    # Lucide 图标类型与应用品牌标识
     ├── i18n.rs                     # 4 语种 YAML 加载与响应式翻译
     ├── highlighter.rs              # ArkTS / TypeScript 增量语法高亮器
     ├── services.rs                 # AppServices 注入点与 FallbackStub
@@ -34,6 +35,7 @@ crates/ui/
     │   ├── project_tree.rs
     │   ├── resource_index.rs
     │   ├── structure_outline.rs
+    │   ├── search.rs
     │   ├── build_logs.rs
     │   ├── problems.rs
     │   ├── hilog.rs
@@ -47,10 +49,11 @@ crates/ui/
     │   ├── mod.rs
     │   ├── pane.rs
     │   └── tab_menu.rs
-    ├── modals/                     # 文件操作与 LSP 交互模态弹窗
+    ├── modals/                     # 模态弹窗（文件操作 / LSP 交互 / 工程向导 / 历史与 Git）
     │   ├── mod.rs
     │   ├── entry.rs
-    │   └── lsp.rs
+    │   ├── lsp.rs
+    │   └── dialogs.rs
     └── store/                      # IdeState 响应式状态仓库（按领域拆分）
         ├── mod.rs
         ├── project.rs
@@ -69,21 +72,33 @@ crates/ui/
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [src/lib.rs](src/lib.rs) | `App()` 根组件：注册内嵌 Lucide 字体、应用 IDE 主题、注册 ArkTS 高亮器、初始化 i18n；通过 `main_window()` 设置隐藏系统标题栏（34px）；按 `AppScreen` 在 `welcome_screen` 与 `workspace_shell` 之间切换；挂载独立窗口（`windows::{ohpm_window, device_window, settings_window}`）；提供 `native_module("open-deveco/ui")` 注册入口与无头界面测试。 |
+| [src/lib.rs](src/lib.rs) | `App()` 根组件：应用 IDE 主题、注册 ArkTS 高亮器、初始化 i18n；通过 `desktop_window().id("main")` 设置隐藏系统标题栏（34px）、`min_size(840, 560)` 与 `QuitMode::LastWindowClosed`；按 `AppScreen` 在 `welcome_screen` 与 `workspace_shell` 之间切换；挂载新建项目/克隆仓库弹窗及独立窗口（`windows::{ohpm_window, device_window, settings_window}`）；提供 `native_module("open-deveco/ui")` 注册入口与无头界面测试。 |
 | [src/controls.rs](src/controls.rs) | 复用 NSH 样式化控件封装：`lucide_icon`、`primary_button` / `secondary_button` / `icon_button`、`stripe_button` / `bottom_stripe_button`、`tab_item`、`config_chip`、`top_menu` / `menu_action` / `context_submenu`、`with_context_menu` 等。 |
 | [src/theme.rs](src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`），供全部视图与控件消费。 |
-| [src/icons.rs](src/icons.rs) | 内嵌 `assets/lucide.woff2`（`LUCIDE_FONT` / `LUCIDE_FAMILY`）与 `assets/icon.svg`，导出图标码点常量。 |
+| [src/icons.rs](src/icons.rs) | 提供 `Lucide` 类型并内嵌应用标识 `assets/icon.svg`。 |
 | [src/i18n.rs](src/i18n.rs) | 内嵌 `locales/{zh-CN,zh-TW,en,ru}.yaml` 解析、`LanguageOption`、响应式 `tr` / `tr_string`、`init_i18n` / `apply_locale`。 |
 | [src/highlighter.rs](src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（`import`/`from`/`as`、包名字符串、装饰器、ArkTS 类型关键字），通过 `register_ide_languages()` 注册。 |
 | [src/services.rs](src/services.rs) | `set_app_services` / `app_services` 全局注入点、`WorkspaceShellState` 后端状态快照与无头默认 `FallbackStub`。 |
-| [src/welcome.rs](src/welcome.rs) | 欢迎启动页 `welcome_screen()`：左侧导航 `Projects / Customize / Diagnose / Learn`，右侧对应内容区（最近项目检索、语言与日志等级、工具链入口、LSP 诊断、架构说明）。 |
-| [src/workspace.rs](src/workspace.rs) | 主工作区骨架装配 `workspace_shell()`：菜单标题栏（`menu_bar_row`）、面包屑与运行配置工具栏（`run_toolbar`）、左右工具竖条、`h_resizable` 左/中/右三栏、`v_resizable` 编辑区与底部面板、底部工具窗口切换条、状态栏；挂载重命名/新建/删除弹窗；注册快捷键（`Ctrl+F4` / `Mod+S` / `Ctrl+Alt+L`）与 500ms / 120ms 轮询定时器。 |
+| [src/welcome.rs](src/welcome.rs) | 欢迎启动页 `welcome_screen()`：左侧导航 `Projects / Customize / Diagnose / Learn`，右侧对应内容区（新建/打开/克隆工程、最近项目搜索与移除、语言与日志等级、工具链入口、LSP 诊断、架构说明）。 |
+| [src/workspace.rs](src/workspace.rs) | 主工作区骨架装配 `workspace_shell()`：菜单标题栏（`menu_bar_row`）、面包屑与运行配置工具栏（`run_toolbar`）、左右工具竖条、`h_resizable` 左/中/右三栏、`v_resizable` 编辑区与底部面板、底部工具窗口切换条、状态栏（Git 分支、光标行列、诊断计数与状态提示）；挂载文件操作、本地历史与 Git 弹窗；注册快捷键（`Ctrl+F4` / `Mod+S` / `Ctrl+Alt+L`）与 500ms / 120ms 轮询定时器。 |
+
+### 使用具名图标
+
+在视图中导入 `crate::icons::Lucide`，将图标直接传给按钮或 `lucide_icon`。图标名采用 PascalCase，例如 `folder-open` 对应 `Lucide::FolderOpen`。
+
+```rust
+lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
+```
+
+需要随状态切换时，第一个参数可以传入 `move || if expanded() { Lucide::FolderOpen } else { Lucide::Folder }`。SVG 使用 `currentColor` 跟随控件配色。
+
+[build.rs](build.rs) 从工作区锁定的 `lucide-static-svg` 生成独立常量。新增调用只需引用名称，无需维护映射表。升级图集时更新根目录的依赖版本、锁文件和[许可说明](../../assets/lucide.LICENSE)，再运行 UI 测试检查图集。
 
 ### 工作区布局与可拖拽分栏
 
-- 左栏（`252px`，拖拽范围 `180px ~ 480px`）：`left_explorer_panel()`，按 `LeftToolTab` 切换 `Project / Resource / Structure`。
+- 左栏（`252px`，拖拽范围 `180px ~ 480px`）：`left_explorer_panel()`，按 `LeftToolTab` 切换 `Project / Resource / Structure / Search`。
 - 中栏：`editor_pane()` 在上，底部面板在下；底栏默认 `190px`（拖拽范围 `110px ~ 480px`）。
-- 右栏：`right_auxiliary_panel()`（`300px`，拖拽范围 `220px ~ 560px`），仅保留 `Previewer / Inspector / Profiler`。
+- 右栏：`right_auxiliary_panel()`（`300px`，拖拽范围 `220px ~ 560px`），承载 `Previewer / Inspector / Profiler`。
 - 编辑器拆分区域通过 `resizable_panel_group` 支持水平（向右拆分）与垂直（向下拆分）比例拖拽；调试面板内部三栏同样支持横向拖拽。
 
 ---
@@ -95,9 +110,9 @@ crates/ui/
 | 文件 | 入口 / 职责 |
 | :--- | :--- |
 | [src/windows/mod.rs](src/windows/mod.rs) | 窗口宿主层：`tool_window`、`window_title_bar` 与 `ohpm` / `device` / `settings` 窗口导出。 |
-| [src/windows/ohpm.rs](src/windows/ohpm.rs) | `ohpm_window()`：独立 OHPM 包管理窗口（`880 x 620`，左右双栏可拖拽）。左侧在线仓库检索、自定义私服地址与分页包列表；右侧当前模块 `oh-package.json5` 已安装依赖、模块切换与安装/移除入口。 |
+| [src/windows/ohpm.rs](src/windows/ohpm.rs) | `ohpm_window()`：独立 OHPM 包管理窗口（`880 x 620`，左右双栏可拖拽）。左侧在线仓库检索、快捷词、自定义私服地址持久化、上一页/下一页分页与已安装/可更新徽章；右侧支持模块芯片切换、`dependencies`/`devDependencies`/`dynamicDependencies` 分作用域、手动添加依赖、已安装过滤与快速打开 `oh-package.json5`。 |
 | [src/windows/device.rs](src/windows/device.rs) | `device_window()`：独立设备管理窗口（`740 x 500`）。设备列表与在线/离线/未授权状态、目标设备选择、刷新、HiLog 启停以及跳转到底部 HiLog 面板。 |
-| [src/windows/settings.rs](src/windows/settings.rs) | `settings_window()`：独立 SDK 与工具链设置窗口（`600 x 560`，`WindowKind::Dialog`）。草稿编辑 `SDK / ohpm / hvigorw / hdc / node / JAVA_HOME`，支持自动探测、取消与保存。 |
+| [src/windows/settings.rs](src/windows/settings.rs) | `settings_window()`：独立 SDK 与工具链设置窗口（`600 x 560`，`WindowKind::Dialog`）。分组卡片编辑 `SDK / ohpm / hvigorw / hdc / node / JAVA_HOME`，集成原生 `OpenDialog` 浏览选择、实时路径校验状态徽章、自动探测、取消与保存。 |
 
 独立窗口的开合状态保存在 `store` 中：`show_ohpm_window` / `show_device_window` / `show_settings_modal`。
 
@@ -107,19 +122,20 @@ crates/ui/
 
 | 文件 | 入口 / 职责 |
 | :--- | :--- |
-| [src/panels/mod.rs](src/panels/mod.rs) | 模块汇总与 `pub use` 导出。 |
-| [src/panels/project_tree.rs](src/panels/project_tree.rs) | `left_explorer_panel()`：左栏容器（标题、新建/定位/折叠/刷新/隐藏按钮），按 `LeftToolTab` 切换工程树与资源/大纲面板。 |
+| [src/panels/mod.rs](src/panels/mod.rs) | 模块汇总、右侧共享辅助函数与 `pub use` 导出。 |
+| [src/panels/project_tree.rs](src/panels/project_tree.rs) | `left_explorer_panel()`：左栏容器（标题、新建/定位/折叠/刷新/隐藏按钮），按 `LeftToolTab` 切换工程树、资源索引、结构大纲与工作区全文搜索面板。 |
 | [src/panels/resource_index.rs](src/panels/resource_index.rs) | `resource_index_body()`：`$r()` 资源索引列表与点击打开。 |
 | [src/panels/structure_outline.rs](src/panels/structure_outline.rs) | `structure_outline_body()`：当前文件结构大纲。 |
+| [src/panels/search.rs](src/panels/search.rs) | `search_panel_body()`：工作区全文检索面板（区分大小写切换、后台异步检索、结果高亮与点击跳转到行/列）。 |
 | [src/panels/build_logs.rs](src/panels/build_logs.rs) | `logs_panel()`：底部 Build 构建输出日志。 |
 | [src/panels/problems.rs](src/panels/problems.rs) | `problems_panel()`：诊断问题列表与点击定位。 |
 | [src/panels/hilog.rs](src/panels/hilog.rs) | `hilog_panel()`：HiLog 实时日志流、级别/关键字过滤与启停控制。 |
 | [src/panels/debug.rs](src/panels/debug.rs) | `debug_panel()`：断点调试面板，含求值输入条与可拖拽三栏（调用栈 / 变量 / 控制台）。 |
 | [src/panels/terminal.rs](src/panels/terminal.rs) | `terminal_panel()`：内置 PTY 终端视图。 |
 | [src/panels/references.rs](src/panels/references.rs) | `references_panel()`：LSP 查找引用结果列表，点击跳转到对应文件行列。 |
-| [src/panels/previewer.rs](src/panels/previewer.rs) | `previewer_body()`：ArkUI Previewer 面板（Phase 6 占位）。 |
-| [src/panels/inspector.rs](src/panels/inspector.rs) | `inspector_body()`：ArkUI Inspector 面板（Phase 6 占位）。 |
-| [src/panels/profiler.rs](src/panels/profiler.rs) | `profiler_body()`：Profiler 性能分析面板（Phase 6 占位）。 |
+| [src/panels/previewer.rs](src/panels/previewer.rs) | `previewer_body()`：ArkUI Previewer 面板（Phone/Foldable/Tablet 设备形态切换、`.ets` 声明式快照树渲染、`@State` 徽章与 `rich_previewer` 探测状态）。 |
+| [src/panels/inspector.rs](src/panels/inspector.rs) | `inspector_body()`：ArkUI Inspector 面板（异步 `uitest dumpLayout` 抓取、节点过滤、`v_resizable` 组件树与选中节点属性表）。 |
+| [src/panels/profiler.rs](src/panels/profiler.rs) | `profiler_body()`：Profiler 与 FaultLog 面板（CPU/Heap/Trace 采样控制、`.cpuprofile` 导入与热点占比条、设备 FaultLog 拉取与展开详情）。 |
 
 ---
 
@@ -127,11 +143,12 @@ crates/ui/
 
 | 文件 | 入口 / 职责 |
 | :--- | :--- |
-| [src/editor/pane.rs](src/editor/pane.rs) | `editor_pane()`：多标签栏（固定、关闭控制组、水平/垂直拆分）与主/分屏编辑器视图（`resizable_panel_group`），绑定 LSP 诊断、补全、Hover、跳转、折叠范围、选择坐标上报、Code Action 请求、Signature Help 浮层与断点装饰。 |
-| [src/editor/tab_menu.rs](src/editor/tab_menu.rs) | `tab_context_menu_items()`：标签页右键菜单（路径复制、固定/拆分、重命名、本地历史与 Git 占位入口等）。 |
+| [src/editor/pane.rs](src/editor/pane.rs) | `editor_pane()`：多标签栏（固定、关闭控制组、水平/垂直拆分）与主/分屏编辑器视图（`resizable_panel_group`），绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰。 |
+| [src/editor/tab_menu.rs](src/editor/tab_menu.rs) | `tab_context_menu_items()`：标签页右键菜单（路径复制、固定/拆分、重命名、本地历史与 Git 差异/回滚入口等）。 |
 | [src/editor/mod.rs](src/editor/mod.rs) | 模块导出。 |
-| [src/modals/entry.rs](src/modals/entry.rs) | 轻量模态弹窗：`rename_modal()`、`new_entry_modal()`、`delete_confirm_modal()`。 |
+| [src/modals/entry.rs](src/modals/entry.rs) | 轻量文件操作弹窗：`rename_modal()`、`new_entry_modal()`、`delete_confirm_modal()`。 |
 | [src/modals/lsp.rs](src/modals/lsp.rs) | LSP 交互弹窗：`rename_symbol_modal()`、`code_actions_modal()`、`workspace_symbol_modal()`。 |
+| [src/modals/dialogs.rs](src/modals/dialogs.rs) | 工程与版本控制弹窗：`new_project_modal()`（5 套模板）、`clone_repo_modal()`（异步克隆与目录推断）、`local_history_modal()`（标签快照与 Diff 恢复）、`git_modal()`（提交历史、工作区 Diff 与回滚）。 |
 | [src/modals/mod.rs](src/modals/mod.rs) | 模块导出。 |
 
 ---

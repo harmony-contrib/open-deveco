@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use nsh_core::file_dialog::OpenDialog;
@@ -87,78 +86,9 @@ pub fn open_project_dialog() {
     });
 }
 
-/// 选择父目录并在其中创建一个真实鸿蒙示例工程，然后保存到 SQLite 并打开。
+/// 打开新建工程多模板向导弹窗。
 pub fn create_project_stub() {
-    spawn(async move {
-        let picked = pick_paths(
-            OpenDialog::folders()
-                .title("选择新建项目存放目录")
-                .button_label("创建 HarmonyDemo"),
-        )
-        .await;
-
-        match picked {
-            Ok(Some(paths)) => {
-                if let Some(parent_dir) = paths.into_iter().next() {
-                    let target = parent_dir.join("HarmonyDemo");
-                    match scaffold_sample_project(&target) {
-                        Ok(()) => import_and_open_project(target),
-                        Err(err) => {
-                            state().update(|s| {
-                                s.welcome_notice = Some(
-                                    format!("{}: {err}", nsh_core::t!("status.err_create_project"))
-                                        .into(),
-                                );
-                            });
-                        }
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                state().update(|s| {
-                    s.welcome_notice = Some(
-                        format!("{}: {err}", nsh_core::t!("status.err_pick_new_dir")).into(),
-                    );
-                });
-            }
-        }
-    });
-}
-
-pub(super) fn scaffold_sample_project(root: &Path) -> Result<(), String> {
-    if !root.exists() {
-        fs::create_dir_all(root.join("AppScope")).map_err(|e| e.to_string())?;
-        fs::create_dir_all(root.join("entry/src/main/ets/pages")).map_err(|e| e.to_string())?;
-        fs::create_dir_all(root.join("entry/src/main/ets/entryability"))
-            .map_err(|e| e.to_string())?;
-        fs::write(
-            root.join("oh-package.json5"),
-            "{\n  \"modelVersion\": \"5.0.0\",\n  \"name\": \"harmony-demo\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            root.join("AppScope/app.json5"),
-            "{\n  \"app\": {\n    \"bundleName\": \"com.opendeveco.demo\",\n    \"versionCode\": 1000000,\n    \"versionName\": \"1.0.0\"\n  }\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            root.join("build-profile.json5"),
-            "{\n  \"app\": {\n    \"products\": [{ \"name\": \"default\", \"compatibleSdkVersion\": \"5.0.0(12)\" }]\n  },\n  \"modules\": [{ \"name\": \"entry\", \"srcPath\": \"./entry\" }]\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            root.join("entry/src/main/module.json5"),
-            "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\"phone\", \"tablet\"]\n  }\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            root.join("entry/src/main/ets/pages/Index.ets"),
-            "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello Open-DevEco';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    open_new_project_modal();
 }
 
 /// 识别并持久化项目到 SQLite，同时从磁盘扫描该路径下的真实文件树。
@@ -259,6 +189,11 @@ pub fn import_and_open_project(folder: PathBuf) {
         .project
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
+    let git_branch = services
+        .project
+        .git_branch(&project.root)
+        .ok()
+        .flatten();
 
     let root_display = project.root.display().to_string();
 
@@ -290,6 +225,15 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.ohpm_modules = ohpm_modules;
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
+        s.ohpm_auto_loaded_root = None;
+        s.git_branch = git_branch;
+        s.editor_cursor_line = 1;
+        s.editor_cursor_col = 1;
+        s.show_new_project_modal = false;
+        s.show_clone_repo_modal = false;
+        s.local_history_modal = None;
+        s.git_modal = None;
+        s.preview_revision = s.preview_revision.wrapping_add(1);
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
         s.selected_module = module_label;
@@ -394,9 +338,53 @@ pub fn open_recent_project(path: &str) {
 }
 
 pub fn clone_repo_stub() {
+    open_clone_repo_modal();
+}
+
+pub fn remove_recent_project(path: &str) {
+    let services = app_services();
+    let _ = services.project.remove_recent_project(Path::new(path));
     state().update(|s| {
-        s.welcome_notice = Some(nsh_core::t!("welcome.clone_notice").into());
+        s.recent_projects.retain(|p| p.path.as_str() != path);
     });
+}
+
+pub fn current_project_root() -> PathBuf {
+    state().with(|s| s.project.root.clone())
+}
+
+pub fn git_branch() -> Option<String> {
+    state().with(|s| s.git_branch.clone())
+}
+
+pub fn refresh_git_branch() {
+    let root = current_project_root();
+    let branch = app_services().project.git_branch(&root).ok().flatten();
+    state().update(|s| s.git_branch = branch);
+}
+
+pub fn show_new_project_modal() -> bool {
+    state().with(|s| s.show_new_project_modal)
+}
+
+pub fn open_new_project_modal() {
+    state().update(|s| s.show_new_project_modal = true);
+}
+
+pub fn close_new_project_modal() {
+    state().update(|s| s.show_new_project_modal = false);
+}
+
+pub fn show_clone_repo_modal() -> bool {
+    state().with(|s| s.show_clone_repo_modal)
+}
+
+pub fn open_clone_repo_modal() {
+    state().update(|s| s.show_clone_repo_modal = true);
+}
+
+pub fn close_clone_repo_modal() {
+    state().update(|s| s.show_clone_repo_modal = false);
 }
 
 pub fn back_to_welcome() {

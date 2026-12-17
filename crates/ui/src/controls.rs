@@ -2,216 +2,211 @@
 
 #![allow(dead_code)]
 
-use nsh_base::{button, context_menu, menu, menu_item, menu_separator, submenu, tab, theme};
+use nsh_base::{
+    ButtonElement, button, context_menu, input, menu, menu_item, menu_separator, submenu, tab,
+    theme,
+};
 use nsh_core::LineHeight;
-use nsh_core::element::IntoProp;
+use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
 
-use crate::icons;
+use crate::icons::{APP_ICON_SVG, Lucide};
 
-/// 使用内嵌 Lucide 字体渲染单个矢量图标。
+/// 欢迎页与工作区共用的应用图标，窄窗口下保持正方形。
+pub(crate) fn app_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(APP_ICON_SVG))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+}
+
+/// SVG 使用 currentColor，图标和颜色均可随界面状态变化。
 pub fn lucide_icon(
-    glyph: impl IntoReactive<SharedString>,
+    icon: impl IntoReactive<Lucide>,
     size_px: f32,
     tint: impl Fn() -> Hsla + Copy + 'static,
 ) -> impl IntoElement {
-    text(glyph)
-        .font_family(icons::LUCIDE_FAMILY)
-        .font_weight(FontWeight::NORMAL)
-        .text_size(px(size_px))
-        .line_height(LineHeight::Points(px(size_px)))
+    svg(icon.into_reactive().map(Lucide::source))
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
         .text_color(tint)
 }
 
-/// 主动作按钮（如 Build HAP）。
+/// 主次动作共用尺寸和焦点样式。实心主色只用于强调主要操作。
+fn action_button(
+    icon: Option<Reactive<Lucide>>,
+    label: impl IntoReactive<SharedString>,
+    primary: bool,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let foreground = move || {
+        if primary {
+            theme().primary_foreground
+        } else {
+            theme().secondary_foreground
+        }
+    };
+    let mut action = button()
+        .on_press(on_press)
+        .h(px(28.0))
+        .px_2p5()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .rounded(move || theme().radius)
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
+    action = if primary {
+        action.bg(move || theme().primary).hover(|s| s.opacity(0.9))
+    } else {
+        action
+            .bg(move || theme().secondary)
+            .border_1()
+            .border_color(move || theme().input)
+            .hover(|s| s.bg(move || theme().accent))
+    };
+    if let Some(icon) = icon {
+        action = action.child(lucide_icon(icon, 13.5, move || color(foreground())));
+    }
+    action.child(
+        text(label)
+            .text_size(px(12.5))
+            .line_height(LineHeight::Normal)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(foreground),
+    )
+}
+
 pub fn primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_3()
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
-        )
+) -> ButtonElement {
+    action_button(None, label, true, on_press)
 }
 
-/// 带 Lucide 图标的主动作按钮。
 pub fn primary_icon_button(
-    glyph: &'static str,
+    icon: impl IntoReactive<Lucide>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_2p5()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().primary)
-        .hover(|s| s.opacity(0.9))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 13.5, move || {
-            color(theme().primary_foreground)
-        }))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
-        )
+) -> ButtonElement {
+    action_button(Some(icon.into_reactive()), label, true, on_press)
 }
 
-/// 次级动作按钮。
 pub fn secondary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_3()
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || theme().secondary)
-        .border_1()
-        .border_color(move || theme().border)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().secondary_foreground),
-        )
+) -> ButtonElement {
+    action_button(None, label, false, on_press)
 }
 
-/// 带 Lucide 图标的次级动作按钮。
 pub fn secondary_icon_button(
-    glyph: &'static str,
+    icon: impl IntoReactive<Lucide>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_2p5()
+) -> ButtonElement {
+    action_button(Some(icon.into_reactive()), label, false, on_press)
+}
+
+/// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
+pub(crate) fn inline_input() -> Input {
+    input()
+        .min_w(px(0.0))
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .text_size(px(12.5))
+        .text_color(move || theme().foreground)
+}
+
+pub(crate) fn field_frame() -> View {
+    view()
+        .min_w(px(0.0))
+        .h(px(30.0))
+        .px_2()
         .flex_row()
         .items_center()
-        .justify_center()
         .gap_1p5()
         .rounded(move || theme().radius)
-        .bg(move || theme().secondary)
+        .bg(move || theme().background)
         .border_1()
-        .border_color(move || theme().border)
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.82))
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(lucide_icon(glyph, 13.5, move || {
-            color(theme().secondary_foreground)
-        }))
-        .child(
-            text(label)
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().secondary_foreground),
-        )
+        .border_color(move || theme().input)
+        .focus_within(|s| s.border_color(move || theme().ring))
+}
+
+pub(crate) fn text_field() -> Input {
+    inline_input()
+        .h(px(30.0))
+        .px_2()
+        .rounded(move || theme().radius)
+        .bg(move || theme().background)
+        .border_1()
+        .border_color(move || theme().input)
+        .focus(|s| s.border_color(move || theme().ring))
+}
+
+/// 工具条、导航与列表共享选中态，鼠标经过时保留选中反馈。
+pub(crate) fn item_background(selected: bool, hovered: bool) -> AdaptiveColor {
+    if selected {
+        theme().sidebar_primary
+    } else if hovered {
+        theme().accent
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
+pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
+    if selected {
+        theme().sidebar_primary_foreground
+    } else {
+        theme().muted_foreground
+    }
 }
 
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
 pub fn icon_button<M>(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .accessibility_label(label)
-        .selected(active)
-        .on_press(on_press)
-        .w(px(26.0))
-        .h(px(26.0))
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || {
-            if active() {
-                theme().accent
-            } else {
-                theme().card
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.8))
-        .child(lucide_icon(glyph, 14.5, move || {
-            if active() {
-                color(theme().accent_foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
-        }))
+) -> ButtonElement {
+    tool_button(icon, label, active, on_press, 26.0, 14.5)
 }
 
-/// 侧边竖向工具窗口按钮条项（Left/Right Tool Window Stripe）。
 pub fn stripe_button<M>(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoProp<Option<SharedString>, M>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    tool_button(icon, label, active, on_press, 32.0, 16.0)
+}
+
+fn tool_button<M>(
+    icon: Lucide,
+    label: impl IntoProp<Option<SharedString>, M>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    size: f32,
+    icon_size: f32,
+) -> ButtonElement {
     button()
         .accessibility_label(label)
         .selected(active)
         .on_press(on_press)
-        .w(px(30.0))
-        .h(px(30.0))
+        .w(px(size))
+        .h(px(size))
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || {
-            if active() {
-                theme().primary
-            } else {
-                theme().sidebar
-            }
-        })
-        .hover(|s| {
-            s.bg(move || {
-                if active() {
-                    theme().primary
-                } else {
-                    theme().sidebar_accent
-                }
-            })
-        })
-        .active(|s| s.opacity(0.82))
-        .child(lucide_icon(glyph, 16.0, move || {
-            if active() {
-                color(theme().primary_foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
+        .bg(move || item_background(active(), false))
+        .hover(|s| s.bg(move || item_background(active(), true)))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(lucide_icon(icon, icon_size, move || {
+            color(item_color(active()))
         }))
 }
 
@@ -229,52 +224,45 @@ pub fn tab_item(
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || {
-            if selected() {
-                theme().background
-            } else {
-                theme().muted
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
+        .bg(move || item_background(selected(), false))
+        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .active(|s| s.opacity(0.82))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
             text(label)
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
-                .text_color(move || {
-                    if selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
+                .text_color(move || item_color(selected())),
         )
 }
 
 /// 可点击配置胶囊（如 Target / Device）。
 pub fn config_chip(
-    glyph: &'static str,
-    label: impl IntoReactive<SharedString>,
+    icon: Lucide,
+    label: impl Fn() -> SharedString + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
         .on_press(on_press)
         .h(px(28.0))
-        .px_2p5()
+        .px_2()
+        .max_w(px(164.0))
+        .tooltip(nsh_base::tooltip().child(text(label)))
         .flex_row()
         .items_center()
         .gap_1p5()
         .rounded(move || theme().radius)
         .bg(move || theme().muted)
-        .border_1()
-        .border_color(move || theme().border)
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.opacity(0.82))
-        .child(lucide_icon(glyph, 13.0, move || {
+        .child(lucide_icon(icon, 13.0, move || {
             color(theme().muted_foreground)
         }))
         .child(
             text(label)
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(12.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().foreground),
@@ -283,7 +271,7 @@ pub fn config_chip(
 
 /// 顶部运行配置下拉框（带图标与下拉箭头，外观与配置芯片一致）。
 pub fn config_menu(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoReactive<SharedString>,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
@@ -310,7 +298,7 @@ pub fn config_menu(
                 .border_1()
                 .border_color(move || theme().border)
                 .hover(|s| s.bg(move || theme().accent))
-                .child(lucide_icon(glyph, 13.0, move || {
+                .child(lucide_icon(icon, 13.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
@@ -319,7 +307,7 @@ pub fn config_menu(
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().foreground),
                 )
-                .child(lucide_icon(icons::CHEVRON_DOWN, 12.0, move || {
+                .child(lucide_icon(Lucide::ChevronDown, 12.0, move || {
                     color(theme().muted_foreground)
                 })),
         );
@@ -406,7 +394,7 @@ pub fn menu_action(
 
 /// 底部工具窗口条切换按钮（DevEco 4.1 Classic 带图标+文字样式）。
 pub fn bottom_stripe_button(
-    glyph: &'static str,
+    icon: Lucide,
     label: impl IntoReactive<SharedString>,
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
@@ -414,39 +402,24 @@ pub fn bottom_stripe_button(
     button()
         .selected(selected)
         .on_press(on_press)
-        .h(px(22.0))
+        .h(px(25.0))
         .px_2()
         .flex_row()
         .items_center()
         .gap_1p5()
-        .rounded(px(3.0))
-        .bg(move || {
-            if selected() {
-                theme().accent
-            } else {
-                theme().sidebar
-            }
-        })
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.85))
-        .child(lucide_icon(glyph, 12.0, move || {
-            if selected() {
-                color(theme().foreground)
-            } else {
-                color(theme().muted_foreground)
-            }
+        .rounded(move || theme().radius)
+        .bg(move || item_background(selected(), false))
+        .hover(|s| s.bg(move || item_background(selected(), true)))
+        .active(|s| s.opacity(0.82))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(lucide_icon(icon, 13.0, move || {
+            color(item_color(selected()))
         }))
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .line_height(LineHeight::Normal)
-                .text_color(move || {
-                    if selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
+                .text_color(move || item_color(selected())),
         )
 }
 
@@ -480,7 +453,7 @@ pub fn with_context_menu(
 
 /// 右键菜单动作项（支持左侧图标槽位、快捷键提示与禁用态）。
 pub fn context_menu_action(
-    glyph: Option<&'static str>,
+    icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,
     shortcut: Option<&'static str>,
     disabled: impl Fn() -> bool + Copy + 'static,
@@ -509,7 +482,7 @@ pub fn context_menu_action(
                         .h(px(15.0))
                         .items_center()
                         .justify_center()
-                        .when_some(glyph, |v, icon| {
+                        .when_some(icon, |v, icon| {
                             v.child(lucide_icon(icon, 13.0, move || {
                                 color(theme().muted_foreground)
                             }))
@@ -534,7 +507,7 @@ pub fn context_menu_action(
 
 /// 右键菜单子菜单入口（带右向箭头 `>`）。
 pub fn context_submenu(
-    glyph: Option<&'static str>,
+    icon: Option<Lucide>,
     label: impl IntoReactive<SharedString>,
     items: impl IntoIterator<Item = AnyElement>,
 ) -> impl IntoElement {
@@ -561,7 +534,7 @@ pub fn context_submenu(
                                 .h(px(15.0))
                                 .items_center()
                                 .justify_center()
-                                .when_some(glyph, |v, icon| {
+                                .when_some(icon, |v, icon| {
                                     v.child(lucide_icon(icon, 13.0, move || {
                                         color(theme().muted_foreground)
                                     }))
@@ -574,9 +547,360 @@ pub fn context_submenu(
                                 .text_color(move || theme().popover_foreground),
                         ),
                 )
-                .child(lucide_icon(icons::CHEVRON_RIGHT, 12.0, move || {
+                .child(lucide_icon(Lucide::ChevronRight, 12.0, move || {
                     color(theme().muted_foreground)
                 })),
         )
         .children(items)
+}
+
+/// 只读徽章以语义色显示文字，并用同色浅底区别于可点击操作。
+pub fn badge_pill(
+    label: impl IntoReactive<SharedString>,
+    tint: impl Fn() -> AdaptiveColor + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .h(px(20.0))
+        .px_2()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(move || tint().opacity(0.12))
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tint),
+        )
+}
+
+/// 版本号 / 标签只读徽章（如 `1.2.0`、`API 12`）。
+pub fn version_badge(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    view()
+        .h(px(20.0))
+        .px_1p5()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().secondary_foreground),
+        )
+}
+
+/// 可切换选项胶囊（用于作用域过滤、OHPM 依赖分组或采样类型切换）。
+pub fn scope_chip(
+    label: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let active = computed(active);
+    button()
+        .selected(move || active.get())
+        .on_press(on_press)
+        .h(px(24.0))
+        .px_2p5()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if active.get() {
+                theme().sidebar_primary
+            } else {
+                theme().muted
+            }
+        })
+        .border_1()
+        .border_color(move || {
+            if active.get() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
+        .hover(|s| s.bg(move || item_background(active.get(), true)))
+        .active(|s| s.opacity(0.84))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            text(label)
+                .text_size(px(12.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || item_color(active.get())),
+        )
+}
+
+/// 百分比进度条（`percent` 取值 `0.0..=100.0`，自动钳位；适用于 Profiler 耗时占比或 OHPM 进度）。
+pub fn progress_bar(
+    percent: impl Fn() -> f32 + 'static,
+    bar_color: impl IntoReactive<AdaptiveColor>,
+) -> impl IntoElement {
+    let ratio = move || {
+        let raw = percent();
+        if raw.is_nan() {
+            0.0
+        } else {
+            raw.clamp(0.0, 100.0) / 100.0
+        }
+    };
+
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .h(px(6.0))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .h_full()
+                .w(move || relative(ratio()))
+                .rounded_full()
+                .bg(bar_color),
+        )
+}
+
+/// 统一模态弹窗全屏半透明遮罩层（居中承载 `modal_shell`，并预留小屏安全边距）。
+pub fn modal_backdrop(content: impl IntoElement) -> View {
+    modal_layer(120).child(content)
+}
+
+pub(crate) fn modal_layer(z_index: i32) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(z_index)
+        .p_4()
+        .items_center()
+        .justify_center()
+        .bg(|| hsla(0.62, 0.42, 0.055, 0.56))
+}
+
+/// 统一圆角、边框与阴影的模态弹窗容器外框（默认纵向布局，支持链式追加内容或覆盖内边距）。
+pub fn modal_shell(width_px: f32) -> View {
+    view()
+        .w(px(width_px))
+        .max_w(relative(1.0))
+        .max_h(relative(1.0))
+        .p_5()
+        .flex_col()
+        .gap_3()
+        .rounded(px(12.0))
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().input)
+        .shadow_lg()
+}
+
+/// 统一分组标题栏（左侧标题 + 右侧可选控件槽位，兼容单个元素、`Option<E>` 与元素集合）。
+pub fn section_header<M>(
+    title: impl IntoReactive<SharedString>,
+    right_slot: impl IntoChild<M>,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            text(title)
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(12.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(right_slot)
+}
+
+/// 统一空状态占位卡片（Lucide 图标 + 标题 + 引导说明）。
+pub fn empty_state_card(
+    icon: Lucide,
+    title: impl IntoReactive<SharedString>,
+    desc: impl IntoReactive<SharedString>,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.0))
+        .px_4()
+        .py_5()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .w(px(36.0))
+                .h(px(36.0))
+                .rounded_full()
+                .bg(move || theme().muted)
+                .border_1()
+                .border_color(move || theme().border)
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(icon, 17.0, move || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(
+            text(title)
+                .w_full()
+                .text_size(px(13.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground)
+                .text_center(),
+        )
+        .child(
+            text(desc)
+                .w_full()
+                .text_size(px(12.0))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().muted_foreground)
+                .text_center(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    #[component]
+    fn ControlsShowcase() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        let scope_active = signal(false);
+        let show_modal = signal(false);
+        let pct = signal(45.0_f32);
+
+        view()
+            .relative()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(move || theme().background)
+            .child(section_header(
+                "Dependencies",
+                Some(version_badge("v1.2.3").into_element()),
+            ))
+            .child(section_header("No Slot", None::<AnyElement>))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(badge_pill("Beta", move || theme().ring))
+                    .child(
+                        scope_chip(
+                            "devDependencies",
+                            move || scope_active.get(),
+                            move || {
+                                scope_active.update(|v| *v = !*v);
+                                pct.set(90.0);
+                            },
+                        )
+                        .test_id("scope"),
+                    )
+                    .child(text(move || {
+                        if scope_active.get() {
+                            "Scope: On"
+                        } else {
+                            "Scope: Off"
+                        }
+                    }))
+                    .child(
+                        primary_button("Open Modal", move || show_modal.set(true))
+                            .test_id("primary"),
+                    ),
+            )
+            .child(progress_bar(move || pct.get(), move || theme().primary))
+            .child(empty_state_card(
+                Lucide::PackageSearch,
+                "No packages found",
+                "Try searching another OHPM keyword.",
+            ))
+            .child(when(
+                move || show_modal.get(),
+                || modal_backdrop(modal_shell(420.0).child(text("Modal Inside Shell"))),
+            ))
+    }
+
+    #[test]
+    fn selected_chip_stays_distinct_from_hover_and_primary_action() -> Result<(), String> {
+        use nsh_core::platform::{ColorScheme, Os};
+
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            let mut config = EngineConfig::new(nsh_testing::windowed_root::<ControlsShowcase>());
+            config.environment.os = Os::MacOs;
+            config.environment.color_scheme = scheme;
+            let mut app = Headless::start(config).expect("start controls showcase");
+            let chip = "id:scope";
+            app.wait_for(chip)?;
+            let background = |app: &Headless, label: &str| {
+                app.screen()
+                    .view_style(label)
+                    .unwrap()
+                    .unwrap()
+                    .background_color
+            };
+            let idle = background(&app, chip);
+            app.hover(chip)?;
+            let hovered = background(&app, chip);
+            app.press(chip)?;
+            app.wait_for("Scope: On")?;
+            let selected = background(&app, chip);
+            assert_ne!(idle, hovered);
+            assert_ne!(selected, hovered);
+            assert_ne!(selected, background(&app, "id:primary"));
+            app.hover("Open Modal")?;
+            assert_eq!(selected, background(&app, chip));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reusable_controls_render_and_toggle_in_headless() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(840.0), Points(600.0)),
+            ..EngineConfig::new(Root::of::<ControlsShowcase>())
+        })
+        .expect("headless controls showcase should start");
+
+        app.wait_for("Dependencies")?;
+        app.wait_for("v1.2.3")?;
+        app.wait_for("Beta")?;
+        app.wait_for("devDependencies")?;
+        app.wait_for("Scope: Off")?;
+        app.wait_for("No packages found")?;
+
+        app.press("devDependencies")?;
+        app.wait_for("Scope: On")?;
+
+        app.press("Open Modal")?;
+        app.wait_for("Modal Inside Shell")?;
+        Ok(())
+    }
 }

@@ -17,7 +17,8 @@
 
 1. **主题与图标资产**：
    - [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs)：DevEco 4.1 Classic（Darcula）暗色语义主题 Token。
-   - [../assets/](../assets/)：内嵌 `lucide.woff2` 矢量图标字体与 Open-DevEco 品牌图标（`icon.svg`、`icon.png`、`icon.ico`）。
+   - [界面图标](../crates/ui/src/icons.rs) 通过 `Lucide::Search` 等具名常量使用 SVG，颜色随主题变化。
+   - [品牌资源](../assets/) 包含界面内标识 `icon.svg` 与按平台适配的 `app-icon*.svg` / `app-icon*.png`。
 2. **欢迎启动页（[../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs)）**：
    - 包含 `项目 / 自定义 / 诊断 / 学习` 四个页签。
    - 支持最近打开项目检索、原生目录选择器导入工程、克隆仓库占位入口、各模块后端诊断展示，以及「自定义」页中的界面语言切换、日志记录等级切换与 SDK/工具链设置入口。
@@ -29,7 +30,5 @@
    - 右侧辅助栏（`Previewer / Inspector / Profiler / Device`）。
 4. **YAML 多语言支持（[../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) + [../locales/](../locales/)）**：
    - 一语言一独立 YAML 文件：`zh-CN.yaml`（简体中文，默认）、`zh-TW.yaml`（繁體中文）、`en.yaml`（English）、`ru.yaml`（Русский），使用 `serde-saphyr` 解析并接入 NSH 响应式 `t!()`，支持运行时热切换与 SQLite 持久化。
-5. **三端应用图标绑定（[../crates/desktop/](../crates/desktop/)）**：
-   - Windows：通过 [../crates/desktop/build.rs](../crates/desktop/build.rs) 嵌入 `assets/icon.ico` 到 Win32 `RT_GROUP_ICON`。
-   - Linux：在 [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) 启动时自动写入匹配 `app_id`（`com.opendeveco.desktop`）的 `.desktop` 与 `hicolor` 图标。
-   - macOS / NSH 打包：配置 [../crates/desktop/nsh.json](../crates/desktop/nsh.json)。
+5. **NSH 跨平台应用图标声明（[../crates/desktop/nsh.json](../crates/desktop/nsh.json)）**：
+   - 统一在 `nsh.json` 的 `"icon"` 字段声明全平台 1024×1024 PNG 资产（`macos`、`windows`、`linux`、`ios`、`web`、`android` 与 `harmonyos` 前景/背景分层图标），由 `nsh run` / `nsh package` 按平台规范自动转换为 `.icns`、Win32 嵌入资源与 Linux `.desktop` 条目。

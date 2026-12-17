@@ -1,14 +1,19 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
-use nsh_base::{button, input, theme, title_bar};
-use nsh_core::element::ImageSrc;
-use nsh_core::LineHeight;
-use nsh_core::prelude::*;
-use open_deveco_core::LogRecordLevel;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::controls::{lucide_icon, secondary_button};
+use nsh_base::{button, theme, title_bar};
+use nsh_core::prelude::*;
+use nsh_core::{EllipsizeMode, LineHeight};
+use open_deveco_core::{LanguageToolchainReport, LogRecordLevel};
+
+use crate::controls::{
+    app_icon, badge_pill, field_frame, inline_input, item_background, lucide_icon,
+    primary_icon_button, scope_chip, secondary_icon_button, section_header, version_badge,
+};
 use crate::i18n::{self, LanguageOption, tr, tr_string};
-use crate::icons;
+use crate::icons::Lucide;
+use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
 
 /// 欢迎访问启动页主视图。
@@ -53,55 +58,52 @@ pub fn welcome_screen() -> impl IntoElement {
 }
 
 fn welcome_sidebar() -> impl IntoElement {
-    let mut nav = view().w_full().flex_col().gap_0p5().py_2();
+    let mut nav = view().w_full().flex_col().gap_1().px_3().py_2();
     for tab in WelcomeTab::ALL {
+        let icon = match tab {
+            WelcomeTab::Projects => Lucide::FolderOpen,
+            WelcomeTab::Customize => Lucide::SlidersHorizontal,
+            WelcomeTab::Diagnose => Lucide::Activity,
+            WelcomeTab::Learn => Lucide::BookOpen,
+        };
         let selected = move || store::welcome_tab() == tab;
+        let foreground = move || {
+            if selected() {
+                theme().sidebar_primary_foreground
+            } else {
+                theme().sidebar_foreground
+            }
+        };
         nav = nav.child(
             button()
                 .selected(selected)
                 .on_press(move || store::set_welcome_tab(tab))
                 .w_full()
                 .h(px(38.0))
-                .px_6()
+                .px_3()
+                .rounded(move || theme().radius)
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().sidebar
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().sidebar_accent
-                        }
-                    })
-                })
+                .justify_start()
+                .gap_3()
+                .bg(move || item_background(selected(), false))
+                .hover(|s| s.bg(move || item_background(selected(), true)))
                 .active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(lucide_icon(icon, 16.0, move || color(foreground())))
                 .child(
-                    view().w_full().child(
-                        text(move || tab.label())
-                            .text_size(px(14.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                if selected() {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().sidebar_foreground
-                                }
-                            }),
-                    ),
+                    text(move || tab.label())
+                        .text_size(px(13.5))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(foreground),
                 ),
         );
     }
 
     view()
         .w(px(230.0))
+        .flex_shrink_0()
         .h_full()
         .min_h(px(0.0))
         .flex_col()
@@ -116,17 +118,13 @@ fn welcome_sidebar() -> impl IntoElement {
 
 fn brand_header() -> impl IntoElement {
     view()
-        .px_5()
+        .px_6()
         .pt_6()
         .pb_5()
         .flex_row()
         .items_center()
         .gap_3()
-        .child(
-            svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
-                .w(px(36.0))
-                .h(px(36.0)),
-        )
+        .child(app_icon(36.0))
         .child(
             view()
                 .flex_col()
@@ -164,7 +162,7 @@ fn sidebar_footer() -> impl IntoElement {
                 .justify_center()
                 .hover(|s| s.bg(move || theme().sidebar_accent))
                 .active(|s| s.opacity(0.8))
-                .child(lucide_icon(icons::SETTINGS, 16.0, move || {
+                .child(lucide_icon(Lucide::Settings, 16.0, move || {
                     color(theme().muted_foreground)
                 })),
         )
@@ -228,78 +226,104 @@ fn projects_panel() -> impl IntoElement {
 
 fn projects_top_bar() -> impl IntoElement {
     view()
-        .h(px(60.0))
+        .h(px(68.0))
         .w_full()
         .min_w(px(0.0))
         .px_6()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap_4()
+        .gap_3()
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            view()
+            field_frame()
                 .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
+                .max_w(px(440.0))
+                .h(px(34.0))
+                .px_3()
                 .gap_2()
-                .child(lucide_icon(icons::SEARCH, 15.0, move || {
+                .bg(move || theme().card)
+                .child(lucide_icon(Lucide::Search, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
-                    input()
+                    inline_input()
                         .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(32.0))
+                        .h(px(30.0))
                         .value(store::search_query)
                         .on_change(move |val: &str| store::set_search_query(val.to_owned()))
                         .placeholder(tr_string("welcome.search_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(13.5))
-                        .text_color(move || theme().foreground),
+                        .text_size(px(13.0)),
                 ),
         )
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(secondary_button(tr("welcome.new_project"), store::create_project_stub))
-                .child(secondary_button(tr("welcome.open_project"), store::open_project_dialog))
-                .child(secondary_button(tr("welcome.clone_repo"), store::clone_repo_stub)),
+                .child(
+                    primary_icon_button(
+                        Lucide::Plus,
+                        tr("welcome.new_project"),
+                        store::create_project_stub,
+                    )
+                    .h(px(34.0)),
+                )
+                .child(
+                    secondary_icon_button(
+                        Lucide::FolderOpen,
+                        tr("welcome.open_project"),
+                        store::open_project_dialog,
+                    )
+                    .h(px(34.0)),
+                )
+                .child(
+                    secondary_icon_button(
+                        Lucide::GitBranch,
+                        tr("welcome.clone_repo"),
+                        store::clone_repo_stub,
+                    )
+                    .h(px(34.0)),
+                ),
         )
 }
 
 fn projects_body() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+    let list = scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0));
+    list.child(
         view()
             .w_full()
             .min_w(px(0.0))
-            .p_5()
+            .p_3()
             .flex_col()
-            .gap_1()
+            .gap_0p5()
             .child(when(
                 move || store::filtered_recent_projects().is_empty(),
                 || {
                     view()
                         .w_full()
                         .min_w(px(0.0))
+                        .px_3()
                         .py_12()
+                        .flex_col()
                         .items_center()
                         .justify_center()
                         .gap_2()
+                        .child(lucide_icon(Lucide::FolderOpen, 32.0, move || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(
                             text(tr("welcome.no_projects"))
                                 .text_size(px(14.0))
                                 .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().muted_foreground),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground),
                         )
                         .child(
                             text(tr("welcome.no_projects_hint"))
+                                .text_center()
                                 .text_size(px(12.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || theme().muted_foreground),
@@ -310,58 +334,128 @@ fn projects_body() -> impl IntoElement {
                 store::filtered_recent_projects,
                 |item| item.path.clone(),
                 |item, _| {
-                    let project_path = item.get_untracked().path;
-                    button()
-                        .on_press(move || store::open_recent_project(project_path.as_str()))
-                        .w_full()
-                        .min_w(px(0.0))
-                        .px_3()
-                        .py_2p5()
-                        .rounded(move || theme().radius)
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .hover(|s| s.bg(move || theme().accent))
-                        .active(|s| s.opacity(0.85))
-                        .child(
-                            view()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .bg(move || theme().primary)
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    text(move || item.get().badge_letter)
-                                        .text_size(px(13.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().primary_foreground),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    text(move || item.get().name)
-                                        .text_size(px(14.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme().foreground),
-                                )
-                                .child(
-                                    text(move || item.get().path)
-                                        .text_size(px(12.5))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                        )
+                    let path = item.get_untracked().path;
+                    let open_path = path.clone();
+                    let remove_path = path.clone();
+                    recent_project_row(
+                        move || item.get().name,
+                        path,
+                        move || store::open_recent_project(open_path.as_str()),
+                        move || store::remove_recent_project(remove_path.as_str()),
+                    )
                 },
             )),
     )
+}
+
+// 按列表的路径键分配颜色，搜索或重排后同一项目仍使用相同的标记。
+fn project_badge_color(path: &str) -> AdaptiveColor {
+    const COLORS: [AdaptiveColor; 5] = [
+        AdaptiveColor::rgb(0x295bb5, 0x96bdff),
+        AdaptiveColor::rgb(0x087365, 0x75d6c2),
+        AdaptiveColor::rgb(0x7042ad, 0xc7a8ff),
+        AdaptiveColor::rgb(0x9b531b, 0xf2b77e),
+        AdaptiveColor::rgb(0xa23e6b, 0xf3a3c7),
+    ];
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    COLORS[hash.finish() as usize % COLORS.len()]
+}
+
+fn recent_project_row(
+    name: impl IntoReactive<SharedString>,
+    path: SharedString,
+    on_open: impl Fn() + 'static,
+    on_remove: impl Fn() + 'static,
+) -> impl IntoElement {
+    let badge_color = project_badge_color(path.as_str());
+    view()
+        .group()
+        .w_full()
+        .min_w(px(0.0))
+        .pr_3()
+        .rounded(px(8.0))
+        .flex_row()
+        .items_center()
+        .hover(|s| s.bg(move || theme().foreground.opacity(0.06)))
+        .child(
+            button()
+                .on_press(on_open)
+                .flex_1()
+                .min_w(px(0.0))
+                .px_3()
+                .py_2p5()
+                .rounded(px(8.0))
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .active(|s| s.opacity(0.85))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(
+                    view()
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .flex_shrink_0()
+                        .rounded(px(9.0))
+                        .bg(badge_color.opacity(0.13))
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_icon(Lucide::FolderCode, 20.0, move || {
+                            color(badge_color)
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .items_start()
+                        .gap_0p5()
+                        .child(
+                            text(name)
+                                .w_full()
+                                .truncate()
+                                .text_size(px(14.5))
+                                .line_height(LineHeight::Points(px(20.0)))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground)
+                                .group_hover(|s| s.text_color(move || theme().accent_foreground)),
+                        )
+                        .child(
+                            text(path)
+                                .w_full()
+                                .number_of_lines(1u32)
+                                .text_overflow(EllipsizeMode::Middle)
+                                .text_size(px(12.5))
+                                .line_height(LineHeight::Points(px(18.0)))
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(
+            button()
+                .accessibility_label(tr("welcome.remove_recent"))
+                .on_press(on_remove)
+                .w(px(28.0))
+                .h(px(28.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .opacity(0.5)
+                .group_hover(|s| s.opacity(1.0))
+                .group_focus_within(|s| s.opacity(1.0))
+                .hover(|s| s.bg(move || theme().foreground.opacity(0.1)))
+                .active(|s| s.opacity(0.8))
+                .focus_visible(|s| {
+                    s.opacity(1.0)
+                        .outline(px(2.0))
+                        .outline_color(move || theme().ring)
+                })
+                .child(lucide_icon(Lucide::X, 14.0, move || {
+                    color(theme().foreground)
+                })),
+        )
 }
 
 fn customize_panel() -> impl IntoElement {
@@ -369,52 +463,11 @@ fn customize_panel() -> impl IntoElement {
     for lang in LanguageOption::ALL {
         let selected = move || store::ui_language() == lang;
         lang_buttons = lang_buttons.child(
-            button()
-                .selected(selected)
-                .on_press(move || store::set_ui_language(lang))
-                .h(px(30.0))
-                .px_3()
-                .items_center()
-                .justify_center()
-                .rounded(move || theme().radius)
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().accent
-                        }
-                    })
-                })
-                .active(|s| s.opacity(0.85))
-                .child(
-                    text(lang.native_name())
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+            scope_chip(lang.native_name(), selected, move || {
+                store::set_ui_language(lang)
+            })
+            .h(px(30.0))
+            .px_3(),
         );
     }
 
@@ -426,52 +479,9 @@ fn customize_panel() -> impl IntoElement {
     ] {
         let selected = move || store::log_level() == lvl;
         log_buttons = log_buttons.child(
-            button()
-                .selected(selected)
-                .on_press(move || store::set_log_level(lvl))
+            scope_chip(tr(label_key), selected, move || store::set_log_level(lvl))
                 .h(px(30.0))
-                .px_3()
-                .items_center()
-                .justify_center()
-                .rounded(move || theme().radius)
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().accent
-                        }
-                    })
-                })
-                .active(|s| s.opacity(0.85))
-                .child(
-                    text(tr(label_key))
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+                .px_3(),
         );
     }
 
@@ -603,36 +613,350 @@ fn customize_panel() -> impl IntoElement {
                                 text(tr("welcome.configure_action"))
                                     .text_size(px(12.5))
                                     .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().primary),
+                                    .text_color(move || theme().ring),
                             ),
                     ),
             ),
     )
 }
 
+fn diag_icon_for_key(key: &str) -> Lucide {
+    match key {
+        "diag.lsp" => Lucide::CodeXml,
+        "diag.project" => Lucide::FolderTree,
+        "diag.build" => Lucide::Hammer,
+        "diag.device" => Lucide::Smartphone,
+        "diag.dap" => Lucide::Bug,
+        "diag.preview" => Lucide::ScanEye,
+        "diag.profiler" => Lucide::Activity,
+        "diag.terminal" => Lucide::Terminal,
+        _ => Lucide::Server,
+    }
+}
+
+fn diag_core_section_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "核心服务模块",
+        LanguageOption::ZhTw => "核心服務模組",
+        LanguageOption::En => "Core IDE Modules",
+        LanguageOption::Ru => "Основные модули IDE",
+    }
+    .into()
+}
+
+fn diag_toolchain_section_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "语言与原生工具链 (CJ / Rust / C++)",
+        LanguageOption::ZhTw => "語言與原生工具鏈 (CJ / Rust / C++)",
+        LanguageOption::En => "Language & Native Toolchains (CJ / Rust / C++)",
+        LanguageOption::Ru => "Языковые и нативные инструменты (CJ / Rust / C++)",
+    }
+    .into()
+}
+
+fn diag_log_title() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "日志记录 (Log)",
+        LanguageOption::ZhTw => "日誌記錄 (Log)",
+        LanguageOption::En => "File Logger (Log)",
+        LanguageOption::Ru => "Журнал логов (Log)",
+    }
+    .into()
+}
+
+fn diag_lang_title(which: &str) -> SharedString {
+    match (store::ui_language(), which) {
+        (LanguageOption::ZhCn, "cj") => "仓颉工具链 (Cangjie)",
+        (LanguageOption::ZhTw, "cj") => "倉頡工具鏈 (Cangjie)",
+        (LanguageOption::En, "cj") => "Cangjie Toolchain (CJ)",
+        (LanguageOption::Ru, "cj") => "Инструментарий Cangjie (CJ)",
+        (LanguageOption::ZhCn, "rs") => "Rust 鸿蒙工具链 (Rust)",
+        (LanguageOption::ZhTw, "rs") => "Rust 鴻蒙工具鏈 (Rust)",
+        (LanguageOption::En, "rs") => "Rust OHOS Toolchain (Rust)",
+        (LanguageOption::Ru, "rs") => "Инструментарий Rust OHOS",
+        _ => "C/C++ Native NDK (C++)",
+    }
+    .into()
+}
+
+fn diag_status_loaded() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "已加载",
+        LanguageOption::ZhTw => "已載入",
+        LanguageOption::En => "Loaded",
+        LanguageOption::Ru => "Загружен",
+    }
+    .into()
+}
+
+fn diag_status_stub() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "内置桩",
+        LanguageOption::ZhTw => "內建樁",
+        LanguageOption::En => "Stub",
+        LanguageOption::Ru => "Заглушка",
+    }
+    .into()
+}
+
+fn diag_status_available() -> SharedString {
+    match store::ui_language() {
+        LanguageOption::ZhCn => "可用",
+        LanguageOption::ZhTw => "可用",
+        LanguageOption::En => "Available",
+        LanguageOption::Ru => "Доступно",
+    }
+    .into()
+}
+
+fn format_toolchain_diag_detail(report: &LanguageToolchainReport) -> SharedString {
+    let mut parts = vec![report.backend_name.clone()];
+    if let Some(ref compiler) = report.compiler_path {
+        parts.push(format!("compiler: {}", compiler.display()));
+    }
+    if let Some(ref pkg) = report.package_manager_path {
+        parts.push(format!("tool: {}", pkg.display()));
+    }
+    if let Some(ref lsp) = report.lsp_server_path {
+        parts.push(format!("lsp: {}", lsp.display()));
+    }
+    if parts.len() == 1 && !report.notes.is_empty() {
+        parts.push(report.notes.clone());
+    }
+    parts.join(" · ").into()
+}
+
 fn diagnose_panel() -> impl IntoElement {
-    let mut list = view()
+    let services = app_services();
+    let toolchain = store::current_toolchain();
+
+    let core_items = store::backend_diagnostics();
+    let log_name = services.log.name();
+    let log_detail: SharedString = format!(
+        "{} · level={} · {}",
+        log_name,
+        services.log.level().as_str(),
+        services.log.log_dir().display()
+    )
+    .into();
+    let log_ready = !log_name.starts_with("fallback-");
+
+    let core_ready_count = core_items
+        .iter()
+        .filter(|(_, status)| !status.starts_with("fallback-"))
+        .count()
+        + usize::from(log_ready);
+    let core_total_count = core_items.len() + 1;
+
+    let cj_report = services.cj.detect_toolchain(None, &toolchain);
+    let rs_report = services.rs.detect_toolchain(None, &toolchain);
+    let cpp_report = services.cpp.detect_toolchain(None, &toolchain);
+
+    let lang_entries = [
+        (Lucide::Blocks, "cj", cj_report),
+        (Lucide::Wrench, "rs", rs_report),
+        (Lucide::Cpu, "cpp", cpp_report),
+    ];
+    let lang_ready_count = lang_entries.iter().filter(|(_, _, r)| r.available).count();
+    let lang_total_count = lang_entries.len();
+
+    let total_modules = core_total_count + lang_total_count;
+    let total_ready = core_ready_count + lang_ready_count;
+
+    let mut core_list = view().w_full().min_w(px(0.0)).flex_col().gap_2();
+    for (key, status) in core_items {
+        let ready = !status.starts_with("fallback-");
+        let badge = move || {
+            if ready {
+                diag_status_loaded()
+            } else {
+                diag_status_stub()
+            }
+        };
+        core_list = core_list.child(diag_card(
+            diag_icon_for_key(key),
+            i18n::tr(key),
+            status,
+            ready,
+            badge,
+        ));
+    }
+    core_list = core_list.child(diag_card(
+        Lucide::ScrollText,
+        diag_log_title,
+        log_detail,
+        log_ready,
+        move || {
+            if log_ready {
+                diag_status_loaded()
+            } else {
+                diag_status_stub()
+            }
+        },
+    ));
+
+    let mut lang_list = view().w_full().min_w(px(0.0)).flex_col().gap_2();
+    for (icon, lang_key, report) in lang_entries {
+        let available = report.available;
+        let detail = format_toolchain_diag_detail(&report);
+        lang_list = lang_list.child(diag_card(
+            icon,
+            move || diag_lang_title(lang_key),
+            detail,
+            available,
+            move || -> SharedString {
+                if available {
+                    diag_status_available()
+                } else {
+                    nsh_core::t!("settings.not_detected").into()
+                }
+            },
+        ));
+    }
+
+    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .p_6()
+            .flex_col()
+            .gap_4()
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text(tr("welcome.diagnose"))
+                                    .text_size(px(16.0))
+                                    .line_height(LineHeight::Normal)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(version_badge(format!("{total_ready} / {total_modules}"))),
+                    )
+                    .child(secondary_icon_button(
+                        Lucide::Wrench,
+                        tr("welcome.configure_action"),
+                        store::open_settings_modal,
+                    )),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_col()
+                    .gap_2()
+                    .child(section_header(
+                        diag_core_section_title,
+                        Some(
+                            version_badge(format!("{core_ready_count}/{core_total_count}"))
+                                .into_element(),
+                        ),
+                    ))
+                    .child(core_list),
+            )
+            .child(
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex_col()
+                    .gap_2()
+                    .child(section_header(
+                        diag_toolchain_section_title,
+                        Some(
+                            version_badge(format!("{lang_ready_count}/{lang_total_count}"))
+                                .into_element(),
+                        ),
+                    ))
+                    .child(lang_list),
+            ),
+    )
+}
+
+fn diag_card(
+    icon: Lucide,
+    title: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    ready: bool,
+    badge_text: impl IntoReactive<SharedString>,
+) -> impl IntoElement {
+    let status_badge = if ready {
+        badge_pill(badge_text, || crate::theme::SUCCESS).into_element()
+    } else {
+        version_badge(badge_text).into_element()
+    };
+
+    view()
         .w_full()
         .min_w(px(0.0))
-        .p_6()
-        .flex_col()
+        .p_3p5()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().border)
+        .flex_row()
+        .items_center()
+        .justify_between()
         .gap_3()
         .child(
-            text(tr("welcome.diagnose"))
-                .text_size(px(16.0))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().foreground),
-        );
-    for (key, status) in store::backend_diagnostics() {
-        list = list.child(info_card(i18n::tr(key), status));
-    }
-    scroll()
-        .flex_1()
-        .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .child(list)
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    view()
+                        .w(px(32.0))
+                        .h(px(32.0))
+                        .flex_shrink_0()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().muted)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .items_center()
+                        .justify_center()
+                        .child(lucide_icon(icon, 15.0, move || {
+                            if ready {
+                                color(theme().ring)
+                            } else {
+                                color(theme().muted_foreground)
+                            }
+                        })),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            text(title)
+                                .w_full()
+                                .text_size(px(13.5))
+                                .line_height(LineHeight::Normal)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(
+                            text(detail)
+                                .w_full()
+                                .text_size(px(12.0))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
+        )
+        .child(view().flex_shrink_0().child(status_badge))
 }
 
 fn learn_panel() -> impl IntoElement {
@@ -690,4 +1014,215 @@ fn info_card(
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::platform::{ColorScheme, Os};
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    use super::*;
+
+    const PROJECT_PATH: &str =
+        "/projects/HarmonyOS/samples/application/feature/示例工程/HarmonyDemo";
+
+    #[component]
+    fn RecentProjectRowHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        let opened = signal(false);
+        let removed = signal(false);
+
+        view()
+            .w_full()
+            .h_full()
+            .p_4()
+            .flex_col()
+            .gap_3()
+            .bg(move || theme().background)
+            .child(recent_project_row(
+                "HarmonyDemo",
+                PROJECT_PATH.into(),
+                move || opened.set(true),
+                move || removed.set(true),
+            ))
+            .child(text(move || {
+                if opened.get() {
+                    "opened=yes"
+                } else {
+                    "opened=no"
+                }
+            }))
+            .child(text(move || {
+                if removed.get() {
+                    "removed=yes"
+                } else {
+                    "removed=no"
+                }
+            }))
+    }
+
+    #[test]
+    fn recent_project_row_separates_open_and_remove_buttons() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(720.0), Points(360.0)),
+            ..EngineConfig::new(nsh_testing::windowed_root::<RecentProjectRowHarness>())
+        })
+        .expect("headless recent row harness should start");
+
+        app.wait_for("HarmonyDemo")?;
+        app.wait_for(PROJECT_PATH)?;
+        app.wait_for("移除")?;
+        app.wait_for("opened=no")?;
+        app.wait_for("removed=no")?;
+
+        let open_layout = app
+            .screen()
+            .layout("HarmonyDemo")?
+            .ok_or_else(|| "HarmonyDemo should have layout".to_owned())?;
+        let remove_layout = app
+            .screen()
+            .layout("移除")?
+            .ok_or_else(|| "移除 button should have layout".to_owned())?;
+        assert!(
+            remove_layout.bounds.origin.x > open_layout.bounds.origin.x,
+            "remove button should sit to the right of project label: open={:?}, remove={:?}",
+            open_layout.bounds,
+            remove_layout.bounds
+        );
+
+        app.press("HarmonyDemo")?;
+        app.wait_for("opened=yes")?;
+        app.wait_for("removed=no")?;
+
+        app.press("移除")?;
+        app.wait_for("removed=yes")?;
+        Ok(())
+    }
+
+    #[test]
+    fn recent_project_row_keeps_long_paths_clear_of_remove_action() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<RecentProjectRowHarness>());
+        config.viewport = Size::new(Points(360.0), Points(200.0));
+        config.environment.os = Os::MacOs;
+        config.environment.color_scheme = ColorScheme::Dark;
+        let mut app = Headless::start(config).expect("headless recent row harness should start");
+        app.wait_for(PROJECT_PATH)?;
+
+        let name = app.screen().layout("HarmonyDemo")?.unwrap().bounds;
+        let path = app.screen().layout(PROJECT_PATH)?.unwrap().bounds;
+        let remove = app.screen().layout("移除")?.unwrap().bounds;
+        assert_eq!(name.origin.x, path.origin.x);
+        assert!(name.origin.y + name.size.height <= path.origin.y);
+        assert!(path.size.width > Points(0.0));
+        assert!(path.origin.x + path.size.width < remove.origin.x);
+        assert!(remove.origin.x + remove.size.width <= Points(360.0));
+
+        let path_text = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter_map(|node| node.text)
+            .find(|layout| layout.text.text == PROJECT_PATH)
+            .expect("project path should have a text layout");
+        assert_eq!(path_text.text.max_lines, 1);
+        assert_eq!(path_text.text.ellipsize, EllipsizeMode::Middle);
+
+        let idle = app.screen().view_style("移除")?.unwrap().opacity;
+        app.hover("HarmonyDemo")?;
+        assert!(app.screen().view_style("移除")?.unwrap().opacity > idle);
+        assert_eq!(remove, app.screen().layout("移除")?.unwrap().bounds);
+        Ok(())
+    }
+
+    #[test]
+    fn project_actions_fit_the_minimum_window_in_all_locales() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.viewport = Size::new(Points(840.0), Points(560.0));
+        let mut app = Headless::start(config).expect("start welcome screen");
+        app.wait_for("Open-DevEco")?;
+        for (customize, language, projects, new, open, clone) in [
+            (
+                "自定义",
+                "English",
+                "Projects",
+                "New Project",
+                "Open",
+                "Get from VCS",
+            ),
+            (
+                "Customize",
+                "Русский",
+                "Проекты",
+                "Создать проект",
+                "Открыть",
+                "Клонировать",
+            ),
+            (
+                "Настройка",
+                "繁體中文",
+                "專案",
+                "新建專案",
+                "開啟專案",
+                "複製儲存庫",
+            ),
+            (
+                "自訂",
+                "简体中文",
+                "项目",
+                "新建项目",
+                "打开项目",
+                "克隆仓库",
+            ),
+        ] {
+            app.press(customize)?;
+            app.press(language)?;
+            app.press(projects)?;
+            app.wait_for(new)?;
+            let mut right = Points(230.0);
+            for label in [new, open, clone] {
+                let layout = app.screen().layout(label)?.unwrap();
+                assert!(!layout.clipped, "{label} is clipped");
+                assert!(
+                    layout.bounds.origin.x > right,
+                    "{label} overlaps its neighbor"
+                );
+                right = layout.bounds.origin.x + layout.bounds.size.width;
+                assert!(right <= Points(840.0), "{label} exceeds the window");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn diagnose_panel_lists_all_backend_and_toolchain_diagnostics() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(720.0)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("headless app should start");
+
+        app.wait_for("Open-DevEco")?;
+        app.press("诊断")?;
+
+        app.wait_for("核心服务模块")?;
+        app.wait_for("语言服务 (LSP)")?;
+        app.wait_for("工程解析 (Project)")?;
+        app.wait_for("构建流水线 (Build)")?;
+        app.wait_for("设备管理 (HDC)")?;
+        app.wait_for("调试器 (DAP)")?;
+        app.wait_for("UI 预览 (Preview)")?;
+        app.wait_for("性能分析 (Profiler)")?;
+        app.wait_for("内置终端 (PTY)")?;
+        app.wait_for("日志记录 (Log)")?;
+
+        let _ = app.scroll("C/C++ Native NDK (C++)", Points(400.0));
+        app.wait_for("语言与原生工具链 (CJ / Rust / C++)")?;
+        app.wait_for("仓颉工具链 (Cangjie)")?;
+        app.wait_for("Rust 鸿蒙工具链 (Rust)")?;
+        app.wait_for("C/C++ Native NDK (C++)")?;
+        app.wait_for("配置…")?;
+        Ok(())
+    }
 }

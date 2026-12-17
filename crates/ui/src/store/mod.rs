@@ -7,9 +7,10 @@ use std::sync::{Mutex, OnceLock};
 use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink, LogRecordLevel, OhpmModuleDeps,
-    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, ProjectInfo, RecentProjectRecord,
-    ResourceEntry, SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
+    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, HoverInfo, LanguageId, LocationLink,
+    LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
+    ProjectInfo, RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint,
+    ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -68,7 +69,6 @@ impl WelcomeTab {
 pub struct RecentProject {
     pub name: SharedString,
     pub path: SharedString,
-    pub badge_letter: SharedString,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +76,7 @@ pub enum LeftToolTab {
     Project,
     Resource,
     Structure,
+    Search,
 }
 
 impl LeftToolTab {
@@ -84,6 +85,7 @@ impl LeftToolTab {
             Self::Project => "tabs.project",
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
+            Self::Search => "tabs.search",
         }
     }
 
@@ -317,6 +319,15 @@ pub(super) struct IdeState {
     workspace_symbol_results: Vec<WorkspaceSymbol>,
     local_history: Vec<LocalHistorySnapshot>,
     hover_tooltip: Option<HoverTooltip>,
+    ohpm_auto_loaded_root: Option<PathBuf>,
+    git_branch: Option<String>,
+    editor_cursor_line: u32,
+    editor_cursor_col: u32,
+    show_new_project_modal: bool,
+    show_clone_repo_modal: bool,
+    local_history_modal: Option<(usize, String)>,
+    git_modal: Option<(usize, String)>,
+    preview_revision: u64,
 }
 
 pub(super) enum BuildJobKind {
@@ -460,6 +471,14 @@ impl Default for IdeState {
             .unwrap_or_else(|| services.log.level());
         services.log.set_level(log_level);
 
+        let ohpm_custom_host = services
+            .project
+            .load_ohpm_custom_host()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let ohpm_use_custom_host = !ohpm_custom_host.trim().is_empty();
+
         let output_logs: Vec<SharedString> = vec![
             format!("[project] Backend: {}", services.project.name()).into(),
             format!("[lsp] Backend: {}", services.lsp.name()).into(),
@@ -537,8 +556,8 @@ impl Default for IdeState {
             ohpm_modules: Vec::new(),
             ohpm_selected_module: 0,
             ohpm_search_query: String::new(),
-            ohpm_use_custom_host: false,
-            ohpm_custom_host: String::new(),
+            ohpm_use_custom_host,
+            ohpm_custom_host,
             ohpm_page: 1,
             ohpm_pages: 1,
             ohpm_total: 0,
@@ -564,6 +583,15 @@ impl Default for IdeState {
             workspace_symbol_results: Vec::new(),
             local_history: Vec::new(),
             hover_tooltip: None,
+            ohpm_auto_loaded_root: None,
+            git_branch: None,
+            editor_cursor_line: 1,
+            editor_cursor_col: 1,
+            show_new_project_modal: false,
+            show_clone_repo_modal: false,
+            local_history_modal: None,
+            git_modal: None,
+            preview_revision: 0,
         }
     }
 }
@@ -581,17 +609,9 @@ pub(super) fn format_device_summary(devices: &[DeviceInfo], selected_id: Option<
 }
 
 pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
-    let badge_letter: SharedString = rec
-        .name
-        .chars()
-        .next()
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "P".to_owned())
-        .into();
     RecentProject {
         name: rec.name.into(),
         path: rec.root.display().to_string().into(),
-        badge_letter,
     }
 }
 

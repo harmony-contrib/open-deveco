@@ -20,14 +20,14 @@ mod workspace;
 
 use nsh_base::theme;
 use nsh_core::{
-    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
-    element::desktop::main_window,
+    desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::desktop::{set_quit_mode, window as desktop_window},
     geometry::Points,
     prelude::*,
 };
 
 pub use i18n::LanguageOption;
-pub use icons::{APP_ICON_SVG, LUCIDE_FONT};
+pub use icons::APP_ICON_SVG;
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
 
@@ -37,25 +37,31 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-/// Open-DevEco 跨平台根组件（默认进入欢迎启动页，导入/打开项目后进入主工作区）。
+/// Open-DevEco 跨平台根组件（在 NSH 0.9 窗口模型下显式声明桌面主窗口，默认进入欢迎启动页）。
 #[component]
 pub fn App() -> impl IntoElement {
-    drop(register_font(icons::LUCIDE_FONT));
     theme::apply_ide_theme();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
+    set_quit_mode(QuitMode::LastWindowClosed);
 
-    let win = main_window();
-    effect(move || {
-        let mut attrs = WindowAttributes::default();
-        let mut title_bar = TitleBarOptions::default();
-        title_bar.style = TitleBarStyle::Hidden;
-        title_bar.height = Some(Points(34.0));
-        attrs.title = Some(store::window_title());
-        attrs.title_bar = Some(title_bar);
-        win.set(attrs);
-    });
+    let mut title_bar = TitleBarOptions::default();
+    title_bar.style = TitleBarStyle::Hidden;
+    title_bar.height = Some(Points(34.0));
 
+    let mut attrs = WindowAttributes::default();
+    attrs.title_bar = Some(title_bar);
+    attrs.min_size = Some(Some(size(Points(840.0), Points(560.0))));
+
+    desktop_window()
+        .id("main")
+        .title(store::window_title)
+        .default_size(size(px(1160.0), px(740.0)))
+        .attributes(attrs)
+        .content(root_content)
+}
+
+fn root_content() -> impl IntoElement {
     view()
         .relative()
         .flex_1()
@@ -72,6 +78,8 @@ pub fn App() -> impl IntoElement {
             move || store::current_screen() == AppScreen::Workspace,
             workspace::workspace_shell,
         ))
+        .child(modals::new_project_modal())
+        .child(modals::clone_repo_modal())
         .child(windows::ohpm_window())
         .child(windows::device_window())
         .child(windows::settings_window())
@@ -183,4 +191,18 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn welcome_action_buttons_open_new_project_and_clone_repo_modals() -> Result<(), String> {
+        let mut app = start_headless();
+        app.wait_for("Open-DevEco")?;
+
+        app.press("新建项目")?;
+        app.wait_for("新建 HarmonyOS / OpenHarmony 项目")?;
+        app.press("取消")?;
+
+        app.press("克隆仓库")?;
+        app.wait_for("从 Git 仓库克隆")?;
+        app.press("取消")?;
+        Ok(())
+    }
 }

@@ -6,22 +6,23 @@
 use std::time::Duration;
 
 use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
-use nsh_core::LineHeight;
-use nsh_core::element::{ImageSrc, KeyOptions};
+use nsh_core::element::KeyOptions;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
-    bottom_stripe_button, config_chip, config_menu, context_submenu, icon_button, lucide_icon,
+    app_icon, bottom_stripe_button, config_chip, config_menu, context_submenu, icon_button,
+    lucide_icon,
     menu_action, menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
-use crate::icons;
+use crate::icons::Lucide;
 use crate::modals::{
-    code_actions_modal, delete_confirm_modal, new_entry_modal, rename_modal,
-    rename_symbol_modal, workspace_symbol_modal,
+    code_actions_modal, delete_confirm_modal, git_modal, local_history_modal, new_entry_modal,
+    rename_modal, rename_symbol_modal, workspace_symbol_modal,
 };
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
@@ -60,6 +61,13 @@ pub fn workspace_shell() -> impl IntoElement {
             store::open_workspace_symbol_modal()
         });
     }
+    if nsh_core::desktop::Shortcut::parse("mod+shift+f", apple).is_ok() {
+        nsh_core::element::on_key_with("mod+shift+f", always, |_| {
+            if !store::show_left_sidebar() || store::active_left_tab() != LeftToolTab::Search {
+                store::select_left_stripe_tab(LeftToolTab::Search);
+            }
+        });
+    }
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
@@ -96,6 +104,8 @@ pub fn workspace_shell() -> impl IntoElement {
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
         ))
+        .child(local_history_modal())
+        .child(git_modal())
         .child(when(
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
@@ -130,21 +140,17 @@ fn menu_bar_row() -> impl IntoElement {
         .h(px(34.0))
         .w_full()
         .min_w(px(0.0))
-        .px_2p5()
         .justify_between()
         .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         .child(
             view()
+                .px_2p5()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(
-                    svg(ImageSrc::svg_markup(icons::APP_ICON_SVG))
-                        .w(px(18.0))
-                        .h(px(18.0)),
-                )
+                .child(app_icon(18.0))
                 .child(top_menu(
                     tr("menu.file"),
                     vec![
@@ -223,7 +229,7 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_divider().into_element(),
                         context_submenu(
-                            Some(icons::SLIDERS_HORIZONTAL),
+                            Some(Lucide::SlidersHorizontal),
                             tr("menu.language"),
                             LanguageOption::ALL.into_iter().map(|lang| {
                                 menu_action(lang.native_name(), move || {
@@ -234,7 +240,7 @@ fn menu_bar_row() -> impl IntoElement {
                         )
                         .into_element(),
                         context_submenu(
-                            Some(icons::FILE_TEXT),
+                            Some(Lucide::FileText),
                             tr("menu.log_level"),
                             [
                                 (LogRecordLevel::Error, "welcome.log_error"),
@@ -261,10 +267,112 @@ fn menu_bar_row() -> impl IntoElement {
         )
 }
 
-/// 顶部第二行：DevEco 4.1 经典导航面包屑 + 运行配置（模块 / 产物 / 设备）+ 运行调试按钮组。
-fn run_toolbar() -> impl IntoElement {
+/// 紧凑窗口保留主操作的文字，其余动作通过图标和提示显示。
+fn toolbar_action(
+    compact: Signal<bool>,
+    icon: Lucide,
+    key: &'static str,
+    on_press: fn(),
+) -> impl IntoElement {
+    when(
+        move || compact.get(),
+        move || {
+            nsh_base::button()
+                .accessibility_label(tr(key))
+                .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                .on_press(on_press)
+                .w(px(30.0))
+                .h(px(28.0))
+                .items_center()
+                .justify_center()
+                .rounded(move || theme().radius)
+                .hover(|s| s.bg(move || theme().accent))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                .child(lucide_icon(icon, 15.0, || color(theme().foreground)))
+        },
+    )
+    .otherwise(move || secondary_icon_button(icon, tr(key), on_press))
+}
+
+/// 路径中段可省略，始终为当前文件保留空间。
+fn breadcrumbs() -> impl IntoElement {
+    let path = computed(store::breadcrumb_segments);
+    let capacity = signal(3_usize);
     view()
-        .h(px(36.0))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            // 每段预留约 64 px，收起中间目录时保留项目名、省略图标和文件名。
+            capacity.set(((bounds.size.width.0 / 64.0) as usize).max(3));
+        })
+        .tooltip(nsh_base::tooltip().child(text(move || {
+            path.with(|parts| {
+                parts
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        })))
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(lucide_icon(Lucide::FolderRoot, 14.0, || {
+            color(theme().ring)
+        }))
+        .child(dynamic(move || {
+            let mut parts = path.get();
+            let hidden = parts.len().saturating_sub(capacity.get());
+            if hidden > 0 {
+                parts.drain(2..2 + hidden);
+            }
+            let mut row = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_1p5();
+            for (i, (name, is_file)) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    row = row.child(lucide_icon(Lucide::ChevronRight, 12.0, || {
+                        color(theme().muted_foreground)
+                    }));
+                }
+                if i == 1 && hidden > 0 {
+                    row = row.child(lucide_icon(Lucide::Ellipsis, 14.0, || {
+                        color(theme().muted_foreground)
+                    }));
+                    continue;
+                }
+                let label = text(name)
+                    .min_w(px(0.0))
+                    .number_of_lines(1u32)
+                    .text_overflow(EllipsizeMode::Middle)
+                    .text_size(px(12.5))
+                    .line_height(LineHeight::Normal);
+                row = row.child(if is_file {
+                    label
+                        .flex_shrink_0()
+                        .max_w(relative(0.55))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground)
+                } else {
+                    label
+                        .flex_shrink(1.0)
+                        .text_color(|| theme().muted_foreground)
+                });
+            }
+            row
+        }))
+}
+
+/// 顶部第二行：导航面包屑、运行配置与构建调试操作。
+fn run_toolbar() -> impl IntoElement {
+    let compact = signal(false);
+    view()
+        .on_layout(move |bounds: &Bounds<Points>| compact.set(bounds.size.width < px(1060.0)))
+        .h(px(42.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
@@ -275,102 +383,53 @@ fn run_toolbar() -> impl IntoElement {
         .bg(move || theme().card)
         .border_b_1()
         .border_color(move || theme().border)
-        .child(
-            scroll().horizontal().flex_1().min_w(px(0.0)).child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(each(
-                        store::breadcrumb_segments,
-                        |(seg, is_file)| format!("{}:{}", is_file, seg),
-                        |item, index| {
-                            let (seg, is_file) = item.get_untracked();
-                            let idx = index.get_untracked();
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(when(
-                                    move || idx > 0,
-                                    || {
-                                        lucide_icon(icons::CHEVRON_RIGHT, 11.5, move || {
-                                            color(theme().muted_foreground)
-                                        })
-                                    },
-                                ))
-                                .child(when(
-                                    move || idx == 0,
-                                    || {
-                                        lucide_icon(icons::FOLDER_ROOT, 12.5, move || {
-                                            color(theme().muted_foreground)
-                                        })
-                                    },
-                                ))
-                                .child(when(
-                                    move || idx > 0 && is_file,
-                                    || {
-                                        lucide_icon(icons::FILE_CODE, 12.0, move || {
-                                            color(theme().foreground)
-                                        })
-                                    },
-                                ))
-                                .child(
-                                    text(seg)
-                                        .text_size(px(12.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(if idx == 0 || is_file {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(move || {
-                                            if idx == 0 || is_file {
-                                                theme().foreground
-                                            } else {
-                                                theme().muted_foreground
-                                            }
-                                        }),
-                                )
-                        },
-                    )),
-            ),
-        )
+        .child(breadcrumbs())
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
                 .child(module_config_menu())
                 .child(config_chip(
-                    icons::SMARTPHONE,
+                    Lucide::Smartphone,
                     store::device_summary,
                     store::open_device_window,
                 ))
-                .child(view().w(px(1.0)).h(px(18.0)).mx_1().bg(move || theme().border))
-                .child(secondary_icon_button(
-                    icons::REFRESH_CW,
-                    tr("toolbar.sync"),
+                .child(
+                    view()
+                        .w(px(1.0))
+                        .h(px(18.0))
+                        .mx_1()
+                        .bg(move || theme().border),
+                )
+                .child(toolbar_action(
+                    compact,
+                    Lucide::RefreshCw,
+                    "toolbar.sync",
                     store::trigger_sync,
                 ))
-                .child(secondary_icon_button(
-                    icons::HAMMER,
-                    tr("toolbar.build"),
+                .child(toolbar_action(
+                    compact,
+                    Lucide::Hammer,
+                    "toolbar.build",
                     store::trigger_build,
                 ))
                 .child(primary_icon_button(
-                    icons::PLAY,
+                    Lucide::Play,
                     tr("toolbar.run"),
                     store::trigger_run,
                 ))
-                .child(secondary_icon_button(
-                    icons::BUG,
-                    tr("toolbar.debug"),
+                .child(toolbar_action(
+                    compact,
+                    Lucide::Bug,
+                    "toolbar.debug",
                     store::trigger_debug,
                 ))
-                .child(secondary_icon_button(
-                    icons::CHECK_CIRCLE,
-                    tr("toolbar.lint"),
+                .child(toolbar_action(
+                    compact,
+                    Lucide::CircleCheckBig,
+                    "toolbar.lint",
                     store::trigger_lint,
                 )),
         )
@@ -389,11 +448,15 @@ fn module_config_menu() -> impl IntoElement {
         menu_action(tr("menu.edit_configurations"), store::edit_run_configuration_stub)
             .into_element(),
     );
-    config_menu(icons::LAYERS, store::selected_module_label, items)
+    config_menu(Lucide::Layers, store::selected_module_label, items)
 }
 
 /// 主工作区横向行：左竖条 + 可拖拽三栏（左工程树 / 中编辑器+底栏 / 右辅助栏）+ 右竖条。
 fn main_workspace_row() -> impl IntoElement {
+    // 两侧固定面板的常规宽度加上编辑器最小宽度为 812pt，另留两条分隔线。
+    let constrained = signal(false);
+    let compact =
+        move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
     view()
         .flex_1()
         .w_full()
@@ -407,6 +470,9 @@ fn main_workspace_row() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    constrained.set(bounds.size.width < px(814.0));
+                })
                 .child(
                     h_resizable()
                         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
@@ -415,20 +481,18 @@ fn main_workspace_row() -> impl IntoElement {
                                 .visible(store::show_left_sidebar)
                                 .fixed(true)
                                 .size(px(252.0))
-                                .size_range(px(180.0)..px(480.0))
+                                .min_size(px(210.0))
+                                .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
                                 .child(left_explorer_panel()),
                         )
-                        .child(
-                            resizable_panel()
-                                .min_size(px(260.0))
-                                .child(center_column()),
-                        )
+                        .child(resizable_panel().min_size(px(260.0)).child(center_column()))
                         .child(
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
                                 .size(px(300.0))
-                                .size_range(px(220.0)..px(560.0))
+                                .min_size(px(220.0))
+                                .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
                                 .child(right_auxiliary_panel()),
                         ),
                 ),
@@ -438,7 +502,7 @@ fn main_workspace_row() -> impl IntoElement {
 
 fn left_tool_stripe() -> impl IntoElement {
     view()
-        .w(px(38.0))
+        .w(px(42.0))
         .h_full()
         .py_2()
         .flex_col()
@@ -448,22 +512,28 @@ fn left_tool_stripe() -> impl IntoElement {
         .border_r_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
-            icons::FOLDER_TREE,
+            Lucide::FolderTree,
             tr("tabs.project"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Project,
             move || store::select_left_stripe_tab(LeftToolTab::Project),
         ))
         .child(stripe_button(
-            icons::PACKAGE,
+            Lucide::Package,
             tr("tabs.resource"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Resource,
             move || store::select_left_stripe_tab(LeftToolTab::Resource),
         ))
         .child(stripe_button(
-            icons::LIST_TREE,
+            Lucide::ListTree,
             tr("tabs.structure"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Structure,
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
+        ))
+        .child(stripe_button(
+            Lucide::Search,
+            tr("tabs.search"),
+            move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Search,
+            move || store::select_left_stripe_tab(LeftToolTab::Search),
         ))
 }
 
@@ -540,7 +610,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
         .bg(move || theme().card)
         .child(
             view()
-                .h(px(34.0))
+                .h(px(36.0))
                 .px_3()
                 .flex_row()
                 .items_center()
@@ -555,7 +625,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
                         .text_color(move || theme().foreground),
                 )
                 .child(icon_button(
-                    icons::X,
+                    Lucide::X,
                     tr("explorer.hide_right_panel"),
                     || false,
                     store::toggle_right_panel,
@@ -589,7 +659,7 @@ fn right_auxiliary_panel() -> impl IntoElement {
 
 fn right_tool_stripe() -> impl IntoElement {
     view()
-        .w(px(38.0))
+        .w(px(42.0))
         .h_full()
         .py_2()
         .flex_col()
@@ -599,32 +669,32 @@ fn right_tool_stripe() -> impl IntoElement {
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
-            icons::SMARTPHONE,
+            Lucide::Smartphone,
             tr("tabs.previewer"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Previewer,
             move || store::select_right_stripe_tab(RightPanelTab::Previewer),
         ))
         .child(stripe_button(
-            icons::LAYERS,
+            Lucide::Layers,
             tr("tabs.inspector"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Inspector,
             move || store::select_right_stripe_tab(RightPanelTab::Inspector),
         ))
         .child(stripe_button(
-            icons::ACTIVITY,
+            Lucide::Activity,
             tr("tabs.profiler"),
             move || store::show_right_panel() && store::active_right_tab() == RightPanelTab::Profiler,
             move || store::select_right_stripe_tab(RightPanelTab::Profiler),
         ))
         .child(view().w(px(20.0)).h(px(1.0)).my_1().bg(move || theme().border))
         .child(stripe_button(
-            icons::CPU,
+            Lucide::Cpu,
             tr("tabs.device"),
             store::show_device_window,
             store::toggle_device_window,
         ))
         .child(stripe_button(
-            icons::PACKAGE,
+            Lucide::Package,
             tr("tabs.ohpm"),
             store::show_ohpm_window,
             store::toggle_ohpm_window,
@@ -634,7 +704,7 @@ fn right_tool_stripe() -> impl IntoElement {
 /// 底部工具窗口切换条（DevEco 4.1 经典带图标与文字名称切换条，点击激活/再次点击关闭）。
 fn bottom_tool_window_bar() -> impl IntoElement {
     view()
-        .h(px(26.0))
+        .h(px(33.0))
         .w_full()
         .min_w(px(0.0))
         .px_2()
@@ -645,68 +715,192 @@ fn bottom_tool_window_bar() -> impl IntoElement {
         .border_t_1()
         .border_color(move || theme().border)
         .child(bottom_stripe_button(
-            icons::HAMMER,
+            Lucide::Hammer,
             tr("tabs.build"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput,
             move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
         ))
         .child(bottom_stripe_button(
-            icons::CHECK_CIRCLE,
+            Lucide::CircleCheckBig,
             tr("tabs.problems"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
             move || store::select_bottom_stripe_tab(BottomTab::Problems),
         ))
         .child(bottom_stripe_button(
-            icons::ACTIVITY,
+            Lucide::Activity,
             tr("tabs.hilog"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
             move || store::select_bottom_stripe_tab(BottomTab::HiLog),
         ))
         .child(bottom_stripe_button(
-            icons::BUG,
+            Lucide::Bug,
             tr("tabs.debug"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Debug,
             move || store::select_bottom_stripe_tab(BottomTab::Debug),
         ))
         .child(bottom_stripe_button(
-            icons::TERMINAL,
+            Lucide::Terminal,
             tr("tabs.terminal"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
             move || store::select_bottom_stripe_tab(BottomTab::Terminal),
         ))
         .child(bottom_stripe_button(
-            icons::SEARCH,
+            Lucide::Search,
             tr("tabs.references"),
             move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References,
             move || store::select_bottom_stripe_tab(BottomTab::References),
         ))
 }
 
-/// 最底部状态栏：显示后台任务状态、语言快速切换与文件编码/行尾/协议。
+/// 最底部状态栏：显示 Git 分支、问题诊断计数、后台任务状态、光标行列、语言快速切换与文件编码/行尾/协议。
 fn status_bar() -> impl IntoElement {
     view()
-        .h(px(24.0))
+        .h(px(26.0))
         .w_full()
         .min_w(px(0.0))
         .px_2p5()
         .flex_row()
         .items_center()
         .justify_between()
+        .gap_3()
         .bg(move || theme().muted)
         .border_t_1()
         .border_color(move || theme().border)
         .child(
-            text(store::status_message)
-                .truncate()
-                .text_size(px(11.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .child(when(
+                    move || store::git_branch().is_some(),
+                    || {
+                        nsh_base::button()
+                            .accessibility_label(tr("tab_menu.git"))
+                            .on_press(|| {
+                                if let Some(idx) = store::active_file_index() {
+                                    store::open_git_stub(idx, "git_history");
+                                } else {
+                                    store::refresh_git_branch();
+                                }
+                            })
+                            .h(px(18.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .child(lucide_icon(Lucide::GitBranch, 11.5, move || {
+                                color(theme().muted_foreground)
+                            }))
+                            .child(
+                                text(move || store::git_branch().unwrap_or_default())
+                                    .max_w(px(164.0))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().foreground),
+                            )
+                    },
+                ))
+                .child(
+                    nsh_base::button()
+                        .accessibility_label(tr("tabs.problems"))
+                        .on_press(|| store::select_bottom_stripe_tab(BottomTab::Problems))
+                        .h(px(18.0))
+                        .px_1p5()
+                        .flex_shrink_0()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded(px(3.0))
+                        .hover(|s| s.bg(move || theme().accent))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .child(lucide_icon(Lucide::CircleX, 11.5, move || {
+                                    let (errs, _) = store::diagnostics_counts();
+                                    if errs > 0 {
+                                        color(theme().destructive)
+                                    } else {
+                                        color(theme().muted_foreground)
+                                    }
+                                }))
+                                .child(
+                                    text(move || store::diagnostics_counts().0.to_string())
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || {
+                                            let (errs, _) = store::diagnostics_counts();
+                                            if errs > 0 {
+                                                color(theme().destructive)
+                                            } else {
+                                                color(theme().muted_foreground)
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .child(lucide_icon(Lucide::TriangleExclamationPoint, 11.5, move || {
+                                    let (_, warns) = store::diagnostics_counts();
+                                    if warns > 0 {
+                                        color(crate::theme::WARNING)
+                                    } else {
+                                        color(theme().muted_foreground)
+                                    }
+                                }))
+                                .child(
+                                    text(move || store::diagnostics_counts().1.to_string())
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || {
+                                            let (_, warns) = store::diagnostics_counts();
+                                            if warns > 0 {
+                                                color(crate::theme::WARNING)
+                                            } else {
+                                                color(theme().muted_foreground)
+                                            }
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    text(store::status_message)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground),
+                ),
         )
         .child(
             view()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_3()
+                .child(when(
+                    move || store::active_file_index().is_some(),
+                    || {
+                        text(move || {
+                            let (line, col) = store::editor_cursor_pos();
+                            format!("Ln {line}, Col {col}")
+                        })
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().muted_foreground)
+                    },
+                ))
                 .child(top_menu(
                     move || SharedString::from(store::ui_language().native_name()),
                     LanguageOption::ALL
@@ -744,4 +938,53 @@ fn status_bar() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn ToolbarHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view().w_full().flex_col().child(run_toolbar())
+    }
+
+    #[test]
+    fn toolbar_adapts_to_resizing_and_keeps_each_action_accessible() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.0), px(560.0));
+        let mut app = Headless::start(config).expect("start toolbar");
+        app.wait_for("同步")?;
+        for width in [1160.0, 840.0, 1160.0] {
+            app.set_viewport(Size::new(px(width), px(560.0)))?;
+            app.wait_for("运行")?;
+            let mut right = px(0.0);
+            for label in ["同步", "构建", "运行", "调试", "检查"] {
+                let layout = app
+                    .screen()
+                    .layout(label)?
+                    .ok_or_else(|| format!("{label} has no layout at {width}"))?;
+                assert!(!layout.clipped, "{label} clipped at {width}");
+                assert!(
+                    layout.bounds.origin.x >= right,
+                    "{label} overlaps at {width}"
+                );
+                right = layout.bounds.origin.x + layout.bounds.size.width;
+                assert!(right <= px(width), "{label} outside the toolbar at {width}");
+            }
+            let labels_visible = app.screen().layout_nodes().iter().any(|node| {
+                node.text
+                    .as_ref()
+                    .is_some_and(|layout| layout.text.text == "同步")
+            });
+            assert_eq!(labels_visible, width > 840.0);
+        }
+        Ok(())
+    }
 }

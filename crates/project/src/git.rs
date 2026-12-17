@@ -1,0 +1,585 @@
+//! 系统 `git` CLI 封装（带超时控制、防参数注入与工作区路径边界校验）。
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use open_deveco_core::{CoreError, CoreResult, GitCommitEntry};
+
+const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
+const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+
+struct GitOutput {
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl GitOutput {
+    fn success(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+
+    fn err_summary(&self) -> String {
+        let err = self.stderr.trim();
+        if !err.is_empty() {
+            return err.to_owned();
+        }
+        let out = self.stdout.trim();
+        if !out.is_empty() {
+            return out.to_owned();
+        }
+        format!("exit code {:?}", self.exit_code)
+    }
+}
+
+fn run_git<I, S>(cwd: Option<&Path>, args: I, timeout: Duration) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| {
+        CoreError::ProcessFailed(format!("failed to spawn git CLI: {err}"))
+    })?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let started = Instant::now();
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(CoreError::ProcessFailed(format!(
+                        "git command timed out after {}s",
+                        timeout.as_secs()
+                    )));
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(CoreError::ProcessFailed(format!(
+                    "failed waiting on git process: {err}"
+                )));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    Ok(GitOutput {
+        exit_code,
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+    })
+}
+
+fn validate_workspace_dir(workspace_root: &Path) -> CoreResult<PathBuf> {
+    if !workspace_root.exists() || !workspace_root.is_dir() {
+        return Err(CoreError::InvalidInput(format!(
+            "workspace directory does not exist: {}",
+            workspace_root.display()
+        )));
+    }
+    Ok(fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf()))
+}
+
+fn validate_workspace_relative_path(
+    workspace_root: &Path,
+    relative_path: &str,
+) -> CoreResult<String> {
+    let trimmed = relative_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return Err(CoreError::InvalidInput(
+            "relative file path cannot be empty or contain control characters".to_owned(),
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || Path::new(trimmed).is_absolute() {
+        return Err(CoreError::InvalidInput(format!(
+            "path must be relative to workspace: '{relative_path}'"
+        )));
+    }
+
+    let normalized_input = trimmed.replace('\\', "/");
+    let mut parts = Vec::new();
+    for comp in Path::new(&normalized_input).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if !s.is_empty() {
+                    parts.push(s.to_string());
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CoreError::InvalidInput(format!(
+                    "unsafe path outside workspace boundary: '{relative_path}'"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "relative file path cannot be empty".to_owned(),
+        ));
+    }
+
+    let joined = parts.join("/");
+    let root_canon =
+        fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let candidate = root_canon.join(&joined);
+
+    // 若文件或其父目录已存在，校验规范化路径不通过符号链接逃逸工作区
+    let mut probe = candidate.as_path();
+    loop {
+        if probe.exists() {
+            let canon = fs::canonicalize(probe).map_err(|err| {
+                CoreError::InvalidInput(format!("cannot resolve path {}: {err}", probe.display()))
+            })?;
+            if !canon.starts_with(&root_canon) {
+                return Err(CoreError::InvalidInput(format!(
+                    "path escapes workspace boundary via symlink: '{relative_path}'"
+                )));
+            }
+            break;
+        }
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if parent == root_canon || parent.as_os_str().is_empty() {
+            break;
+        }
+        probe = parent;
+    }
+
+    Ok(joined)
+}
+
+fn validate_commit_ref(commit: &str) -> CoreResult<&str> {
+    let clean = commit.trim();
+    if clean.is_empty()
+        || clean.starts_with('-')
+        || clean.contains(':')
+        || clean.contains("..")
+        || clean.contains('\0')
+        || clean.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid git commit reference: '{commit}'"
+        )));
+    }
+    Ok(clean)
+}
+
+fn validate_clone_url(repo_url: &str) -> CoreResult<String> {
+    let url = repo_url.trim();
+    if url.is_empty()
+        || url.starts_with('-')
+        || url.contains('\0')
+        || url.contains('\n')
+        || url.contains('\r')
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid git repository URL: '{repo_url}'"
+        )));
+    }
+
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("ext::") || lower.starts_with("fd::") {
+        return Err(CoreError::InvalidInput(format!(
+            "disallowed git transport protocol in URL: '{repo_url}'"
+        )));
+    }
+
+    let has_safe_scheme = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ssh://")
+        || lower.starts_with("git://")
+        || lower.starts_with("file://");
+
+    if has_safe_scheme {
+        if url.chars().any(char::is_whitespace) {
+            return Err(CoreError::InvalidInput(format!(
+                "repository URL cannot contain whitespace: '{repo_url}'"
+            )));
+        }
+        let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+        if after_scheme.is_empty() {
+            return Err(CoreError::InvalidInput(format!(
+                "incomplete git repository URL: '{repo_url}'"
+            )));
+        }
+        return Ok(url.to_owned());
+    }
+
+    // 支持 SCP 风格 SSH 地址（如 `git@gitee.com:org/repo.git`），禁止 `::` 与空白
+    if !url.contains("::")
+        && !url.chars().any(char::is_whitespace)
+        && let Some((user_host, path_part)) = url.split_once(':')
+        && let Some((user, host)) = user_host.split_once('@')
+        && !user.is_empty()
+        && !user.starts_with('-')
+        && !host.is_empty()
+        && !host.contains('/')
+        && !path_part.is_empty()
+    {
+        return Ok(url.to_owned());
+    }
+
+    // 支持已存在的本地仓库目录路径（如离线克隆测试或本地裸仓库）
+    if !url.contains("://") && !url.contains("::") && Path::new(url).exists() {
+        return Ok(url.to_owned());
+    }
+
+    Err(CoreError::InvalidInput(format!(
+        "repository URL must start with https://, http://, ssh://, git://, file://, user@host:path, or be an existing local repository: '{repo_url}'"
+    )))
+}
+
+fn is_git_work_tree(root: &Path) -> CoreResult<bool> {
+    let out = run_git(
+        Some(root),
+        ["rev-parse", "--is-inside-work-tree"],
+        GIT_CMD_TIMEOUT,
+    )?;
+    Ok(out.success() && out.stdout.trim() == "true")
+}
+
+fn has_head_commit(root: &Path) -> CoreResult<bool> {
+    let out = run_git(Some(root), ["rev-parse", "--verify", "-q", "HEAD"], GIT_CMD_TIMEOUT)?;
+    Ok(out.success())
+}
+
+/// 获取工作区当前 Git 分支名称（非 Git 目录返回 `Ok(None)`）。
+pub fn git_branch(workspace_root: &Path) -> CoreResult<Option<String>> {
+    let root = validate_workspace_dir(workspace_root)?;
+    if !is_git_work_tree(&root)? {
+        return Ok(None);
+    }
+
+    let sym = run_git(
+        Some(&root),
+        ["symbolic-ref", "--short", "-q", "HEAD"],
+        GIT_CMD_TIMEOUT,
+    )?;
+    if sym.success() {
+        let name = sym.stdout.trim();
+        if !name.is_empty() {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+
+    let head = run_git(Some(&root), ["rev-parse", "--short", "HEAD"], GIT_CMD_TIMEOUT)?;
+    if head.success() {
+        let short = head.stdout.trim();
+        if !short.is_empty() {
+            return Ok(Some(format!("HEAD ({short})")));
+        }
+    }
+
+    Ok(None)
+}
+
+/// 将指定 Git 仓库克隆到目标目录（校验 URL 合法性并禁止参数注入）。
+pub fn git_clone(repo_url: &str, target_dir: &Path) -> CoreResult<()> {
+    let clean_url = validate_clone_url(repo_url)?;
+    if target_dir.as_os_str().is_empty() {
+        return Err(CoreError::InvalidInput(
+            "clone target directory cannot be empty".to_owned(),
+        ));
+    }
+    if target_dir.exists() {
+        if !target_dir.is_dir() {
+            return Err(CoreError::InvalidInput(format!(
+                "clone target exists and is not a directory: {}",
+                target_dir.display()
+            )));
+        }
+        let mut rd = fs::read_dir(target_dir).map_err(|err| {
+            CoreError::ProcessFailed(format!(
+                "cannot inspect clone target {}: {err}",
+                target_dir.display()
+            ))
+        })?;
+        if rd.next().is_some() {
+            return Err(CoreError::InvalidInput(format!(
+                "clone target directory already exists and is not empty: {}",
+                target_dir.display()
+            )));
+        }
+    } else if let Some(parent) = target_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            CoreError::ProcessFailed(format!(
+                "failed to create clone parent directory {}: {err}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    let args: Vec<OsString> = vec![
+        OsString::from("clone"),
+        OsString::from("--"),
+        OsString::from(&clean_url),
+        target_dir.as_os_str().to_os_string(),
+    ];
+    let out = run_git(None, args, GIT_CLONE_TIMEOUT)?;
+    if !out.success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "git clone failed: {}",
+            out.err_summary()
+        )));
+    }
+    Ok(())
+}
+
+/// 查询工作区内指定文件的 Git 提交历史。
+pub fn git_file_history(
+    workspace_root: &Path,
+    relative_path: &str,
+    limit: usize,
+) -> CoreResult<Vec<GitCommitEntry>> {
+    let root = validate_workspace_dir(workspace_root)?;
+    let rel = validate_workspace_relative_path(&root, relative_path)?;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    if !is_git_work_tree(&root)? || !has_head_commit(&root)? {
+        return Ok(Vec::new());
+    }
+
+    let limit_str = limit.to_string();
+    let args = [
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "-n",
+        &limit_str,
+        "--follow",
+        "--date=iso",
+        "--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1e",
+        "--",
+        &rel,
+    ];
+    let out = run_git(Some(&root), args, GIT_CMD_TIMEOUT)?;
+    if !out.success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "git log failed: {}",
+            out.err_summary()
+        )));
+    }
+
+    let mut entries = Vec::new();
+    for record in out.stdout.split('\x1e') {
+        let clean = record.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let mut fields = clean.splitn(5, '\x1f');
+        let (Some(hash), Some(short_hash), Some(author), Some(date), Some(message)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        entries.push(GitCommitEntry {
+            hash: hash.trim().to_owned(),
+            short_hash: short_hash.trim().to_owned(),
+            author: author.trim().to_owned(),
+            date: date.trim().to_owned(),
+            message: message.trim().to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// 获取工作区内指定文件与 `commit`（缺省为 `HEAD`）之间的 Diff 文本。
+pub fn git_diff_file(
+    workspace_root: &Path,
+    relative_path: &str,
+    commit: Option<&str>,
+) -> CoreResult<String> {
+    let root = validate_workspace_dir(workspace_root)?;
+    let rel = validate_workspace_relative_path(&root, relative_path)?;
+    if !is_git_work_tree(&root)? {
+        return Err(CoreError::InvalidInput(format!(
+            "not a git repository: {}",
+            root.display()
+        )));
+    }
+
+    let out = if let Some(raw_commit) = commit {
+        let rev = validate_commit_ref(raw_commit)?;
+        run_git(
+            Some(&root),
+            ["-c", "core.quotePath=false", "diff", rev, "--", &rel],
+            GIT_CMD_TIMEOUT,
+        )?
+    } else if has_head_commit(&root)? {
+        run_git(
+            Some(&root),
+            ["-c", "core.quotePath=false", "diff", "HEAD", "--", &rel],
+            GIT_CMD_TIMEOUT,
+        )?
+    } else {
+        run_git(
+            Some(&root),
+            ["-c", "core.quotePath=false", "diff", "--", &rel],
+            GIT_CMD_TIMEOUT,
+        )?
+    };
+
+    if !out.success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "git diff failed: {}",
+            out.err_summary()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// 读取指定历史提交中的文件完整内容。
+pub fn git_show_file_at_commit(
+    workspace_root: &Path,
+    relative_path: &str,
+    commit: &str,
+) -> CoreResult<String> {
+    let root = validate_workspace_dir(workspace_root)?;
+    let rel = validate_workspace_relative_path(&root, relative_path)?;
+    let rev = validate_commit_ref(commit)?;
+    if !is_git_work_tree(&root)? {
+        return Err(CoreError::InvalidInput(format!(
+            "not a git repository: {}",
+            root.display()
+        )));
+    }
+
+    let spec = format!("{rev}:{rel}");
+    let out = run_git(
+        Some(&root),
+        ["-c", "core.quotePath=false", "show", &spec],
+        GIT_CMD_TIMEOUT,
+    )?;
+    if !out.success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "git show failed for '{spec}': {}",
+            out.err_summary()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// 将工作区内指定文件回滚到 `HEAD`（或暂存区）版本。
+pub fn git_rollback_file(workspace_root: &Path, relative_path: &str) -> CoreResult<()> {
+    let root = validate_workspace_dir(workspace_root)?;
+    let rel = validate_workspace_relative_path(&root, relative_path)?;
+    if !is_git_work_tree(&root)? {
+        return Err(CoreError::InvalidInput(format!(
+            "not a git repository: {}",
+            root.display()
+        )));
+    }
+
+    let out = if has_head_commit(&root)? {
+        run_git(
+            Some(&root),
+            ["checkout", "HEAD", "--", &rel],
+            GIT_CMD_TIMEOUT,
+        )?
+    } else {
+        run_git(Some(&root), ["checkout", "--", &rel], GIT_CMD_TIMEOUT)?
+    };
+    if !out.success() {
+        return Err(CoreError::ProcessFailed(format!(
+            "git rollback failed for '{rel}': {}",
+            out.err_summary()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_clone_urls_and_commit_refs() {
+        assert!(validate_clone_url("https://gitee.com/openharmony/docs.git").is_ok());
+        assert!(validate_clone_url("http://git.internal.local/team/app.git").is_ok());
+        assert!(validate_clone_url("ssh://git@github.com/org/repo.git").is_ok());
+        assert!(validate_clone_url("git://example.com/repo.git").is_ok());
+        assert!(validate_clone_url("file:///tmp/some-repo").is_ok());
+        assert!(validate_clone_url("git@gitee.com:openharmony/arkui.git").is_ok());
+
+        for bad in [
+            "",
+            "   ",
+            "-u",
+            "--upload-pack=evil",
+            "ext::sh -c id",
+            "fd::1",
+            "https://",
+            "https://example.com/has space",
+            "git@host/slash:repo.git",
+            "ftp://example.com/repo.git",
+        ] {
+            assert!(
+                validate_clone_url(bad).is_err(),
+                "expected url '{bad}' to be rejected"
+            );
+        }
+
+        assert_eq!(validate_commit_ref("HEAD~1").unwrap(), "HEAD~1");
+        assert_eq!(validate_commit_ref("abc1234").unwrap(), "abc1234");
+        assert!(validate_commit_ref("-n").is_err());
+        assert!(validate_commit_ref("HEAD:file").is_err());
+        assert!(validate_commit_ref("a..b").is_err());
+    }
+}

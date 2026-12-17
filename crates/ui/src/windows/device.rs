@@ -8,7 +8,7 @@ use open_deveco_core::DeviceState;
 
 use crate::controls::secondary_icon_button;
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
@@ -39,7 +39,7 @@ fn device_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(icons::CPU, tr("panels.device_title"), None))
+        .child(window_title_bar(Lucide::Cpu, tr("panels.device_title"), None))
         .child(
             view()
                 .w_full()
@@ -66,12 +66,12 @@ fn device_window_content() -> impl IntoElement {
                         .items_center()
                         .gap_1p5()
                         .child(secondary_icon_button(
-                            icons::REFRESH_CW,
+                            Lucide::RefreshCw,
                             tr("panels.refresh_devices"),
                             store::refresh_devices,
                         ))
                         .child(secondary_icon_button(
-                            icons::ACTIVITY,
+                            Lucide::Activity,
                             move || -> SharedString {
                                 if store::hilog_running() {
                                     nsh_core::t!("panels.hilog_stop").into()
@@ -82,7 +82,7 @@ fn device_window_content() -> impl IntoElement {
                             store::toggle_hilog,
                         ))
                         .child(secondary_icon_button(
-                            icons::LIST_TREE,
+                            Lucide::ListTree,
                             tr("panels.open_hilog"),
                             store::focus_hilog_panel,
                         )),
@@ -121,35 +121,34 @@ fn device_window_content() -> impl IntoElement {
                                     DeviceState::Unauthorized => "panels.device_unauthorized",
                                 };
                                 let dev_id_display = dev.id.clone();
-                                let selected = move || {
+                                let selected = computed(move || {
                                     store::selected_device_id().as_deref() == Some(id_match.as_str())
-                                };
-                                let sel_prop = selected.clone();
-                                let sel_bg = selected.clone();
-                                let sel_hover = selected.clone();
-                                let sel_fg1 = selected.clone();
-                                let sel_fg2 = selected.clone();
-                                let sel_fg3 = selected;
+                                });
                                 nsh_base::button()
-                                    .selected(sel_prop)
+                                    .selected(move || selected.get())
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.0)).outline_color(move || theme().ring)
+                                    })
                                     .on_press(move || store::select_device(id_press.clone()))
                                     .w_full()
                                     .min_w(px(0.0))
                                     .p_3()
-                                    .rounded(px(4.0))
+                                    .rounded(move || theme().radius)
                                     .bg(move || {
-                                        if sel_bg() {
-                                            theme().primary
+                                        if selected.get() {
+                                            theme().sidebar_primary
                                         } else {
                                             theme().card
                                         }
                                     })
                                     .border_1()
-                                    .border_color(move || theme().border)
+                                    .border_color(move || {
+                                        if selected.get() { theme().ring } else { theme().border }
+                                    })
                                     .hover(|s| {
                                         s.bg(move || {
-                                            if sel_hover() {
-                                                theme().primary
+                                            if selected.get() {
+                                                theme().sidebar_primary
                                             } else {
                                                 theme().accent
                                             }
@@ -173,8 +172,8 @@ fn device_window_content() -> impl IntoElement {
                                                     .line_height(LineHeight::Normal)
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(move || {
-                                                        if sel_fg1() {
-                                                            theme().primary_foreground
+                                                        if selected.get() {
+                                                            theme().sidebar_primary_foreground
                                                         } else {
                                                             theme().foreground
                                                         }
@@ -187,8 +186,8 @@ fn device_window_content() -> impl IntoElement {
                                                     .text_size(px(11.5))
                                                     .line_height(LineHeight::Normal)
                                                     .text_color(move || {
-                                                        if sel_fg2() {
-                                                            theme().primary_foreground
+                                                        if selected.get() {
+                                                            theme().sidebar_primary_foreground
                                                         } else {
                                                             theme().muted_foreground
                                                         }
@@ -201,8 +200,8 @@ fn device_window_content() -> impl IntoElement {
                                             .line_height(LineHeight::Normal)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(move || {
-                                                if sel_fg3() {
-                                                    theme().primary_foreground
+                                                if selected.get() {
+                                                    theme().sidebar_primary_foreground
                                                 } else {
                                                     theme().foreground
                                                 }

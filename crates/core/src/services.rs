@@ -5,11 +5,12 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
     DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic,
-    FoldingRange, HiLogEntry, HoverInfo, InlayHint, LanguageId, LanguageToolchainReport,
-    LaunchConfig, LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
-    PreviewState, ProfileSampleKind, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
-    WorkspaceEdit, WorkspaceSymbol,
+    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint, LanguageId,
+    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
+    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
+    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange,
+    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -151,6 +152,86 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<OhpmSearchResult> {
         Err(crate::CoreError::NotImplemented("ohpm registry search"))
     }
+    fn update_ohpm_dependency_scoped(
+        &self,
+        oh_package_path: &Path,
+        scope: OhpmDepScope,
+        package_name: &str,
+        version: Option<&str>,
+    ) -> CoreResult<PathBuf> {
+        let _ = scope;
+        self.update_ohpm_dependency(oh_package_path, package_name, version)
+    }
+    fn load_ohpm_custom_host(&self) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn save_ohpm_custom_host(&self, _host: Option<&str>) -> CoreResult<()> {
+        Ok(())
+    }
+    fn remove_recent_project(&self, _root: &Path) -> CoreResult<()> {
+        Ok(())
+    }
+    fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
+        Err(crate::CoreError::NotImplemented("create project template"))
+    }
+    fn search_workspace_text(
+        &self,
+        _workspace_root: &Path,
+        _query: &str,
+        _case_sensitive: bool,
+        _limit: usize,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        Ok(Vec::new())
+    }
+    fn save_local_history(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _content: &str,
+        _label: Option<&str>,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    fn list_local_history(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+    ) -> CoreResult<Vec<LocalHistoryEntry>> {
+        Ok(Vec::new())
+    }
+    fn git_branch(&self, _workspace_root: &Path) -> CoreResult<Option<String>> {
+        Ok(None)
+    }
+    fn git_clone(&self, _repo_url: &str, _target_dir: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("git clone"))
+    }
+    fn git_file_history(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _limit: usize,
+    ) -> CoreResult<Vec<GitCommitEntry>> {
+        Ok(Vec::new())
+    }
+    fn git_diff_file(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _commit: Option<&str>,
+    ) -> CoreResult<String> {
+        Ok(String::new())
+    }
+    fn git_show_file_at_commit(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _commit: &str,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("git show"))
+    }
+    fn git_rollback_file(&self, _workspace_root: &Path, _relative_path: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("git rollback"))
+    }
 }
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
@@ -221,6 +302,16 @@ pub trait DeviceService: Send + Sync {
     fn stop_hilog(&self) -> CoreResult<()> {
         Ok(())
     }
+    fn dump_ui_layout(&self, _device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
+        Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
+    }
+    fn pull_fault_logs(
+        &self,
+        _device_id: &str,
+        _limit: usize,
+    ) -> CoreResult<Vec<FaultLogSummary>> {
+        Ok(Vec::new())
+    }
 }
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
@@ -267,19 +358,37 @@ pub trait DapService: Send + Sync {
     }
 }
 
-/// ArkUI Previewer 占位抽象接口（由 `crates/preview` 实现）。
+/// ArkUI Previewer 抽象接口（由 `crates/preview` 实现）。
 pub trait PreviewService: Send + Sync {
     fn name(&self) -> &'static str;
     fn state(&self) -> PreviewState;
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()>;
     fn stop_preview(&self) -> CoreResult<()>;
+    fn render_snapshot(
+        &self,
+        entry_file: &Path,
+        _source: Option<&str>,
+        _toolchain: &ToolchainSettings,
+    ) -> CoreResult<PreviewSnapshot> {
+        Err(crate::CoreError::NotImplemented(if entry_file.as_os_str().is_empty() {
+            "previewer"
+        } else {
+            "ArkUI Previewer snapshot"
+        }))
+    }
 }
 
-/// Profiler 性能与内存分析占位抽象接口（由 `crates/profiler` 实现）。
+/// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
     fn name(&self) -> &'static str;
     fn start_capture(&self, device_id: &str, kind: ProfileSampleKind) -> CoreResult<()>;
     fn stop_capture(&self, device_id: &str) -> CoreResult<()>;
+    fn latest_report(&self) -> Option<ProfileReport> {
+        None
+    }
+    fn parse_cpuprofile(&self, _raw_json: &str) -> CoreResult<ProfileReport> {
+        Err(crate::CoreError::NotImplemented("cpuprofile parser"))
+    }
 }
 
 /// 交互式伪终端会话抽象接口（由 `crates/device` 实现）。

@@ -1,58 +1,42 @@
 //! 底部面板：HiLog 实时设备日志与级别/关键字过滤。
 
-use nsh_base::{input, theme};
+use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::HiLogLevel;
 
-use crate::controls::secondary_button;
+use crate::controls::{icon_button, scope_chip, secondary_button, text_field};
 use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn hilog_panel() -> impl IntoElement {
-    let mut level_buttons = view().flex_row().items_center().gap_1();
-    for (lvl, label_key, fixed_txt) in [
-        (HiLogLevel::Debug, Some("panels.hilog_all"), ""),
-        (HiLogLevel::Info, None, "I"),
-        (HiLogLevel::Warn, None, "W"),
-        (HiLogLevel::Error, None, "E"),
-        (HiLogLevel::Fatal, None, "F"),
+    let mut level_buttons = view().flex_row().items_center().gap_1().child(
+        scope_chip(
+            tr("panels.hilog_all"),
+            || store::hilog_min_level() == HiLogLevel::Debug,
+            || store::set_hilog_min_level(HiLogLevel::Debug),
+        )
+        .px_1p5(),
+    );
+    for (level, icon, key) in [
+        (HiLogLevel::Info, Lucide::Info, "panels.hilog_info"),
+        (
+            HiLogLevel::Warn,
+            Lucide::TriangleExclamationPoint,
+            "panels.hilog_warn",
+        ),
+        (HiLogLevel::Error, Lucide::CircleX, "panels.hilog_error"),
+        (HiLogLevel::Fatal, Lucide::OctagonX, "panels.hilog_fatal"),
     ] {
-        let selected = move || store::hilog_min_level() == lvl;
         level_buttons = level_buttons.child(
-            nsh_base::button()
-                .selected(selected)
-                .on_press(move || store::set_hilog_min_level(lvl))
-                .h(px(22.0))
-                .px_1p5()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.0))
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .hover(|s| s.bg(move || theme().accent))
-                .child(
-                    text(move || -> SharedString {
-                        match label_key {
-                            Some(k) => nsh_core::t!(k).into(),
-                            None => fixed_txt.into(),
-                        }
-                    })
-                        .text_size(px(11.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || {
-                            if selected() {
-                                theme().primary_foreground
-                            } else {
-                                theme().secondary_foreground
-                            }
-                        }),
-                ),
+            icon_button(
+                icon,
+                tr(key),
+                move || store::hilog_min_level() == level,
+                move || store::set_hilog_min_level(level),
+            )
+            .tooltip(nsh_base::tooltip().child(text(tr(key)))),
         );
     }
 
@@ -63,19 +47,13 @@ pub fn hilog_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .h(px(30.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
+            super::panel_toolbar()
                 .child(
                     view()
+                        .min_w(px(0.0))
+                        .max_w(relative(1.0))
                         .flex_row()
+                        .flex_wrap()
                         .items_center()
                         .gap_1p5()
                         .child(secondary_button(
@@ -89,24 +67,19 @@ pub fn hilog_panel() -> impl IntoElement {
                             store::toggle_hilog,
                         ))
                         .child(level_buttons)
-                        .child(secondary_button(tr("panels.hilog_clear"), store::clear_hilog)),
+                        .child(secondary_button(
+                            tr("panels.hilog_clear"),
+                            store::clear_hilog,
+                        )),
                 )
                 .child(
-                    input()
-                        .w(px(210.0))
-                        .h(px(22.0))
-                        .px_2()
-                        .rounded(px(3.0))
-                        .bg(move || theme().background)
-                        .border_1()
-                        .border_color(move || theme().border)
+                    text_field()
+                        .flex_1()
+                        .min_w(px(116.0))
+                        .max_w(px(210.0))
                         .value(store::hilog_filter)
                         .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
-                        .placeholder(tr_string("panels.hilog_filter_placeholder"))
-                        .placeholder_color(|| color(theme().muted_foreground))
-                        .caret_color(|| color(theme().primary))
-                        .text_size(px(11.5))
-                        .text_color(move || theme().foreground),
+                        .placeholder(tr_string("panels.hilog_filter_placeholder")),
                 ),
         )
         .child(
@@ -156,7 +129,7 @@ pub fn hilog_panel() -> impl IntoElement {
                                     HiLogLevel::Error | HiLogLevel::Fatal => {
                                         color(theme().destructive)
                                     }
-                                    HiLogLevel::Warn => hsla(0.11, 0.72, 0.62, 1.0),
+                                    HiLogLevel::Warn => color(crate::theme::WARNING),
                                     HiLogLevel::Info => color(theme().foreground),
                                     HiLogLevel::Debug => color(theme().muted_foreground),
                                 })
@@ -164,4 +137,39 @@ pub fn hilog_panel() -> impl IntoElement {
                     )),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn HiLogHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        hilog_panel()
+    }
+
+    #[test]
+    fn level_icons_are_selectable_by_their_accessible_names() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(
+            nsh_testing::windowed_root::<HiLogHarness>(),
+        ))
+        .expect("start HiLog panel");
+        app.wait_for("信息及以上")?;
+        let levels = ["信息及以上", "警告及以上", "错误及以上", "仅致命错误"];
+        for selected in levels {
+            app.press(selected)?;
+            for label in levels {
+                assert_eq!(app.screen().selected(label)?, label == selected, "{label}");
+            }
+        }
+        app.press("全部")?;
+        for label in levels {
+            assert!(!app.screen().selected(label)?);
+        }
+        Ok(())
+    }
 }

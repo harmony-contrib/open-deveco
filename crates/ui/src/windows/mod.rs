@@ -19,6 +19,7 @@ use nsh_core::geometry::{Points, Size};
 use nsh_core::prelude::*;
 
 use crate::controls::lucide_icon;
+use crate::icons::Lucide;
 
 /// 创建统一样式的独立工具窗口（带隐藏系统标题栏与默认尺寸记忆）。
 pub fn tool_window<F, E>(
@@ -55,7 +56,7 @@ where
 
 /// 独立窗口顶部可拖拽标题栏。
 pub fn window_title_bar(
-    glyph: &'static str,
+    icon: Lucide,
     title: impl IntoReactive<SharedString>,
     subtitle: Option<Box<dyn Fn() -> SharedString>>,
 ) -> impl IntoElement {
@@ -63,7 +64,6 @@ pub fn window_title_bar(
         .h(px(34.0))
         .w_full()
         .min_w(px(0.0))
-        .px_3()
         .items_center()
         .justify_between()
         .bg(move || theme().sidebar)
@@ -71,10 +71,12 @@ pub fn window_title_bar(
         .border_color(move || theme().border)
         .child(
             view()
+                .px_3()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(lucide_icon(glyph, 14.0, move || color(theme().foreground)))
+                .child(lucide_icon(icon, 14.0, move || color(theme().ring)))
                 .child(
                     text(title)
                         .text_size(px(12.5))
@@ -93,6 +95,7 @@ pub fn window_title_bar(
                             .map(|f| f())
                             .unwrap_or_default();
                         text(sub)
+                            .min_w(px(0.0))
                             .truncate()
                             .text_size(px(11.5))
                             .line_height(LineHeight::Normal)

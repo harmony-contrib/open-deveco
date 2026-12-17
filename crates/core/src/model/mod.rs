@@ -10,15 +10,22 @@ pub use debug::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
     DebugSessionStatus, DebugStackFrame, DebugVariable, SourceBreakpoint,
 };
-pub use device::{DeviceInfo, DeviceState, HiLogEntry, HiLogLevel, LaunchConfig};
-pub use event::{IdeEvent, LogRecordLevel, PreviewState, ProfileSampleKind};
+pub use device::{
+    DeviceInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig,
+    UiInspectorNode,
+};
+pub use event::{
+    IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,
+    ProfileReport, ProfileSampleKind,
+};
 pub use lsp::{
     CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
     FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, SignatureHelp,
     SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceSymbol,
 };
 pub use project::{
-    LanguageToolchainReport, ModuleInfo, ModuleKind, OhpmModuleDeps, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, ToolchainSettings,
+    GitCommitEntry, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,
+    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
+    OutlineSymbol, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, ToolchainSettings, WorkspaceSearchMatch,
 };

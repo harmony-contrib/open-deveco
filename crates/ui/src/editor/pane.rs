@@ -17,54 +17,75 @@ use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, TextPosit
 
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
-use crate::icons;
+use crate::icons::Lucide;
 use crate::store::{self, SplitDirection};
 
 use super::tab_menu::tab_context_menu_items;
+
+fn unsaved_indicator() -> impl IntoElement {
+    view()
+        .accessible(true)
+        .label(tr("editor.unsaved"))
+        .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
+        .child(lucide_icon(Lucide::Asterisk, 13.0, || color(theme().ring)))
+}
 
 pub fn editor_pane() -> impl IntoElement {
     let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
         view().flex_row().items_center().child(each(
             store::open_tabs,
-            |(idx, _)| *idx,
+            |idx| *idx,
             |item, _| {
-                let (idx, _) = item.get_untracked();
+                let idx = item.get_untracked();
                 let selected = move || store::active_file_index() == Some(idx);
-                let file_glyph = match store::tab_language(idx) {
-                    Some(LanguageId::Json5) => icons::BRACES,
-                    _ => icons::FILE_CODE,
+                let file_icon = match store::tab_language(idx) {
+                    Some(LanguageId::Json5) => Lucide::Braces,
+                    _ => Lucide::FileCode,
                 };
                 let tab_pill = view()
                     .relative()
-                    .h(px(32.0))
+                    .h(px(36.0))
                     .flex_row()
                     .items_center()
                     .gap_1p5()
                     .px_2p5()
                     .bg(move || {
                         if selected() {
-                            theme().accent
+                            theme().background
                         } else {
                             theme().card
                         }
                     })
                     .border_r_1()
                     .border_color(move || theme().border)
-                    .hover(|s| s.bg(move || theme().accent))
+                    .hover(|s| {
+                        s.bg(move || {
+                            if selected() {
+                                theme().background
+                            } else {
+                                theme().accent
+                            }
+                        })
+                    })
                     .child(when(
                         move || store::is_tab_pinned(idx),
-                        || lucide_icon(icons::PIN, 11.0, move || color(theme().ring)),
+                        || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
                     ))
-                    .child(lucide_icon(file_glyph, 12.5, move || {
-                        if selected() {
-                            color(theme().foreground)
+                    .child(lucide_icon(file_icon, 13.5, move || {
+                        if file_icon == Lucide::Braces {
+                            color(crate::theme::WARNING)
                         } else {
-                            color(theme().muted_foreground)
+                            color(theme().ring)
                         }
                     }))
                     .child(
                         nsh_base::button()
+                            .selected(selected)
                             .on_press(move || store::select_file(idx))
+                            .h_full()
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .items_center()
                             .justify_center()
                             .child(
@@ -80,17 +101,21 @@ pub fn editor_pane() -> impl IntoElement {
                                     }),
                             ),
                     )
+                    .child(when(move || store::is_tab_dirty(idx), unsaved_indicator))
                     .child(
                         nsh_base::button()
                             .accessibility_label(tr("editor.close_tab"))
                             .on_press(move || store::close_tab(idx))
-                            .w(px(16.0))
-                            .h(px(16.0))
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .focus_visible(|s| {
+                                s.outline(px(2.0)).outline_color(move || theme().ring)
+                            })
                             .items_center()
                             .justify_center()
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().secondary))
-                            .child(lucide_icon(icons::X, 10.5, move || {
+                            .child(lucide_icon(Lucide::X, 12.0, move || {
                                 color(theme().muted_foreground)
                             })),
                     )
@@ -117,7 +142,7 @@ pub fn editor_pane() -> impl IntoElement {
         .flex_col()
         .child(
             view()
-                .h(px(32.0))
+                .h(px(36.0))
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()
@@ -136,7 +161,7 @@ pub fn editor_pane() -> impl IntoElement {
                             .items_center()
                             .gap_1()
                             .child(icon_button(
-                                icons::COLUMNS_2,
+                                Lucide::Columns2,
                                 tr("editor.split_right"),
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
@@ -146,7 +171,7 @@ pub fn editor_pane() -> impl IntoElement {
                                 },
                             ))
                             .child(icon_button(
-                                icons::ROWS_2,
+                                Lucide::Rows2,
                                 tr("editor.split_down"),
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
@@ -303,6 +328,8 @@ fn primary_editor_view() -> impl IntoElement {
     let jump_ref = editor_ref.clone();
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if let Some((line, col)) = store::take_pending_jump() {
+            store::set_editor_cursor(line, col);
+            store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
@@ -365,6 +392,10 @@ fn primary_editor_view() -> impl IntoElement {
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
                     if let Some(primary) = selections.last() {
                         store::set_editor_cursor(primary.head.line, primary.head.column);
+                        store::set_editor_cursor_pos(
+                            primary.head.line.saturating_add(1),
+                            primary.head.column.saturating_add(1),
+                        );
                         store::refresh_signature_help();
                     }
                 })
@@ -552,6 +583,7 @@ fn split_editor_view() -> impl IntoElement {
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().foreground),
                 )
+                .child(when(store::is_split_file_dirty, unsaved_indicator))
                 .child(
                     nsh_base::button()
                         .accessibility_label(tr("editor.close_split"))
@@ -562,7 +594,7 @@ fn split_editor_view() -> impl IntoElement {
                         .justify_center()
                         .rounded(px(3.0))
                         .hover(|s| s.bg(move || theme().accent))
-                        .child(lucide_icon(icons::X, 11.0, move || {
+                        .child(lucide_icon(Lucide::X, 11.0, move || {
                             color(theme().muted_foreground)
                         })),
                 ),

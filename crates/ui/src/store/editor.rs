@@ -26,30 +26,27 @@ pub fn breadcrumb_segments() -> Vec<(SharedString, bool)> {
     })
 }
 
-pub fn open_tabs() -> Vec<(usize, SharedString)> {
+pub fn open_tabs() -> Vec<usize> {
     state().with(|s| {
         s.open_tabs
             .iter()
-            .filter_map(|&idx| s.files.get(idx).map(|f| (idx, format_tab_title(f))))
+            .copied()
+            .filter(|&idx| idx < s.files.len())
             .collect()
     })
-}
-
-pub(super) fn format_tab_title(f: &FileEntry) -> SharedString {
-    if f.dirty {
-        format!("{} *", f.display_name).into()
-    } else {
-        f.display_name.clone()
-    }
 }
 
 pub fn tab_label(idx: usize) -> SharedString {
     state().with(|s| {
         s.files
             .get(idx)
-            .map(format_tab_title)
+            .map(|file| file.display_name.clone())
             .unwrap_or_else(|| "Unknown".into())
     })
+}
+
+pub fn is_tab_dirty(idx: usize) -> bool {
+    state().with(|s| s.files.get(idx).is_some_and(|file| file.dirty))
 }
 
 pub fn is_tab_pinned(idx: usize) -> bool {
@@ -123,8 +120,16 @@ pub fn split_file_title() -> SharedString {
     state().with(|s| {
         s.split_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(format_tab_title)
+            .map(|file| file.display_name.clone())
             .unwrap_or_else(|| "Split".into())
+    })
+}
+
+pub fn is_split_file_dirty() -> bool {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|idx| s.files.get(idx))
+            .is_some_and(|file| file.dirty)
     })
 }
 
@@ -285,6 +290,10 @@ pub fn select_file(index: usize) {
 
         if !s.open_tabs.contains(&index) {
             s.open_tabs.push(index);
+        }
+        if s.active_file_index != Some(index) {
+            s.editor_cursor_line = 1;
+            s.editor_cursor_col = 1;
         }
         s.active_file_index = Some(index);
         let _ = services
@@ -534,33 +543,13 @@ pub fn open_in_terminal(index: usize) {
 
 pub fn open_local_history_stub(index: usize, action: &'static str) {
     state().update(|s| {
-        let target = s
-            .files
-            .get(index)
-            .map(|f| f.path.as_str())
-            .unwrap_or("<unknown>");
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = StatusText::Custom(
-            format!("{} ({action}): {target}", nsh_core::t!("status.local_history_stub")).into(),
-        );
-        push_log(s, format!("[history] Local History ({action}) -> {target}"));
+        s.local_history_modal = Some((index, action.to_owned()));
     });
 }
 
 pub fn open_git_stub(index: usize, action: &'static str) {
     state().update(|s| {
-        let target = s
-            .files
-            .get(index)
-            .map(|f| f.path.as_str())
-            .unwrap_or("<unknown>");
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = StatusText::Custom(
-            format!("{} ({action}): {target}", nsh_core::t!("status.git_stub")).into(),
-        );
-        push_log(s, format!("[git] Git ({action}) -> {target}"));
+        s.git_modal = Some((index, action.to_owned()));
     });
 }
 
@@ -743,6 +732,13 @@ pub fn save_active_file() {
         match write_res {
             Ok(()) => {
                 log::info!("Saved active file {}", rel_path);
+                let _ = services.project.save_local_history(
+                    &s.project.root,
+                    rel_path.as_str(),
+                    snapshot.as_str(),
+                    None,
+                );
+                s.preview_revision = s.preview_revision.wrapping_add(1);
                 if let Ok(diags) = services.lsp.lint_document(&full_path, snapshot.as_str()) {
                     s.diagnostics = diags;
                 }
@@ -848,4 +844,112 @@ pub fn take_pending_jump() -> Option<(u32, u32)> {
         state().update(|s| s.pending_jump = None);
         Some(pos)
     })
+}
+
+pub fn open_tab_by_path(full_path: &Path) {
+    let canon = full_path.canonicalize().unwrap_or_else(|_| full_path.to_path_buf());
+    let idx_opt = state().with(|s| {
+        s.files.iter().position(|f| {
+            f.full_path == full_path
+                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
+        })
+    });
+    if let Some(idx) = idx_opt {
+        select_file(idx);
+    } else {
+        open_diagnostic_location(full_path.to_path_buf(), 1, 1);
+    }
+}
+
+pub fn active_file_info() -> Option<(usize, PathBuf, String, LanguageId, String)> {
+    state().with(|s| {
+        let idx = s.active_file_index?;
+        let f = s.files.get(idx)?;
+        Some((
+            idx,
+            f.full_path.clone(),
+            f.path.to_string(),
+            f.language,
+            f.content.as_deref().unwrap_or("").to_owned(),
+        ))
+    })
+}
+
+pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)> {
+    let services = app_services();
+    let existing = state().with(|s| {
+        let f = s.files.get(idx)?;
+        Some((
+            f.full_path.clone(),
+            f.path.to_string(),
+            f.language,
+            f.content.clone(),
+        ))
+    })?;
+    let content = match existing.3 {
+        Some(c) => c.to_string(),
+        None => services
+            .project
+            .read_project_file(&existing.0)
+            .unwrap_or_default(),
+    };
+    Some((existing.0, existing.1, existing.2, content))
+}
+
+pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: String) {
+    let services = app_services();
+    state().update(|s| {
+        let Some(entry) = s.files.get_mut(idx) else {
+            return;
+        };
+        if let Err(err) = services
+            .project
+            .write_project_file(&entry.full_path, &new_content)
+        {
+            s.status_message = StatusText::Custom(format!("{err}").into());
+            return;
+        }
+        entry.content = Some(new_content.clone().into());
+        entry.dirty = false;
+        let full_path = entry.full_path.clone();
+        let language = entry.language;
+        let _ = services.lsp.change_document(&full_path, language, &new_content);
+        if let Ok(diags) = services.lsp.lint_document(&full_path, &new_content) {
+            s.diagnostics = diags;
+        }
+        s.outline = services
+            .project
+            .extract_outline(&full_path, &new_content)
+            .unwrap_or_default();
+        s.preview_revision = s.preview_revision.wrapping_add(1);
+        s.status_message = StatusText::Custom(status_msg.clone().into());
+        push_log(s, status_msg);
+    });
+}
+
+pub fn editor_cursor_pos() -> (u32, u32) {
+    state().with(|s| (s.editor_cursor_line, s.editor_cursor_col))
+}
+
+pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
+    state().update(|s| {
+        s.editor_cursor_line = line1.max(1);
+        s.editor_cursor_col = col1.max(1);
+    });
+}
+
+pub fn local_history_modal() -> Option<(usize, String)> {
+    state().with(|s| s.local_history_modal.clone())
+}
+
+pub fn close_local_history_modal() {
+    state().update(|s| s.local_history_modal = None);
+}
+
+pub fn git_modal() -> Option<(usize, String)> {
+    state().with(|s| s.git_modal.clone())
+}
+
+pub fn close_git_modal() {
+    state().update(|s| s.git_modal = None);
 }
