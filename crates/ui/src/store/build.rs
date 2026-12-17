@@ -18,7 +18,12 @@ pub fn cycle_build_target() {
             _ => BuildTarget::Hap,
         };
         s.status_message = StatusText::Custom(
-            format!("{}{:?}", nsh_core::t!("status.target_switched"), s.selected_target).into(),
+            format!(
+                "{}{:?}",
+                nsh_core::t!("status.target_switched"),
+                s.selected_target
+            )
+            .into(),
         );
     });
 }
@@ -70,9 +75,8 @@ pub fn preview_state_label() -> SharedString {
 
 pub fn trigger_sync() {
     let services = app_services();
-    let (busy, root, toolchain) = state().with(|s| {
-        (s.build_busy, s.project.root.clone(), s.toolchain.clone())
-    });
+    let (busy, root, toolchain) =
+        state().with(|s| (s.build_busy, s.project.root.clone(), s.toolchain.clone()));
     if busy {
         return;
     }
@@ -82,7 +86,10 @@ pub fn trigger_sync() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Key("status.syncing");
-        push_log(s, format!("[sync] Starting project sync at {}", root.display()));
+        push_log(
+            s,
+            format!("[sync] Starting project sync at {}", root.display()),
+        );
     });
 
     crate::plugins::build_started("sync");
@@ -134,9 +141,16 @@ pub fn trigger_build() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Custom(
-            format!("{}{module_name} ({target:?})...", nsh_core::t!("status.building")).into(),
+            format!(
+                "{}{module_name} ({target:?})...",
+                nsh_core::t!("status.building")
+            )
+            .into(),
         );
-        push_log(s, format!("[build] Starting {target:?} build for module '{module_name}'"));
+        push_log(
+            s,
+            format!("[build] Starting {target:?} build for module '{module_name}'"),
+        );
     });
 
     crate::plugins::build_started("build");
@@ -199,11 +213,17 @@ pub fn trigger_run() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Custom(
-            format!("{}{selected_module}...", nsh_core::t!("status.running_deploy")).into(),
+            format!(
+                "{}{selected_module}...",
+                nsh_core::t!("status.running_deploy")
+            )
+            .into(),
         );
         push_log(
             s,
-            format!("[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"),
+            format!(
+                "[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"
+            ),
         );
     });
 
@@ -241,10 +261,8 @@ pub fn trigger_run() {
                             });
                             match launch_res {
                                 Ok(_) => {
-                                    started_hilog = services
-                                        .device
-                                        .start_hilog(&device_id, None)
-                                        .is_ok();
+                                    started_hilog =
+                                        services.device.start_hilog(&device_id, None).is_ok();
                                     deploy_note = Some(Ok(format!(
                                         "Installed & launched {bundle_name}/{ability_name}"
                                     )));
@@ -322,7 +340,9 @@ pub fn poll_runtime_streams() {
         crate::plugins::build_finished(success, failed);
     }
     let ohpm_search_done = {
-        let mut guard = ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = ohpm_search_rx_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -483,7 +503,10 @@ pub fn poll_runtime_streams() {
                     );
                     s.ohpm_notice = Some(format!("{msg} ({err})").into());
                     s.status_message = StatusText::Custom(msg.into());
-                    push_log(s, format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name));
+                    push_log(
+                        s,
+                        format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name),
+                    );
                 }
             }
         }
@@ -505,10 +528,7 @@ pub fn poll_runtime_streams() {
                                     )
                                     .into(),
                                 );
-                                push_log(
-                                    s,
-                                    format!("[sync] Completed in {} ms", rep.elapsed_ms),
-                                );
+                                push_log(s, format!("[sync] Completed in {} ms", rep.elapsed_ms));
                             } else {
                                 s.status_message = StatusText::Key("status.sync_failed");
                                 if !s.diagnostics.is_empty() {
@@ -685,8 +705,12 @@ pub fn trigger_preview() {
             }
             Err(err) => {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.preview_prefix"), format_err_detail(&err))
-                        .into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.preview_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
                 );
                 push_log(s, format!("[preview] Placeholder: {err}"));
             }
@@ -709,8 +733,12 @@ pub fn trigger_profiler() {
             }
             Err(err) => {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.profiler_prefix"), format_err_detail(&err))
-                        .into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.profiler_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
                 );
                 push_log(s, format!("[profiler] Placeholder: {err}"));
             }
@@ -752,4 +780,3 @@ pub fn preview_revision() -> u64 {
 pub fn bump_preview_revision() {
     state().update(|s| s.preview_revision = s.preview_revision.wrapping_add(1));
 }
-

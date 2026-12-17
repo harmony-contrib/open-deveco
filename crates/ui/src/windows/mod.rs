@@ -30,7 +30,7 @@ pub fn tool_window<F, E>(
     open: impl IntoReactive<bool>,
     on_open_change: impl Fn(bool) + 'static,
     content: F,
-) -> impl IntoElement
+) -> nsh_core::element::desktop::Window
 where
     F: Fn() -> E + 'static,
     E: IntoElements,
@@ -99,10 +99,7 @@ pub fn window_title_bar(
                         move || has_sub
                     },
                     move || {
-                        let sub = subtitle
-                            .as_ref()
-                            .map(|f| f())
-                            .unwrap_or_default();
+                        let sub = subtitle.as_ref().map(|f| f()).unwrap_or_default();
                         text(sub)
                             .min_w(px(0.0))
                             .truncate()

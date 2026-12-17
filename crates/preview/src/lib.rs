@@ -112,10 +112,7 @@ impl ArkPreviewService {
         let sdk_root = Path::new(sdk);
 
         if sdk_root.is_file() {
-            let stem = sdk_root
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
+            let stem = sdk_root.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             if stem == "rich_previewer" || stem == "lite_previewer" {
                 return Some(sdk_root.to_path_buf());
             }
@@ -184,10 +181,7 @@ impl PreviewService for ArkPreviewService {
     }
 
     fn state(&self) -> PreviewState {
-        self.runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .state
+        self.runtime.lock().unwrap_or_else(|e| e.into_inner()).state
     }
 
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()> {
@@ -325,7 +319,10 @@ mod tests {
             sdk_path: Some(sdk.display().to_string()),
             ..ToolchainSettings::default()
         };
-        assert_eq!(ArkPreviewService::detect_previewer(&tc), Some(rich_bin.clone()));
+        assert_eq!(
+            ArkPreviewService::detect_previewer(&tc),
+            Some(rich_bin.clone())
+        );
 
         // 验证当仅存在 lite_previewer 时回退探测成功
         let _ = fs::remove_file(&rich_bin);
@@ -493,15 +490,21 @@ struct Index {
         let button = find_node("Button");
         assert_eq!(button.depth, 2);
         assert_eq!(button.label, "Submit");
-        assert!(button
-            .props
-            .contains(&("backgroundColor".to_owned(), "#0A59F7".to_owned())));
-        assert!(button
-            .props
-            .contains(&("padding".to_owned(), "{ left: 16, right: 16 }".to_owned())));
-        assert!(button
-            .props
-            .contains(&("margin".to_owned(), "{ top: 8 }".to_owned())));
+        assert!(
+            button
+                .props
+                .contains(&("backgroundColor".to_owned(), "#0A59F7".to_owned()))
+        );
+        assert!(
+            button
+                .props
+                .contains(&("padding".to_owned(), "{ left: 16, right: 16 }".to_owned()))
+        );
+        assert!(
+            button
+                .props
+                .contains(&("margin".to_owned(), "{ top: 8 }".to_owned()))
+        );
 
         assert_eq!(find_node("List").depth, 1);
         assert_eq!(find_node("ListItem").depth, 2);
@@ -563,10 +566,23 @@ struct Home {
             snap.state_vars,
             vec![("title".to_owned(), "\"ArkUI {Demo}\"".to_owned())]
         );
-        assert!(snap.nodes.iter().any(|n| n.kind == "Text" && n.label == "Brace } inside string"));
-        assert!(!snap.nodes.iter().any(|n| n.label == "CommentedOut" || n.label == "Ignored"));
+        assert!(
+            snap.nodes
+                .iter()
+                .any(|n| n.kind == "Text" && n.label == "Brace } inside string")
+        );
+        assert!(
+            !snap
+                .nodes
+                .iter()
+                .any(|n| n.label == "CommentedOut" || n.label == "Ignored")
+        );
         assert!(snap.nodes.iter().any(|n| n.kind == "Row" && n.depth == 1));
-        assert!(snap.nodes.iter().any(|n| n.kind == "Text" && n.label == "item" && n.depth == 2));
+        assert!(
+            snap.nodes
+                .iter()
+                .any(|n| n.kind == "Text" && n.label == "item" && n.depth == 2)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -611,7 +627,11 @@ struct Panel {
         assert_eq!(snap.nodes.len(), 2);
         assert_eq!(snap.nodes[1].kind, "Button");
         assert_eq!(snap.nodes[1].depth, 1);
-        assert!(snap.nodes[1].props.contains(&("width".to_owned(), "120".to_owned())));
+        assert!(
+            snap.nodes[1]
+                .props
+                .contains(&("width".to_owned(), "120".to_owned()))
+        );
 
         let err = preview
             .render_snapshot(

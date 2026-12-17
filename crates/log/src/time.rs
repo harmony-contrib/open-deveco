@@ -82,7 +82,8 @@ mod tests {
 
         // 2026-12-15T09:20:05.123Z = 20802 days * 86400 + 33605s + 123ms
         // Verify exact civil conversion on 2024-02-29 (leap day: 19782 days)
-        let leap = UtcTimestamp::from_system_time(UNIX_EPOCH + Duration::from_secs(19_782 * 86_400));
+        let leap =
+            UtcTimestamp::from_system_time(UNIX_EPOCH + Duration::from_secs(19_782 * 86_400));
         assert_eq!(leap.date_string(), "2024-02-29");
     }
 }

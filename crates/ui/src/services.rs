@@ -4,10 +4,10 @@ use std::sync::{Arc, RwLock};
 use open_deveco_core::{
     AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-    LogRecordLevel, LogService, LspService, OutlineSymbol, PreviewService, PreviewState,
-    ProfileSampleKind, ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, TerminalService, ToolchainSettings,
-    LanguageToolchainReport, LanguageToolchainService,
+    LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
+    OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService, ProjectInfo,
+    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, TerminalService,
+    ToolchainSettings,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -275,11 +275,7 @@ impl LanguageToolchainService for FallbackLangStub {
         self.0
     }
 
-    fn detect_toolchain(
-        &self,
-        _: Option<&Path>,
-        _: &ToolchainSettings,
-    ) -> LanguageToolchainReport {
+    fn detect_toolchain(&self, _: Option<&Path>, _: &ToolchainSettings) -> LanguageToolchainReport {
         LanguageToolchainReport {
             language: self.0,
             backend_name: self.1.to_owned(),

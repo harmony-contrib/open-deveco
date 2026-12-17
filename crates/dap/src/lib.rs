@@ -182,7 +182,10 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(paused, "mock DAP session should populate frames and variables");
+        assert!(
+            paused,
+            "mock DAP session should populate frames and variables"
+        );
         let eval_res = dap
             .evaluate(&handle.session_id, None, "message + '!'")
             .expect("evaluate");

@@ -44,12 +44,7 @@ pub fn problems_panel() -> impl IntoElement {
                         DiagnosticSeverity::Information => (Lucide::Info, "panels.sev_info"),
                         DiagnosticSeverity::Hint => (Lucide::Lightbulb, "panels.sev_hint"),
                     };
-                    let loc_text = format!(
-                        "{}:{}:{}",
-                        diag.file.display(),
-                        diag.line,
-                        diag.column
-                    );
+                    let loc_text = format!("{}:{}:{}", diag.file.display(), diag.line, diag.column);
                     let msg_text = diag.message.clone();
                     let file_jump = diag.file.clone();
                     let line_jump = diag.line;
@@ -57,11 +52,7 @@ pub fn problems_panel() -> impl IntoElement {
 
                     nsh_base::button()
                         .on_press(move || {
-                            store::open_diagnostic_location(
-                                file_jump.clone(),
-                                line_jump,
-                                col_jump,
-                            )
+                            store::open_diagnostic_location(file_jump.clone(), line_jump, col_jump)
                         })
                         .w_full()
                         .min_w(px(0.0))

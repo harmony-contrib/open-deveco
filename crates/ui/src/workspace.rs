@@ -21,8 +21,8 @@ use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons::Lucide;
 use crate::modals::{
-    code_actions_modal, delete_confirm_modal, git_modal, local_history_modal, new_entry_modal,
-    rename_modal, rename_symbol_modal, workspace_symbol_modal,
+    code_actions_modal, delete_confirm_modal, local_history_modal, new_entry_modal, rename_modal,
+    rename_symbol_modal, workspace_symbol_modal,
 };
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
@@ -64,6 +64,13 @@ pub fn workspace_shell() -> impl IntoElement {
             }
         });
     }
+    if nsh_core::desktop::Shortcut::parse("mod+9", apple).is_ok() {
+        nsh_core::element::on_key_with("mod+9", always, |_| crate::plugins::vcs::graph::toggle());
+    }
+    if nsh_core::desktop::Shortcut::parse("mod+k", apple).is_ok() {
+        nsh_core::element::on_key_with("mod+k", always, |_| crate::plugins::vcs::open());
+    }
+    store::git::watch();
     crate::plugins::bind_shortcuts();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
@@ -80,7 +87,28 @@ pub fn workspace_shell() -> impl IntoElement {
         .text_color(move || theme().foreground)
         .child(menu_bar_row())
         .child(run_toolbar())
-        .child(main_workspace_row())
+        .child(
+            view().flex_1().min_h(px(0.)).w_full().child(
+                v_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .min_size(px(240.))
+                            .child(main_workspace_row()),
+                    )
+                    .child(
+                        resizable_panel()
+                            .fixed(true)
+                            .visible(crate::plugins::vcs::graph::visible)
+                            .size(px(228.))
+                            .size_range(px(144.)..px(540.))
+                            .child(when(
+                                crate::plugins::vcs::graph::visible,
+                                crate::plugins::vcs::graph::panel,
+                            )),
+                    ),
+            ),
+        )
         .child(bottom_tool_window_bar())
         .child(status_bar())
         .child(when(move || store::rename_target().is_some(), rename_modal))
@@ -100,8 +128,9 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::modals::refactor_dialog,
         ))
         .child(local_history_modal())
-        .child(git_modal())
-        .child(crate::plugins::vcs::dialog())
+        .child(when(crate::plugins::vcs::merge::listing, || {
+            dynamic(crate::plugins::vcs::merge::conflicts)
+        }))
         .child(when(
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
@@ -152,6 +181,7 @@ fn menu_bar_row() -> impl IntoElement {
                     vec![
                         menu_action(tr("menu.open_project"), store::open_project_dialog)
                             .into_element(),
+                        menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
                         menu_action(tr("menu.new_project"), store::create_project_stub)
                             .into_element(),
                         menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
@@ -242,7 +272,9 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_action(tr("plugins.commands"), crate::plugins::open_palette)
                             .into_element(),
-                        menu_action(tr("vcs.open"), crate::plugins::vcs::open).into_element(),
+                        menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
+                        menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
+                            .into_element(),
                         crate::plugins::tool_windows(),
                         menu_divider().into_element(),
                         menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings)
@@ -479,8 +511,11 @@ fn module_config_menu() -> impl IntoElement {
         .collect();
     items.push(menu_divider().into_element());
     items.push(
-        menu_action(tr("menu.edit_configurations"), store::edit_run_configuration_stub)
-            .into_element(),
+        menu_action(
+            tr("menu.edit_configurations"),
+            store::edit_run_configuration_stub,
+        )
+        .into_element(),
     );
     config_menu(Lucide::Layers, store::selected_module_label, items)
 }
@@ -551,6 +586,14 @@ fn left_tool_stripe() -> impl IntoElement {
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Project,
             move || store::select_left_stripe_tab(LeftToolTab::Project),
         ))
+        .child(when(crate::plugins::vcs::commit_available, || {
+            stripe_button(
+                Lucide::GitCommitHorizontal,
+                tr("vcs.commit_tab"),
+                move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Git,
+                crate::plugins::vcs::toggle,
+            )
+        }))
         .child(stripe_button(
             Lucide::Package,
             tr("tabs.resource"),
@@ -585,10 +628,18 @@ fn center_column() -> impl IntoElement {
         .child(
             v_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                .child(resizable_panel().min_size(px(150.0)).child(editor_pane()))
+                .child(
+                    resizable_panel().min_size(px(150.0)).child(
+                        when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
+                            .otherwise(editor_pane),
+                    ),
+                )
                 .child(
                     resizable_panel()
-                        .visible(store::show_bottom_panel)
+                        .visible(|| {
+                            store::show_bottom_panel()
+                                && store::active_bottom_tab() != BottomTab::Git
+                        })
                         .fixed(true)
                         .size(px(190.0))
                         .size_range(px(110.0)..px(480.0))
@@ -798,6 +849,18 @@ fn bottom_tool_window_bar() -> impl IntoElement {
             },
             move || store::select_bottom_stripe_tab(BottomTab::References),
         ))
+        .child(bottom_stripe_button(
+            Lucide::GitBranch,
+            move || {
+                nsh_core::t!(if store::git::selected().is_some() {
+                    "vcs.git"
+                } else {
+                    "vcs.open"
+                })
+            },
+            crate::plugins::vcs::graph::visible,
+            crate::plugins::vcs::graph::toggle,
+        ))
         .child(when(store::has_report, || {
             bottom_stripe_button(
                 Lucide::ListChecks,
@@ -833,37 +896,15 @@ fn status_bar() -> impl IntoElement {
                 .gap_2p5()
                 .child(when(
                     move || store::git_branch().is_some(),
-                    || {
-                        nsh_base::button()
-                            .accessibility_label(tr("tab_menu.git"))
-                            .on_press(|| {
-                                if let Some(idx) = store::active_file_index() {
-                                    store::open_git_stub(idx, "git_history");
-                                } else {
-                                    store::refresh_git_branch();
-                                }
-                            })
-                            .h(px(18.0))
-                            .px_1p5()
-                            .flex_shrink_0()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .rounded(px(3.0))
-                            .hover(|s| s.bg(move || theme().accent))
-                            .child(lucide_icon(Lucide::GitBranch, 11.5, move || {
-                                color(theme().muted_foreground)
-                            }))
-                            .child(
-                                text(move || store::git_branch().unwrap_or_default())
-                                    .max_w(px(164.0))
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().foreground),
-                            )
-                    },
+                    crate::plugins::vcs::branch_menu,
                 ))
+                .child(when(store::git::annotated, || {
+                    text(store::git::annotation)
+                        .max_w(px(270.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground)
+                }))
                 .child(
                     nsh_base::button()
                         .accessibility_label(tr("tabs.problems"))

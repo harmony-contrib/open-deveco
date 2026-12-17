@@ -212,13 +212,7 @@ pub fn request_completions_async(
     );
 }
 
-pub fn request_hover(
-    line: u32,
-    column: u32,
-    diagnostics: &[String],
-    page_x: f32,
-    page_y: f32,
-) {
+pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32, page_y: f32) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };

@@ -72,9 +72,11 @@ pub(super) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl
         .flex_row()
         .items_start()
         .gap_1p5()
-        .child(lucide_icon(Lucide::TriangleExclamationPoint, 13.0, move || {
-            color(theme().destructive)
-        }))
+        .child(lucide_icon(
+            Lucide::TriangleExclamationPoint,
+            13.0,
+            move || color(theme().destructive),
+        ))
         .child(
             text(message)
                 .flex_1()

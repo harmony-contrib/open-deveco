@@ -5508,6 +5508,7 @@ name = "open-deveco-project"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "imara-diff",
  "json5",
  "log",
  "notify",
@@ -5515,6 +5516,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "ureq",
 ]
 
@@ -5564,6 +5566,7 @@ dependencies = [
  "nsh-engine",
  "nsh-testing",
  "open-deveco-core",
+ "regex",
  "serde-saphyr",
  "serde_json",
 ]

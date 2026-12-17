@@ -1,4 +1,4 @@
-//! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复、Git 文件历史与工作区回滚。
+//! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复。
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -9,14 +9,11 @@ use nsh_base::{DiffLayout, button, diff_view, theme};
 use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
-use open_deveco_core::{
-    GitCommitEntry, LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind,
-};
+use open_deveco_core::{LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind};
 
 use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
-    version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
@@ -58,11 +55,7 @@ fn pick_confirm_label() -> &'static str {
     }
 }
 
-fn open_folder_picker(
-    title_text: String,
-    initial_value: String,
-    on_picked: fn(String),
-) {
+fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
     let confirm_label = pick_confirm_label();
     spawn(async move {
         let mut dialog = OpenDialog::folders()
@@ -252,7 +245,9 @@ fn submit_new_project() {
 
 fn template_meta(kind: ProjectTemplateKind) -> (&'static str, Lucide, &'static str) {
     match kind {
-        ProjectTemplateKind::EmptyAbility => ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage"),
+        ProjectTemplateKind::EmptyAbility => {
+            ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage")
+        }
         ProjectTemplateKind::AtomicService => {
             ("modals.tpl_atomic", Lucide::LayoutGrid, "Service Card")
         }
@@ -280,7 +275,12 @@ pub fn new_project_modal() -> impl IntoElement {
             }
         });
 
-        let mut tpl_grid = view().w_full().min_w(px(0.0)).flex_row().flex_wrap().gap_2();
+        let mut tpl_grid = view()
+            .w_full()
+            .min_w(px(0.0))
+            .flex_row()
+            .flex_wrap()
+            .gap_2();
         for kind in ProjectTemplateKind::ALL {
             let (label_key, icon, tag) = template_meta(kind);
             let selected = move || new_project_state().with(|s| s.template == kind);
@@ -469,8 +469,7 @@ pub fn new_project_modal() -> impl IntoElement {
                                         )
                                         .child(styled_modal_input(
                                             move || {
-                                                new_project_state()
-                                                    .with(|s| s.project_name.clone())
+                                                new_project_state().with(|s| s.project_name.clone())
                                             },
                                             move |val: &str| {
                                                 new_project_state().update(|s| {
@@ -973,8 +972,8 @@ pub fn clone_repo_modal() -> impl IntoElement {
                                                         {
                                                             return;
                                                         }
-                                                        let current = clone_state()
-                                                            .with_untracked(|s| {
+                                                        let current =
+                                                            clone_state().with_untracked(|s| {
                                                                 s.parent_dir.clone()
                                                             });
                                                         open_folder_picker(
@@ -1169,7 +1168,8 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
+                s.language =
+                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries = entries;
                 s.selected_id = selected_id;
@@ -1182,7 +1182,8 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
+                s.language =
+                    Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries.clear();
                 s.selected_id = None;
@@ -1248,7 +1249,8 @@ fn selected_history_entry() -> Option<LocalHistoryEntry> {
 }
 
 fn restore_selected_history() {
-    let (idx, rel_path) = local_history_state().with_untracked(|s| (s.file_idx, s.rel_path.clone()));
+    let (idx, rel_path) =
+        local_history_state().with_untracked(|s| (s.file_idx, s.rel_path.clone()));
     let Some(entry) = untracked(selected_history_entry) else {
         return;
     };
@@ -1272,8 +1274,9 @@ pub fn local_history_modal() -> impl IntoElement {
             effect(move || {
                 if let Some((idx, action)) = store::local_history_modal() {
                     untracked(move || {
-                        let needs_load = local_history_state()
-                            .with_untracked(|s| s.loaded_key.as_ref() != Some(&(idx, action.clone())));
+                        let needs_load = local_history_state().with_untracked(|s| {
+                            s.loaded_key.as_ref() != Some(&(idx, action.clone()))
+                        });
                         if needs_load {
                             load_local_history_for(idx, action);
                         }
@@ -1287,8 +1290,8 @@ pub fn local_history_modal() -> impl IntoElement {
                 }
             });
 
-            let is_put_label = store::local_history_modal()
-                .is_some_and(|(_, action)| action == "put_label");
+            let is_put_label =
+                store::local_history_modal().is_some_and(|(_, action)| action == "put_label");
 
             let label_input = styled_modal_input(
                 move || local_history_state().with(|s| s.label_draft.clone()),
@@ -1340,9 +1343,11 @@ pub fn local_history_modal() -> impl IntoElement {
                                             .border_color(move || theme().border)
                                             .items_center()
                                             .justify_center()
-                                            .child(lucide_icon(Lucide::RotateCcwClock, 15.0, move || {
-                                                color(theme().ring)
-                                            })),
+                                            .child(lucide_icon(
+                                                Lucide::RotateCcwClock,
+                                                15.0,
+                                                move || color(theme().ring),
+                                            )),
                                     )
                                     .child(
                                         view()
@@ -1410,9 +1415,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                     .child(empty_state_card(
                                         Lucide::RotateCcwClock,
                                         tr("modals.history_empty"),
-                                        move || {
-                                            local_history_state().with(|s| s.rel_path.clone())
-                                        },
+                                        move || local_history_state().with(|s| s.rel_path.clone()),
                                     ))
                             },
                         )
@@ -1432,127 +1435,108 @@ pub fn local_history_modal() -> impl IntoElement {
                                         .bg(move || theme().sidebar)
                                         .border_r_1()
                                         .border_color(move || theme().border)
-                                        .child(
-                                            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                                view().w_full().p_2().flex_col().gap_1().child(
-                                                    each(
-                                                        move || {
-                                                            local_history_state()
-                                                                .with(|s| s.entries.clone())
-                                                        },
-                                                        |entry| entry.id,
-                                                        |item, _| {
-                                                            let entry = item.get_untracked();
-                                                            let entry_id = entry.id;
-                                                            let ts_label = format_timestamp_ms(
-                                                                entry.timestamp_ms,
-                                                            );
-                                                            let size_label =
-                                                                format_byte_size(entry.byte_len);
-                                                            let label_opt = entry.label.clone();
-                                                            let selected = move || {
-                                                                local_history_state().with(|s| {
-                                                                    s.selected_id == Some(entry_id)
-                                                                        || (s.selected_id.is_none()
-                                                                            && s.entries
-                                                                                .first()
-                                                                                .is_some_and(|e| {
-                                                                                    e.id == entry_id
-                                                                                }))
-                                                                })
-                                                            };
-                                                            button()
-                                                                .selected(selected)
-                                                                .on_press(move || {
-                                                                    local_history_state().update(
-                                                                        |s| {
-                                                                            s.selected_id =
-                                                                                Some(entry_id);
-                                                                        },
-                                                                    );
-                                                                })
+                                        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                            view().w_full().p_2().flex_col().gap_1().child(each(
+                                                move || {
+                                                    local_history_state()
+                                                        .with(|s| s.entries.clone())
+                                                },
+                                                |entry| entry.id,
+                                                |item, _| {
+                                                    let entry = item.get_untracked();
+                                                    let entry_id = entry.id;
+                                                    let ts_label =
+                                                        format_timestamp_ms(entry.timestamp_ms);
+                                                    let size_label =
+                                                        format_byte_size(entry.byte_len);
+                                                    let label_opt = entry.label.clone();
+                                                    let selected = move || {
+                                                        local_history_state().with(|s| {
+                                                            s.selected_id == Some(entry_id)
+                                                                || (s.selected_id.is_none()
+                                                                    && s.entries
+                                                                        .first()
+                                                                        .is_some_and(|e| {
+                                                                            e.id == entry_id
+                                                                        }))
+                                                        })
+                                                    };
+                                                    button()
+                                                        .selected(selected)
+                                                        .on_press(move || {
+                                                            local_history_state().update(|s| {
+                                                                s.selected_id = Some(entry_id);
+                                                            });
+                                                        })
+                                                        .w_full()
+                                                        .min_w(px(0.0))
+                                                        .p_2()
+                                                        .flex_col()
+                                                        .items_start()
+                                                        .gap_1()
+                                                        .rounded(move || theme().radius)
+                                                        .bg(move || {
+                                                            if selected() {
+                                                                theme().accent
+                                                            } else {
+                                                                theme().card
+                                                            }
+                                                        })
+                                                        .border_1()
+                                                        .border_color(move || {
+                                                            if selected() {
+                                                                theme().ring
+                                                            } else {
+                                                                theme().border
+                                                            }
+                                                        })
+                                                        .hover(|s| s.bg(move || theme().accent))
+                                                        .when_some(label_opt, |btn, lbl| {
+                                                            btn.child(badge_pill(lbl, move || {
+                                                                theme().ring
+                                                            }))
+                                                        })
+                                                        .child(
+                                                            view()
                                                                 .w_full()
-                                                                .min_w(px(0.0))
-                                                                .p_2()
-                                                                .flex_col()
-                                                                .items_start()
+                                                                .flex_row()
+                                                                .items_center()
                                                                 .gap_1()
-                                                                .rounded(move || theme().radius)
-                                                                .bg(move || {
-                                                                    if selected() {
-                                                                        theme().accent
-                                                                    } else {
-                                                                        theme().card
-                                                                    }
-                                                                })
-                                                                .border_1()
-                                                                .border_color(move || {
-                                                                    if selected() {
-                                                                        theme().ring
-                                                                    } else {
-                                                                        theme().border
-                                                                    }
-                                                                })
-                                                                .hover(|s| {
-                                                                    s.bg(move || theme().accent)
-                                                                })
-                                                                .when_some(
-                                                                    label_opt,
-                                                                    |btn, lbl| {
-                                                                        btn.child(badge_pill(
-                                                                            lbl,
-                                                                            move || theme().ring,
-                                                                        ))
+                                                                .child(lucide_icon(
+                                                                    Lucide::Clock,
+                                                                    11.0,
+                                                                    move || {
+                                                                        color(
+                                                                            theme()
+                                                                                .muted_foreground,
+                                                                        )
                                                                     },
-                                                                )
+                                                                ))
                                                                 .child(
-                                                                    view()
-                                                                        .w_full()
-                                                                        .flex_row()
-                                                                        .items_center()
-                                                                        .gap_1()
-                                                                        .child(lucide_icon(
-                                                                            Lucide::Clock,
-                                                                            11.0,
-                                                                            move || {
-                                                                                color(
-                                                                                    theme()
-                                                                                        .muted_foreground,
-                                                                                )
-                                                                            },
-                                                                        ))
-                                                                        .child(
-                                                                            text(ts_label)
-                                                                                .flex_1()
-                                                                                .min_w(px(0.0))
-                                                                                .truncate()
-                                                                                .text_size(px(11.5))
-                                                                                .line_height(
-                                                                                    LineHeight::Normal,
-                                                                                )
-                                                                                .text_color(
-                                                                                    move || {
-                                                                                        theme()
-                                                                                            .foreground
-                                                                                    },
-                                                                                ),
-                                                                        ),
-                                                                )
-                                                                .child(
-                                                                    text(size_label)
-                                                                        .text_size(px(10.5))
+                                                                    text(ts_label)
+                                                                        .flex_1()
+                                                                        .min_w(px(0.0))
+                                                                        .truncate()
+                                                                        .text_size(px(11.5))
                                                                         .line_height(
                                                                             LineHeight::Normal,
                                                                         )
                                                                         .text_color(move || {
-                                                                            theme().muted_foreground
+                                                                            theme().foreground
                                                                         }),
-                                                                )
-                                                        },
-                                                    ),
-                                                ),
-                                            ),
-                                        ),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            text(size_label)
+                                                                .text_size(px(10.5))
+                                                                .line_height(LineHeight::Normal)
+                                                                .text_color(move || {
+                                                                    theme().muted_foreground
+                                                                }),
+                                                        )
+                                                },
+                                            )),
+                                        )),
                                 )
                                 .child(
                                     view()
@@ -1620,32 +1604,30 @@ pub fn local_history_modal() -> impl IntoElement {
                             .gap_3()
                             .border_t_1()
                             .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(when(
-                                        move || local_history_state().with(|s| s.error.is_some()),
-                                        || {
-                                            text(move || {
-                                                local_history_state()
-                                                    .with(|s| s.error.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().destructive)
-                                        },
-                                    )),
-                            )
+                            .child(view().flex_1().min_w(px(0.0)).child(when(
+                                move || local_history_state().with(|s| s.error.is_some()),
+                                || {
+                                    text(move || {
+                                        local_history_state()
+                                            .with(|s| s.error.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().destructive)
+                                },
+                            )))
                             .child(
                                 view()
                                     .flex_shrink_0()
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(secondary_button(tr("modals.close"), close_local_history))
+                                    .child(secondary_button(
+                                        tr("modals.close"),
+                                        close_local_history,
+                                    ))
                                     .child(
                                         button()
                                             .disabled(move || selected_history_entry().is_none())
@@ -1668,745 +1650,13 @@ pub fn local_history_modal() -> impl IntoElement {
                                                 s.outline(px(2.0))
                                                     .outline_color(move || theme().ring)
                                             })
-                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
-                                                color(theme().primary_foreground)
-                                            }))
+                                            .child(lucide_icon(
+                                                Lucide::RotateCcw,
+                                                13.5,
+                                                move || color(theme().primary_foreground),
+                                            ))
                                             .child(
                                                 text(tr("modals.history_restore"))
-                                                    .text_size(px(12.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().primary_foreground),
-                                            ),
-                                    ),
-                            ),
-                    ),
-            )
-        },
-    )
-}
-
-// ── 4. Git 文件历史与差异/回滚弹窗 ───────────────────────────────────────────
-
-#[derive(Clone)]
-struct GitModalState {
-    loaded_key: Option<(usize, String)>,
-    file_idx: usize,
-    full_path: PathBuf,
-    rel_path: String,
-    language: Option<SharedString>,
-    current_content: String,
-    commits: Vec<GitCommitEntry>,
-    selected_commit: Option<String>,
-    workspace_patch: String,
-    fallback_patch: Option<String>,
-    commit_old_content: Option<String>,
-    diff_layout: DiffLayout,
-    error: Option<SharedString>,
-}
-
-impl Default for GitModalState {
-    fn default() -> Self {
-        Self {
-            loaded_key: None,
-            file_idx: 0,
-            full_path: PathBuf::new(),
-            rel_path: String::new(),
-            language: None,
-            current_content: String::new(),
-            commits: Vec::new(),
-            selected_commit: None,
-            workspace_patch: String::new(),
-            fallback_patch: None,
-            commit_old_content: None,
-            diff_layout: DiffLayout::Split,
-            error: None,
-        }
-    }
-}
-
-fn git_state() -> Signal<GitModalState> {
-    global::<GitModalState>()
-}
-
-fn load_git_modal_for(idx: usize, action: String) {
-    let services = app_services();
-    let root = store::current_project_root();
-    let Some((full_path, rel_path, language, current_content)) = store::file_info_at(idx) else {
-        git_state().update(|s| {
-            s.loaded_key = Some((idx, action));
-            s.file_idx = idx;
-            s.full_path = PathBuf::new();
-            s.rel_path.clear();
-            s.language = None;
-            s.current_content.clear();
-            s.commits.clear();
-            s.selected_commit = None;
-            s.workspace_patch.clear();
-            s.fallback_patch = None;
-            s.commit_old_content = None;
-            s.error = Some("File metadata unavailable".into());
-        });
-        return;
-    };
-
-    let mut error: Option<SharedString> = None;
-    let commits = match services.project.git_file_history(&root, &rel_path, 30) {
-        Ok(list) => list,
-        Err(err) => {
-            error = Some(err.to_string().into());
-            Vec::new()
-        }
-    };
-
-    let workspace_patch = match services.project.git_diff_file(&root, &rel_path, None) {
-        Ok(diff) => diff,
-        Err(err) => {
-            if error.is_none() && !commits.is_empty() {
-                error = Some(err.to_string().into());
-            }
-            String::new()
-        }
-    };
-
-    let mut selected_commit = None;
-    let mut commit_old_content = None;
-    let mut fallback_patch = None;
-
-    if action == "git_history" && !commits.is_empty() {
-        let first_hash = commits[0].hash.clone();
-        match services
-            .project
-            .git_show_file_at_commit(&root, &rel_path, &first_hash)
-        {
-            Ok(old_text) => {
-                selected_commit = Some(first_hash);
-                commit_old_content = Some(old_text);
-            }
-            Err(err) => {
-                selected_commit = Some(first_hash.clone());
-                if let Ok(patch) = services
-                    .project
-                    .git_diff_file(&root, &rel_path, Some(&first_hash))
-                    && !patch.trim().is_empty()
-                {
-                    fallback_patch = Some(patch);
-                } else {
-                    error = Some(err.to_string().into());
-                }
-            }
-        }
-    } else if workspace_patch.trim().is_empty() && !commits.is_empty() {
-        // 工作区与磁盘一致时尝试读取 HEAD 内容，以便直接对比尚未保存到磁盘的编辑器缓冲改动
-        if let Ok(head_text) = services
-            .project
-            .git_show_file_at_commit(&root, &rel_path, "HEAD")
-        {
-            commit_old_content = Some(head_text);
-        }
-    }
-
-    git_state().update(|s| {
-        s.loaded_key = Some((idx, action));
-        s.file_idx = idx;
-        s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
-        s.full_path = full_path;
-        s.rel_path = rel_path;
-        s.current_content = current_content;
-        s.commits = commits;
-        s.selected_commit = selected_commit;
-        s.workspace_patch = workspace_patch;
-        s.fallback_patch = fallback_patch;
-        s.commit_old_content = commit_old_content;
-        s.error = error;
-    });
-}
-
-fn select_git_commit(hash: String) {
-    let rel_path = git_state().with_untracked(|s| s.rel_path.clone());
-    if rel_path.is_empty() {
-        return;
-    }
-    let services = app_services();
-    let root = store::current_project_root();
-    match services
-        .project
-        .git_show_file_at_commit(&root, &rel_path, &hash)
-    {
-        Ok(old_text) => {
-            git_state().update(|s| {
-                s.selected_commit = Some(hash);
-                s.commit_old_content = Some(old_text);
-                s.fallback_patch = None;
-                s.error = None;
-            });
-        }
-        Err(err) => {
-            let patch = services
-                .project
-                .git_diff_file(&root, &rel_path, Some(&hash))
-                .ok()
-                .filter(|p| !p.trim().is_empty());
-            git_state().update(|s| {
-                s.selected_commit = Some(hash);
-                s.commit_old_content = None;
-                s.error = if patch.is_some() {
-                    None
-                } else {
-                    Some(err.to_string().into())
-                };
-                s.fallback_patch = patch;
-            });
-        }
-    }
-}
-
-fn select_git_workspace_diff() {
-    let (rel_path, has_commits) =
-        git_state().with_untracked(|s| (s.rel_path.clone(), !s.commits.is_empty()));
-    if rel_path.is_empty() {
-        return;
-    }
-    let services = app_services();
-    let root = store::current_project_root();
-    match services.project.git_diff_file(&root, &rel_path, None) {
-        Ok(diff) => {
-            let head_content = if diff.trim().is_empty() && has_commits {
-                services
-                    .project
-                    .git_show_file_at_commit(&root, &rel_path, "HEAD")
-                    .ok()
-            } else {
-                None
-            };
-            git_state().update(|s| {
-                s.selected_commit = None;
-                s.workspace_patch = diff;
-                s.fallback_patch = None;
-                s.commit_old_content = head_content;
-                s.error = None;
-            });
-        }
-        Err(err) => {
-            git_state().update(|s| {
-                s.selected_commit = None;
-                s.fallback_patch = None;
-                s.commit_old_content = None;
-                s.error = Some(err.to_string().into());
-            });
-        }
-    }
-}
-
-fn rollback_git_workspace_changes() {
-    let (idx, full_path, rel_path) =
-        git_state().with_untracked(|s| (s.file_idx, s.full_path.clone(), s.rel_path.clone()));
-    if rel_path.is_empty() {
-        return;
-    }
-    let services = app_services();
-    let root = store::current_project_root();
-    if let Err(err) = services.project.git_rollback_file(&root, &rel_path) {
-        git_state().update(|s| s.error = Some(err.to_string().into()));
-        return;
-    }
-    let disk_content = match services.project.read_project_file(&full_path) {
-        Ok(text) => text,
-        Err(err) => match std::fs::read_to_string(&full_path) {
-            Ok(text) => text,
-            Err(_) => {
-                git_state().update(|s| s.error = Some(err.to_string().into()));
-                return;
-            }
-        },
-    };
-    let status_msg = format!("{}: {rel_path}", nsh_core::t!("modals.git_rollback"));
-    store::apply_restored_file_content(idx, disk_content.clone(), status_msg);
-    store::refresh_git_branch();
-
-    let next_patch = services
-        .project
-        .git_diff_file(&root, &rel_path, None)
-        .unwrap_or_default();
-    let commits = services
-        .project
-        .git_file_history(&root, &rel_path, 30)
-        .unwrap_or_default();
-    let head_content = if next_patch.trim().is_empty() && !commits.is_empty() {
-        services
-            .project
-            .git_show_file_at_commit(&root, &rel_path, "HEAD")
-            .ok()
-    } else {
-        None
-    };
-
-    git_state().update(|s| {
-        s.current_content = disk_content;
-        s.commits = commits;
-        s.selected_commit = None;
-        s.workspace_patch = next_patch;
-        s.fallback_patch = None;
-        s.commit_old_content = head_content;
-        s.error = None;
-    });
-}
-
-fn close_git_modal() {
-    git_state().update(|s| {
-        s.loaded_key = None;
-        s.error = None;
-    });
-    store::close_git_modal();
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitViewMode {
-    Empty,
-    Patch,
-    TwoTexts,
-}
-
-fn active_git_view_mode() -> GitViewMode {
-    git_state().with(|s| {
-        if s.selected_commit.is_some() {
-            if s.commit_old_content.is_some() {
-                GitViewMode::TwoTexts
-            } else if s.fallback_patch.as_ref().is_some_and(|p| !p.trim().is_empty())
-                || !s.workspace_patch.trim().is_empty()
-            {
-                GitViewMode::Patch
-            } else {
-                GitViewMode::Empty
-            }
-        } else if !s.workspace_patch.trim().is_empty() {
-            GitViewMode::Patch
-        } else if s.commit_old_content.is_some() {
-            GitViewMode::TwoTexts
-        } else {
-            GitViewMode::Empty
-        }
-    })
-}
-
-fn active_git_patch_text() -> String {
-    git_state().with(|s| {
-        s.fallback_patch
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or(s.workspace_patch.as_str())
-            .to_owned()
-    })
-}
-
-/// Git 提交历史、文件差异对比与工作区回滚弹窗。
-pub fn git_modal() -> impl IntoElement {
-    when(
-        move || store::git_modal().is_some(),
-        || {
-            effect(move || {
-                if let Some((idx, action)) = store::git_modal() {
-                    untracked(move || {
-                        let needs_load = git_state()
-                            .with_untracked(|s| s.loaded_key.as_ref() != Some(&(idx, action.clone())));
-                        if needs_load {
-                            load_git_modal_for(idx, action);
-                        }
-                    });
-                }
-            });
-
-            cleanup(|| {
-                if let Some(sig) = try_global::<GitModalState>() {
-                    sig.update(|s| s.loaded_key = None);
-                }
-            });
-
-            modal_backdrop(
-                modal_shell(780.0)
-                    .h(px(500.0))
-                    .p_0()
-                    .gap_0()
-                    .overflow_hidden()
-                    .child(
-                        view()
-                            .w_full()
-                            .px_5()
-                            .pt_3p5()
-                            .pb_3()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .child(
-                                        view()
-                                            .w(px(30.0))
-                                            .h(px(30.0))
-                                            .flex_shrink_0()
-                                            .rounded(move || theme().radius)
-                                            .bg(move || theme().muted)
-                                            .border_1()
-                                            .border_color(move || theme().border)
-                                            .items_center()
-                                            .justify_center()
-                                            .child(lucide_icon(Lucide::GitBranch, 15.0, move || {
-                                                color(theme().ring)
-                                            })),
-                                    )
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                text(tr("modals.git_title"))
-                                                    .truncate()
-                                                    .text_size(px(14.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(move || theme().popover_foreground),
-                                            )
-                                            .child(
-                                                text(move || git_state().with(|s| s.rel_path.clone()))
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || theme().muted_foreground),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_shrink_0()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(secondary_icon_button(
-                                        Lucide::GitCompare,
-                                        tr("modals.git_compare_ws"),
-                                        select_git_workspace_diff,
-                                    ))
-                                    .child(icon_button(
-                                        Lucide::X,
-                                        tr("modals.close"),
-                                        || false,
-                                        close_git_modal,
-                                    )),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_1()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .flex_row()
-                            .child(
-                                view()
-                                    .w(px(250.0))
-                                    .h_full()
-                                    .min_h(px(0.0))
-                                    .flex_col()
-                                    .bg(move || theme().sidebar)
-                                    .border_r_1()
-                                    .border_color(move || theme().border)
-                                    .child(
-                                        scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                            view()
-                                                .w_full()
-                                                .p_2()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(when(
-                                                    move || {
-                                                        git_state().with(|s| s.commits.is_empty())
-                                                    },
-                                                    || {
-                                                        text(tr("modals.git_empty"))
-                                                            .p_2()
-                                                            .text_size(px(12.0))
-                                                            .line_height(LineHeight::Normal)
-                                                            .text_color(move || {
-                                                                theme().muted_foreground
-                                                            })
-                                                    },
-                                                ))
-                                                .child(each(
-                                                    move || git_state().with(|s| s.commits.clone()),
-                                                    |c| c.hash.clone(),
-                                                    |item, _| {
-                                                        let c = item.get_untracked();
-                                                        let hash_match = c.hash.clone();
-                                                        let hash_press = c.hash.clone();
-                                                        let short_hash = c.short_hash.clone();
-                                                        let message = c.message.clone();
-                                                        let meta =
-                                                            format!("{} · {}", c.author, c.date);
-                                                        let selected = move || {
-                                                            git_state().with(|s| {
-                                                                s.selected_commit.as_deref()
-                                                                    == Some(hash_match.as_str())
-                                                            })
-                                                        };
-                                                        let selected_bg = selected.clone();
-                                                        let selected_border = selected.clone();
-                                                        button()
-                                                            .selected(selected)
-                                                            .on_press(move || {
-                                                                select_git_commit(
-                                                                    hash_press.clone(),
-                                                                );
-                                                            })
-                                                            .w_full()
-                                                            .min_w(px(0.0))
-                                                            .p_2()
-                                                            .flex_col()
-                                                            .items_start()
-                                                            .gap_1()
-                                                            .rounded(move || theme().radius)
-                                                            .bg(move || {
-                                                                if selected_bg() {
-                                                                    theme().accent
-                                                                } else {
-                                                                    theme().card
-                                                                }
-                                                            })
-                                                            .border_1()
-                                                            .border_color(move || {
-                                                                if selected_border() {
-                                                                    theme().ring
-                                                                } else {
-                                                                    theme().border
-                                                                }
-                                                            })
-                                                            .hover(|s| {
-                                                                s.bg(move || theme().accent)
-                                                            })
-                                                            .child(
-                                                                view()
-                                                                    .w_full()
-                                                                    .flex_row()
-                                                                    .items_center()
-                                                                    .gap_1p5()
-                                                                    .child(lucide_icon(
-                                                                        Lucide::GitCommitHorizontal,
-                                                                        12.0,
-                                                                        move || {
-                                                                            color(theme().ring)
-                                                                        },
-                                                                    ))
-                                                                    .child(version_badge(
-                                                                        short_hash,
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                text(message)
-                                                                    .w_full()
-                                                                    .truncate()
-                                                                    .text_size(px(12.0))
-                                                                    .line_height(LineHeight::Normal)
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(move || {
-                                                                        theme().foreground
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                text(meta)
-                                                                    .w_full()
-                                                                    .truncate()
-                                                                    .text_size(px(10.5))
-                                                                    .line_height(LineHeight::Normal)
-                                                                    .text_color(move || {
-                                                                        theme().muted_foreground
-                                                                    }),
-                                                            )
-                                                    },
-                                                )),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .h_full()
-                                    .min_w(px(0.0))
-                                    .min_h(px(0.0))
-                                    .flex_col()
-                                    .child(diff_layout_toggle_bar(
-                                        move || -> SharedString {
-                                            git_state().with(|s| {
-                                                if let Some(ref hash) = s.selected_commit {
-                                                    if let Some(c) =
-                                                        s.commits.iter().find(|c| &c.hash == hash)
-                                                    {
-                                                        format!("{} — {}", c.short_hash, c.message)
-                                                    } else {
-                                                        hash.clone()
-                                                    }
-                                                } else {
-                                                    nsh_core::t!("modals.git_compare_ws")
-                                                }
-                                            })
-                                            .into()
-                                        },
-                                        || git_state().with(|s| s.diff_layout),
-                                        |layout| {
-                                            git_state().update(|s| s.diff_layout = layout);
-                                        },
-                                    ))
-                                    .child(when(
-                                        move || active_git_view_mode() == GitViewMode::Empty,
-                                        || {
-                                            view()
-                                                .flex_1()
-                                                .w_full()
-                                                .min_w(px(0.0))
-                                                .min_h(px(0.0))
-                                                .p_6()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(empty_state_card(
-                                                    Lucide::GitBranch,
-                                                    tr("modals.git_empty"),
-                                                    move || {
-                                                        git_state().with(|s| s.rel_path.clone())
-                                                    },
-                                                ))
-                                        },
-                                    ))
-                                    .child(when(
-                                        move || active_git_view_mode() == GitViewMode::Patch,
-                                        || {
-                                            diff_view()
-                                                .flex_1()
-                                                .w_full()
-                                                .h_full()
-                                                .min_w(px(0.0))
-                                                .min_h(px(0.0))
-                                                .layout(move || {
-                                                    git_state().with(|s| s.diff_layout)
-                                                })
-                                                .language(move || {
-                                                    git_state().with(|s| s.language.clone())
-                                                })
-                                                .patch(move || -> Option<SharedString> {
-                                                    Some(SharedString::from(
-                                                        active_git_patch_text(),
-                                                    ))
-                                                })
-                                        },
-                                    ))
-                                    .child(when(
-                                        move || active_git_view_mode() == GitViewMode::TwoTexts,
-                                        || {
-                                            diff_view()
-                                                .flex_1()
-                                                .w_full()
-                                                .h_full()
-                                                .min_w(px(0.0))
-                                                .min_h(px(0.0))
-                                                .layout(move || {
-                                                    git_state().with(|s| s.diff_layout)
-                                                })
-                                                .language(move || {
-                                                    git_state().with(|s| s.language.clone())
-                                                })
-                                                .old_value(move || -> Option<SharedString> {
-                                                    git_state().with(|s| {
-                                                        s.commit_old_content
-                                                            .as_ref()
-                                                            .map(|t| SharedString::from(t.clone()))
-                                                    })
-                                                })
-                                                .new_value(move || -> Option<SharedString> {
-                                                    git_state().with(|s| {
-                                                        Some(SharedString::from(
-                                                            s.current_content.clone(),
-                                                        ))
-                                                    })
-                                                })
-                                        },
-                                    )),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .w_full()
-                            .px_5()
-                            .py_3()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .border_t_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(when(
-                                        move || git_state().with(|s| s.error.is_some()),
-                                        || {
-                                            text(move || {
-                                                git_state()
-                                                    .with(|s| s.error.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().destructive)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                view()
-                                    .flex_shrink_0()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(secondary_button(tr("modals.close"), close_git_modal))
-                                    .child(
-                                        button()
-                                            .disabled(move || {
-                                                git_state().with(|s| s.rel_path.is_empty())
-                                            })
-                                            .on_press(rollback_git_workspace_changes)
-                                            .h(px(28.0))
-                                            .px_2p5()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_1p5()
-                                            .rounded(move || theme().radius)
-                                            .bg(move || theme().destructive)
-                                            .hover(|s| s.opacity(0.9))
-                                            .active(|s| s.opacity(0.8))
-                                            .style_when(
-                                                move || {
-                                                    git_state().with(|s| s.rel_path.is_empty())
-                                                },
-                                                |s| s.opacity(0.45),
-                                            )
-                                            .focus_visible(|s| {
-                                                s.outline(px(2.0))
-                                                    .outline_color(move || theme().ring)
-                                            })
-                                            .child(lucide_icon(Lucide::RotateCcw, 13.5, move || {
-                                                color(theme().primary_foreground)
-                                            }))
-                                            .child(
-                                                text(tr("modals.git_rollback"))
                                                     .text_size(px(12.5))
                                                     .line_height(LineHeight::Normal)
                                                     .font_weight(FontWeight::MEDIUM)
@@ -2423,7 +1673,6 @@ pub fn git_modal() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use open_deveco_core::LanguageId;
-    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
@@ -2459,10 +1708,6 @@ mod tests {
         cloned: Vec<(String, PathBuf)>,
         clone_error: Option<String>,
         history_entries: Vec<LocalHistoryEntry>,
-        commits: Vec<GitCommitEntry>,
-        diff_patch: String,
-        commit_contents: HashMap<String, String>,
-        rolled_back: Vec<String>,
         disk_content: String,
     }
 
@@ -2583,7 +1828,10 @@ mod tests {
                     id: next_id,
                     file_path: rel.to_owned(),
                     timestamp_ms: 1_700_000_000_000 + next_id * 1000,
-                    label: label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned),
+                    label: label
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned),
                     byte_len: content.len(),
                     content: content.to_owned(),
                 },
@@ -2598,32 +1846,9 @@ mod tests {
             if let Some(ref err) = st.clone_error {
                 return Err(CoreError::ProcessFailed(err.clone()));
             }
-            st.cloned.push((repo_url.to_owned(), target_dir.to_path_buf()));
+            st.cloned
+                .push((repo_url.to_owned(), target_dir.to_path_buf()));
             let _ = fs::create_dir_all(target_dir);
-            Ok(())
-        }
-        fn git_file_history(&self, _: &Path, _: &str, _: usize) -> CoreResult<Vec<GitCommitEntry>> {
-            Ok(self.0.lock().unwrap().commits.clone())
-        }
-        fn git_diff_file(&self, _: &Path, _: &str, _: Option<&str>) -> CoreResult<String> {
-            Ok(self.0.lock().unwrap().diff_patch.clone())
-        }
-        fn git_show_file_at_commit(
-            &self,
-            _: &Path,
-            _: &str,
-            commit: &str,
-        ) -> CoreResult<String> {
-            self.0
-                .lock()
-                .unwrap()
-                .commit_contents
-                .get(commit)
-                .cloned()
-                .ok_or_else(|| CoreError::InvalidInput(format!("missing commit {commit}")))
-        }
-        fn git_rollback_file(&self, _: &Path, rel: &str) -> CoreResult<()> {
-            self.0.lock().unwrap().rolled_back.push(rel.to_owned());
             Ok(())
         }
     }
@@ -2759,7 +1984,11 @@ mod tests {
                 notes: String::new(),
             }
         }
-        fn build_command_preview(&self, _: &Path, _: &ToolchainSettings) -> CoreResult<Vec<String>> {
+        fn build_command_preview(
+            &self,
+            _: &Path,
+            _: &ToolchainSettings,
+        ) -> CoreResult<Vec<String>> {
             Err(CoreError::NotImplemented(self.1))
         }
     }
@@ -2814,17 +2043,11 @@ mod tests {
                         button()
                             .on_press(|| store::open_local_history_stub(0, "show_history"))
                             .child(text("__open_local_history")),
-                    )
-                    .child(
-                        button()
-                            .on_press(|| store::open_git_stub(0, "git_history"))
-                            .child(text("__open_git")),
                     ),
             )
             .child(new_project_modal())
             .child(clone_repo_modal())
             .child(local_history_modal())
-            .child(git_modal())
     }
 
     #[test]
@@ -2844,7 +2067,10 @@ mod tests {
         assert_eq!(derive_repo_dir_name("   "), None);
 
         assert_eq!(format_timestamp_ms(0), "--");
-        assert_eq!(format_timestamp_ms(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
+        assert_eq!(
+            format_timestamp_ms(1_700_000_000_000),
+            "2023-11-14 22:13:20 UTC"
+        );
         assert_eq!(format_byte_size(512), "512 B");
         assert_eq!(format_byte_size(2048), "2.0 KB");
     }
@@ -2911,17 +2137,14 @@ mod tests {
         app.wait_until("clone finished", Duration::from_secs(3), |_| {
             !state.lock().unwrap().cloned.is_empty()
         })?;
-        assert_eq!(
-            state.lock().unwrap().cloned[0].1,
-            temp_dir.join("docs")
-        );
+        assert_eq!(state.lock().unwrap().cloned[0].1, temp_dir.join("docs"));
 
         let _ = fs::remove_dir_all(&temp_dir);
         Ok(())
     }
 
     #[test]
-    fn local_history_and_git_modals_render_diff_and_restore_in_headless() -> Result<(), String> {
+    fn local_history_modal_renders_in_headless() -> Result<(), String> {
         let _lock = MODAL_TEST_LOCK.lock().unwrap();
         let state = Arc::new(Mutex::new(MockProjectState {
             history_entries: vec![LocalHistoryEntry {
@@ -2932,15 +2155,6 @@ mod tests {
                 byte_len: 12,
                 content: "old snapshot".to_owned(),
             }],
-            commits: vec![GitCommitEntry {
-                hash: "abc123456".to_owned(),
-                short_hash: "abc1234".to_owned(),
-                author: "Tester".to_owned(),
-                date: "2026-12-16".to_owned(),
-                message: "init page".to_owned(),
-            }],
-            diff_patch: "--- a/Index.ets\n+++ b/Index.ets\n@@ -1 +1 @@\n-old\n+new\n".to_owned(),
-            commit_contents: HashMap::from([("abc123456".to_owned(), "commit old".to_owned())]),
             disk_content: "rolled back content".to_owned(),
             ..Default::default()
         }));
@@ -2958,12 +2172,6 @@ mod tests {
         app.wait_for("本地历史记录")?;
         app.press("关闭")?;
 
-        // Open Git modal
-        app.wait_for("__open_git")?;
-        app.press("__open_git")?;
-        app.wait_for("Git 文件历史与差异")?;
-        app.wait_for("对比工作区改动")?;
-        app.press("关闭")?;
         Ok(())
     }
 }

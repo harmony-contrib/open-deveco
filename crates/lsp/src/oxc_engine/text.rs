@@ -70,7 +70,11 @@ pub(super) fn extract_word_at(content: &str, pos: TextPosition) -> Option<String
     extract_word_range(&chars, idx, is_word)
 }
 
-fn extract_word_range(chars: &[char], idx: usize, is_word: impl Fn(char) -> bool) -> Option<String> {
+fn extract_word_range(
+    chars: &[char],
+    idx: usize,
+    is_word: impl Fn(char) -> bool,
+) -> Option<String> {
     let mut start = idx;
     while start > 0 && is_word(chars[start - 1]) {
         start -= 1;
@@ -83,7 +87,10 @@ fn extract_word_range(chars: &[char], idx: usize, is_word: impl Fn(char) -> bool
     (!s.is_empty()).then_some(s)
 }
 
-pub(super) fn extract_completion_prefix(content: &str, pos: TextPosition) -> (String, Option<char>) {
+pub(super) fn extract_completion_prefix(
+    content: &str,
+    pos: TextPosition,
+) -> (String, Option<char>) {
     let Some(line) = content.lines().nth(pos.line as usize) else {
         return (String::new(), None);
     };

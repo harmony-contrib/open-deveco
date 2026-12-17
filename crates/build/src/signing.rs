@@ -17,16 +17,10 @@ use crate::runner::push_stream_line;
 pub fn parse_signing_configs(workspace_root: &Path) -> CoreResult<Vec<SigningConfig>> {
     let profile_path = workspace_root.join("build-profile.json5");
     let raw = fs::read_to_string(&profile_path).map_err(|err| {
-        CoreError::InvalidInput(format!(
-            "cannot read {}: {err}",
-            profile_path.display()
-        ))
+        CoreError::InvalidInput(format!("cannot read {}: {err}", profile_path.display()))
     })?;
     let val: Value = json5::from_str(&raw).map_err(|err| {
-        CoreError::InvalidInput(format!(
-            "failed to parse {}: {err}",
-            profile_path.display()
-        ))
+        CoreError::InvalidInput(format!("failed to parse {}: {err}", profile_path.display()))
     })?;
 
     let mut out = Vec::new();
@@ -154,9 +148,7 @@ pub(crate) fn sign_artifact(
     })?;
 
     let store_password = cfg.store_password.unwrap_or_default();
-    let key_password = cfg
-        .key_password
-        .unwrap_or_else(|| store_password.clone());
+    let key_password = cfg.key_password.unwrap_or_else(|| store_password.clone());
     let alg_name = cfg.sign_alg.as_deref().unwrap_or("SHA256withECDSA");
     let algorithm: SigningAlgorithm = alg_name.parse().map_err(|err| {
         CoreError::InvalidInput(format!("unsupported signing algorithm '{alg_name}': {err}"))
@@ -211,8 +203,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use hapsigner::cert_tools::{
-        CA_VALIDITY_DAYS, END_CERTIFICATE_VALIDITY_DAYS, IssuanceParameters, generate_end_certificate,
-        generate_root_ca, public_key_from_der,
+        CA_VALIDITY_DAYS, END_CERTIFICATE_VALIDITY_DAYS, IssuanceParameters,
+        generate_end_certificate, generate_root_ca, public_key_from_der,
     };
     use hapsigner::{
         ApplicationVerifier, CertificateSignatureAlgorithm, IssuingKey, KeySize, KeystoreEntry,

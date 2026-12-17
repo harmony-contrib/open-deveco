@@ -4,6 +4,92 @@ use super::{Catalog, Extension, VcsChange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Local editor overlays are never sent to a provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitEditorInfo {
+    pub changes: Vec<GitLineChange>,
+    pub annotations: Vec<BlameLine>,
+}
+
+/// Zero-based lines in the current buffer. Deletions mark the gap at `start`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitLineChange {
+    pub start: u32,
+    pub removed: u32,
+    pub added: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HunkAction {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHunk {
+    pub header: String,
+    /// Byte range within the exact rendered patch, including the @@ header.
+    pub range: std::ops::Range<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GitRef {
+    pub kind: RefKind,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AuthorFilter {
+    #[default]
+    All,
+    /// Resolve the configured identity separately in every worktree.
+    Me,
+    Text(String),
+}
+
+/// Applied by Git before paging the native log.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogFilter {
+    pub author: AuthorFilter,
+    pub days: Option<u16>,
+    pub merges: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphRow {
+    pub timestamp: i64,
+    pub parents: Vec<String>,
+    pub refs: String,
+    pub commit: Commit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeDocument {
+    pub current: String,
+    pub incoming: String,
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+    pub working: Option<String>,
+    pub regions: Vec<ConflictRegion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictRegion {
+    pub range: std::ops::Range<usize>,
+    pub ours: String,
+    pub theirs: String,
+    pub base: Option<String>,
+}
+
 pub const POINT: &str = "vcs.provider";
 pub const READ: &str = "extension.vcs.provider";
 pub const GIT_READ: &str = "vcs.read";
@@ -13,24 +99,158 @@ pub const WRITE: &str = "vcs.write";
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
     Status,
-    Diff { path: String, staged: bool },
-    History { path: Option<String> },
-    Blame { path: String },
+    Diff {
+        path: String,
+        staged: bool,
+    },
+    History {
+        path: Option<String>,
+    },
+    Blame {
+        path: String,
+    },
     Branches,
-    Conflict { path: String },
-    Stage { path: String },
-    Unstage { path: String },
-    Resolve { path: String },
-    Commit { message: String },
-    CreateBranch { name: String },
-    SwitchBranch { name: String },
-    MergeBranch { name: String },
+    Conflict {
+        path: String,
+    },
+    Stage {
+        path: String,
+    },
+    Unstage {
+        path: String,
+    },
+    Resolve {
+        path: String,
+    },
+    Commit {
+        message: String,
+    },
+    CreateBranch {
+        name: String,
+    },
+    SwitchBranch {
+        name: String,
+    },
+    MergeBranch {
+        name: String,
+    },
+    // Host-only extensions. The v1 guest protocol and grants stay unchanged.
+    #[serde(skip)]
+    Inspect {
+        path: String,
+        staged: bool,
+    },
+    #[serde(skip)]
+    Hunk {
+        path: String,
+        action: HunkAction,
+        index: usize,
+        snapshot: std::sync::Arc<str>,
+    },
+    #[serde(skip)]
+    Discard {
+        path: String,
+    },
+    #[serde(skip)]
+    Amend {
+        message: String,
+    },
+    #[serde(skip)]
+    CommitFile {
+        path: String,
+        message: String,
+    },
+    #[serde(skip)]
+    DeleteBranch {
+        name: String,
+    },
+    #[serde(skip)]
+    Graph,
+    #[serde(skip)]
+    References,
+    #[serde(skip)]
+    Track {
+        name: String,
+    },
+    #[serde(skip)]
+    GraphPage {
+        skip: usize,
+        path: Option<String>,
+        branch: Option<GitRef>,
+        filter: LogFilter,
+    },
+    #[serde(skip)]
+    CommitFiles {
+        id: String,
+        from: Option<String>,
+    },
+    #[serde(skip)]
+    CompareCommits {
+        from: String,
+        to: String,
+        path: Option<String>,
+    },
+    #[serde(skip)]
+    Merge {
+        name: String,
+    },
+    #[serde(skip)]
+    MergeEditor {
+        path: String,
+    },
+    #[serde(skip)]
+    SaveResolution {
+        path: String,
+        original: std::sync::Arc<MergeDocument>,
+        result: Option<String>,
+    },
+    #[serde(skip)]
+    MergeState,
+    #[serde(skip)]
+    AbortMerge,
+    #[serde(skip)]
+    CommitDiff {
+        id: String,
+        path: Option<String>,
+    },
+    #[serde(skip)]
+    Compare {
+        path: String,
+        id: Option<String>,
+    },
+    #[serde(skip)]
+    Fetch,
+    #[serde(skip)]
+    Pull,
+    #[serde(skip)]
+    Push,
 }
 
 impl Operation {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Status => "status",
+            Self::Inspect { .. } => "inspect",
+            Self::Hunk { .. } => "hunk",
+            Self::Discard { .. } => "discard",
+            Self::Amend { .. } => "amend",
+            Self::CommitFile { .. } => "commitFile",
+            Self::DeleteBranch { .. } => "deleteBranch",
+            Self::References => "references",
+            Self::Track { .. } => "track",
+            Self::Graph | Self::GraphPage { .. } => "graph",
+            Self::CommitFiles { .. } => "commitFiles",
+            Self::CompareCommits { .. } => "compareCommits",
+            Self::Merge { .. } => "merge",
+            Self::MergeEditor { .. } => "mergeEditor",
+            Self::SaveResolution { .. } => "saveResolution",
+            Self::MergeState => "mergeState",
+            Self::AbortMerge => "abortMerge",
+            Self::CommitDiff { .. } => "commitDiff",
+            Self::Compare { .. } => "compare",
+            Self::Fetch => "fetch",
+            Self::Pull => "pull",
+            Self::Push => "push",
             Self::Diff { .. } => "diff",
             Self::History { .. } => "history",
             Self::Blame { .. } => "blame",
@@ -47,18 +267,28 @@ impl Operation {
     }
 
     pub fn writes(&self) -> bool {
-        WRITES.contains(&self.name())
+        WRITES.contains(&self.name()) || LOCAL_WRITES.contains(&self.name())
     }
 
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::Stage { path }
             | Self::Unstage { path }
+            | Self::Hunk { path, .. }
+            | Self::MergeEditor { path }
+            | Self::SaveResolution { path, .. }
+            | Self::Discard { path }
+            | Self::Inspect { path, .. }
+            | Self::Compare { path, .. }
+            | Self::CommitFile { path, .. }
             | Self::Resolve { path }
             | Self::Conflict { path }
             | Self::Blame { path }
             | Self::Diff { path, .. } => Some(path),
-            Self::History { path } => path.as_deref(),
+            Self::History { path }
+            | Self::GraphPage { path, .. }
+            | Self::CompareCommits { path, .. }
+            | Self::CommitDiff { path, .. } => path.as_deref(),
             _ => None,
         }
     }
@@ -86,6 +316,7 @@ pub struct Preview {
     pub generation: u64,
     pub operation: Operation,
     pub detail: String,
+    pub patch: Option<String>,
     pub revision: String,
     pub target_revision: Option<String>,
 }
@@ -136,6 +367,30 @@ pub enum Response {
         theirs: Option<String>,
     },
     #[serde(skip)]
+    Patch {
+        patch: std::sync::Arc<str>,
+        hunks: Vec<GitHunk>,
+    },
+    #[serde(skip)]
+    References {
+        items: Vec<GitRef>,
+    },
+    #[serde(skip)]
+    Graph {
+        rows: Vec<GraphRow>,
+        more: bool,
+    },
+    #[serde(skip)]
+    CommitFiles {
+        files: Vec<VcsChange>,
+    },
+    #[serde(skip)]
+    MergeEditor(std::sync::Arc<MergeDocument>),
+    #[serde(skip)]
+    MergeState {
+        active: bool,
+    },
+    #[serde(skip)]
     Preview(Preview),
     #[serde(skip)]
     Applied {
@@ -143,6 +398,31 @@ pub enum Response {
     },
 }
 
+const LOCAL_READS: &[&str] = &[
+    "references",
+    "mergeEditor",
+    "mergeState",
+    "commitFiles",
+    "compareCommits",
+    "inspect",
+    "graph",
+    "commitDiff",
+    "compare",
+];
+const LOCAL_WRITES: &[&str] = &[
+    "track",
+    "merge",
+    "abortMerge",
+    "saveResolution",
+    "hunk",
+    "discard",
+    "amend",
+    "commitFile",
+    "deleteBranch",
+    "fetch",
+    "pull",
+    "push",
+];
 const READS: &[&str] = &["status", "diff", "history", "branches", "conflict", "blame"];
 const WRITES: &[&str] = &[
     "stage",
@@ -175,7 +455,13 @@ impl Provider {
             id: String::new(),
             title: "Git".into(),
             git: false,
-            operations: READS.iter().chain(WRITES).map(|s| s.to_string()).collect(),
+            operations: READS
+                .iter()
+                .chain(WRITES)
+                .chain(LOCAL_READS)
+                .chain(LOCAL_WRITES)
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }
@@ -282,6 +568,23 @@ mod tests {
     }
 
     #[test]
+    fn native_git_commands_cannot_cross_provider_boundary() {
+        for operation in [
+            Operation::Push,
+            Operation::AbortMerge,
+            Operation::Merge {
+                name: "feature".into(),
+            },
+            Operation::References,
+        ] {
+            assert!(Provider::git().supports(operation.name()));
+            assert!(serde_json::to_string(&operation).is_err());
+            let data = serde_json::json!({"operation":operation.name()});
+            assert!(serde_json::from_value::<Operation>(data).is_err());
+        }
+    }
+
+    #[test]
     fn confirmation_cannot_cross_the_guest_boundary() {
         let request = Request {
             provider: "demo".into(),
@@ -299,6 +602,7 @@ mod tests {
                 generation: 3,
                 provider: "demo".into(),
                 detail: "private content".into(),
+                patch: None,
             }),
         };
         let json = serde_json::to_string(&request).unwrap();

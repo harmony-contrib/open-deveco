@@ -77,7 +77,9 @@ pub fn toggle_ohpm_custom_host() {
             None
         }
     });
-    let _ = app_services().project.save_ohpm_custom_host(next_host.as_deref());
+    let _ = app_services()
+        .project
+        .save_ohpm_custom_host(next_host.as_deref());
     state().update(|s| s.ohpm_use_custom_host = !s.ohpm_use_custom_host);
 }
 
@@ -126,11 +128,7 @@ pub fn ohpm_prev_page() {
     ohpm_search(true);
 }
 
-pub fn ohpm_install_or_update_scoped(
-    scope: OhpmDepScope,
-    pkg_name: String,
-    version_input: String,
-) {
+pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
     let services = app_services();
     let (busy, module_opt, toolchain) = state().with(|s| {
         let mod_opt = s
@@ -224,9 +222,8 @@ pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
             refresh_ohpm_modules();
             state().update(|s| {
                 s.ohpm_busy = true;
-                s.ohpm_notice = Some(
-                    format!("{}{pkg_name}", nsh_core::t!("status.ohpm_installing")).into(),
-                );
+                s.ohpm_notice =
+                    Some(format!("{}{pkg_name}", nsh_core::t!("status.ohpm_installing")).into());
             });
             spawn_ohpm_install_job(pkg_name, pkg_dir, toolchain);
         }
@@ -245,7 +242,10 @@ fn sync_open_file_from_disk(path: &Path) {
     state().update(|s| {
         if let Some(entry) = s.files.iter_mut().find(|f| {
             f.full_path == path
-                || f.full_path.canonicalize().unwrap_or_else(|_| f.full_path.clone()) == canon
+                || f.full_path
+                    .canonicalize()
+                    .unwrap_or_else(|_| f.full_path.clone())
+                    == canon
         }) {
             entry.content = Some(disk_text.clone().into());
             entry.dirty = false;
@@ -296,7 +296,11 @@ pub fn ohpm_search(next_page: bool) {
     if busy {
         return;
     }
-    let page = if next_page { current_page.saturating_add(1) } else { 1 };
+    let page = if next_page {
+        current_page.saturating_add(1)
+    } else {
+        1
+    };
     let host = if use_custom && !custom_host.trim().is_empty() {
         Some(custom_host)
     } else {
@@ -310,7 +314,9 @@ pub fn ohpm_search(next_page: bool) {
     });
 
     let (tx, rx) = mpsc::channel();
-    *ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    *ohpm_search_rx_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let result = services
             .project
@@ -323,7 +329,11 @@ pub fn ohpm_search(next_page: bool) {
     });
 }
 
-pub(super) fn spawn_ohpm_install_job(pkg_name: String, package_dir: PathBuf, toolchain: ToolchainSettings) {
+pub(super) fn spawn_ohpm_install_job(
+    pkg_name: String,
+    package_dir: PathBuf,
+    toolchain: ToolchainSettings,
+) {
     let services = app_services();
     let (tx, rx) = mpsc::channel();
     *ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -357,7 +367,12 @@ pub fn ohpm_run_install_active() {
     state().update(|s| {
         s.ohpm_busy = true;
         s.ohpm_notice = Some(
-            format!("{}{}", nsh_core::t!("status.ohpm_installing"), module.module_name).into(),
+            format!(
+                "{}{}",
+                nsh_core::t!("status.ohpm_installing"),
+                module.module_name
+            )
+            .into(),
         );
     });
     spawn_ohpm_install_job(module.module_name, module.package_dir, toolchain);

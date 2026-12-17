@@ -57,7 +57,10 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
                     continue;
                 }
 
-                let decl = trimmed.strip_prefix("export default ").or_else(|| trimmed.strip_prefix("export ")).unwrap_or(trimmed);
+                let decl = trimmed
+                    .strip_prefix("export default ")
+                    .or_else(|| trimmed.strip_prefix("export "))
+                    .unwrap_or(trimmed);
                 if let Some((kw, name)) = parse_type_decl(decl) {
                     let kind = if pending_decorators.is_empty() {
                         kw.to_owned()
@@ -74,7 +77,11 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
                     pending_decorators.clear();
                 } else if let Some(fn_name) = parse_fn_decl(decl) {
                     let kind = if pending_decorators.is_empty() {
-                        if in_type_scope { "method".to_owned() } else { "function".to_owned() }
+                        if in_type_scope {
+                            "method".to_owned()
+                        } else {
+                            "function".to_owned()
+                        }
                     } else {
                         format!("{} method", pending_decorators.join(" "))
                     };
@@ -145,12 +152,7 @@ fn parse_fn_decl(line: &str) -> Option<String> {
             .strip_prefix("private ")
             .or_else(|| line.strip_prefix("public "))
             .unwrap_or(line);
-        let ident = stripped
-            .split('(')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+        let ident = stripped.split('(').next().unwrap_or("").trim().to_owned();
         if !ident.is_empty() && ident.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return Some(ident);
         }

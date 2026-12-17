@@ -1,6 +1,11 @@
 //! Repository-scoped Git execution. No shell, arbitrary argument lists or
 //! scripts are accepted from an extension. Writes require a fresh review.
 mod blame;
+mod changes;
+mod history;
+mod merge;
+mod remote;
+pub(crate) use changes::editor_info;
 mod review;
 #[cfg(test)]
 mod tests;
@@ -9,7 +14,7 @@ use open_deveco_core::{
     CoreError, CoreResult,
     plugin::{
         ChangeKind, VcsChange,
-        vcs::{Commit, Operation, Request, Response, valid_path},
+        vcs::{Commit, HunkAction, Operation, Request, Response, valid_path},
     },
 };
 use std::path::Path;
@@ -32,6 +37,23 @@ impl Repository<'_> {
 
     fn git(&self, args: &[&str]) -> CoreResult<String> {
         let out = self.run(args)?;
+        if !out.success() {
+            return Err(CoreError::ProcessFailed(out.err_summary()));
+        }
+        Ok(out.stdout)
+    }
+
+    fn with_input(&self, args: &[&str], text: &str) -> CoreResult<String> {
+        if text.len() > MAX_BYTES {
+            return Err(invalid("Git input exceeds the review limit"));
+        }
+        let out = super::run_git_input(
+            Some(self.0),
+            args,
+            GIT_CMD_TIMEOUT,
+            Some(MAX_BYTES),
+            Some(text),
+        )?;
         if !out.success() {
             return Err(CoreError::ProcessFailed(out.err_summary()));
         }
@@ -87,29 +109,45 @@ impl Repository<'_> {
     }
 
     fn status(&self) -> CoreResult<Vec<VcsChange>> {
-        // No rename coalescing: the user can stage or unstage each path
-        // independently and every path shown in a preview is literal.
         let raw = self.git(&[
             "status",
             "--porcelain=v1",
             "--untracked-files=all",
             "--ignore-submodules=none",
-            "--no-renames",
+            "--find-renames",
             "-z",
         ])?;
         let mut changes = Vec::new();
-        for row in raw.split_terminator('\0') {
+        let mut rows = raw.split_terminator('\0');
+        while let Some(row) = rows.next() {
             let path = row
                 .get(3..)
+                .map(|p| p.strip_suffix('/').unwrap_or(p))
                 .filter(|path| valid_path(path))
                 .ok_or_else(|| invalid("Unsupported Git status path"))?;
             let pair = row.get(..2).ok_or_else(|| invalid("Invalid Git status"))?;
+            // Untracked embedded repositories belong to their own worktree.
+            if pair == "??" && row.ends_with('/') {
+                continue;
+            }
+            // In porcelain -z the destination comes first, then the original path.
+            let previous = if pair.contains(['R', 'C']) {
+                Some(
+                    rows.next()
+                        .filter(|s| valid_path(s))
+                        .ok_or_else(|| invalid("Invalid rename source"))?,
+                )
+            } else {
+                None
+            };
             let mut add = |status, staged| {
                 changes.push(VcsChange {
                     path: path.into(),
                     status,
                     staged,
-                    previous: None,
+                    previous: previous
+                        .filter(|_| matches!(status, ChangeKind::Renamed | ChangeKind::Copied))
+                        .map(str::to_owned),
                     message: String::new(),
                 })
             };
@@ -122,6 +160,8 @@ impl Repository<'_> {
                     for (staged, code) in [true, false].into_iter().zip(pair.bytes()) {
                         let status = match code {
                             b'A' => ChangeKind::Added,
+                            b'R' => ChangeKind::Renamed,
+                            b'C' => ChangeKind::Copied,
                             b'D' => ChangeKind::Deleted,
                             b'M' | b'T' => ChangeKind::Modified,
                             b' ' => continue,
@@ -176,6 +216,9 @@ impl Repository<'_> {
             "--no-textconv",
             "--no-color",
             "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--unified=3",
             "--full-index",
             "--ignore-submodules=none",
         ];
@@ -242,7 +285,7 @@ impl Repository<'_> {
     }
 }
 
-pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Response> {
+fn repository_root(workspace: &Path) -> CoreResult<std::path::PathBuf> {
     let root = validate_workspace_dir(workspace)?;
     let repo = Repository(&root);
     let top = repo.git(&["rev-parse", "--show-toplevel"])?;
@@ -254,7 +297,19 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
     {
         return Err(invalid("Open the repository root to use version control"));
     }
-    if let Some(path) = request.operation.path() {
+    Ok(root)
+}
+
+pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Response> {
+    let root = repository_root(workspace)?;
+    let repo = Repository(&root);
+    if let Some(path) = request.operation.path()
+        && matches!(request.operation, Operation::GraphPage { .. })
+    {
+        if !valid_path(path) {
+            return Err(invalid("Invalid history filter"));
+        }
+    } else if let Some(path) = request.operation.path() {
         repo.check_path(path)?;
     }
     if !request.operation.writes() && request.confirmation.is_some() {
@@ -265,6 +320,59 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
             branch: repo.branch()?,
             changes: repo.status()?,
         },
+        Operation::Inspect { path, staged } => repo.inspect(path, *staged)?,
+        Operation::Compare { path, id } => {
+            let hash = match id {
+                Some(id)
+                    if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    id.clone()
+                }
+                Some(_) => return Err(invalid("Invalid Git commit ID")),
+                None => repo.head()?,
+            };
+            let patch = if hash.is_empty()
+                || repo
+                    .status()?
+                    .iter()
+                    .any(|c| c.path == *path && c.status == ChangeKind::Untracked)
+            {
+                repo.diff(
+                    path,
+                    hash.is_empty() && !repo.git(&["ls-files", "--", path])?.is_empty(),
+                )?
+            } else {
+                repo.git(&[
+                    "diff",
+                    "--no-color",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    &hash,
+                    "--",
+                    path,
+                ])?
+            };
+            Response::Diff { patch }
+        }
+        Operation::References => Response::References {
+            items: repo.references()?,
+        },
+        Operation::Graph => repo.graph(0, None, None, &Default::default())?,
+        Operation::GraphPage {
+            skip,
+            path,
+            branch,
+            filter,
+        } => repo.graph(*skip, path.as_deref(), branch.as_ref(), filter)?,
+        Operation::CommitFiles { id, from } => repo.revisions(id, from.as_deref(), None, true)?,
+        Operation::CompareCommits { from, to, path } => {
+            repo.revisions(to, Some(from), path.as_deref(), false)?
+        }
+        Operation::MergeEditor { path } => Response::MergeEditor(repo.merge_document(path)?.into()),
+        Operation::MergeState => Response::MergeState {
+            active: repo.merge_head()?.is_some(),
+        },
+        Operation::CommitDiff { id, path } => repo.revisions(id, None, path.as_deref(), false)?,
         Operation::Diff { path, staged } => Response::Diff {
             patch: repo.diff(path, *staged)?,
         },

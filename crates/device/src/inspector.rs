@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use open_deveco_core::{CoreError, CoreResult, FaultLogSummary, ToolchainSettings, UiInspectorNode};
+use open_deveco_core::{
+    CoreError, CoreResult, FaultLogSummary, ToolchainSettings, UiInspectorNode,
+};
 
 use crate::hdc;
 
@@ -596,7 +598,10 @@ fn flatten_uitest_node(
     }
 
     let id = lookup_text(&raw_vals, &["id", "key"]);
-    let widget_type = lookup_text(&raw_vals, &["type", "widget_type", "widgetType", "component"]);
+    let widget_type = lookup_text(
+        &raw_vals,
+        &["type", "widget_type", "widgetType", "component"],
+    );
     let text = lookup_text(&raw_vals, &["text"]);
     let bounds = lookup_text(&raw_vals, &["bounds", "origBounds"]);
     let clickable = raw_vals
@@ -1091,13 +1096,19 @@ mod tests {
         assert!(!nodes[0].clickable);
         assert!(nodes[0].visible);
         // 完整有序 attributes
-        let keys: Vec<&str> = nodes[0].attributes.iter().map(|(k, _)| k.as_str()).collect();
+        let keys: Vec<&str> = nodes[0]
+            .attributes
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
         let mut sorted = keys.clone();
         sorted.sort();
         assert_eq!(keys, sorted);
-        assert!(nodes[0]
-            .attributes
-            .contains(&("hostWindowId".to_owned(), "15".to_owned())));
+        assert!(
+            nodes[0]
+                .attributes
+                .contains(&("hostWindowId".to_owned(), "15".to_owned()))
+        );
 
         assert_eq!(nodes[1].id, "main_col");
         assert_eq!(nodes[1].widget_type, "Column");
@@ -1115,9 +1126,11 @@ mod tests {
         assert!(nodes[3].clickable);
         assert!(!nodes[3].visible);
         assert_eq!(nodes[3].depth, 2);
-        assert!(nodes[3]
-            .attributes
-            .contains(&("enabled".to_owned(), "true".to_owned())));
+        assert!(
+            nodes[3]
+                .attributes
+                .contains(&("enabled".to_owned(), "true".to_owned()))
+        );
     }
 
     #[test]
@@ -1147,13 +1160,17 @@ mod tests {
         assert_eq!(nodes[0].depth, 0);
         assert!(!nodes[0].clickable);
         assert!(nodes[0].visible);
-        assert!(nodes[0]
-            .attributes
-            .contains(&("zIndex".to_owned(), "1".to_owned())));
-        assert!(!nodes[0]
-            .attributes
-            .iter()
-            .any(|(k, _)| k == "children" || k == "attributes"));
+        assert!(
+            nodes[0]
+                .attributes
+                .contains(&("zIndex".to_owned(), "1".to_owned()))
+        );
+        assert!(
+            !nodes[0]
+                .attributes
+                .iter()
+                .any(|(k, _)| k == "children" || k == "attributes")
+        );
 
         assert_eq!(nodes[1].id, "item_text");
         assert_eq!(nodes[1].widget_type, "Text");
@@ -1168,12 +1185,16 @@ mod tests {
     fn parses_empty_uitest_trees() {
         assert!(parse_uitest_layout_json("{}").unwrap().is_empty());
         assert!(parse_uitest_layout_json("[]").unwrap().is_empty());
-        assert!(parse_uitest_layout_json(r#"{"children": []}"#)
-            .unwrap()
-            .is_empty());
-        assert!(parse_uitest_layout_json(r#"{"attributes": {}, "children": []}"#)
-            .unwrap()
-            .is_empty());
+        assert!(
+            parse_uitest_layout_json(r#"{"children": []}"#)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            parse_uitest_layout_json(r#"{"attributes": {}, "children": []}"#)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1217,7 +1238,11 @@ mod tests {
         assert_eq!(nodes.first().unwrap().depth, 0);
         assert_eq!(nodes.last().unwrap().depth, MAX_INSPECTOR_DEPTH);
 
-        let deep_brackets = format!("{}{}", "[".repeat(MAX_JSON_DEPTH + 10), "]".repeat(MAX_JSON_DEPTH + 10));
+        let deep_brackets = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 10),
+            "]".repeat(MAX_JSON_DEPTH + 10)
+        );
         assert!(parse_uitest_layout_json(&deep_brackets).is_err());
     }
 
@@ -1268,7 +1293,12 @@ mod tests {
             ]
         );
         assert!(parse_faultlog_listing("").is_empty());
-        assert!(parse_faultlog_listing("ls: /data/log/faultlog/faultlogger: No such file or directory\n").is_empty());
+        assert!(
+            parse_faultlog_listing(
+                "ls: /data/log/faultlog/faultlogger: No such file or directory\n"
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1309,9 +1339,11 @@ mod tests {
             js_summary.summary,
             "[com.example.app] TypeError: Cannot read property 'foo' of undefined"
         );
-        assert!(js_summary
-            .raw_excerpt
-            .contains("at onClick (entry/src/main/ets/pages/Index.ets:42:10)"));
+        assert!(
+            js_summary
+                .raw_excerpt
+                .contains("at onClick (entry/src/main/ets/pages/Index.ets:42:10)")
+        );
 
         let cpp_content = "\
             Timestamp:2026-12-16 09:30:05.000\n\

@@ -24,7 +24,12 @@ pub fn refresh_devices() {
             s.device_summary = format_device_summary(&list, keep.as_deref());
             s.devices = list;
             s.status_message = StatusText::Custom(
-                format!("{}{}", nsh_core::t!("status.devices_detected"), s.devices.len()).into(),
+                format!(
+                    "{}{}",
+                    nsh_core::t!("status.devices_detected"),
+                    s.devices.len()
+                )
+                .into(),
             );
             push_log(s, format!("[hdc] Found {} device(s)", s.devices.len()));
         }
@@ -37,7 +42,12 @@ pub fn refresh_devices() {
         }
         Err(err) => {
             s.status_message = StatusText::Custom(
-                format!("{}: {}", nsh_core::t!("status.hdc_prefix"), format_err_detail(&err)).into(),
+                format!(
+                    "{}: {}",
+                    nsh_core::t!("status.hdc_prefix"),
+                    format_err_detail(&err)
+                )
+                .into(),
             );
             push_log(s, format!("[hdc] Device refresh failed: {err}"));
         }
@@ -138,7 +148,11 @@ pub fn toggle_hilog() {
                     format!(
                         "{}{}",
                         nsh_core::t!("status.hilog_streaming"),
-                        if dev_id.is_empty() { "default" } else { &dev_id }
+                        if dev_id.is_empty() {
+                            "default"
+                        } else {
+                            &dev_id
+                        }
                     )
                     .into(),
                 );
@@ -148,7 +162,12 @@ pub fn toggle_hilog() {
             state().update(|s| {
                 s.hilog_running = false;
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.hilog_prefix"), format_err_detail(&err)).into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.hilog_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
                 );
                 push_log(s, format!("[hilog] Start failed: {err}"));
             });
@@ -186,4 +205,3 @@ pub fn focus_hilog_panel() {
         s.active_bottom_tab = BottomTab::HiLog;
     });
 }
-

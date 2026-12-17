@@ -16,6 +16,10 @@ use std::{
 pub(super) enum Query {
     Analysis,
     Annotations,
+    GitRoots,
+    GitStatus,
+    GitPrimary,
+    GitSplit,
     Lint,
     Format,
     Completion,
@@ -35,6 +39,8 @@ impl Query {
         let ms = match self {
             Self::Analysis | Self::Annotations => 90,
             Self::Workspace => 70,
+            Self::GitPrimary | Self::GitSplit => 180,
+            Self::GitStatus | Self::GitRoots => 100,
             Self::Hover | Self::DefinitionHover => 45,
             Self::Signature | Self::Completion => 20,
             _ => return None,

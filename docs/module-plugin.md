@@ -365,7 +365,7 @@ LCOV 支持工作区相对路径及工作区内绝对路径。识别 `SF`、`DA`
 
 ### 版本控制提供方（API 1.6）
 
-版本控制菜单及变更报告可打开独立的版本控制窗口。内置 Git 使用工作区根目录对应的本地仓库。插件可以通过 `vcs.provider` 添加自己的提供方。原有 `vcs.action` 仍可独立提交变更报告。以下为 `extension.toml` 中的相关条目。
+工具菜单中的「提交」及变更报告可打开左侧提交面板，标题栏可选择提供方。底部 Git 提交图使用内置 Git 服务。内置 Git 使用工作区根目录对应的本地仓库。插件可以通过 `vcs.provider` 添加自己的提供方。原有 `vcs.action` 仍可独立提交变更报告。以下为 `extension.toml` 中的相关条目。
 
 ```toml
 permissions = ["extension.vcs.provider", "vcs.read", "vcs.write"]
@@ -386,6 +386,6 @@ config = { title = "Review", git = true, operations = ["status", "diff", "histor
 - `blame` 逐行展示所选文件的提交、作者、摘要和文本，默认使用当前编辑文件在磁盘上的版本。最多 4,096 行，不转发邮件地址或原始 Git 元数据。
 - `conflict` 分别展示共同祖先、当前版本与合入版本，缺失的阶段会明确标识。先用编辑器手动合并并保存，再点击“标记为已解决”。宿主拒绝仍含冲突标记的文件，用户确认后暂存已保存的结果，不自动选择任一分支覆盖文件。
 - 所有变更均采用预览和确认两阶段。预览保留操作、授权代次、提供方、工作区、HEAD 和相关索引或文件版本，确认时重新计算。若内容或目标分支已改变，则拒绝旧预览。确认阶段不会再次调用插件。此机制防止使用过期的界面状态，无法阻止独立的 Git 进程在校验后并发修改仓库。
-- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[版本控制窗口](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project -j 1 git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
+- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[提交面板](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project -j 1 git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
 
 构建 Demo Tools 的 Wasm 组件后，运行 `cargo test -p open-deveco-desktop -j 1 --bin open-deveco vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1` 验证真实仓库、插件读取、禁用和权限拦截。

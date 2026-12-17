@@ -97,7 +97,9 @@ pub struct LspClient {
 
 impl std::fmt::Debug for LspClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LspClient").field("name", &self.name).finish()
+        f.debug_struct("LspClient")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -880,7 +882,10 @@ pub(super) fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
             .iter()
             .filter_map(|v| match v {
                 Value::String(s) => Some(s.to_owned()),
-                Value::Object(o) => o.get("value").and_then(Value::as_str).map(ToOwned::to_owned),
+                Value::Object(o) => o
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1152,10 +1157,7 @@ pub(super) fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
         .filter_map(|r| {
             let start_line = r.get("startLine")?.as_u64()? as u32;
             let end_line = r.get("endLine")?.as_u64()? as u32;
-            let kind = r
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
+            let kind = r.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
             Some(FoldingRange {
                 start_line,
                 end_line,
@@ -1185,8 +1187,9 @@ fn parse_workspace_symbols_response(res: &Value) -> Vec<WorkspaceSymbol> {
     arr.iter()
         .filter_map(|s| {
             let name = s.get("name")?.as_str()?.to_owned();
-            let kind =
-                completion_kind_from_symbol_kind(s.get("kind").and_then(Value::as_u64).unwrap_or(0));
+            let kind = completion_kind_from_symbol_kind(
+                s.get("kind").and_then(Value::as_u64).unwrap_or(0),
+            );
             let container = s
                 .get("containerName")
                 .and_then(Value::as_str)
@@ -1343,5 +1346,4 @@ mod tests {
         assert_eq!(range.start.column, 20);
         assert_eq!(range.end.column, 31);
     }
-
 }

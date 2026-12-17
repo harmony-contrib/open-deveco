@@ -75,19 +75,15 @@ impl TerminalService for PtyTerminalManager {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
 
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|err| {
-                log::error!("Failed to spawn PTY shell {shell}: {err}");
-                CoreError::ProcessFailed(format!("failed to spawn {shell}: {err}"))
-            })?;
+        let child = pair.slave.spawn_command(cmd).map_err(|err| {
+            log::error!("Failed to spawn PTY shell {shell}: {err}");
+            CoreError::ProcessFailed(format!("failed to spawn {shell}: {err}"))
+        })?;
         drop(pair.slave);
 
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|err| CoreError::ProcessFailed(format!("failed to clone pty reader: {err}")))?;
+        let mut reader = pair.master.try_clone_reader().map_err(|err| {
+            CoreError::ProcessFailed(format!("failed to clone pty reader: {err}"))
+        })?;
         let writer = pair
             .master
             .take_writer()
@@ -137,7 +133,9 @@ impl TerminalService for PtyTerminalManager {
             let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             guard.get(&session_id).cloned()
         }
-        .ok_or_else(|| CoreError::InvalidInput(format!("terminal session {session_id} not found")))?;
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!("terminal session {session_id} not found"))
+        })?;
 
         let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -155,7 +153,9 @@ impl TerminalService for PtyTerminalManager {
             let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
             guard.get(&session_id).cloned()
         }
-        .ok_or_else(|| CoreError::InvalidInput(format!("terminal session {session_id} not found")))?;
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!("terminal session {session_id} not found"))
+        })?;
 
         let guard = session.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -175,7 +175,10 @@ impl TerminalService for PtyTerminalManager {
             let Some(sess) = guard.get(&session_id) else {
                 return Ok(Vec::new());
             };
-            sess.lock().unwrap_or_else(|e| e.into_inner()).output.clone()
+            sess.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .output
+                .clone()
         };
         let mut out_guard = output.lock().unwrap_or_else(|e| e.into_inner());
         Ok(std::mem::take(&mut *out_guard))

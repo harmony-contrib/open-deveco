@@ -46,11 +46,7 @@ pub fn parse_faultlog_text(name: &str, raw: &str) -> FaultLogSummary {
             .to_owned(),
     };
 
-    let raw_excerpt: String = raw
-        .lines()
-        .take(24)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let raw_excerpt: String = raw.lines().take(24).collect::<Vec<_>>().join("\n");
 
     FaultLogSummary {
         name: name.to_owned(),

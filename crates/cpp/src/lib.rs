@@ -159,8 +159,9 @@ impl LanguageToolchainService for CppNdkManager {
             package_manager_path: cmake,
             lsp_server_path: clangd,
             project_files,
-            notes: "Supports OpenHarmony NDK clang++/cmake, compile_commands.json, clangd & lldb-dap"
-                .to_owned(),
+            notes:
+                "Supports OpenHarmony NDK clang++/cmake, compile_commands.json, clangd & lldb-dap"
+                    .to_owned(),
         }
     }
 
@@ -207,7 +208,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_cpp_{uniq}"));
         let cpp_dir = dir.join("entry/src/main/cpp");
         fs::create_dir_all(&cpp_dir).unwrap();
-        fs::write(cpp_dir.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\n").unwrap();
+        fs::write(
+            cpp_dir.join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.16)\n",
+        )
+        .unwrap();
 
         let mgr = CppNdkManager::new();
         assert_eq!(mgr.language(), LanguageId::Cpp);

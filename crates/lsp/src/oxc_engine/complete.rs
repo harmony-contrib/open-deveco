@@ -4,8 +4,8 @@ use open_deveco_core::{CompletionItem, CompletionKind, ResourceEntry, TextPositi
 
 use super::constants::{ARKTS_DECORATORS, ARKTS_KEYWORDS, ARKUI_CHAIN_METHODS, ARKUI_COMPONENTS};
 use super::imports::{
-    complete_import_specifiers, complete_import_symbol_items, extract_import_specifier_prefix,
-    import_completion_context, ImportCompletionContext,
+    ImportCompletionContext, complete_import_specifiers, complete_import_symbol_items,
+    extract_import_specifier_prefix, import_completion_context,
 };
 use super::resources::complete_resources;
 use super::snippets::ARKUI_SNIPPETS;
@@ -141,7 +141,6 @@ pub fn complete_arkts(
     items.truncate(40);
     items
 }
-
 
 /// 针对 import 语境（`from '...'` 模块路径与 `{ ... }` 具名导入）细化补全：
 /// 按已输入内容过滤候选、设置精确替换范围，并补齐包导出符号与整模块默认导入支持。

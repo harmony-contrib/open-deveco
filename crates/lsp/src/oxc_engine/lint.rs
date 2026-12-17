@@ -61,8 +61,8 @@ fn run_arkts_lint_rules(path: &Path, is_ets: bool, content: &str, out: &mut Vec<
                     code: Some("arkts-no-ts-ignore".to_owned()),
                     message: "Avoid '@ts-ignore' in ArkTS/TypeScript; use explicit types instead."
                         .to_owned(),
-                        range: None,
-                    });
+                    range: None,
+                });
             }
             continue;
         }
@@ -100,8 +100,8 @@ fn run_arkts_lint_rules(path: &Path, is_ets: bool, content: &str, out: &mut Vec<
                     code: Some("arkts-no-any-unknown".to_owned()),
                     message: "Explicit 'any' violates strict ArkTS typing (arkts-no-any-unknown)."
                         .to_owned(),
-                        range: None,
-                    });
+                    range: None,
+                });
             }
         }
 

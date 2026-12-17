@@ -1,9 +1,7 @@
 use std::fs;
 use std::path::{Component, Path};
 
-use open_deveco_core::{
-    CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectTemplateKind,
-};
+use open_deveco_core::{CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectTemplateKind};
 
 use super::detect::detect_project;
 
@@ -99,7 +97,10 @@ fn is_valid_bundle_name(name: &str) -> bool {
         return false;
     };
     let valid_first = !first.is_empty()
-        && first.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && first
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
         && first
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
@@ -108,7 +109,10 @@ fn is_valid_bundle_name(name: &str) -> bool {
     }
     rest.iter().all(|seg| {
         !seg.is_empty()
-            && seg.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && seg
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
             && seg
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

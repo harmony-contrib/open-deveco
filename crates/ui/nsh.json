@@ -1,0 +1,5 @@
+{
+  "name": "Open-DevEco UI",
+  "rust": ".",
+  "root": "App"
+}

@@ -90,19 +90,8 @@ impl LogRecordLevel {
 /// 全局事件总线消息定义（供各模块向 UI/宿主广播状态）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdeEvent {
-    DiagnosticsUpdated {
-        file: PathBuf,
-        count: usize,
-    },
-    BuildFinished {
-        success: bool,
-        summary: String,
-    },
-    DeviceListChanged {
-        count: usize,
-    },
-    LogLine {
-        source: String,
-        line: String,
-    },
+    DiagnosticsUpdated { file: PathBuf, count: usize },
+    BuildFinished { success: bool, summary: String },
+    DeviceListChanged { count: usize },
+    LogLine { source: String, line: String },
 }

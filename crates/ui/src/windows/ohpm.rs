@@ -25,12 +25,8 @@ use crate::store;
 
 use super::{tool_window, window_title_bar};
 
-const QUICK_SEARCH_PACKAGES: [&str; 4] = [
-    "@ohos/axios",
-    "@ohos/lottie",
-    "dayjs",
-    "@ohos/crypto-js",
-];
+const QUICK_SEARCH_PACKAGES: [&str; 4] =
+    ["@ohos/axios", "@ohos/lottie", "dayjs", "@ohos/crypto-js"];
 
 #[derive(Clone, Default)]
 struct OhpmWindowLocalState {
@@ -61,9 +57,7 @@ fn scope_i18n_key(scope: OhpmDepScope) -> &'static str {
 }
 
 fn module_total_deps(module: &OhpmModuleDeps) -> usize {
-    module.dependencies.len()
-        + module.dev_dependencies.len()
-        + module.dynamic_dependencies.len()
+    module.dependencies.len() + module.dev_dependencies.len() + module.dynamic_dependencies.len()
 }
 
 fn module_deps_for_scope(module: &OhpmModuleDeps, scope: OhpmDepScope) -> &[(String, String)] {
@@ -111,9 +105,8 @@ fn is_version_updatable(installed: &str, latest: &str) -> bool {
     {
         return false;
     }
-    let clean_inst = inst_trim.trim_start_matches(|c: char| {
-        matches!(c, '^' | '~' | '=' | '>' | '<' | 'v' | ' ')
-    });
+    let clean_inst = inst_trim
+        .trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | '>' | '<' | 'v' | ' '));
     let clean_latest = latest
         .trim()
         .trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | 'v' | ' '));
@@ -334,52 +327,36 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                         .child(when(
                             move || !store::ohpm_modules().is_empty(),
                             || {
-                                scroll()
-                                    .horizontal()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(each(
-                                                move || {
-                                                    store::ohpm_modules()
-                                                        .into_iter()
-                                                        .enumerate()
-                                                        .collect::<Vec<_>>()
+                                scroll().horizontal().flex_1().min_w(px(0.0)).child(
+                                    view().flex_row().items_center().gap_1().child(each(
+                                        move || {
+                                            store::ohpm_modules()
+                                                .into_iter()
+                                                .enumerate()
+                                                .collect::<Vec<_>>()
+                                        },
+                                        |(idx, m)| {
+                                            format!("{}:{}", idx, m.oh_package_path.display())
+                                        },
+                                        |item, _| {
+                                            let (idx, mod_info) = item.get_untracked();
+                                            let pkg_path = mod_info.oh_package_path.clone();
+                                            view().flex_shrink_0().child(scope_chip(
+                                                move || -> SharedString {
+                                                    let (_, m) = item.get();
+                                                    let total = module_total_deps(&m);
+                                                    format!("{} ({total})", m.module_name).into()
                                                 },
-                                                |(idx, m)| {
-                                                    format!(
-                                                        "{}:{}",
-                                                        idx,
-                                                        m.oh_package_path.display()
+                                                move || {
+                                                    store::ohpm_active_module().is_some_and(
+                                                        |active| active.oh_package_path == pkg_path,
                                                     )
                                                 },
-                                                |item, _| {
-                                                    let (idx, mod_info) = item.get_untracked();
-                                                    let pkg_path = mod_info.oh_package_path.clone();
-                                                    view().flex_shrink_0().child(scope_chip(
-                                                        move || -> SharedString {
-                                                            let (_, m) = item.get();
-                                                            let total = module_total_deps(&m);
-                                                            format!("{} ({total})", m.module_name)
-                                                                .into()
-                                                        },
-                                                        move || {
-                                                            store::ohpm_active_module().is_some_and(
-                                                                |active| {
-                                                                    active.oh_package_path
-                                                                        == pkg_path
-                                                                },
-                                                            )
-                                                        },
-                                                        move || store::ohpm_select_module(idx),
-                                                    ))
-                                                },
-                                            )),
-                                    )
+                                                move || store::ohpm_select_module(idx),
+                                            ))
+                                        },
+                                    )),
+                                )
                             },
                         ))
                         .child(icon_button(
@@ -451,11 +428,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
 }
 
 fn scope_selector_bar() -> impl IntoElement {
-    let mut chips = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_1();
+    let mut chips = view().flex_row().flex_wrap().items_center().gap_1();
 
     for scope in OhpmDepScope::ALL {
         chips = chips.child(scope_chip(
@@ -933,11 +906,9 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                             move || theme().ring,
                                         ))
                                         .child(version_badge(move || -> SharedString {
-                                            let inst = installed_version_in_scope(
-                                                &n2,
-                                                selected_scope(),
-                                            )
-                                            .unwrap_or_default();
+                                            let inst =
+                                                installed_version_in_scope(&n2, selected_scope())
+                                                    .unwrap_or_default();
                                             format!("{inst} -> {v2}").into()
                                         }))
                                 }
@@ -983,7 +954,9 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                 .text_color(move || theme().muted_foreground),
                         ),
                 )
-                .when(has_author, |v| v.child(version_badge(pkg.author_name.clone())))
+                .when(has_author, |v| {
+                    v.child(version_badge(pkg.author_name.clone()))
+                })
                 .when_some(org_badge, |v, org| v.child(version_badge(org)))
                 .when(has_license, |v| v.child(version_badge(pkg.license.clone()))),
         )
@@ -1043,8 +1016,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                     let n2 = n.clone();
                     text(move || -> SharedString {
                         let scope = selected_scope();
-                        if let Some((other_scope, ver)) =
-                            installed_version_other_scope(&n2, scope)
+                        if let Some((other_scope, ver)) = installed_version_other_scope(&n2, scope)
                         {
                             format!("{}: {ver}", other_scope.short_label()).into()
                         } else {
@@ -1319,8 +1291,9 @@ fn ohpm_installed_column() -> impl IntoElement {
                                         move || {
                                             store::ohpm_active_module()
                                                 .is_some_and(|m| module_total_deps(&m) == 0)
-                                                && local_state()
-                                                    .with(|st| st.installed_filter.trim().is_empty())
+                                                && local_state().with(|st| {
+                                                    st.installed_filter.trim().is_empty()
+                                                })
                                         },
                                         || {
                                             empty_state_card(
@@ -1494,16 +1467,13 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                         .rounded(px(4.0))
                         .py_0p5()
                         .hover(|s| s.opacity(0.9))
-                        .child(badge_pill(
-                            scope.short_label(),
-                            move || {
-                                if selected_scope() == scope {
-                                    theme().ring
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            },
-                        ))
+                        .child(badge_pill(scope.short_label(), move || {
+                            if selected_scope() == scope {
+                                theme().ring
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }))
                         .child(version_badge(move || -> SharedString {
                             let filtered = filtered_scope_deps(scope).len();
                             let total = store::ohpm_active_module()

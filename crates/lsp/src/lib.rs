@@ -67,10 +67,26 @@ struct Broken {
         let diags = lsp
             .lint_document(Path::new("Broken.ets"), buggy_ets)
             .expect("lint buggy ets");
-        assert!(diags.iter().any(|d| d.code.as_deref() == Some("arkts-no-var")));
-        assert!(diags.iter().any(|d| d.code.as_deref() == Some("arkts-no-any-unknown")));
-        assert!(diags.iter().any(|d| d.code.as_deref() == Some("arkts-no-loose-eq")));
-        assert!(diags.iter().any(|d| d.code.as_deref() == Some("arkui-entry-build")));
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("arkts-no-var"))
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("arkts-no-any-unknown"))
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("arkts-no-loose-eq"))
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("arkui-entry-build"))
+        );
     }
 
     #[test]
@@ -129,7 +145,14 @@ struct Index {
         lsp.open_document(path, LanguageId::ArkTs, src).unwrap();
 
         let comps = lsp
-            .complete(path, src, TextPosition { line: 9, column: 10 })
+            .complete(
+                path,
+                src,
+                TextPosition {
+                    line: 9,
+                    column: 10,
+                },
+            )
             .unwrap();
         assert!(comps.iter().any(|c| c.label == "Helper"));
 
@@ -162,7 +185,8 @@ struct Index {
 
     #[test]
     fn completes_hovers_and_jumps_on_arkts_imports() {
-        let dir = std::env::temp_dir().join(format!("open_deveco_lsp_import_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("open_deveco_lsp_import_{}", std::process::id()));
         let pkg_dir = dir.join("oh_modules/@nsh/harmonyos");
         let _ = std::fs::create_dir_all(&pkg_dir);
         std::fs::write(
@@ -205,70 +229,141 @@ import { y } from \"@ohos\";
         .unwrap();
 
         let lsp = LspManager::new();
-        lsp.open_document(&index_path, LanguageId::ArkTs, src).unwrap();
+        lsp.open_document(&index_path, LanguageId::ArkTs, src)
+            .unwrap();
 
         // Hover on `from` keyword
         let hover_from = lsp
-            .hover(&index_path, src, TextPosition { line: 0, column: 19 })
+            .hover(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 0,
+                    column: 19,
+                },
+            )
             .unwrap()
             .expect("should hover `from` keyword");
         assert!(hover_from.contents.contains("from"));
 
         // Hover on `@kit.AbilityKit`
         let hover_kit = lsp
-            .hover(&index_path, src, TextPosition { line: 0, column: 28 })
+            .hover(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 0,
+                    column: 28,
+                },
+            )
             .unwrap()
             .expect("should hover @kit.AbilityKit");
         assert!(hover_kit.contents.contains("AbilityKit"));
 
         // Hover on `@ohos.hilog`
         let hover_ohos = lsp
-            .hover(&index_path, src, TextPosition { line: 3, column: 22 })
+            .hover(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 3,
+                    column: 22,
+                },
+            )
             .unwrap()
             .expect("should hover @ohos.hilog");
         assert!(hover_ohos.contents.contains("HiLog"));
 
         // Hover & Goto definition on OHPM installed package (`oh_modules/.ohpm/...`)
         let hover_axios = lsp
-            .hover(&index_path, src, TextPosition { line: 4, column: 22 })
+            .hover(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 4,
+                    column: 22,
+                },
+            )
             .unwrap()
             .expect("should hover @ohos/axios");
         assert!(hover_axios.contents.contains("@ohos/axios@2.2.0"));
 
         let def_axios = lsp
-            .goto_definition(&index_path, src, TextPosition { line: 4, column: 22 })
+            .goto_definition(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 4,
+                    column: 22,
+                },
+            )
             .unwrap()
             .expect("should jump to @ohos/axios entry");
         assert!(def_axios.file.ends_with("index.d.ets"));
 
         // Hover & Goto definition on OHPM imported symbol + package specifier
         let hover_nsh = lsp
-            .hover(&index_path, src, TextPosition { line: 1, column: 50 })
+            .hover(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 1,
+                    column: 50,
+                },
+            )
             .unwrap()
             .expect("should hover @nsh/harmonyos");
         assert!(hover_nsh.contents.contains("@nsh/harmonyos@0.9.0"));
 
         let def_sym = lsp
-            .goto_definition(&index_path, src, TextPosition { line: 1, column: 30 })
+            .goto_definition(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 1,
+                    column: 30,
+                },
+            )
             .unwrap()
             .expect("should jump to NshSurface declaration");
         assert!(def_sym.file.ends_with("index.d.ets"));
         assert_eq!(def_sym.range.start.line, 1);
 
         let def_rel = lsp
-            .goto_definition(&index_path, src, TextPosition { line: 2, column: 28 })
+            .goto_definition(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 2,
+                    column: 28,
+                },
+            )
             .unwrap()
             .expect("should jump to ./Helper.ets");
         assert!(def_rel.file.ends_with("Helper.ets"));
 
         // Completion inside `@kit.` and `@ohos` (must include both @ohos.* and OHPM @ohos/axios)
         let comps_kit = lsp
-            .complete(&index_path, src, TextPosition { line: 5, column: 23 })
+            .complete(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 5,
+                    column: 23,
+                },
+            )
             .unwrap();
         assert!(comps_kit.iter().any(|c| c.label == "@kit.ArkUI"));
 
         let comps_ohos = lsp
-            .complete(&index_path, src, TextPosition { line: 6, column: 23 })
+            .complete(
+                &index_path,
+                src,
+                TextPosition {
+                    line: 6,
+                    column: 23,
+                },
+            )
             .unwrap();
         assert!(comps_ohos.iter().any(|c| c.label == "@ohos.hilog"));
         assert!(comps_ohos.iter().any(|c| c.label == "@ohos/axios"));
@@ -332,7 +427,14 @@ struct Index {
             .chars()
             .count() as u32;
         let hover = lsp
-            .hover(path, src, TextPosition { line: 4, column: hover_col })
+            .hover(
+                path,
+                src,
+                TextPosition {
+                    line: 4,
+                    column: hover_col,
+                },
+            )
             .unwrap()
             .expect("should hover $r resource");
         assert!(hover.contents.contains("Hello"));
@@ -340,7 +442,14 @@ struct Index {
         assert!(hover.contents.contains("zh_CN"));
 
         let def = lsp
-            .goto_definition(path, src, TextPosition { line: 4, column: hover_col })
+            .goto_definition(
+                path,
+                src,
+                TextPosition {
+                    line: 4,
+                    column: hover_col,
+                },
+            )
             .unwrap()
             .expect("should jump to string.json");
         assert_eq!(def.file, string_path);
@@ -351,20 +460,39 @@ struct Index {
             .chars()
             .count() as u32;
         let comps = lsp
-            .complete(path, src, TextPosition { line: 5, column: col5 })
+            .complete(
+                path,
+                src,
+                TextPosition {
+                    line: 5,
+                    column: col5,
+                },
+            )
             .unwrap();
         let item = comps
             .iter()
             .find(|c| c.label == "app.string.greeting")
             .expect("resource completion item");
-        assert!(item.insert_text.as_deref().unwrap_or("").contains("greeting"));
+        assert!(
+            item.insert_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("greeting")
+        );
 
         let line6 = src.lines().nth(6).unwrap();
         let col6 = line6[..line6.find("images/").unwrap() + "images/".len()]
             .chars()
             .count() as u32;
         let raw_comps = lsp
-            .complete(path, src, TextPosition { line: 6, column: col6 })
+            .complete(
+                path,
+                src,
+                TextPosition {
+                    line: 6,
+                    column: col6,
+                },
+            )
             .unwrap();
         assert!(raw_comps.iter().any(|c| c.label == "images/logo.png"));
     }
@@ -373,7 +501,11 @@ struct Index {
     fn completion_includes_arkui_live_snippets() {
         let lsp = LspManager::new();
         let comps = lsp
-            .complete(Path::new("Index.ets"), "    ", TextPosition { line: 0, column: 4 })
+            .complete(
+                Path::new("Index.ets"),
+                "    ",
+                TextPosition { line: 0, column: 4 },
+            )
             .unwrap();
         assert!(comps.iter().any(|c| {
             c.kind == CompletionKind::Snippet
@@ -401,9 +533,7 @@ struct Index {
 ";
         let ranges = lsp.folding_ranges(Path::new("Index.ets"), src).unwrap();
         assert!(
-            ranges
-                .iter()
-                .any(|r| r.start_line == 2 && r.end_line == 8),
+            ranges.iter().any(|r| r.start_line == 2 && r.end_line == 8),
             "expected struct fold, got {ranges:?}"
         );
         assert!(
@@ -435,12 +565,7 @@ struct Index {
             .unwrap();
 
         let refs = lsp
-            .references(
-                index,
-                index_src,
-                TextPosition { line: 6, column: 6 },
-                true,
-            )
+            .references(index, index_src, TextPosition { line: 6, column: 6 }, true)
             .unwrap();
         assert!(
             refs.iter()
@@ -469,7 +594,15 @@ struct Index {
                 .flat_map(|f| f.edits.iter())
                 .all(|e| e.new_text == "hello")
         );
-        assert!(lsp.rename(index, index_src, TextPosition { line: 6, column: 6 }, "1bad").is_err());
+        assert!(
+            lsp.rename(
+                index,
+                index_src,
+                TextPosition { line: 6, column: 6 },
+                "1bad"
+            )
+            .is_err()
+        );
 
         let syms = lsp.workspace_symbols("greet").unwrap();
         assert!(syms.iter().any(|s| s.name == "greet"));
@@ -480,7 +613,8 @@ struct Index {
     fn code_actions_signature_help_and_inlay_hints_work_locally() {
         let lsp = LspManager::new();
         let helper = Path::new("Helper.ets");
-        let helper_src = "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+        let helper_src =
+            "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
         lsp.open_document(helper, LanguageId::ArkTs, helper_src)
             .unwrap();
 
@@ -496,14 +630,17 @@ function test() {
                 broken,
                 TextRange {
                     start: TextPosition { line: 1, column: 2 },
-                    end: TextPosition { line: 2, column: 12 },
+                    end: TextPosition {
+                        line: 2,
+                        column: 12,
+                    },
                 },
             )
             .unwrap();
         assert!(
-            actions
-                .iter()
-                .any(|a| a.title.contains("'var'") && a.edit.as_ref().is_some_and(|e| !e.is_empty()))
+            actions.iter().any(
+                |a| a.title.contains("'var'") && a.edit.as_ref().is_some_and(|e| !e.is_empty())
+            )
         );
         assert!(actions.iter().any(|a| a.title.contains("strict equality")));
 
@@ -514,12 +651,19 @@ function test() {
             .signature_help(
                 Path::new("Index.ets"),
                 call,
-                TextPosition { line: 0, column: col },
+                TextPosition {
+                    line: 0,
+                    column: col,
+                },
             )
             .unwrap()
             .expect("signature help");
         assert_eq!(help.active_parameter, 1);
-        assert!(help.signatures[0].label.contains("add(a: number, b: number)"));
+        assert!(
+            help.signatures[0]
+                .label
+                .contains("add(a: number, b: number)")
+        );
 
         let hints_src = "\
 const count = 42;
@@ -537,9 +681,21 @@ let typed: string = 'x';
                 },
             )
             .unwrap();
-        assert!(hints.iter().any(|h| h.position.line == 0 && h.label == ": number"));
-        assert!(hints.iter().any(|h| h.position.line == 1 && h.label == ": string"));
-        assert!(hints.iter().any(|h| h.position.line == 2 && h.label == ": boolean"));
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.position.line == 0 && h.label == ": number")
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.position.line == 1 && h.label == ": string")
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.position.line == 2 && h.label == ": boolean")
+        );
         assert!(!hints.iter().any(|h| h.position.line == 3));
     }
 
@@ -558,20 +714,38 @@ let typed: string = 'x';
         let src = "import { gr } from './Helper';\n";
         std::fs::write(&index, src).unwrap();
         let lsp = LspManager::new();
-        lsp.open_document(&helper, LanguageId::ArkTs, helper_src).unwrap();
+        lsp.open_document(&helper, LanguageId::ArkTs, helper_src)
+            .unwrap();
         lsp.open_document(&index, LanguageId::ArkTs, src).unwrap();
         let col = "import { gr".len() as u32;
         let items = lsp
-            .complete(&index, src, TextPosition { line: 0, column: col })
+            .complete(
+                &index,
+                src,
+                TextPosition {
+                    line: 0,
+                    column: col,
+                },
+            )
             .unwrap();
-        assert!(items.iter().any(|i| i.label == "greet"), "items: {items:#?}");
-        assert!(!items.iter().any(|i| i.label == "Column" || i.label == "Grid"));
+        assert!(
+            items.iter().any(|i| i.label == "greet"),
+            "items: {items:#?}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.label == "Column" || i.label == "Grid")
+        );
         let greet = items.iter().find(|i| i.label == "greet").unwrap();
         assert_eq!(
             greet.range,
             Some(TextRange {
                 start: TextPosition { line: 0, column: 9 },
-                end: TextPosition { line: 0, column: 11 },
+                end: TextPosition {
+                    line: 0,
+                    column: 11
+                },
             })
         );
         let all = lsp
@@ -606,7 +780,14 @@ let typed: string = 'x';
         let src = "import fileIo from '@kit.';\n";
         let col = "import fileIo from '@kit.".len() as u32;
         let items = lsp
-            .complete(path, src, TextPosition { line: 0, column: col })
+            .complete(
+                path,
+                src,
+                TextPosition {
+                    line: 0,
+                    column: col,
+                },
+            )
             .unwrap();
         assert!(!items.is_empty());
         for item in &items {
@@ -614,8 +795,14 @@ let typed: string = 'x';
             assert_eq!(
                 item.range,
                 Some(TextRange {
-                    start: TextPosition { line: 0, column: 20 },
-                    end: TextPosition { line: 0, column: 25 },
+                    start: TextPosition {
+                        line: 0,
+                        column: 20
+                    },
+                    end: TextPosition {
+                        line: 0,
+                        column: 25
+                    },
                 }),
                 "{item:?}"
             );
@@ -625,10 +812,20 @@ let typed: string = 'x';
         let ohos_src = "import fileIo from '@ohos.file.';\n";
         let col2 = "import fileIo from '@ohos.file.".len() as u32;
         let ohos_items = lsp
-            .complete(path, ohos_src, TextPosition { line: 0, column: col2 })
+            .complete(
+                path,
+                ohos_src,
+                TextPosition {
+                    line: 0,
+                    column: col2,
+                },
+            )
             .unwrap();
         assert!(ohos_items.iter().any(|i| i.label == "@ohos.file.fs"));
-        assert!(ohos_items.iter().all(|i| i.label.starts_with("@ohos.file.")));
+        assert!(
+            ohos_items
+                .iter()
+                .all(|i| i.label.starts_with("@ohos.file."))
+        );
     }
-
 }

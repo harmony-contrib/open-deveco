@@ -37,7 +37,7 @@
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
-| [module-project.md](./module-project.md) | `open-deveco-project` | Hvigor/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、Git CLI、工具链探测与 `notify` 监听 | 核心可用 |
+| [module-project.md](./module-project.md) | `open-deveco-project` | Hvigor/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[实机差异和验收](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Hvigor） |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |

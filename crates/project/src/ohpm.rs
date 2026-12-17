@@ -53,10 +53,12 @@ fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModule
 
     let dependencies = extract_deps_map(&val, OhpmDepScope::Dependencies.json_key());
     let dev_dependencies = extract_deps_map(&val, OhpmDepScope::DevDependencies.json_key());
-    let dynamic_dependencies =
-        extract_deps_map(&val, OhpmDepScope::DynamicDependencies.json_key());
+    let dynamic_dependencies = extract_deps_map(&val, OhpmDepScope::DynamicDependencies.json_key());
 
-    let package_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let package_dir = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
     Some(OhpmModuleDeps {
         module_name: pkg_name,
         oh_package_path: path.to_path_buf(),
@@ -130,7 +132,12 @@ pub fn update_ohpm_dependency(
     package_name: &str,
     version: Option<&str>,
 ) -> CoreResult<PathBuf> {
-    update_ohpm_dependency_scoped(oh_package_path, OhpmDepScope::Dependencies, package_name, version)
+    update_ohpm_dependency_scoped(
+        oh_package_path,
+        OhpmDepScope::Dependencies,
+        package_name,
+        version,
+    )
 }
 
 /// 按指定依赖作用域（`dependencies` / `devDependencies` / `dynamicDependencies`）
@@ -143,17 +150,25 @@ pub fn update_ohpm_dependency_scoped(
 ) -> CoreResult<PathBuf> {
     let clean_name = package_name.trim();
     if clean_name.is_empty() {
-        return Err(CoreError::InvalidInput("package name cannot be empty".to_owned()));
+        return Err(CoreError::InvalidInput(
+            "package name cannot be empty".to_owned(),
+        ));
     }
     let raw = fs::read_to_string(oh_package_path).map_err(|err| {
         CoreError::InvalidInput(format!("cannot read {}: {err}", oh_package_path.display()))
     })?;
     let mut root: Value = json5::from_str(&raw).map_err(|err| {
-        CoreError::InvalidInput(format!("invalid JSON5 in {}: {err}", oh_package_path.display()))
+        CoreError::InvalidInput(format!(
+            "invalid JSON5 in {}: {err}",
+            oh_package_path.display()
+        ))
     })?;
 
     let root_obj = root.as_object_mut().ok_or_else(|| {
-        CoreError::InvalidInput(format!("{} root must be an object", oh_package_path.display()))
+        CoreError::InvalidInput(format!(
+            "{} root must be an object",
+            oh_package_path.display()
+        ))
     })?;
 
     let field_key = scope.json_key();
@@ -185,7 +200,10 @@ pub fn update_ohpm_dependency_scoped(
     })?;
     formatted.push('\n');
     fs::write(oh_package_path, formatted).map_err(|err| {
-        CoreError::Internal(format!("failed to write {}: {err}", oh_package_path.display()))
+        CoreError::Internal(format!(
+            "failed to write {}: {err}",
+            oh_package_path.display()
+        ))
     })?;
 
     Ok(oh_package_path

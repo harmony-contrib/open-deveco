@@ -71,7 +71,10 @@ pub fn hover_arkts(
                 }
             }
             return Some(HoverInfo {
-                contents: format!("import {{ {word} }} from \"{spec}\"\nResolved: {}", target_file.display()),
+                contents: format!(
+                    "import {{ {word} }} from \"{spec}\"\nResolved: {}",
+                    target_file.display()
+                ),
                 range: None,
             });
         }

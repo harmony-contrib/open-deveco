@@ -1,6 +1,5 @@
 use open_deveco_core::{
-    CompletionItem, CompletionKind, HoverInfo, LocationLink, ResourceEntry, TextPosition,
-    TextRange,
+    CompletionItem, CompletionKind, HoverInfo, LocationLink, ResourceEntry, TextPosition, TextRange,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +192,10 @@ pub(super) fn complete_resources(
         if !typed.is_empty() && !inner.starts_with(typed) && !inner.contains(typed) {
             continue;
         }
-        if let Some(existing) = matched.iter_mut().find(|(_, candidate, _)| *candidate == inner) {
+        if let Some(existing) = matched
+            .iter_mut()
+            .find(|(_, candidate, _)| *candidate == inner)
+        {
             existing.2.push(entry);
         } else {
             matched.push((entry.resource_expr.as_str(), inner, vec![entry]));
@@ -235,9 +237,7 @@ pub(super) fn complete_resources(
                 kind: CompletionKind::Property,
                 detail: Some(format!(
                     "{} · {} ({})",
-                    preferred.kind,
-                    preferred.value,
-                    preferred.module_name
+                    preferred.kind, preferred.value, preferred.module_name
                 )),
                 documentation: Some(doc_lines.join("\n")),
                 insert_text: Some(insert_text),
@@ -258,9 +258,7 @@ pub(super) fn hover_resource(
     let (kind, inner, range) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| {
-            entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner)
-        })
+        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     if entries.is_empty() {
         return Some(HoverInfo {
@@ -269,7 +267,10 @@ pub(super) fn hover_resource(
         });
     }
     let head = if kind == ResourceKind::Rawfile {
-        format!("`$rawfile('{inner}')` ({} qualifier entries)", entries.len())
+        format!(
+            "`$rawfile('{inner}')` ({} qualifier entries)",
+            entries.len()
+        )
     } else {
         format!("`$r('{inner}')` ({} qualifier entries)", entries.len())
     };
@@ -297,9 +298,7 @@ pub(super) fn goto_resource(
     let (kind, inner, _) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| {
-            entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner)
-        })
+        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     let chosen = entries
         .iter()

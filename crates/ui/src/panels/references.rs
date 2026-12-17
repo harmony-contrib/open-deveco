@@ -56,69 +56,54 @@ pub fn references_panel() -> impl IntoElement {
                     .text_color(move || theme().muted_foreground)
             },
         ))
-        .child(
-            scroll()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(
-                    view()
+        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+            view().w_full().p_1p5().flex_col().gap_0p5().child(each(
+                store::reference_results,
+                |loc| {
+                    format!(
+                        "{}:{}:{}",
+                        loc.file.display(),
+                        loc.range.start.line,
+                        loc.range.start.column
+                    )
+                },
+                |item, _| {
+                    let loc = item.get_untracked();
+                    let file_name = loc
+                        .file
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    let label = format!(
+                        "{}:{}:{}  {}",
+                        file_name,
+                        loc.range.start.line + 1,
+                        loc.range.start.column + 1,
+                        loc.file.display()
+                    );
+                    let file = loc.file.clone();
+                    let line = loc.range.start.line + 1;
+                    let column = loc.range.start.column + 1;
+                    nsh_base::button()
                         .w_full()
-                        .p_1p5()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(each(
-                            store::reference_results,
-                            |loc| {
-                                format!(
-                                    "{}:{}:{}",
-                                    loc.file.display(),
-                                    loc.range.start.line,
-                                    loc.range.start.column
-                                )
-                            },
-                            |item, _| {
-                                let loc = item.get_untracked();
-                                let file_name = loc
-                                    .file
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("file")
-                                    .to_owned();
-                                let label = format!(
-                                    "{}:{}:{}  {}",
-                                    file_name,
-                                    loc.range.start.line + 1,
-                                    loc.range.start.column + 1,
-                                    loc.file.display()
-                                );
-                                let file = loc.file.clone();
-                                let line = loc.range.start.line + 1;
-                                let column = loc.range.start.column + 1;
-                                nsh_base::button()
-                                    .w_full()
-                                    .justify_start()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(3.0))
-                                    .hover(|s| s.bg(move || theme().accent))
-                                    .on_press(move || {
-                                        store::open_diagnostic_location(
-                                            file.clone(),
-                                            line,
-                                            column,
-                                        );
-                                    })
-                                    .child(
-                                        text(SharedString::from(label))
-                                            .w_full()
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().foreground),
-                                    )
-                            },
-                        )),
-                ),
-        )
+                        .justify_start()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(3.0))
+                        .hover(|s| s.bg(move || theme().accent))
+                        .on_press(move || {
+                            store::open_diagnostic_location(file.clone(), line, column);
+                        })
+                        .child(
+                            text(SharedString::from(label))
+                                .w_full()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().foreground),
+                        )
+                },
+            )),
+        ))
 }

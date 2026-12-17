@@ -105,7 +105,9 @@ pub fn debug_panel() -> impl IntoElement {
                             text_field()
                                 .w(px(168.0))
                                 .value(store::debug_eval_input)
-                                .on_change(move |val: &str| store::set_debug_eval_input(val.to_owned()))
+                                .on_change(move |val: &str| {
+                                    store::set_debug_eval_input(val.to_owned())
+                                })
                                 .placeholder(tr_string("panels.debug_eval_placeholder")),
                         )
                         .child(secondary_button(
@@ -124,192 +126,184 @@ pub fn debug_panel() -> impl IntoElement {
                     h_resizable()
                         .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                         .child(
-                            resizable_panel()
-                                .min_size(px(80.0))
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .h_full()
-                                        .min_h(px(0.0))
-                                        .flex_col()
-                                        .child(
-                                            text(tr("panels.debug_frames"))
-                                                .w_full()
-                                                .truncate()
-                                                .px_2p5()
-                                                .py_1()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().muted_foreground),
-                                        )
-                                        .child(
-                                            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                                view().w_full().p_1p5().flex_col().gap_0p5().child(
-                                                    each(
-                                                        move || {
-                                                            store::debug_snapshot()
-                                                                .map(|s| s.frames)
-                                                                .unwrap_or_default()
-                                                        },
-                                                        |f| f.id,
-                                                        |item, _| {
-                                                            let f = item.get();
-                                                            let label = match &f.file {
-                                                                Some(p) => {
-                                                                    let name = p
-                                                                        .file_name()
-                                                                        .and_then(|n| n.to_str())
-                                                                        .unwrap_or("");
-                                                                    format!(
-                                                                        "{} ({name}:{})",
-                                                                        f.name, f.line
-                                                                    )
-                                                                }
-                                                                None => format!(
-                                                                    "{} (: {})",
-                                                                    f.name, f.line
-                                                                ),
-                                                            };
-                                                            let fid = f.id;
-                                                            let file = f.file.clone();
-                                                            let line = f.line;
-                                                            let col = f.column;
-                                                            nsh_base::button()
-                                                                .w_full()
-                                                                .justify_start()
-                                                                .px_2()
-                                                                .py_0p5()
-                                                                .rounded(px(3.0))
-                                                                .hover(|s| s.bg(move || theme().accent))
-                                                                .on_press(move || {
-                                                                    store::debug_select_frame(
-                                                                        fid,
-                                                                        file.clone(),
-                                                                        line,
-                                                                        col,
-                                                                    );
-                                                                })
-                                                                .child(
-                                                                    text(label)
-                                                                        .truncate()
-                                                                        .text_size(px(11.5))
-                                                                        .line_height(LineHeight::Normal)
-                                                                        .text_color(move || theme().foreground),
-                                                                )
-                                                        },
-                                                    ),
-                                                ),
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .min_size(px(80.0))
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .h_full()
-                                        .min_h(px(0.0))
-                                        .flex_col()
-                                        .child(
-                                            text(tr("panels.debug_variables"))
-                                                .w_full()
-                                                .truncate()
-                                                .px_2p5()
-                                                .py_1()
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || theme().muted_foreground),
-                                        )
-                                        .child(
-                                            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                                view()
+                            resizable_panel().min_size(px(80.0)).child(
+                                view()
+                                    .w_full()
+                                    .h_full()
+                                    .min_h(px(0.0))
+                                    .flex_col()
+                                    .child(
+                                        text(tr("panels.debug_frames"))
+                                            .w_full()
+                                            .truncate()
+                                            .px_2p5()
+                                            .py_1()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme().muted_foreground),
+                                    )
+                                    .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                        view().w_full().p_1p5().flex_col().gap_0p5().child(each(
+                                            move || {
+                                                store::debug_snapshot()
+                                                    .map(|s| s.frames)
+                                                    .unwrap_or_default()
+                                            },
+                                            |f| f.id,
+                                            |item, _| {
+                                                let f = item.get();
+                                                let label = match &f.file {
+                                                    Some(p) => {
+                                                        let name = p
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or("");
+                                                        format!("{} ({name}:{})", f.name, f.line)
+                                                    }
+                                                    None => format!("{} (: {})", f.name, f.line),
+                                                };
+                                                let fid = f.id;
+                                                let file = f.file.clone();
+                                                let line = f.line;
+                                                let col = f.column;
+                                                nsh_base::button()
                                                     .w_full()
-                                                    .p_2()
-                                                    .flex_col()
-                                                    .gap_0p5()
-                                                    .child(when(
-                                                        move || store::debug_eval_result().is_some(),
-                                                        || {
-                                                            text(move || {
-                                                                store::debug_eval_result()
-                                                                    .unwrap_or_default()
-                                                            })
+                                                    .justify_start()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded(px(3.0))
+                                                    .hover(|s| s.bg(move || theme().accent))
+                                                    .on_press(move || {
+                                                        store::debug_select_frame(
+                                                            fid,
+                                                            file.clone(),
+                                                            line,
+                                                            col,
+                                                        );
+                                                    })
+                                                    .child(
+                                                        text(label)
+                                                            .truncate()
                                                             .text_size(px(11.5))
                                                             .line_height(LineHeight::Normal)
-                                                            .text_color(crate::theme::SUCCESS)
-                                                        },
-                                                    ))
-                                                    .child(each(
-                                                        move || {
-                                                            store::debug_snapshot()
-                                                                .map(|s| s.variables)
+                                                            .text_color(move || theme().foreground),
+                                                    )
+                                            },
+                                        )),
+                                    )),
+                            ),
+                        )
+                        .child(
+                            resizable_panel().min_size(px(80.0)).child(
+                                view()
+                                    .w_full()
+                                    .h_full()
+                                    .min_h(px(0.0))
+                                    .flex_col()
+                                    .child(
+                                        text(tr("panels.debug_variables"))
+                                            .w_full()
+                                            .truncate()
+                                            .px_2p5()
+                                            .py_1()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || theme().muted_foreground),
+                                    )
+                                    .child(
+                                        scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                            view()
+                                                .w_full()
+                                                .p_2()
+                                                .flex_col()
+                                                .gap_0p5()
+                                                .child(when(
+                                                    move || store::debug_eval_result().is_some(),
+                                                    || {
+                                                        text(move || {
+                                                            store::debug_eval_result()
                                                                 .unwrap_or_default()
-                                                        },
-                                                        |v| v.name.clone(),
-                                                        |item, _| {
-                                                            let v = item.get();
-                                                            let row = match &v.var_type {
-                                                                Some(ty) => format!(
-                                                                    "{} ({ty}) = {}",
-                                                                    v.name, v.value
-                                                                ),
-                                                                None => {
-                                                                    format!("{} = {}", v.name, v.value)
-                                                                }
-                                                            };
-                                                            text(row)
-                                                                .text_size(px(11.5))
-                                                                .line_height(LineHeight::Normal)
-                                                                .text_color(move || theme().foreground)
-                                                        },
-                                                    ))
-                                                    .child(each(
-                                                        store::all_breakpoints,
-                                                        |bp| format!("{}:{}", bp.file.display(), bp.line),
-                                                        |item, _| {
-                                                            let bp = item.get();
-                                                            let name = bp
-                                                                .file
-                                                                .file_name()
-                                                                .and_then(|n| n.to_str())
-                                                                .unwrap_or("file")
-                                                                .to_owned();
-                                                            let label = format!("{name}:{}", bp.line);
-                                                            let path = bp.file.clone();
-                                                            let line = bp.line;
-                                                            nsh_base::button()
-                                                                .w_full()
-                                                                .flex_row()
-                                                                .items_center()
-                                                                .gap_1()
-                                                                .justify_start()
-                                                                .px_1()
-                                                                .py_0p5()
-                                                                .rounded(px(3.0))
-                                                                .hover(|s| s.bg(move || theme().accent))
-                                                                .on_press(move || {
-                                                                    store::open_diagnostic_location(
-                                                                        path.clone(),
-                                                                        line,
-                                                                        1,
-                                                                    );
-                                                                })
-                                                                .child(lucide_icon(Lucide::CircleDot, 12.0, || {
-                                                                    color(theme().destructive)
-                                                                }))
-                                                                .child(
-                                                                    text(label)
-                                                                        .text_size(px(11.5))
-                                                                        .line_height(LineHeight::Normal)
-                                                                        .text_color(move || theme().destructive),
-                                                                )
-                                                        },
-                                                    )),
-                                            ),
+                                                        })
+                                                        .text_size(px(11.5))
+                                                        .line_height(LineHeight::Normal)
+                                                        .text_color(crate::theme::SUCCESS)
+                                                    },
+                                                ))
+                                                .child(each(
+                                                    move || {
+                                                        store::debug_snapshot()
+                                                            .map(|s| s.variables)
+                                                            .unwrap_or_default()
+                                                    },
+                                                    |v| v.name.clone(),
+                                                    |item, _| {
+                                                        let v = item.get();
+                                                        let row = match &v.var_type {
+                                                            Some(ty) => format!(
+                                                                "{} ({ty}) = {}",
+                                                                v.name, v.value
+                                                            ),
+                                                            None => {
+                                                                format!("{} = {}", v.name, v.value)
+                                                            }
+                                                        };
+                                                        text(row)
+                                                            .text_size(px(11.5))
+                                                            .line_height(LineHeight::Normal)
+                                                            .text_color(move || theme().foreground)
+                                                    },
+                                                ))
+                                                .child(each(
+                                                    store::all_breakpoints,
+                                                    |bp| {
+                                                        format!("{}:{}", bp.file.display(), bp.line)
+                                                    },
+                                                    |item, _| {
+                                                        let bp = item.get();
+                                                        let name = bp
+                                                            .file
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or("file")
+                                                            .to_owned();
+                                                        let label = format!("{name}:{}", bp.line);
+                                                        let path = bp.file.clone();
+                                                        let line = bp.line;
+                                                        nsh_base::button()
+                                                            .w_full()
+                                                            .flex_row()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .justify_start()
+                                                            .px_1()
+                                                            .py_0p5()
+                                                            .rounded(px(3.0))
+                                                            .hover(|s| s.bg(move || theme().accent))
+                                                            .on_press(move || {
+                                                                store::open_diagnostic_location(
+                                                                    path.clone(),
+                                                                    line,
+                                                                    1,
+                                                                );
+                                                            })
+                                                            .child(lucide_icon(
+                                                                Lucide::CircleDot,
+                                                                12.0,
+                                                                || color(theme().destructive),
+                                                            ))
+                                                            .child(
+                                                                text(label)
+                                                                    .text_size(px(11.5))
+                                                                    .line_height(LineHeight::Normal)
+                                                                    .text_color(move || {
+                                                                        theme().destructive
+                                                                    }),
+                                                            )
+                                                    },
+                                                )),
                                         ),
-                                ),
+                                    ),
+                            ),
                         )
                         .child(
                             resizable_panel().min_size(px(80.0)).child(
@@ -329,25 +323,23 @@ pub fn debug_panel() -> impl IntoElement {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(move || theme().muted_foreground),
                                     )
-                                    .child(
-                                        scroll().flex_1().w_full().min_h(px(0.0)).child(
-                                            view().w_full().p_2().flex_col().gap_0p5().child(each(
-                                                move || {
-                                                    store::debug_console_logs()
-                                                        .into_iter()
-                                                        .enumerate()
-                                                        .collect::<Vec<_>>()
-                                                },
-                                                |(idx, _)| *idx,
-                                                |item, _| {
-                                                    text(move || item.get().1)
-                                                        .text_size(px(11.5))
-                                                        .line_height(LineHeight::Normal)
-                                                        .text_color(move || theme().muted_foreground)
-                                                },
-                                            )),
-                                        ),
-                                    ),
+                                    .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+                                        view().w_full().p_2().flex_col().gap_0p5().child(each(
+                                            move || {
+                                                store::debug_console_logs()
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .collect::<Vec<_>>()
+                                            },
+                                            |(idx, _)| *idx,
+                                            |item, _| {
+                                                text(move || item.get().1)
+                                                    .text_size(px(11.5))
+                                                    .line_height(LineHeight::Normal)
+                                                    .text_color(move || theme().muted_foreground)
+                                            },
+                                        )),
+                                    )),
                             ),
                         ),
                 ),

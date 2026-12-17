@@ -9,6 +9,7 @@ open-deveco-core = { workspace = true, features = ["ide"] }
 nsh-core.workspace = true
 nsh-base.workspace = true
 log.workspace = true
+regex.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 

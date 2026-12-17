@@ -179,9 +179,11 @@ impl ProjectService for ProjectManager {
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         log::info!("Saving toolchain settings to SQLite");
-        self.db.save_toolchain_settings(settings).inspect_err(|err| {
-            log::error!("Failed to save toolchain settings: {err}");
-        })
+        self.db
+            .save_toolchain_settings(settings)
+            .inspect_err(|err| {
+                log::error!("Failed to save toolchain settings: {err}");
+            })
     }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
@@ -222,6 +224,22 @@ impl ProjectService for ProjectManager {
                 workspace_root.display()
             );
         })
+    }
+
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        self.watcher.watch_folders(folders)
+    }
+
+    fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        git::roots::discover(folders)
+    }
+
+    fn git_init(&self, folder: &Path) -> CoreResult<()> {
+        git::roots::init(folder)
+    }
+
+    fn take_git_changed(&self) -> bool {
+        self.watcher.take_git_changed()
     }
 
     fn take_workspace_changed(&self) -> bool {
@@ -358,6 +376,16 @@ impl ProjectService for ProjectManager {
         git::vcs::execute(workspace_root, request)
     }
 
+    fn git_line_changes(
+        &self,
+        workspace_root: &Path,
+        relative_path: &str,
+        buffer: &str,
+        annotate: bool,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
+        git::vcs::editor_info(workspace_root, relative_path, buffer, annotate)
+    }
+
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
         git::git_branch(workspace_root)
     }
@@ -490,7 +518,10 @@ mod tests {
         assert_eq!(recent[0].name, "my-harmony-app");
 
         let tree = pm.list_project_files(&project_dir).unwrap();
-        assert!(tree.iter().any(|item| item.name == "Index.ets" && !item.is_dir));
+        assert!(
+            tree.iter()
+                .any(|item| item.name == "Index.ets" && !item.is_dir)
+        );
 
         let content = pm
             .read_project_file(&project_dir.join("entry/src/main/ets/pages/Index.ets"))
@@ -704,10 +735,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(empty_info.bundle_name.as_deref(), Some("com.example.empty"));
-        assert!(empty_info
-            .root
-            .join("entry/src/main/ets/pages/Index.ets")
-            .is_file());
+        assert!(
+            empty_info
+                .root
+                .join("entry/src/main/ets/pages/Index.ets")
+                .is_file()
+        );
 
         // 3. AtomicService
         let atomic_info = pm
@@ -721,14 +754,18 @@ mod tests {
         let atomic_app_json =
             fs::read_to_string(atomic_info.root.join("AppScope/app.json5")).unwrap();
         assert!(atomic_app_json.contains("\"bundleType\": \"atomicService\""));
-        assert!(atomic_info
-            .root
-            .join("entry/src/main/ets/entryformability/EntryFormAbility.ets")
-            .is_file());
-        assert!(atomic_info
-            .root
-            .join("entry/src/main/resources/base/profile/form_config.json")
-            .is_file());
+        assert!(
+            atomic_info
+                .root
+                .join("entry/src/main/ets/entryformability/EntryFormAbility.ets")
+                .is_file()
+        );
+        assert!(
+            atomic_info
+                .root
+                .join("entry/src/main/resources/base/profile/form_config.json")
+                .is_file()
+        );
 
         // 4. NativeCpp
         let cpp_info = pm
@@ -739,18 +776,24 @@ mod tests {
                 template: ProjectTemplateKind::NativeCpp,
             })
             .unwrap();
-        assert!(cpp_info
-            .root
-            .join("entry/src/main/cpp/CMakeLists.txt")
-            .is_file());
-        assert!(cpp_info
-            .root
-            .join("entry/src/main/cpp/napi_init.cpp")
-            .is_file());
-        assert!(cpp_info
-            .root
-            .join("entry/src/main/cpp/types/libentry/index.d.ts")
-            .is_file());
+        assert!(
+            cpp_info
+                .root
+                .join("entry/src/main/cpp/CMakeLists.txt")
+                .is_file()
+        );
+        assert!(
+            cpp_info
+                .root
+                .join("entry/src/main/cpp/napi_init.cpp")
+                .is_file()
+        );
+        assert!(
+            cpp_info
+                .root
+                .join("entry/src/main/cpp/types/libentry/index.d.ts")
+                .is_file()
+        );
         let cpp_index =
             fs::read_to_string(cpp_info.root.join("entry/src/main/ets/pages/Index.ets")).unwrap();
         assert!(cpp_index.contains("testNapi.add"));
@@ -766,10 +809,12 @@ mod tests {
             .unwrap();
         assert!(rs_info.root.join("native/Cargo.toml").is_file());
         assert!(rs_info.root.join("native/src/lib.rs").is_file());
-        assert!(rs_info
-            .root
-            .join("entry/src/main/ets/pages/Index.ets")
-            .is_file());
+        assert!(
+            rs_info
+                .root
+                .join("entry/src/main/ets/pages/Index.ets")
+                .is_file()
+        );
 
         // 6. CangjieInterop
         let cj_info = pm
@@ -780,18 +825,24 @@ mod tests {
                 template: ProjectTemplateKind::CangjieInterop,
             })
             .unwrap();
-        assert!(cj_info
-            .root
-            .join("entry/src/main/cangjie/cjpm.toml")
-            .is_file());
-        assert!(cj_info
-            .root
-            .join("entry/src/main/cangjie/main.cj")
-            .is_file());
-        assert!(cj_info
-            .root
-            .join("entry/src/main/ets/pages/Index.ets")
-            .is_file());
+        assert!(
+            cj_info
+                .root
+                .join("entry/src/main/cangjie/cjpm.toml")
+                .is_file()
+        );
+        assert!(
+            cj_info
+                .root
+                .join("entry/src/main/cangjie/main.cj")
+                .is_file()
+        );
+        assert!(
+            cj_info
+                .root
+                .join("entry/src/main/ets/pages/Index.ets")
+                .is_file()
+        );
 
         // Generated templates integrate cleanly with scanner/ohpm APIs
         assert!(!pm.index_resources(&atomic_info.root).unwrap().is_empty());
@@ -826,11 +877,7 @@ mod tests {
         )
         .unwrap();
 
-        let long_line = format!(
-            "{}NEEDLE_CENTER{}",
-            "a".repeat(120),
-            "b".repeat(120)
-        );
+        let long_line = format!("{}NEEDLE_CENTER{}", "a".repeat(120), "b".repeat(120));
         fs::write(ws.join("entry/src/main/ets/pages/Long.ets"), &long_line).unwrap();
         fs::write(
             ws.join("entry/src/main/ets/pages/Unicode.ets"),
@@ -839,7 +886,14 @@ mod tests {
         .unwrap();
 
         // Ignored directories
-        for skipped_dir in ["oh_modules", "build", ".hvigor", ".git", "target", "node_modules"] {
+        for skipped_dir in [
+            "oh_modules",
+            "build",
+            ".hvigor",
+            ".git",
+            "target",
+            "node_modules",
+        ] {
             let d = ws.join(skipped_dir);
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("ignored.ets"), "Needle inside ignored dir").unwrap();
@@ -852,9 +906,7 @@ mod tests {
         fs::write(ws.join("entry/huge.txt"), big_payload).unwrap();
 
         // Case-sensitive search
-        let cs = pm
-            .search_workspace_text(&ws, "Needle", true, 50)
-            .unwrap();
+        let cs = pm.search_workspace_text(&ws, "Needle", true, 50).unwrap();
         assert_eq!(cs.len(), 2);
         let idx_hit = cs
             .iter()
@@ -871,9 +923,7 @@ mod tests {
         assert_eq!(unicode_hit.column, 9);
 
         // Case-insensitive search
-        let ci = pm
-            .search_workspace_text(&ws, "needle", false, 50)
-            .unwrap();
+        let ci = pm.search_workspace_text(&ws, "needle", false, 50).unwrap();
         assert_eq!(ci.len(), 4);
         let long_hit = ci
             .iter()
@@ -883,13 +933,15 @@ mod tests {
         assert!(long_hit.preview.len() <= 170);
 
         // Limit cap
-        let limited = pm
-            .search_workspace_text(&ws, "needle", false, 2)
-            .unwrap();
+        let limited = pm.search_workspace_text(&ws, "needle", false, 2).unwrap();
         assert_eq!(limited.len(), 2);
 
         // Empty query returns empty vec
-        assert!(pm.search_workspace_text(&ws, "", false, 10).unwrap().is_empty());
+        assert!(
+            pm.search_workspace_text(&ws, "", false, 10)
+                .unwrap()
+                .is_empty()
+        );
 
         let _ = fs::remove_dir_all(&temp_root);
     }
@@ -903,7 +955,11 @@ mod tests {
         let plain_dir = temp_root.join("plain");
         fs::create_dir_all(&plain_dir).unwrap();
         assert_eq!(pm.git_branch(&plain_dir).unwrap(), None);
-        assert!(pm.git_file_history(&plain_dir, "a.txt", 10).unwrap().is_empty());
+        assert!(
+            pm.git_file_history(&plain_dir, "a.txt", 10)
+                .unwrap()
+                .is_empty()
+        );
 
         // Real git repository in temp dir (including unborn branch before first commit)
         let repo = temp_root.join("repo");

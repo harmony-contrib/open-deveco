@@ -125,7 +125,9 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
         .and_then(|products| products.into_iter().next())
         .map(|p| {
             (
-                p.compile_sdk_version.as_ref().and_then(json_value_as_string),
+                p.compile_sdk_version
+                    .as_ref()
+                    .and_then(json_value_as_string),
                 p.compatible_sdk_version
                     .as_ref()
                     .and_then(json_value_as_string),
@@ -139,9 +141,7 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
 
     mods.into_iter()
         .map(|m| {
-            let rel = m
-                .src_path
-                .unwrap_or_else(|| format!("./{}", m.name));
+            let rel = m.src_path.unwrap_or_else(|| format!("./{}", m.name));
             let module_root = root.join(rel.trim_start_matches("./"));
             let mut targets: Vec<String> = m
                 .targets
@@ -168,8 +168,9 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
 }
 
 fn parse_module_metadata(module_root: &Path) -> (ModuleKind, Vec<String>, Vec<String>) {
-    let inner = parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
-        .and_then(|m| m.module);
+    let inner =
+        parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
+            .and_then(|m| m.module);
     let Some(inner) = inner else {
         return (ModuleKind::Entry, Vec::new(), Vec::new());
     };
