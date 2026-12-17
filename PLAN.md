@@ -112,7 +112,8 @@
    - 基于 `harmony-contrib/ohos-qemu` 实现本地 OpenHarmony 模拟器镜像下载、创建、启停管理与设备文件浏览器（Device File Explorer）。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - 将 `crates/cj`、`crates/rs`、`crates/cpp` 从工具链探测骨架推进至完整 LSP、构建任务与 ArkTS ↔ Native/Cangjie 跨语言混合调试；
-   - 建立 GitHub Actions CI 自动在 Windows / macOS / Linux 运行无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）并打包安装包；
+   - [GitHub Actions](.github/workflows/ci.yml) 已为 PR 和 `main` 推送启用全仓格式检查及 Windows / macOS / Linux 三端 Clippy 检查。
+   - [#21](https://github.com/harmony-contrib/open-deveco/issues/21) 继续跟踪三端无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）和安装包发布。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
 
 ---
