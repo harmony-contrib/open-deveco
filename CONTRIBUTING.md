@@ -68,8 +68,8 @@ Open-DevEco 欢迎使用 AI 编程助手参与开发，包括完全由 AI 辅助
 - **`<area>`**：单个小写领域名，**禁止逗号拼接**多个领域（跨模块改动按主体归属择一命名），**禁止使用 `feat:`、`fix:`、`chore:`、`docs(x):` 等 Conventional Commits 前缀**：
   - Crate 名（去掉 `open-deveco-` 前缀）：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来含 `harmonyos`）
   - 单一 UI 子模块：`editor`、`terminal`、`welcome`、`ohpm`、`settings`、`theme`
-  - 横切领域：`locales`、`docs`、`ci`、`assets`
-- **`<What the change does>`**：英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 控制在约 **72 个字符**以内；描述为使用者或开发者带来了什么变化，而不是罗列修改了哪些文件。
+  - 横切领域：`locales`、`docs`、`ci`、`assets`、`workspace`
+- **`<What the change does>`**：英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 不得超过 **72 个字符**。概括对使用者或开发者的影响。
 - **Body（可选）**：72 列换行，阐述问题背景、实现思路与权衡代价；若涉及性能热路径优化，请附带前后测试数据对比。
 
 **示例**：
@@ -82,7 +82,7 @@ editor: Keep active diagnostic visible on jump
 docs: Align README, AGENTS.md, and PR format with NSH
 ```
 
-> Pull Request 采用 Squash Merge 合入后，GitHub 会自动追加 PR 编号，例如：`lsp: Add folding ranges powered by tree-sitter-arkts (#39)`。
+每个 PR 必须通过 **Squash and merge** 合入 `main`，仅生成一个提交。合并前按 [AGENTS.md 第 5.2.1 节](./AGENTS.md#521-提交消息与合并前检查强制) 核对最终提交消息。主题行使用 PR 标题并在末尾保留一次编号，如 `lsp: Add folding ranges powered by tree-sitter-arkts (#39)`。编号不计入 72 字符限制。
 
 ---
 

@@ -121,11 +121,13 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 
 - **所有变更必须通过主题分支（topic branch）与 Pull Request 合入 `main`**（包括功能开发、缺陷修复、文档更新、版本发布与 CI 修复）。
 - **禁止**直接向 `main` 强推或跳过必要的 CI / Review 检查。
-- **一个 PR 只解决一个问题**（包含为修正根因所必需的重构）；PR 通过 **Squash Merge** 合入 `main`。
+- **一个 PR 只解决一个问题**，可包含为修正根因所必需的重构。
+- **合入 `main` 必须使用 Squash and merge**。每个 PR 在 `main` 只产生一个 squash commit。禁止使用 **Create a merge commit**、**Rebase and merge** 或绕过 PR 直接合并。若仓库不允许 squash，停止合并并说明原因。
+- 使用 GitHub CLI 合并时必须指定 `gh pr merge <编号> --squash --subject "<PR 标题> (#<编号>)"`，并用 `--body` 或 `--body-file` 显式指定经核对的提交正文。无正文时使用 `--body ""`。禁止使用 `--merge`、`--rebase` 或 `--admin`。
 
 ### 5.2 Commit 标题与 PR 标题格式
 
-Commit 主题行与 PR 标题统一采用以下格式：
+分支上的每一条 commit 主题行与 PR 标题都必须使用以下格式：
 
 ```text
 <area>: <What the change does>
@@ -137,9 +139,9 @@ Commit 主题行与 PR 标题统一采用以下格式：
    - Open-DevEco 推荐 `<area>` 取值如下：
      - **Workspace Crate（去掉 `open-deveco-` 前缀）**：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来包含 `harmonyos`）
      - **UI 细分子域（改动聚焦单一视图/机制时使用，对应具体能力而非泛称）**：`editor`、`terminal`、`welcome`、`ohpm`、`settings`、`theme`
-     - **横切领域**：`locales`、`docs`、`ci`、`assets`
+     - **横切领域**：`locales`、`docs`、`ci`、`assets`、`workspace`
 2. **`<What the change does>` 规则**：
-   - 英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 总长度控制在约 **72 个字符**以内。
+   - 英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 总长度**不得超过 72 个字符**。仅合并时追加的 PR 编号不计入此限制。
    - 描述对 IDE 用户或开发者带来的行为/能力变化，而非简单罗列改动的文件名。
 3. **正文（Body）规则**：
    - 较小的改动可省略正文；需要说明背景与设计取舍时，正文每行按 72 列换行，说明**为什么改、采用的方案与权衡代价**。
@@ -163,6 +165,19 @@ feat(lsp): add folding ranges              # 错误：使用了 feat(...) 前缀
 core, project: update models and scanner   # 错误：多个 area 逗号拼接且未描述用户行为
 ui: Update workspace.rs.                   # 错误：只说改了文件名且末尾有句号
 ```
+
+#### 5.2.1 提交消息与合并前检查（强制）
+
+- **提交前**用 `git diff --cached --check` 和 `git diff --cached --stat` 检查暂存内容，确保提交消息准确概括本次变更。禁止使用 `WIP`、`fixup!`、`squash!`、分支名或文件列表代替正式主题行。
+- **创建或更新 PR 前**用 `git log --format='%s' <base>..HEAD` 逐条检查本分支的主题行。PR 标题须概括完整改动。使用 `gh pr create` 时显式传入 `--title` 和 `--body` 或 `--body-file`，禁止用 `--fill` 自动拼接提交记录。
+- **合并前**核对最终的 PR 标题、编号、目标分支、CI 与评审结果。squash commit 的主题行必须是最终 PR 标题加一个空格和 `(#<编号>)`，编号只出现一次。正文只保留必要的动机、取舍、迁移说明和署名，不得照搬分支提交列表、PR 模板或检查清单。
+- **消息或合并方式不合规时不得继续**。先修正对应内容，再执行提交、创建 PR 或合并。不得擅自改写已发布的分支历史。
+
+| 阶段 | 合规主题行示例 |
+| --- | --- |
+| 分支提交 | `project: Add a three-way Git merge editor` |
+| PR 标题 | `project: Add a multi-repository Git workbench` |
+| 最终 squash commit | `project: Add a multi-repository Git workbench (#123)` |
 
 ### 5.3 PR 描述结构与评审要求
 
