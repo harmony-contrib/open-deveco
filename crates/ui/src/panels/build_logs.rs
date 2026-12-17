@@ -17,14 +17,16 @@ pub fn logs_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
-                .justify_end()
+                .child(super::panel_title("tabs.build"))
+                .child(view().flex_1())
                 .child(when(store::build_busy, || {
                     secondary_button(tr("panels.build_cancel"), store::cancel_active_build)
                 }))
                 .child(secondary_button(
                     tr("panels.build_clear"),
                     store::clear_output_logs,
-                )),
+                ))
+                .child(super::hide_tool()),
         )
         .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
             view().w_full().p_3().flex_col().gap_1().child(each(

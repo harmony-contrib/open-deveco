@@ -16,7 +16,7 @@ use super::resource_index::resource_index_body;
 use super::search::search_panel_body;
 use super::structure_outline::structure_outline_body;
 
-pub fn left_explorer_panel() -> impl IntoElement {
+pub fn left_explorer_panel() -> View {
     view()
         .w_full()
         .h_full()
@@ -26,7 +26,8 @@ pub fn left_explorer_panel() -> impl IntoElement {
         .bg(move || theme().sidebar)
         .child(
             view()
-                .h(px(36.0))
+                .h(px(40.0))
+                .flex_shrink_0()
                 .px_2()
                 .flex_row()
                 .items_center()
@@ -37,9 +38,9 @@ pub fn left_explorer_panel() -> impl IntoElement {
                     text(move || store::active_left_tab().label())
                         .min_w(px(0.0))
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::BOLD)
                         .text_color(move || theme().sidebar_foreground),
                 )
                 .child(
@@ -91,7 +92,7 @@ pub fn left_explorer_panel() -> impl IntoElement {
                             crate::plugins::vcs::toolbar,
                         ))
                         .child(icon_button(
-                            Lucide::X,
+                            Lucide::Minus,
                             tr("explorer.hide_panel"),
                             || false,
                             store::toggle_left_sidebar,

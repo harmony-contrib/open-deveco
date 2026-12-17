@@ -1,8 +1,8 @@
 # 模块文档：`open-deveco-ui`（`crates/ui`）
 
 - **路径**：[../crates/ui/](../crates/ui/)
-- **定位**：基于 **NSH（`nsh-core` + `nsh-base` 0.10.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
-- **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
+- **定位**：基于 **NSH（`nsh-core` + `nsh-base` + `nsh-ghostty` 0.10.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
+- **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`nsh-ghostty`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
 
 ---
 
@@ -12,7 +12,7 @@
 | :--- | :--- |
 | [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/语法高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | 通过 `SyntaxService` 注册内置和插件语法，在 NSH 后台高亮任务中将语法捕获映射为逐行色块及主题颜色 |
-| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
+| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区骨架装配（菜单标题栏、配置条、左/右工具条、底栏容器、状态栏 Git 分支/光标/诊断计数及弹窗挂载） |
@@ -31,6 +31,16 @@
 [设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
 
 [plugins/](../crates/ui/src/plugins/) 管理安装、工作区授权、主题选择、命令面板和右键交互。以 App 为异步任务所有者，按注册表代号、文档和选区验证延迟返回的编辑。通过 [PluginService](module-core.md#4-插件协议) 读取贡献和调度命令。
+
+### 工具窗口与终端
+
+打开工程时预览器默认收起。点击右侧的预览器图标或使用「工具」菜单可打开预览器。收起后暂停视图的快照更新。
+
+左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。蓝色表示焦点所在的工具窗口，灰色表示已展开的其他窗口。
+
+- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮选择 Shell。右键终端内容可复制、粘贴、全选或查找。关闭最后一个会话会收起面板。
+- 在终端中按 `⌘F`（macOS）或 `Ctrl+Shift+F`（其他桌面系统）查找，按 `Esc` 回到输入。会话标签的右键菜单提供新建、重启和关闭操作。
+- [会话状态](../crates/ui/src/store/terminal.rs) 按标签 ID 和重启次数区分实例。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭标签或切换工程才释放对应的会话。
 
 ## 2. 协作者开发指南
 
@@ -105,7 +115,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 | 入口 | 行为 |
 | --- | --- |
 | 左侧「提交」或 `⌘K` / `Ctrl+K` | 和项目树共用侧栏。按冲突、已暂存、工作区更改、未跟踪分组，目录可折叠。勾选文件进入暂存或取消暂存预览。提交消息支持多行，可选修改上次提交。 |
-| 底部 Git 或 `⌘9` / `Ctrl+9` | 全宽工具窗口。左列按本地、远程、标签划分，按 `/` 逐级折叠。点击叶子筛选历史。中列绘制父子连线与合并节点。右列展示所选提交的文件。 |
+| 左侧工具条下方的 Git 或 `⌘9` / `Ctrl+9` | 全宽工具窗口。左列按本地、远程、标签划分，按 `/` 逐级折叠。点击叶子筛选历史。中列绘制父子连线与合并节点。右列展示所选提交的文件。 |
 | 项目树和编辑器标签的 Git 子菜单 | 单文件提交、暂存、取消暂存、历史、工作区比较、逐行追溯及撤销。 |
 | 中间编辑区 | 文件名打开差异，可切换并排和统一视图。多块差异默认展示完整补丁，可进入逐块审阅。 |
 | 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。未解决块会禁用应用，取消时提示丢弃手动编辑。 |

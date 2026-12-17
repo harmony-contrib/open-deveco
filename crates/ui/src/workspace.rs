@@ -1,7 +1,6 @@
-//! 经典 DevEco Studio 三栏工作区布局壳层：
+//! DevEco 风格工作区布局壳层：
 //! 顶部功能菜单栏 + 配置与运行调试工具栏；
-//! 中部：左竖向工具条 + 左侧面板 + 中间编辑器/底部工具面板 + 右侧辅助栏 + 右竖向工具条；
-//! 底部：工具窗口快捷切换与全局状态栏。
+//! 两侧工具条之间是三栏编辑区和共用的全宽停靠面板，底部保留全局状态栏。
 
 use std::time::Duration;
 
@@ -13,9 +12,8 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
-    app_icon, bottom_stripe_button, config_chip, config_menu, context_submenu, icon_button,
-    lucide_icon, menu_action, menu_divider, primary_icon_button, secondary_icon_button,
-    stripe_button, top_menu,
+    app_icon, config_chip, config_menu, context_submenu, icon_button, lucide_icon, menu_action,
+    menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -70,6 +68,9 @@ pub fn workspace_shell() -> impl IntoElement {
     if nsh_core::desktop::Shortcut::parse("mod+k", apple).is_ok() {
         nsh_core::element::on_key_with("mod+k", always, |_| crate::plugins::vcs::open());
     }
+    nsh_core::element::on_key_with("alt+f12", always, |_| {
+        store::select_bottom_stripe_tab(BottomTab::Terminal);
+    });
     store::git::watch();
     crate::plugins::bind_shortcuts();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
@@ -87,29 +88,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .text_color(move || theme().foreground)
         .child(menu_bar_row())
         .child(run_toolbar())
-        .child(
-            view().flex_1().min_h(px(0.)).w_full().child(
-                v_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .min_size(px(240.))
-                            .child(main_workspace_row()),
-                    )
-                    .child(
-                        resizable_panel()
-                            .fixed(true)
-                            .visible(crate::plugins::vcs::graph::visible)
-                            .size(px(228.))
-                            .size_range(px(144.)..px(540.))
-                            .child(when(
-                                crate::plugins::vcs::graph::visible,
-                                crate::plugins::vcs::graph::panel,
-                            )),
-                    ),
-            ),
-        )
-        .child(bottom_tool_window_bar())
+        .child(work_area())
         .child(status_bar())
         .child(when(move || store::rename_target().is_some(), rename_modal))
         .child(when(store::show_new_entry_modal, new_entry_modal))
@@ -520,8 +499,52 @@ fn module_config_menu() -> impl IntoElement {
     config_menu(Lucide::Layers, store::selected_module_label, items)
 }
 
-/// 主工作区横向行：左竖条 + 可拖拽三栏（左工程树 / 中编辑器+底栏 / 右辅助栏）+ 右竖条。
-fn main_workspace_row() -> impl IntoElement {
+/// An open tool stays selected when another pane has keyboard focus.
+fn tool_focus() -> (ElementRef, Signal<bool>) {
+    let panel = element_ref();
+    let focused = signal(false);
+    panel.on_focus_in(move || focused.set(true));
+    panel.on_focus_out(move || focused.set(false));
+    (panel, focused)
+}
+
+/// Both side rails remain reachable at every dock height.
+fn work_area() -> impl IntoElement {
+    let (left, left_focus) = tool_focus();
+    let (right, right_focus) = tool_focus();
+    let (dock, dock_focus) = tool_focus();
+    view()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex_row()
+        .child(left_tool_stripe(left_focus, dock_focus))
+        .child(
+            view().flex_1().h_full().min_w(px(0.)).child(
+                v_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .visible(|| !store::bottom_panel_maximized())
+                            .min_size(px(165.))
+                            .child(main_workspace_row(left, right)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .fixed(|| !store::bottom_panel_maximized())
+                            .visible(store::show_bottom_panel)
+                            .size(px(232.))
+                            .min_size(px(140.))
+                            .child(bottom_dock().element_ref(&dock)),
+                    ),
+            ),
+        )
+        .child(right_tool_stripe(right_focus))
+}
+
+/// Project, editor and preview share the space above the tool window.
+fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
     // 两侧固定面板的常规宽度加上编辑器最小宽度为 812pt，另留两条分隔线。
     let constrained = signal(false);
     let compact =
@@ -532,7 +555,6 @@ fn main_workspace_row() -> impl IntoElement {
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_row()
-        .child(left_tool_stripe())
         .child(
             view()
                 .flex_1()
@@ -552,9 +574,14 @@ fn main_workspace_row() -> impl IntoElement {
                                 .size(px(252.0))
                                 .min_size(px(210.0))
                                 .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
-                                .child(left_explorer_panel()),
+                                .child(left_explorer_panel().element_ref(&left)),
                         )
-                        .child(resizable_panel().min_size(px(260.0)).child(center_column()))
+                        .child(
+                            resizable_panel().min_size(px(260.0)).child(
+                                when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
+                                    .otherwise(editor_pane),
+                            ),
+                        )
                         .child(
                             resizable_panel()
                                 .visible(store::show_right_panel)
@@ -562,32 +589,33 @@ fn main_workspace_row() -> impl IntoElement {
                                 .size(px(300.0))
                                 .min_size(px(220.0))
                                 .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
-                                .child(right_auxiliary_panel()),
+                                .child(right_auxiliary_panel().element_ref(&right)),
                         ),
                 ),
         )
-        .child(right_tool_stripe())
 }
 
-fn left_tool_stripe() -> impl IntoElement {
+fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoElement {
     view()
-        .w(px(42.0))
+        .w(px(40.0))
         .h_full()
-        .py_2()
+        .py_1()
         .flex_col()
         .items_center()
-        .gap_1p5()
+        .gap_0p5()
         .bg(move || theme().sidebar)
         .border_r_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
-            Lucide::FolderTree,
+            focused,
+            Lucide::Folder,
             tr("tabs.project"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Project,
             move || store::select_left_stripe_tab(LeftToolTab::Project),
         ))
-        .child(when(crate::plugins::vcs::commit_available, || {
+        .child(when(crate::plugins::vcs::commit_available, move || {
             stripe_button(
+                focused,
                 Lucide::GitCommitHorizontal,
                 tr("vcs.commit_tab"),
                 move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Git,
@@ -595,12 +623,14 @@ fn left_tool_stripe() -> impl IntoElement {
             )
         }))
         .child(stripe_button(
+            focused,
             Lucide::Package,
             tr("tabs.resource"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Resource,
             move || store::select_left_stripe_tab(LeftToolTab::Resource),
         ))
         .child(stripe_button(
+            focused,
             Lucide::ListTree,
             tr("tabs.structure"),
             move || {
@@ -609,46 +639,56 @@ fn left_tool_stripe() -> impl IntoElement {
             move || store::select_left_stripe_tab(LeftToolTab::Structure),
         ))
         .child(stripe_button(
+            focused,
             Lucide::Search,
             tr("tabs.search"),
             move || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Search,
             move || store::select_left_stripe_tab(LeftToolTab::Search),
         ))
+        .child(view().flex_1().min_h(px(0.)))
+        .child(when(store::has_report, move || {
+            dock_button(dock, Lucide::ListChecks, BottomTab::Reports)
+        }))
+        .child(dock_button(dock, Lucide::SearchCode, BottomTab::References))
+        .child(dock_button(dock, Lucide::Bug, BottomTab::Debug))
+        .child(dock_button(dock, Lucide::Hammer, BottomTab::BuildOutput))
+        .child(dock_button(dock, Lucide::ScrollText, BottomTab::HiLog))
+        .child(dock_button(
+            dock,
+            Lucide::SquareTerminal,
+            BottomTab::Terminal,
+        ))
+        .child(dock_button(
+            dock,
+            Lucide::CircleExclamationPoint,
+            BottomTab::Problems,
+        ))
+        .child(stripe_button(
+            dock,
+            Lucide::GitBranch,
+            move || {
+                SharedString::from(nsh_core::t!(if store::git::selected().is_some() {
+                    "vcs.git"
+                } else {
+                    "vcs.open"
+                }))
+            },
+            crate::plugins::vcs::graph::visible,
+            crate::plugins::vcs::graph::toggle,
+        ))
 }
 
-/// 中间核心区：上半部多标签代码编辑器 + 下半部可拖拽高度工具面板。
-fn center_column() -> impl IntoElement {
-    view()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .bg(move || theme().background)
-        .child(
-            v_resizable()
-                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                .child(
-                    resizable_panel().min_size(px(150.0)).child(
-                        when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
-                            .otherwise(editor_pane),
-                    ),
-                )
-                .child(
-                    resizable_panel()
-                        .visible(|| {
-                            store::show_bottom_panel()
-                                && store::active_bottom_tab() != BottomTab::Git
-                        })
-                        .fixed(true)
-                        .size(px(190.0))
-                        .size_range(px(110.0)..px(480.0))
-                        .child(bottom_dock()),
-                ),
-        )
+fn dock_button(focused: Signal<bool>, icon: Lucide, tab: BottomTab) -> impl IntoElement {
+    stripe_button(
+        focused,
+        icon,
+        tr(tab.i18n_key()),
+        move || store::show_bottom_panel() && store::active_bottom_tab() == tab,
+        move || store::select_bottom_stripe_tab(tab),
+    )
 }
 
-fn bottom_dock() -> impl IntoElement {
+fn bottom_dock() -> View {
     view()
         .w_full()
         .h_full()
@@ -672,9 +712,11 @@ fn bottom_dock() -> impl IntoElement {
             move || store::active_bottom_tab() == BottomTab::Debug,
             debug_panel,
         ))
+        // Keep each live Ghostty grid mounted when another tool takes the dock.
+        .child(terminal_panel())
         .child(when(
-            move || store::active_bottom_tab() == BottomTab::Terminal,
-            terminal_panel,
+            crate::plugins::vcs::graph::visible,
+            crate::plugins::vcs::graph::panel,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::References,
@@ -687,7 +729,7 @@ fn bottom_dock() -> impl IntoElement {
 }
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler）。
-fn right_auxiliary_panel() -> impl IntoElement {
+fn right_auxiliary_panel() -> View {
     view()
         .w_full()
         .h_full()
@@ -697,7 +739,9 @@ fn right_auxiliary_panel() -> impl IntoElement {
         .bg(move || theme().card)
         .child(
             view()
-                .h(px(36.0))
+                .h(px(40.0))
+                .flex_shrink_0()
+                .bg(|| theme().sidebar)
                 .px_3()
                 .flex_row()
                 .items_center()
@@ -706,13 +750,13 @@ fn right_auxiliary_panel() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .child(
                     text(move || store::active_right_tab().label())
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::BOLD)
                         .text_color(move || theme().foreground),
                 )
                 .child(icon_button(
-                    Lucide::X,
+                    Lucide::Minus,
                     tr("explorer.hide_right_panel"),
                     || false,
                     store::toggle_right_panel,
@@ -725,7 +769,10 @@ fn right_auxiliary_panel() -> impl IntoElement {
                     .p_3()
                     .flex_col()
                     .child(when(
-                        move || store::active_right_tab() == RightPanelTab::Previewer,
+                        || {
+                            store::show_right_panel()
+                                && store::active_right_tab() == RightPanelTab::Previewer
+                        },
                         previewer_body,
                     ))
                     .child(when(
@@ -740,18 +787,19 @@ fn right_auxiliary_panel() -> impl IntoElement {
         )
 }
 
-fn right_tool_stripe() -> impl IntoElement {
+fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
     view()
-        .w(px(42.0))
+        .w(px(40.0))
         .h_full()
-        .py_2()
+        .py_1()
         .flex_col()
         .items_center()
-        .gap_1p5()
+        .gap_0p5()
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(stripe_button(
+            focused,
             Lucide::Smartphone,
             tr("tabs.previewer"),
             move || {
@@ -760,6 +808,7 @@ fn right_tool_stripe() -> impl IntoElement {
             move || store::select_right_stripe_tab(RightPanelTab::Previewer),
         ))
         .child(stripe_button(
+            focused,
             Lucide::Layers,
             tr("tabs.inspector"),
             move || {
@@ -768,6 +817,7 @@ fn right_tool_stripe() -> impl IntoElement {
             move || store::select_right_stripe_tab(RightPanelTab::Inspector),
         ))
         .child(stripe_button(
+            focused,
             Lucide::Activity,
             tr("tabs.profiler"),
             move || {
@@ -783,94 +833,19 @@ fn right_tool_stripe() -> impl IntoElement {
                 .bg(move || theme().border),
         )
         .child(stripe_button(
+            focused,
             Lucide::Cpu,
             tr("tabs.device"),
             store::show_device_window,
             store::toggle_device_window,
         ))
         .child(stripe_button(
+            focused,
             Lucide::Package,
             tr("tabs.ohpm"),
             store::show_ohpm_window,
             store::toggle_ohpm_window,
         ))
-}
-
-/// 底部工具窗口切换条（DevEco 4.1 经典带图标与文字名称切换条，点击激活/再次点击关闭）。
-fn bottom_tool_window_bar() -> impl IntoElement {
-    view()
-        .h(px(33.0))
-        .w_full()
-        .min_w(px(0.0))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .bg(move || theme().sidebar)
-        .border_t_1()
-        .border_color(move || theme().border)
-        .child(bottom_stripe_button(
-            Lucide::Hammer,
-            tr("tabs.build"),
-            move || {
-                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::BuildOutput
-            },
-            move || store::select_bottom_stripe_tab(BottomTab::BuildOutput),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::CircleCheckBig,
-            tr("tabs.problems"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Problems,
-            move || store::select_bottom_stripe_tab(BottomTab::Problems),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::Activity,
-            tr("tabs.hilog"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::HiLog,
-            move || store::select_bottom_stripe_tab(BottomTab::HiLog),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::Bug,
-            tr("tabs.debug"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Debug,
-            move || store::select_bottom_stripe_tab(BottomTab::Debug),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::Terminal,
-            tr("tabs.terminal"),
-            move || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
-            move || store::select_bottom_stripe_tab(BottomTab::Terminal),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::Search,
-            tr("tabs.references"),
-            move || {
-                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::References
-            },
-            move || store::select_bottom_stripe_tab(BottomTab::References),
-        ))
-        .child(bottom_stripe_button(
-            Lucide::GitBranch,
-            move || {
-                nsh_core::t!(if store::git::selected().is_some() {
-                    "vcs.git"
-                } else {
-                    "vcs.open"
-                })
-            },
-            crate::plugins::vcs::graph::visible,
-            crate::plugins::vcs::graph::toggle,
-        ))
-        .child(when(store::has_report, || {
-            bottom_stripe_button(
-                Lucide::ListChecks,
-                tr("plugin_tools.results"),
-                move || {
-                    store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Reports
-                },
-                move || store::select_bottom_stripe_tab(BottomTab::Reports),
-            )
-        }))
 }
 
 /// 最底部状态栏：显示 Git 分支、问题诊断计数、后台任务状态、光标行列、语言快速切换与文件编码/行尾/协议。
@@ -1082,6 +1057,72 @@ mod tests {
         app.wait_for("日志文件记录等级")?;
         app.press("关闭")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
+    }
+
+    #[component]
+    fn DockHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        workspace_shell()
+    }
+
+    #[test]
+    fn previewer_stays_closed_until_requested() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("workspace");
+        app.wait_for("预览器")?;
+        app.wait_for_gone("收起右侧辅助栏", Duration::from_secs(1))?;
+        app.press("预览器")?;
+        app.wait_for("刷新预览")?;
+        app.press("收起右侧辅助栏")?;
+        app.wait_for_gone("刷新预览", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn terminal_dock_spans_the_workspace_and_restores_after_maximize() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("workspace");
+        app.wait_for("预览器")?;
+        app.press("预览器")?;
+        app.wait_for("收起右侧辅助栏")?;
+        app.press("终端")?;
+        app.wait_for("id:terminal-tab-1")?;
+        for width in [1160., 840.] {
+            app.set_viewport(Size::new(px(width), px(560.)))?;
+            app.wait_for("id:tool-header")?;
+            let screen = app.screen();
+            let title = screen.layout("id:tool-header")?.unwrap();
+            assert_eq!(title.bounds.origin.x, px(40.));
+            assert_eq!(title.bounds.size.width, px(width - 80.));
+            assert_eq!(title.bounds.size.height, px(40.));
+            for selector in ["id:terminal-tab-1", "id:terminal-new", "id:terminal-hide"] {
+                let layout = screen.layout(selector)?.unwrap();
+                assert!(!layout.clipped, "{selector} clipped at {width}");
+            }
+        }
+        let dock = "id:terminal-dock";
+        let original = app.screen().layout(dock)?.unwrap().bounds;
+        app.hover("id:tool-header")?;
+        app.press("终端选项")?;
+        app.press("最大化工具窗口")?;
+        assert!(app.screen().layout(dock)?.unwrap().bounds.size.height > original.size.height);
+        app.hover("id:tool-header")?;
+        app.press("终端选项")?;
+        app.press("恢复工具窗口")?;
+        assert_eq!(app.screen().layout(dock)?.unwrap().bounds, original);
+        app.press("id:tool-header")?;
+        app.press("id:tool-header")?;
+        assert!(app.screen().layout(dock)?.unwrap().bounds.size.height > original.size.height);
+        app.press_key("alt+f12")?;
+        app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
+        app.press_key("alt+f12")?;
+        app.wait_for("id:terminal-tab-1")?;
+        assert_eq!(app.screen().layout(dock)?.unwrap().bounds, original);
+        Ok(())
     }
 
     #[component]

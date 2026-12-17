@@ -1,0 +1,137 @@
+use super::*;
+use crate::i18n::{LanguageOption, init_i18n};
+use nsh_core::platform::Os;
+use nsh_engine::{EngineConfig, Size};
+use nsh_testing::Headless;
+use open_deveco_core::CoreResult;
+use std::{path::Path, sync::Mutex, time::Duration};
+
+#[derive(Default)]
+struct Trace {
+    sizes: Vec<(u16, u16)>,
+    input: Vec<(u64, Vec<u8>)>,
+    closed: Vec<u64>,
+    output: Vec<u8>,
+}
+
+static TRACE: Mutex<Trace> = Mutex::new(Trace {
+    sizes: vec![],
+    input: vec![],
+    closed: vec![],
+    output: vec![],
+});
+
+struct Service;
+impl TerminalService for Service {
+    fn name(&self) -> &'static str {
+        "test-pty"
+    }
+    fn open_session(&self, _: &Path, _: Option<&Path>, cols: u16, rows: u16) -> CoreResult<u64> {
+        let mut trace = TRACE.lock().unwrap();
+        trace.sizes.push((cols, rows));
+        let id = trace.sizes.len() as u64;
+        trace.output = format!("\x1b[32mproject-{id}\x1b[0m\r\n\x1b[6n").into_bytes();
+        Ok(id)
+    }
+    fn write_input(&self, id: u64, data: &[u8]) -> CoreResult<()> {
+        TRACE.lock().unwrap().input.push((id, data.to_owned()));
+        Ok(())
+    }
+    fn resize_session(&self, id: u64, cols: u16, rows: u16) -> CoreResult<()> {
+        TRACE.lock().unwrap().sizes[id as usize - 1] = (cols, rows);
+        Ok(())
+    }
+    fn drain_output(&self, _: u64) -> CoreResult<Option<Vec<u8>>> {
+        Ok(Some(std::mem::take(&mut TRACE.lock().unwrap().output)))
+    }
+    fn close_session(&self, id: u64) -> CoreResult<()> {
+        TRACE.lock().unwrap().closed.push(id);
+        Ok(())
+    }
+}
+
+#[component]
+fn Harness() -> impl IntoElement {
+    crate::theme::apply_ide_theme();
+    init_i18n(LanguageOption::En);
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            button()
+                .test_id("show")
+                .on_press(|| store::select_bottom_stripe_tab(store::BottomTab::Terminal))
+                .child(text("Toggle")),
+        )
+        .child(
+            button()
+                .test_id("restart")
+                .on_press(terminal::restart)
+                .child(text("Restart")),
+        )
+        .child(dock(Arc::new(Service)))
+}
+
+#[test]
+fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> Result<(), String> {
+    *TRACE.lock().unwrap() = Trace::default();
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(px(820.), px(300.));
+    let mut app = Headless::start(config).expect("terminal host");
+    app.wait_for("id:show")?;
+    assert!(TRACE.lock().unwrap().sizes.is_empty());
+    app.press("id:show")?;
+    app.wait_for("id:terminal-tab-1")?;
+    app.wait_until("cursor report", Duration::from_secs(2), |_| {
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 1 && data == b"\x1b[2;1R")
+    })?;
+    let (cols, rows) = TRACE.lock().unwrap().sizes[0];
+    assert!(cols > 80 && rows > 5, "{cols}x{rows}");
+    app.set_viewport(Size::new(px(1060.), px(380.)))?;
+    app.wait_until("resized grid", Duration::from_secs(2), |_| {
+        let size = TRACE.lock().unwrap().sizes[0];
+        size.0 > cols && size.1 > rows
+    })?;
+    app.right_click("id:terminal-surface-1")?;
+    app.press("Find in Terminal")?;
+    app.wait_for("id:terminal-query")?;
+    app.press("id:terminal-dismiss")?;
+    app.press("id:terminal-new")?;
+    app.wait_for("id:terminal-tab-2")?;
+    app.press("id:terminal-tab-1")?;
+    app.press_key("cmd+f")?;
+    app.wait_for("id:terminal-query")?;
+    app.type_text("id:terminal-query", "project-1")?;
+    app.wait_for("1")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:terminal-query", Duration::from_secs(1))?;
+    app.press("id:terminal-hide")?;
+    app.press("id:show")?;
+    app.wait_for("id:terminal-tab-1")?;
+    app.press_key("enter")?;
+    assert!(
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 1 && data == b"\r")
+    );
+    assert_eq!(TRACE.lock().unwrap().sizes.len(), 2);
+    assert!(TRACE.lock().unwrap().closed.is_empty());
+    app.press("id:restart")?;
+    app.wait_until("restart", Duration::from_secs(2), |_| {
+        TRACE.lock().unwrap().sizes.len() == 3
+    })?;
+    app.press("id:terminal-close-2")?;
+    app.press("id:terminal-close-1")?;
+    app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
+    assert_eq!(TRACE.lock().unwrap().closed, [1, 2, 3]);
+    Ok(())
+}

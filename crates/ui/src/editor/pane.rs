@@ -51,7 +51,7 @@ pub fn editor_pane() -> impl IntoElement {
                 );
                 let tab_pill = view()
                     .relative()
-                    .h(px(36.0))
+                    .h(px(40.0))
                     .flex_row()
                     .items_center()
                     .gap_1p5()
@@ -145,7 +145,7 @@ pub fn editor_pane() -> impl IntoElement {
         .flex_col()
         .child(
             view()
-                .h(px(36.0))
+                .h(px(40.0))
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()

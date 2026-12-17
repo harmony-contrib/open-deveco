@@ -33,6 +33,7 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
 use crate::controls::lucide_icon;
+use crate::i18n::tr;
 use crate::icons::Lucide;
 
 pub(super) fn hash_str(text: &str) -> u64 {
@@ -41,21 +42,51 @@ pub(super) fn hash_str(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// 底部停靠面板共用的工具栏。编辑区较窄时，筛选或求值输入框换到下一行。
-fn panel_toolbar() -> View {
+pub(crate) fn hide_tool() -> impl IntoElement {
+    crate::controls::icon_button(
+        Lucide::Minus,
+        tr("explorer.hide_tool"),
+        || false,
+        crate::store::toggle_bottom_panel,
+    )
+    .tooltip(nsh_base::tooltip().child(text(tr("explorer.hide_tool"))))
+}
+
+pub(crate) fn panel_title(key: &'static str) -> View {
+    view().flex_shrink_0().justify_center().child(
+        text(tr(key))
+            .text_size(px(13.))
+            .font_weight(FontWeight::BOLD)
+            .line_height(LineHeight::Normal)
+            .text_color(|| theme().foreground),
+    )
+}
+
+pub(crate) fn tool_header() -> View {
     view()
+        .test_id("tool-header")
         .w_full()
-        .min_w(px(0.0))
-        .min_h(px(38.0))
+        .min_w(px(0.))
+        .min_h(px(40.))
         .flex_shrink_0()
         .px_2p5()
-        .py_1()
         .flex_row()
-        .flex_wrap()
         .items_center()
+        .bg(|| theme().sidebar)
+        .on_press(|event: &PressEvent| {
+            if event.clicks == 2 {
+                crate::store::toggle_bottom_maximize();
+            }
+        })
+}
+
+/// 窄窗口下允许筛选或求值输入框换到下一行。
+pub(crate) fn panel_toolbar() -> View {
+    tool_header()
+        .py_1()
+        .flex_wrap()
         .justify_between()
         .gap_1p5()
-        .bg(move || theme().card)
         .border_b_1()
         .border_color(move || theme().border)
 }

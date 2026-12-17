@@ -11,6 +11,19 @@ use crate::icons::Lucide;
 use crate::store;
 
 pub fn problems_panel() -> impl IntoElement {
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            super::panel_toolbar()
+                .child(super::panel_title("tabs.problems"))
+                .child(super::hide_tool()),
+        )
+        .child(diagnostics_list())
+}
+
+fn diagnostics_list() -> impl IntoElement {
     scroll().flex_1().w_full().min_h(px(0.0)).child(
         view()
             .w_full()

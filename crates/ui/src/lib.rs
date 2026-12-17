@@ -1,7 +1,7 @@
-//! `open-deveco-ui` 独立跨平台 UI 模块（基于 NSH: `nsh-core` + `nsh-base`）。
+//! `open-deveco-ui` 独立跨平台 UI 模块（基于 NSH）。
 //!
 //! 严格遵守 `AGENTS.md` 边界约定：
-//! - 仅依赖 `open-deveco-core` 抽象层与 `nsh-core` / `nsh-base`，不直接绑定具体操作系统后端。
+//! - 仅依赖 `open-deveco-core` 抽象层与 `nsh-core` / `nsh-base` / `nsh-ghostty`，不直接绑定具体操作系统后端。
 //! - 桌面端由 `crates/desktop` 通过 `nsh-platform-*` 驱动；未来鸿蒙版可通过 `nsh-platform-harmonyos` 直接复用本 crate。
 
 mod controls;

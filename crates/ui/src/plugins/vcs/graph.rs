@@ -600,19 +600,31 @@ fn files() -> AnyElement {
 
 pub(crate) fn panel() -> AnyElement {
     when(|| store::git::selected().is_some(), workbench)
-        .otherwise(repositories::empty)
+        .otherwise(|| {
+            view()
+                .size_full()
+                .flex_col()
+                .child(
+                    crate::panels::panel_toolbar()
+                        .child(crate::panels::panel_title("vcs.open"))
+                        .child(crate::panels::hide_tool()),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .child(repositories::empty()),
+                )
+        })
         .into_element()
 }
 
 fn workbench() -> AnyElement {
     let filter = global::<Filter>();
     let creating = signal(false);
-    let bar = view()
-        .h(px(36.))
-        .w_full()
-        .px_2()
-        .flex_row()
-        .items_center()
+    let bar = crate::panels::tool_header()
+        .h(px(40.))
         .gap_1()
         .border_b_1()
         .border_color(|| theme().border)
@@ -679,12 +691,7 @@ fn workbench() -> AnyElement {
                 load(false)
             },
         ))
-        .child(icon_button(
-            Lucide::X,
-            tr("explorer.hide_panel"),
-            || false,
-            store::toggle_bottom_panel,
-        ));
+        .child(crate::panels::hide_tool());
     view()
         .size_full()
         .min_h(px(0.))

@@ -477,10 +477,22 @@ pub trait ProfilerService: Send + Sync {
 /// 交互式伪终端会话抽象接口（由 `crates/device` 实现）。
 pub trait TerminalService: Send + Sync {
     fn name(&self) -> &'static str;
-    fn open_session(&self, cwd: &Path, cols: u16, rows: u16) -> CoreResult<u64>;
+    /// Installed interactive shells available to the predefined-session menu.
+    fn shells(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// An absent shell selects the platform default.
+    fn open_session(
+        &self,
+        cwd: &Path,
+        shell: Option<&Path>,
+        cols: u16,
+        rows: u16,
+    ) -> CoreResult<u64>;
     fn write_input(&self, session_id: u64, data: &[u8]) -> CoreResult<()>;
     fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> CoreResult<()>;
-    fn drain_output(&self, session_id: u64) -> CoreResult<Vec<u8>>;
+    /// Some(empty) means idle. None signals EOF only after all buffered bytes were read.
+    fn drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>;
     fn close_session(&self, session_id: u64) -> CoreResult<()>;
 }
 

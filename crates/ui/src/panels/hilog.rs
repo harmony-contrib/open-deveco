@@ -48,6 +48,7 @@ pub fn hilog_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
+                .child(super::panel_title("tabs.hilog"))
                 .child(
                     view()
                         .min_w(px(0.0))
@@ -72,6 +73,7 @@ pub fn hilog_panel() -> impl IntoElement {
                             store::clear_hilog,
                         )),
                 )
+                .child(view().flex_1())
                 .child(
                     text_field()
                         .flex_1()
@@ -80,7 +82,8 @@ pub fn hilog_panel() -> impl IntoElement {
                         .value(store::hilog_filter)
                         .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
                         .placeholder(tr_string("panels.hilog_filter_placeholder")),
-                ),
+                )
+                .child(super::hide_tool()),
         )
         .child(
             scroll().flex_1().w_full().min_h(px(0.0)).child(

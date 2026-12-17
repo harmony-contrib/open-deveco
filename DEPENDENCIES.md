@@ -54,7 +54,7 @@
 | 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
-| **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Terminal`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
 | **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
@@ -68,7 +68,8 @@
 | **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-gpui`（`0.10.0`，Apache-2.0），通过它引入 `gpui-fast`（`0.1.23`，Apache-2.0） | `longbridge/nsh` / crates.io | 统一在 Windows / Linux / macOS 三大桌面平台通过 GPUI GPU 加速绘制 `crates/ui`，并处理多窗口、输入法与剪贴板 |
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
 | **无头 UI 测试框架** | `nsh-testing`（`0.10.0`，Apache-2.0，`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、多窗口、视图状态与布局 |
-| **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，配合 `nsh_base::terminal`） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
+| **终端模拟与渲染** | `nsh-ghostty`（`0.10.0`，Apache-2.0） | [richerfu/nsh-ghostty](https://github.com/richerfu/nsh-ghostty) / crates.io | UI 采用 Canvas 渲染。通过 `ghostty-vt` 和 `ghostty-vt-sys`（0.9.0，MIT 或 Apache-2.0）链接 `libghostty-vt`（1.0.1，MIT）。关闭默认特性，沿用工程 PTY 服务。 |
+| **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
 | **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
 | **文件监听与全文检索** | `notify`（`8.2`）+ 自研文本扫描（未来可选 `ignore` / `grep-searcher`） | crates.io / 自研 | `notify` 已用于工作区文件变更监听；`crates/project/src/scanner/search.rs` 已实现工作区全文检索，后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换 |
@@ -177,7 +178,7 @@
 当前 `open-deveco` 已跑通 **新建/克隆/导入工程 → 编辑高亮/LSP 诊断/格式化 → 全文检索/本地历史/Git → OHPM 依赖管理 → 构建 + 纯 Rust 零 JRE 签名 → 推送真机/模拟器 + HiLog → 断点调试 → Previewer / Inspector / Profiler / FaultLog** 全链路闭环：
 
 1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
-   - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` `0.10.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
+   - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` + `nsh-ghostty` `0.10.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
    - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS；未来鸿蒙版新增宿主接入 `nsh-platform-harmonyos`）
 2. **语言智能（`crates/lsp` + `crates/cj` / `rs` / `cpp`）**：
    - `oxc_parser` / `oxc_formatter` (`OHOS 1526b2c9`) + `json5` 提供第一层离线解析、Lint、格式化与导入补全

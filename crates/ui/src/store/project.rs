@@ -236,6 +236,9 @@ fn open_folders(paths: Vec<PathBuf>) {
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
     super::git::reset();
+    if current_project_root() != project.root {
+        terminal::reset();
+    }
 
     let root_display = project.root.display().to_string();
 
@@ -243,6 +246,12 @@ fn open_folders(paths: Vec<PathBuf>) {
         if !recent_projects.is_empty() {
             s.recent_projects = recent_projects;
         }
+        if s.active_right_tab == RightPanelTab::Previewer
+            && (s.screen == AppScreen::Welcome || s.project.root != project.root)
+        {
+            s.show_right_panel = false;
+        }
+        s.maximized_bottom_tab = None;
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;

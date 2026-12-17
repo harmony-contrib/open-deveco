@@ -26,7 +26,7 @@
    - 顶部集成菜单标题栏（文件/视图/代码/构建/运行/工具/帮助）+ 面包屑与运行配置栏（Module/Target 切换、产物类型 HAP/HSP/APP 切换、设备选择与 Sync/Build/Run/Debug/Lint 按钮）。
    - 左侧工具栏（`Project` 目录树、`Resource ($r)` 索引、`Structure` 文件大纲）。
    - 中间多标签代码编辑器（固定标签页、向右/向下拆分、路径复制、文件重命名、本地打开位置、`Ctrl+S` / `Ctrl+F4` 快捷键）。
-   - 底部可折叠工具区（`Build / Problems / HiLog / Terminal`）与底部快捷切换条、全局状态栏。
+   - 左侧工具条下半部分切换 `Build / Problems / HiLog / Terminal` 等工具窗口。底部停靠区横跨三栏，下方是全局状态栏。
    - 右侧辅助栏（`Previewer / Inspector / Profiler / Device`）。
 4. **YAML 多语言支持（[../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) + [../locales/](../locales/)）**：
    - 一语言一独立 YAML 文件：`zh-CN.yaml`（简体中文，默认）、`zh-TW.yaml`（繁體中文）、`en.yaml`（English）、`ru.yaml`（Русский），使用 `serde-saphyr` 解析并接入 NSH 响应式 `t!()`，支持运行时热切换与 SQLite 持久化。

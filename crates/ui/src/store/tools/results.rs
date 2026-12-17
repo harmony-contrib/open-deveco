@@ -361,12 +361,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
             return coverage::panel(action, files).into_element();
         }
         let replay = action.clone();
-        let mut header = view()
-            .px_3()
-            .py_1()
-            .flex_row()
-            .items_center()
-            .gap_2()
+        let mut header = crate::panels::panel_toolbar()
             .child(
                 text(SharedString::from(action.title.clone()))
                     .truncate()
@@ -415,6 +410,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
             })
             .disabled(tool_running),
         );
+        header = header.child(crate::panels::hide_tool());
         let mut body = view().p_2().w_full().flex_col().gap_1();
         let debuggers = app_services()
             .plugin_tools
