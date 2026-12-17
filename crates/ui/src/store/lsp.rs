@@ -113,13 +113,24 @@ pub fn request_completions(line: u32, column: u32) -> Vec<CompletionItem> {
         .unwrap_or_default()
 }
 
-/// 查询当前位置悬浮提示并更新状态栏摘要（0-based 行列）。
-pub fn request_hover(line: u32, column: u32, inline_diag: Option<&str>) -> Option<HoverInfo> {
+/// 查询当前位置悬浮提示（诊断原因 + LSP Hover），并在鼠标处展示浮层与状态栏摘要。
+pub fn request_hover(
+    line: u32,
+    column: u32,
+    diagnostics: &[String],
+    page_x: f32,
+    page_y: f32,
+) -> Option<HoverInfo> {
     let services = app_services();
     let (full_path, content) = state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
+            .map(|f| {
+                (
+                    f.full_path.clone(),
+                    f.content.clone().unwrap_or_default(),
+                )
+            })
     })?;
     let info = services
         .lsp
@@ -127,26 +138,53 @@ pub fn request_hover(line: u32, column: u32, inline_diag: Option<&str>) -> Optio
         .ok()
         .flatten();
 
-    let summary = inline_diag
-        .map(str::to_owned)
-        .or_else(|| {
-            info.as_ref().map(|h| {
-                h.contents
-                    .lines()
+    let mut parts: Vec<String> = Vec::new();
+    for diag in diagnostics {
+        let text = diag.trim();
+        if !text.is_empty() && !parts.iter().any(|p| p == text) {
+            parts.push(text.to_owned());
+        }
+    }
+    if let Some(hover) = &info {
+        let text = hover.contents.trim();
+        if !text.is_empty() {
+            parts.push(text.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        state().update(|s| s.hover_tooltip = None);
+    } else {
+        let combined = parts.join("\n");
+        let first_line = parts
+            .first()
+            .map(|s| {
+                s.lines()
                     .find(|l| !l.trim().is_empty() && !l.starts_with("```"))
-                    .unwrap_or(h.contents.as_str())
+                    .unwrap_or(s)
                     .trim()
                     .to_owned()
             })
-        });
-    if let Some(text) = summary {
+            .unwrap_or_default();
         state().update(|s| {
+            s.hover_tooltip = Some(HoverTooltip {
+                text: combined.into(),
+                x: page_x + 12.0,
+                y: page_y + 14.0,
+            });
             s.status_message = StatusText::Custom(
-                format!("{}{text}", nsh_core::t!("status.hover_prefix")).into(),
+                format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
             );
         });
     }
     info
+}
+
+pub fn hover_tooltip() -> Option<HoverTooltip> {
+    state().with(|s| s.hover_tooltip.clone())
+}
+
+pub fn clear_hover_tooltip() {
+    state().update(|s| s.hover_tooltip = None);
 }
 
 /// 查询符号定义位置（0-based 行列），并按需触发文件/光标跳转。
@@ -195,13 +233,29 @@ fn is_symbol_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+fn utf16_col_to_char_idx(line: &str, column: u32) -> Option<usize> {
+    let target = column as usize;
+    let mut utf16 = 0usize;
+    for (idx, ch) in line.chars().enumerate() {
+        if utf16 == target {
+            return Some(idx);
+        }
+        if utf16 > target {
+            return None;
+        }
+        utf16 += ch.len_utf16();
+    }
+    (utf16 == target).then(|| line.chars().count())
+}
+
 fn symbol_word_at(content: &str, line: u32, column: u32) -> Option<String> {
     let line_text = content.lines().nth(line as usize)?;
     let chars: Vec<char> = line_text.chars().collect();
     if chars.is_empty() {
         return None;
     }
-    let mut col = (column as usize).min(chars.len().saturating_sub(1));
+    let col_idx = utf16_col_to_char_idx(line_text, column).unwrap_or(chars.len());
+    let mut col = col_idx.min(chars.len().saturating_sub(1));
     if !is_symbol_char(chars[col]) && col > 0 && is_symbol_char(chars[col - 1]) {
         col -= 1;
     }
@@ -222,7 +276,7 @@ fn symbol_word_at(content: &str, line: u32, column: u32) -> Option<String> {
 fn char_before_cursor(content: &str, line: u32, column: u32) -> Option<char> {
     let line_text = content.lines().nth(line as usize)?;
     let chars: Vec<char> = line_text.chars().collect();
-    let end = (column as usize).min(chars.len());
+    let end = utf16_col_to_char_idx(line_text, column).unwrap_or(chars.len());
     chars[..end]
         .iter()
         .rev()
@@ -629,13 +683,10 @@ fn position_to_offset(content: &str, pos: TextPosition) -> Option<usize> {
         .map(|i| line_start + i)
         .unwrap_or(content.len());
     let line_str = &content[line_start..line_end];
-    let col = pos.column as usize;
-    if col > line_str.chars().count() {
-        return None;
-    }
+    let char_idx = utf16_col_to_char_idx(line_str, pos.column)?;
     let byte_in_line = line_str
         .char_indices()
-        .nth(col)
+        .nth(char_idx)
         .map(|(i, _)| i)
         .unwrap_or(line_str.len());
     Some(line_start + byte_in_line)

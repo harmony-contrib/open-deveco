@@ -500,34 +500,40 @@ pub fn locate_active_file() {
     });
 }
 
-pub fn cycle_selected_module() {
-    state().update(|s| {
-        if s.project.modules.is_empty() {
-            s.selected_module = "entry | default".into();
-            return;
-        }
+pub fn module_choices() -> Vec<SharedString> {
+    state().with(|s| {
         let mut choices = Vec::new();
         for m in &s.project.modules {
             if m.targets.is_empty() {
-                choices.push(format!("{} | default", m.name));
+                choices.push(format!("{} | default", m.name).into());
             } else {
                 for t in &m.targets {
-                    choices.push(format!("{} | {t}", m.name));
+                    choices.push(format!("{} | {t}", m.name).into());
                 }
             }
         }
         if choices.is_empty() {
-            return;
+            choices.push("entry | default".into());
         }
-        let next_idx = choices
-            .iter()
-            .position(|c| c.as_str() == s.selected_module.as_str())
-            .map(|i| (i + 1) % choices.len())
-            .unwrap_or(0);
-        s.selected_module = choices[next_idx].clone().into();
+        choices
+    })
+}
+
+pub fn select_module_choice(label: SharedString) {
+    state().update(|s| {
+        s.selected_module = label.clone();
         s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.module_switched"), s.selected_module).into(),
+            format!("{}{}", nsh_core::t!("status.module_switched"), label).into(),
         );
+    });
+}
+
+pub fn edit_run_configuration_stub() {
+    state().update(|s| {
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Key("status.edit_config_stub");
+        push_log(s, "[run] Edit configurations is reserved for a future release");
     });
 }
 

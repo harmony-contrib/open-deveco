@@ -106,6 +106,7 @@ pub fn lint_arkts_or_ts(path: &Path, language: LanguageId, content: &str) -> Vec
                 .then(|| err.code.to_string())
                 .or_else(|| Some("oxc-parse".to_owned())),
             message: msg,
+            range: None,
         });
     }
 
@@ -137,7 +138,8 @@ fn run_arkts_lint_rules(
                     code: Some("arkts-no-ts-ignore".to_owned()),
                     message: "Avoid '@ts-ignore' in ArkTS/TypeScript; use explicit types instead."
                         .to_owned(),
-                });
+                        range: None,
+                    });
             }
             continue;
         }
@@ -161,6 +163,7 @@ fn run_arkts_lint_rules(
                 severity: DiagnosticSeverity::Error,
                 code: Some("arkts-no-var".to_owned()),
                 message: "Use 'let' or 'const' instead of 'var' (arkts-no-var).".to_owned(),
+                range: None,
             });
         }
 
@@ -174,7 +177,8 @@ fn run_arkts_lint_rules(
                     code: Some("arkts-no-any-unknown".to_owned()),
                     message: "Explicit 'any' violates strict ArkTS typing (arkts-no-any-unknown)."
                         .to_owned(),
-                });
+                        range: None,
+                    });
             }
         }
 
@@ -186,6 +190,7 @@ fn run_arkts_lint_rules(
                 severity: DiagnosticSeverity::Warning,
                 code: Some("arkts-no-loose-eq".to_owned()),
                 message: "Prefer strict equality ('===' / '!==') over '==' / '!='.".to_owned(),
+                range: None,
             });
         }
     }
@@ -198,6 +203,7 @@ fn run_arkts_lint_rules(
             severity: DiagnosticSeverity::Error,
             code: Some("arkui-entry-build".to_owned()),
             message: "@Entry component must define a 'build()' method.".to_owned(),
+            range: None,
         });
     }
 }

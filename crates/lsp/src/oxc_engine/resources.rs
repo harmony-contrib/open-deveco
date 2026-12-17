@@ -241,6 +241,9 @@ pub(super) fn complete_resources(
                 )),
                 documentation: Some(doc_lines.join("\n")),
                 insert_text: Some(insert_text),
+                range: None,
+                filter_text: None,
+                sort_text: None,
             }
         })
         .collect();

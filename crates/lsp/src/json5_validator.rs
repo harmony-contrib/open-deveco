@@ -22,6 +22,7 @@ pub fn lint_json5(path: &Path, content: &str) -> Vec<Diagnostic> {
                 severity: DiagnosticSeverity::Error,
                 code: Some("json5-syntax".to_owned()),
                 message: err.to_string(),
+                range: None,
             });
             return diags;
         }
@@ -117,6 +118,9 @@ pub fn complete_json5(path: &Path, content: &str, pos: TextPosition) -> Vec<Comp
             detail: Some(file_name.clone()),
             documentation: Some((*doc).to_owned()),
             insert_text: Some(format!("\"{k}\": ")),
+            range: None,
+            filter_text: None,
+            sort_text: None,
         })
         .collect()
 }
@@ -130,6 +134,7 @@ fn validate_app_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
             severity: DiagnosticSeverity::Error,
             code: Some("ohos-app-schema".to_owned()),
             message: "app.json5 must contain a top-level 'app' object.".to_owned(),
+            range: None,
         });
         return;
     };
@@ -142,6 +147,7 @@ fn validate_app_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
                 severity: DiagnosticSeverity::Warning,
                 code: Some("ohos-app-schema".to_owned()),
                 message: format!("app.json5 'app' is missing recommended field '{required}'."),
+                range: None,
             });
         }
     }
@@ -156,6 +162,7 @@ fn validate_module_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
             severity: DiagnosticSeverity::Error,
             code: Some("ohos-module-schema".to_owned()),
             message: "module.json5 must contain a top-level 'module' object.".to_owned(),
+            range: None,
         });
         return;
     };
@@ -168,6 +175,7 @@ fn validate_module_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
                 severity: DiagnosticSeverity::Error,
                 code: Some("ohos-module-schema".to_owned()),
                 message: format!("module.json5 'module' is missing required field '{required}'."),
+                range: None,
             });
         }
     }
@@ -182,6 +190,7 @@ fn validate_module_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
                 message: format!(
                     "Unsupported module.type '{mtype}' (expected entry, feature, har, hsp, or shared)."
                 ),
+                range: None,
             });
         }
     }
@@ -196,6 +205,7 @@ fn validate_build_profile_json5(path: &Path, val: &Value, out: &mut Vec<Diagnost
             severity: DiagnosticSeverity::Warning,
             code: Some("ohos-build-profile-schema".to_owned()),
             message: "build-profile.json5 usually defines 'app' or 'modules'.".to_owned(),
+            range: None,
         });
     }
 }
@@ -210,6 +220,7 @@ fn validate_oh_package_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>
                 severity: DiagnosticSeverity::Warning,
                 code: Some("ohos-ohpm-schema".to_owned()),
                 message: format!("oh-package.json5 is missing '{required}'."),
+                range: None,
             });
         }
     }

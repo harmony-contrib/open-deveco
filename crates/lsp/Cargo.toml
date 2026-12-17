@@ -16,3 +16,4 @@ serde.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true
 tree-sitter-arkts.workspace = true
+arkts-lsp.workspace = true

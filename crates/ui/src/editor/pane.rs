@@ -224,10 +224,16 @@ fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<Editor
             let line0 = d.line.saturating_sub(1);
             let col0 = d.column.saturating_sub(1);
             let mut ed = EditorDiagnostic::default();
-            ed.range = EditorRange::new(
-                EditorPosition::new(line0, col0),
-                EditorPosition::new(line0, col0.saturating_add(4)),
-            );
+            ed.range = match d.range {
+                Some(range) => EditorRange::new(
+                    EditorPosition::new(range.start.line, range.start.column),
+                    EditorPosition::new(range.end.line, range.end.column),
+                ),
+                None => EditorRange::new(
+                    EditorPosition::new(line0, col0),
+                    EditorPosition::new(line0, col0.saturating_add(4)),
+                ),
+            };
             ed.severity = match d.severity {
                 DiagnosticSeverity::Error => EditorDiagnosticSeverity::Error,
                 DiagnosticSeverity::Warning => EditorDiagnosticSeverity::Warning,
@@ -384,6 +390,17 @@ fn primary_editor_view() -> impl IntoElement {
                                 ed_item.detail = item.detail.map(Into::into);
                                 ed_item.documentation = item.documentation.map(Into::into);
                                 ed_item.insert_text = item.insert_text.map(Into::into);
+                                ed_item.filter_text = item.filter_text.map(Into::into);
+                                ed_item.sort_text = item.sort_text.map(Into::into);
+                                ed_item.range = item.range.map(|range| {
+                                    EditorRange::new(
+                                        EditorPosition::new(
+                                            range.start.line,
+                                            range.start.column,
+                                        ),
+                                        EditorPosition::new(range.end.line, range.end.column),
+                                    )
+                                });
                                 ed_item
                             })
                             .collect();
@@ -414,10 +431,20 @@ fn primary_editor_view() -> impl IntoElement {
                     }
                 })
                 .on_hover(move |ev: &EditorHoverEvent| {
-                    let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
-                    let _ =
-                        store::request_hover(ev.position.line, ev.position.column, first_diag);
+                    let diagnostics: Vec<String> = ev
+                        .diagnostics
+                        .iter()
+                        .map(|d| d.message.to_string())
+                        .collect();
+                    let _ = store::request_hover(
+                        ev.position.line,
+                        ev.position.column,
+                        &diagnostics,
+                        ev.page_position.x.0,
+                        ev.page_position.y.0,
+                    );
                 })
+                .on_hover_end(move || store::clear_hover_tooltip())
                 .on_line_number_press(move |line0: &u32| {
                     store::toggle_breakpoint_at_line(*line0);
                 }),

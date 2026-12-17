@@ -538,4 +538,144 @@ let typed: string = 'x';
         assert!(hints.iter().any(|h| h.position.line == 2 && h.label == ": boolean"));
         assert!(!hints.iter().any(|h| h.position.line == 3));
     }
+
+    #[test]
+    fn embedded_arkts_lsp_provides_semantic_features() {
+        let dir = std::env::temp_dir().join(format!(
+            "open_deveco_lsp_embedded_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper_path = dir.join("Helper.ets");
+        let helper_src =
+            "export function add(a: number, b: number): number {\n  return a + b;\n}\n";
+        std::fs::write(&helper_path, helper_src).unwrap();
+        let index_path = dir.join("Index.ets");
+        let src = "import { add } from './Helper';\n\nconst total = add(1, 2);\n";
+        std::fs::write(&index_path, src).unwrap();
+
+        let lsp = LspManager::new();
+        lsp.configure_workspace(&dir, &open_deveco_core::ToolchainSettings::default());
+        lsp.open_document(&index_path, LanguageId::ArkTs, src)
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !lsp.arkts_sidecar_ready() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(lsp.arkts_sidecar_ready(), "embedded arkts-lsp did not start");
+
+        let pos = TextPosition { line: 2, column: 15 };
+        let hover = lsp
+            .hover(&index_path, src, pos)
+            .unwrap()
+            .expect("embedded arkts-lsp should answer hover");
+        assert!(
+            hover.contents.contains("add"),
+            "unexpected hover: {}",
+            hover.contents
+        );
+
+        let def = lsp
+            .goto_definition(&index_path, src, pos)
+            .unwrap()
+            .expect("embedded arkts-lsp should resolve definition");
+        assert!(def.file.ends_with("Helper.ets"));
+
+        let symbols = lsp.workspace_symbols("add").unwrap();
+        assert!(
+            symbols.iter().any(|s| s.name == "add"),
+            "expected workspace symbol add, got {symbols:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_named_symbols_filter_by_module_exports() {
+        let dir = std::env::temp_dir().join(format!(
+            "open_deveco_lsp_import_symbols_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("Helper.ets");
+        let helper_src = "export function greet(name: string): string {\n  return name;\n}\nexport class Helper {}\nexport const VALUE = 1;\n";
+        std::fs::write(&helper, helper_src).unwrap();
+        let index = dir.join("Index.ets");
+        let src = "import { gr } from './Helper';\n";
+        std::fs::write(&index, src).unwrap();
+        let lsp = LspManager::new();
+        lsp.open_document(&helper, LanguageId::ArkTs, helper_src).unwrap();
+        lsp.open_document(&index, LanguageId::ArkTs, src).unwrap();
+        let col = "import { gr".len() as u32;
+        let items = lsp
+            .complete(&index, src, TextPosition { line: 0, column: col })
+            .unwrap();
+        assert!(items.iter().any(|i| i.label == "greet"), "items: {items:#?}");
+        assert!(!items.iter().any(|i| i.label == "Column" || i.label == "Grid"));
+        let greet = items.iter().find(|i| i.label == "greet").unwrap();
+        assert_eq!(
+            greet.range,
+            Some(TextRange {
+                start: TextPosition { line: 0, column: 9 },
+                end: TextPosition { line: 0, column: 11 },
+            })
+        );
+        let all = lsp
+            .complete(
+                &index,
+                "import {  } from './Helper';\n",
+                TextPosition { line: 0, column: 9 },
+            )
+            .unwrap();
+        assert!(all.iter().any(|i| i.label == "Helper"));
+        assert!(all.iter().any(|i| i.label == "VALUE"));
+        assert!(all.iter().any(|i| i.label == "greet"));
+
+        // Default whole-module import
+        let default_src = "import helper from './Helper';\n";
+        let hover = lsp
+            .hover(&index, default_src, TextPosition { line: 0, column: 9 })
+            .unwrap();
+        assert!(hover.is_some());
+        let def = lsp
+            .goto_definition(&index, default_src, TextPosition { line: 0, column: 9 })
+            .unwrap()
+            .expect("default import definition");
+        assert!(def.file.ends_with("Helper.ets"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_specifier_completion_filters_by_prefix_and_replaces_full_range() {
+        let lsp = LspManager::new();
+        let path = Path::new("Index.ets");
+        let src = "import fileIo from '@kit.';\n";
+        let col = "import fileIo from '@kit.".len() as u32;
+        let items = lsp
+            .complete(path, src, TextPosition { line: 0, column: col })
+            .unwrap();
+        assert!(!items.is_empty());
+        for item in &items {
+            assert!(item.label.starts_with("@kit."), "unexpected {item:?}");
+            assert_eq!(
+                item.range,
+                Some(TextRange {
+                    start: TextPosition { line: 0, column: 20 },
+                    end: TextPosition { line: 0, column: 25 },
+                }),
+                "{item:?}"
+            );
+        }
+        assert!(items.iter().any(|i| i.label == "@kit.ArkUI"));
+
+        let ohos_src = "import fileIo from '@ohos.file.';\n";
+        let col2 = "import fileIo from '@ohos.file.".len() as u32;
+        let ohos_items = lsp
+            .complete(path, ohos_src, TextPosition { line: 0, column: col2 })
+            .unwrap();
+        assert!(ohos_items.iter().any(|i| i.label == "@ohos.file.fs"));
+        assert!(ohos_items.iter().all(|i| i.label.starts_with("@ohos.file.")));
+    }
+
 }

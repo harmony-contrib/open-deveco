@@ -20,6 +20,7 @@ impl LspService for LspManager {
             Some(workspace_root.to_path_buf());
         *self.toolchain.write().unwrap_or_else(|e| e.into_inner()) = toolchain.clone();
         let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        guard.arkts_generation = guard.arkts_generation.wrapping_add(1);
         if let Some(old) = guard.arkts.take() {
             old.shutdown();
         }
@@ -27,6 +28,7 @@ impl LspService for LspManager {
             old.shutdown();
         }
         guard.arkts_probed = false;
+        guard.arkts_starting = false;
         guard.clangd_probed = false;
         log::info!(
             "Configured LSP workspace at {}",
@@ -47,15 +49,17 @@ impl LspService for LspManager {
 
         match language {
             LanguageId::ArkTs | LanguageId::TypeScript => {
-                self.ensure_arkts_sidecar();
-                if let Some(client) = self
-                    .sidecars
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .arkts
-                    .as_ref()
-                {
-                    let _ = client.did_open(path, language, content);
+                let ready = self.ensure_arkts_sidecar();
+                if ready {
+                    if let Some(client) = self
+                        .sidecars
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .arkts
+                        .as_ref()
+                    {
+                        let _ = client.did_open(path, language, content);
+                    }
                 }
             }
             LanguageId::Cpp => {
@@ -165,10 +169,22 @@ impl LspService for LspManager {
         };
 
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(c) = guard.arkts.as_ref() {
-                for sd in c.diagnostics_for(path) {
-                    if !diags.iter().any(|d| d.line == sd.line && d.message == sd.message) {
+                let mut sidecar_diags = c.diagnostics_for(path);
+                if c.supports_pull_diagnostics() {
+                    if let Ok(pulled) = c.pull_diagnostics(path) {
+                        sidecar_diags.extend(pulled);
+                    }
+                }
+                for sd in sidecar_diags {
+                    if !diags.iter().any(|d| {
+                        d.line == sd.line
+                            && d.column == sd.column
+                            && d.message == sd.message
+                            && d.code == sd.code
+                    }) {
                         diags.push(sd);
                     }
                 }
@@ -188,6 +204,7 @@ impl LspService for LspManager {
         match lang {
             LanguageId::Json5 => Ok(json5_validator::complete_json5(path, content, pos)),
             LanguageId::ArkTs | LanguageId::TypeScript => {
+                self.ensure_arkts_sidecar();
                 let sidecar_items = {
                     let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                     guard
@@ -196,11 +213,22 @@ impl LspService for LspManager {
                         .and_then(|c| c.complete(path, pos).ok())
                         .unwrap_or_default()
                 };
+                let docs = self.open_docs_snapshot();
+                let resources = self.resources_snapshot();
+                let sdk_ets_dirs = self.sdk_ets_dirs();
+                if let Some(items) = oxc_engine::refine_import_completions(
+                    path,
+                    content,
+                    pos,
+                    &docs,
+                    Some(&sidecar_items),
+                    &sdk_ets_dirs,
+                ) {
+                    return Ok(items);
+                }
                 if !sidecar_items.is_empty() {
                     return Ok(sidecar_items);
                 }
-                let docs = self.open_docs_snapshot();
-                let resources = self.resources_snapshot();
                 Ok(oxc_engine::complete_arkts(
                     path,
                     content,
@@ -229,6 +257,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<HoverInfo>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar_hover = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -265,6 +294,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<LocationLink>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar_def = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -302,6 +332,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<LocationLink>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -343,6 +374,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<WorkspaceEdit>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -374,6 +406,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<CodeAction>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -410,6 +443,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<SignatureHelp>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -443,6 +477,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<InlayHint>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -471,6 +506,7 @@ impl LspService for LspManager {
     fn folding_ranges(&self, path: &Path, content: &str) -> CoreResult<Vec<FoldingRange>> {
         let lang = self.infer_language(path);
         if matches!(lang, LanguageId::ArkTs | LanguageId::TypeScript) {
+            self.ensure_arkts_sidecar();
             let sidecar = {
                 let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
                 guard
@@ -499,6 +535,7 @@ impl LspService for LspManager {
     }
 
     fn workspace_symbols(&self, query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
+        self.ensure_arkts_sidecar();
         let sidecar = {
             let guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
             guard

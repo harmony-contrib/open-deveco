@@ -13,8 +13,8 @@ use nsh_core::prelude::*;
 use open_deveco_core::LogRecordLevel;
 
 use crate::controls::{
-    bottom_stripe_button, config_chip, context_submenu, icon_button, lucide_icon, menu_action,
-    menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
+    bottom_stripe_button, config_chip, config_menu, context_submenu, icon_button, lucide_icon,
+    menu_action, menu_divider, primary_icon_button, secondary_icon_button, stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -96,6 +96,32 @@ pub fn workspace_shell() -> impl IntoElement {
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
         ))
+        .child(when(
+            move || store::hover_tooltip().is_some(),
+            hover_tooltip_popup,
+        ))
+}
+
+fn hover_tooltip_popup() -> impl IntoElement {
+    view()
+        .absolute()
+        .z_index(200)
+        .left(move || Length::from(px(store::hover_tooltip().map(|t| t.x).unwrap_or(0.0))))
+        .top(move || Length::from(px(store::hover_tooltip().map(|t| t.y).unwrap_or(0.0))))
+        .max_w(px(460.0))
+        .p_2p5()
+        .rounded(move || theme().radius)
+        .bg(move || theme().popover)
+        .border_1()
+        .border_color(move || theme().border)
+        .shadow_lg()
+        .pointer_events(PointerEvents::None)
+        .child(
+            text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
+                .text_size(px(11.5))
+                .line_height(LineHeight::Normal)
+                .text_color(move || theme().popover_foreground),
+        )
 }
 
 /// 顶部第一行：集成窗口标题与功能菜单栏（支持拖拽移动与双击最大化）。
@@ -315,16 +341,7 @@ fn run_toolbar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_1p5()
-                .child(config_chip(
-                    icons::LAYERS,
-                    store::selected_module_label,
-                    store::cycle_selected_module,
-                ))
-                .child(config_chip(
-                    icons::PACKAGE,
-                    store::target_label,
-                    store::cycle_build_target,
-                ))
+                .child(module_config_menu())
                 .child(config_chip(
                     icons::SMARTPHONE,
                     store::device_summary,
@@ -357,6 +374,22 @@ fn run_toolbar() -> impl IntoElement {
                     store::trigger_lint,
                 )),
         )
+}
+
+fn module_config_menu() -> impl IntoElement {
+    let mut items: Vec<AnyElement> = store::module_choices()
+        .into_iter()
+        .map(|choice| {
+            let label = choice.clone();
+            menu_action(choice, move || store::select_module_choice(label.clone())).into_element()
+        })
+        .collect();
+    items.push(menu_divider().into_element());
+    items.push(
+        menu_action(tr("menu.edit_configurations"), store::edit_run_configuration_stub)
+            .into_element(),
+    );
+    config_menu(icons::LAYERS, store::selected_module_label, items)
 }
 
 /// 主工作区横向行：左竖条 + 可拖拽三栏（左工程树 / 中编辑器+底栏 / 右辅助栏）+ 右竖条。

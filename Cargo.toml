@@ -54,6 +54,8 @@ oxc_span = "0.153"
 hapsigner = { git = "https://github.com/harmony-contrib/hapsigner-rs", default-features = false }
 tree-sitter = "0.25"
 tree-sitter-arkts = { git = "https://github.com/harmony-contrib/tree-sitter-arkts" }
+# 原生 ArkTS 语言服务（tsrs + OXC，来自 harmony-contrib/oxk-zed），进程内嵌入 crates/lsp
+arkts-lsp = { git = "https://github.com/harmony-contrib/oxk-zed", rev = "10c946be5431bc4887468940b9e190f6579ce0f5" }
 
 # NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库（桌面端统一基于 GPUI 渲染后端）
 nsh-core = { version = "0.9.0", features = ["svg"] }

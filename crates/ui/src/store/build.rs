@@ -11,16 +11,11 @@ pub fn selected_module_label() -> SharedString {
     state().with(|s| s.selected_module.clone())
 }
 
-pub fn target_label() -> SharedString {
-    state().with(|s| format!("{:?}", s.selected_target).into())
-}
-
 pub fn cycle_build_target() {
     state().update(|s| {
         s.selected_target = match s.selected_target {
             BuildTarget::Hap => BuildTarget::Hsp,
-            BuildTarget::Hsp => BuildTarget::App,
-            BuildTarget::App => BuildTarget::Hap,
+            _ => BuildTarget::Hap,
         };
         s.status_message = StatusText::Custom(
             format!("{}{:?}", nsh_core::t!("status.target_switched"), s.selected_target).into(),

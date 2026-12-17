@@ -29,7 +29,7 @@ Editor (crates/ui/src/workspace.rs)
    - `LspService` 扩展 `configure_workspace`、`change_document`、`close_document`、`complete`、`hover`、`goto_definition`、`shutdown`。
 2. **双层 LSP 引擎（[../crates/lsp/](../crates/lsp/)）**：
    - **Rust 原生层**：引入 `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`) 实现离线零延迟 `.ets` / `.ts` 解析、ArkTS Lint 规则、代码格式化及本地符号/组件/装饰器补全与定义定位；`json5_validator.rs` 负责工程 JSON5 文件语法与 Schema 规则检查及格式化。
-   - **JSON-RPC 2.0 Sidecar 层**：`jsonrpc.rs` 实现标准 `Content-Length` 帧编解码，按工具链设置探测并托管 `@arkts/language-server` 与 `clangd`。
+   - **嵌入式 `arkts-lsp` 语义层**：通过 git 依赖 `harmony-contrib/oxk-zed` 将 `arkts-lsp`（tsrs + ohos-rs/oxc fork）以进程内内存通道嵌入 `crates/lsp`，从 `ToolchainSettings` 映射 `ets.sdkPath` / `ets.hmsPath`，支持 push/pull 诊断与完整语义交互；启动失败时回退 `@arkts/language-server` Node Sidecar；`clangd` 仍作为外部 Sidecar 托管。
 3. **IDE 编辑器联动与四语国际化（[../crates/ui/](../crates/ui/)）**：
    - `store.rs`（现按领域拆入 `store/`）在工程打开、标签切换/关闭、工具链保存与文本编辑期间维护 LSP 文档同步与实时诊断，新增 `format_active_file`、`request_completions`、`request_hover`、`lookup_definition`、`take_pending_jump`。
    - 深度 LSP 交互已补齐：`store/lsp.rs` 负责 `update_resource_index` 同步（`$r()` / `$rawfile()` 真实资源补全、Hover 与 F12 跳转）、折叠范围、查找引用（底部 `References` 面板）、符号重命名弹窗与多文件安全 `WorkspaceEdit` 应用（含本地历史快照）、Code Actions（快捷菜单 / 编辑器 `Mod+.`）、Signature Help 浮层与工作区符号跳转弹窗（`Ctrl+Shift+O`）。

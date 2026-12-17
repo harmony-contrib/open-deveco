@@ -81,6 +81,17 @@ fn detect_sdk_path() -> Option<String> {
         }
     }
 
+    for candidate in [
+        "/opt/devecostudio/sdk",
+        "/opt/DevEco-Studio/sdk",
+        "/opt/deveco-studio/sdk",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.is_dir() {
+            return Some(path.to_string_lossy().to_string());
+        }
+    }
+
     None
 }
 

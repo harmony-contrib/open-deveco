@@ -25,9 +25,28 @@ static ARKTS_LANGUAGE: EditorLanguage = EditorLanguage::new("ArkTS")
     .string_quotes("\"'`")
     .tab_size(2);
 
-/// 在 NSH 引擎初始化期间注册 ArkTS 语言定义与 ArkTS/TypeScript 增量高亮器。
+static TYPESCRIPT_LANGUAGE: EditorLanguage = EditorLanguage::new("TypeScript")
+    .aliases(&["typescript", "ts", "typescriptreact", "tsx"])
+    .extensions(&["ts", "tsx", "mts", "cts"])
+    .line_comment("//")
+    .block_comment("/*", "*/")
+    .brackets(&[('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')])
+    .auto_close(&[
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('`', '`'),
+    ])
+    .word_chars("$@")
+    .string_quotes("\"'`")
+    .tab_size(2);
+
+/// 在 NSH 引擎初始化期间注册 ArkTS / TypeScript 语言定义与增量高亮器。
 pub fn register_ide_languages() {
     register_language(&ARKTS_LANGUAGE);
+    register_language(&TYPESCRIPT_LANGUAGE);
     register_highlighter("arkts", || Box::new(ArkTsHighlighter::new()));
     register_highlighter("typescript", || Box::new(ArkTsHighlighter::new()));
 }

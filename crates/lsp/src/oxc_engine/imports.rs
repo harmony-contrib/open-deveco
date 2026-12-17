@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::{CompletionItem, CompletionKind, TextPosition};
+use std::collections::HashSet;
+
+use open_deveco_core::{CompletionItem, CompletionKind, TextPosition, TextRange};
 
 use super::constants::{HARMONY_KIT_MODULES, HARMONY_OHOS_MODULES};
+use super::text::take_ident;
 
 fn is_import_or_export_from_line(trimmed: &str) -> bool {
     trimmed.starts_with("import ")
@@ -395,6 +398,9 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                                 detail: Some("Directory".to_owned()),
                                 documentation: None,
                                 insert_text: None,
+                                range: None,
+                                filter_text: None,
+                                sort_text: None,
                             });
                         }
                     } else if let Some(stem) = name
@@ -411,6 +417,9 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                                 detail: Some(format!("Module ({name})")),
                                 documentation: None,
                                 insert_text: None,
+                                range: None,
+                                filter_text: None,
+                                sort_text: None,
                             });
                         }
                     }
@@ -429,6 +438,9 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                 detail: Some(format!("OHPM Package ({ver})")),
                 documentation: Some("Dependency declared in oh-package.json5 or oh_modules.".to_owned()),
                 insert_text: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
     }
@@ -441,10 +453,346 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                 detail: Some((*detail).to_owned()),
                 documentation: Some((*doc).to_owned()),
                 insert_text: None,
+                range: None,
+                filter_text: None,
+                sort_text: None,
             });
         }
     }
 
     items.truncate(40);
+    items
+}
+
+
+fn utf16_col_to_byte(line: &str, column: u32) -> usize {
+    let target = column as usize;
+    let mut utf16 = 0usize;
+    for (idx, ch) in line.char_indices() {
+        if utf16 >= target {
+            return idx;
+        }
+        utf16 += ch.len_utf16();
+    }
+    line.len()
+}
+
+fn byte_to_utf16_col(line: &str, byte: usize) -> u32 {
+    line[..byte.min(line.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum::<usize>() as u32
+}
+
+struct QuoteSpan {
+    open: usize,
+    close: Option<usize>,
+}
+
+fn quoted_spans(line: &str) -> Vec<QuoteSpan> {
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' || b == b'"' {
+            let open = i;
+            let mut j = i + 1;
+            let mut close = None;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if bytes[j] == b {
+                    close = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            out.push(QuoteSpan { open, close });
+            if let Some(c) = close {
+                i = c + 1;
+            } else {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn keyword_boundary_before(before: &str, kw: &str) -> bool {
+    let trimmed = before.trim_end();
+    if !trimmed.ends_with(kw) {
+        return false;
+    }
+    let idx = trimmed.len() - kw.len();
+    idx == 0
+        || !trimmed[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+pub(super) enum ImportCompletionContext {
+    Specifier {
+        prefix: String,
+        range: TextRange,
+    },
+    NamedSymbol {
+        prefix: String,
+        range: TextRange,
+        specifier: String,
+    },
+}
+
+pub(super) fn import_completion_context(
+    content: &str,
+    pos: TextPosition,
+) -> Option<ImportCompletionContext> {
+    let line = content.lines().nth(pos.line as usize)?;
+    if !is_import_or_export_from_line(line.trim_start()) {
+        return None;
+    }
+    let cursor = utf16_col_to_byte(line, pos.column);
+    let spans = quoted_spans(line);
+    let spec_span = spans.iter().rev().find(|span| {
+        let before = &line[..span.open];
+        keyword_boundary_before(before, "from")
+            || keyword_boundary_before(before, "import")
+    })?;
+    let inner_start = spec_span.open + 1;
+    let inner_end = spec_span.close.unwrap_or(line.len());
+    let spec_text = line
+        .get(inner_start..inner_end)
+        .unwrap_or("")
+        .to_owned();
+    if cursor >= inner_start && cursor <= inner_end {
+        let prefix = line
+            .get(inner_start..cursor.min(inner_end))
+            .unwrap_or("")
+            .to_owned();
+        let range = TextRange {
+            start: TextPosition {
+                line: pos.line,
+                column: byte_to_utf16_col(line, inner_start),
+            },
+            end: TextPosition {
+                line: pos.line,
+                column: byte_to_utf16_col(line, inner_end),
+            },
+        };
+        return Some(ImportCompletionContext::Specifier { prefix, range });
+    }
+    if cursor < spec_span.open {
+        let open_brace = line[..cursor].rfind('{')?;
+        if line[open_brace + 1..cursor].contains('}') {
+            return None;
+        }
+        let between = &line[cursor..spec_span.open];
+        let has_from = between
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .any(|word| word == "from");
+        if !has_from || spec_text.is_empty() {
+            return None;
+        }
+        let mut word_start = cursor;
+        while word_start > open_brace + 1 {
+            let Some(prev) = line[..word_start].chars().next_back() else {
+                break;
+            };
+            if prev.is_alphanumeric() || prev == '_' || prev == '$' {
+                word_start -= prev.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let prefix = line.get(word_start..cursor).unwrap_or("").to_owned();
+        let range = TextRange {
+            start: TextPosition {
+                line: pos.line,
+                column: byte_to_utf16_col(line, word_start),
+            },
+            end: TextPosition {
+                line: pos.line,
+                column: byte_to_utf16_col(line, cursor),
+            },
+        };
+        return Some(ImportCompletionContext::NamedSymbol {
+            prefix,
+            range,
+            specifier: spec_text,
+        });
+    }
+    None
+}
+
+fn resolve_sdk_module_file(
+    spec: &str,
+    sdk_ets_dirs: &[PathBuf],
+    open_docs: &[(PathBuf, String)],
+) -> Option<PathBuf> {
+    let clean = spec.trim_start_matches('/');
+    for ets in sdk_ets_dirs {
+        for sub in ["api", "kits", "arkts", "component"] {
+            let base = ets.join(sub).join(clean);
+            if let Some(found) = probe_arkts_entry_file(&base, open_docs) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn resolve_import_file_with_sdk(
+    current_path: &Path,
+    spec: &str,
+    open_docs: &[(PathBuf, String)],
+    sdk_ets_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    resolve_import_file(current_path, spec, open_docs)
+        .or_else(|| resolve_sdk_module_file(spec, sdk_ets_dirs, open_docs))
+}
+
+fn is_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+fn push_export(
+    out: &mut Vec<(String, CompletionKind)>,
+    seen: &mut HashSet<String>,
+    name: &str,
+    kind: CompletionKind,
+) {
+    if is_ident(name) && seen.insert(name.to_owned()) {
+        out.push((name.to_owned(), kind));
+    }
+}
+
+fn collect_module_exports(text: &str) -> Vec<(String, CompletionKind)> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("/*")
+        {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("export ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if rest.starts_with("default ") || rest == "default" {
+            continue;
+        }
+        if let Some(brace_rest) = rest.strip_prefix('{') {
+            if let Some(close) = brace_rest.find('}') {
+                let inside = &brace_rest[..close];
+                for part in inside.split(',') {
+                    let part = part.trim().trim_start_matches("type ").trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if let Some((orig, alias)) = part.split_once(" as ") {
+                        let alias = alias.trim();
+                        push_export(&mut out, &mut seen, alias, CompletionKind::Variable);
+                        let _ = orig;
+                    } else {
+                        push_export(&mut out, &mut seen, part, CompletionKind::Variable);
+                    }
+                }
+            }
+            continue;
+        }
+        let rest = rest.strip_prefix("declare ").unwrap_or(rest).trim_start();
+        let rest = rest.strip_prefix("async ").unwrap_or(rest).trim_start();
+        let rest = rest.strip_prefix("abstract ").unwrap_or(rest).trim_start();
+        let kind = if rest.starts_with("function ") || rest.starts_with("function*") {
+            Some(CompletionKind::Function)
+        } else if rest.starts_with("class ") {
+            Some(CompletionKind::Class)
+        } else if rest.starts_with("struct ") {
+            Some(CompletionKind::Struct)
+        } else if rest.starts_with("interface ") {
+            Some(CompletionKind::Interface)
+        } else if rest.starts_with("enum ") {
+            Some(CompletionKind::Class)
+        } else if rest.starts_with("type ") {
+            Some(CompletionKind::Interface)
+        } else if rest.starts_with("namespace ") || rest.starts_with("module ") {
+            Some(CompletionKind::Interface)
+        } else if rest.starts_with("const ")
+            || rest.starts_with("let ")
+            || rest.starts_with("var ")
+        {
+            Some(CompletionKind::Variable)
+        } else {
+            None
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+        let after_kw = rest
+            .split_once(char::is_whitespace)
+            .map(|(_, tail)| tail)
+            .unwrap_or("");
+        let name_part = after_kw.trim_start_matches('*').trim_start();
+        if let Some(ident) = take_ident(name_part) {
+            push_export(&mut out, &mut seen, ident, kind);
+        }
+    }
+    out
+}
+
+pub(super) fn complete_import_symbol_items(
+    current_path: &Path,
+    spec: &str,
+    prefix: &str,
+    range: TextRange,
+    open_docs: &[(PathBuf, String)],
+    sdk_ets_dirs: &[PathBuf],
+) -> Vec<CompletionItem> {
+    let Some(target) = resolve_import_file_with_sdk(current_path, spec, open_docs, sdk_ets_dirs)
+    else {
+        return Vec::new();
+    };
+    let Some(text) = load_doc_text(&target, open_docs) else {
+        return Vec::new();
+    };
+    let q = prefix.to_ascii_lowercase();
+    let mut items: Vec<CompletionItem> = collect_module_exports(&text)
+        .into_iter()
+        .filter(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            q.is_empty() || lower.starts_with(&q) || lower.contains(&q)
+        })
+        .map(|(name, kind)| CompletionItem {
+            label: name,
+            kind,
+            detail: Some(format!("import from '{spec}'")),
+            documentation: None,
+            insert_text: None,
+            range: Some(range),
+            filter_text: None,
+            sort_text: None,
+        })
+        .collect();
+    items.sort_by_key(|item| {
+        (
+            !item.label.to_ascii_lowercase().starts_with(&q),
+            item.label.to_ascii_lowercase(),
+        )
+    });
+    items.truncate(80);
     items
 }

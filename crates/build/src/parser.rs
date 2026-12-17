@@ -68,6 +68,7 @@ fn parse_arkts_file_line(
         severity,
         code: extract_arkts_code(line),
         message,
+        range: None,
     })
 }
 
@@ -94,6 +95,7 @@ fn parse_tsc_paren_line(workspace_root: &Path, line: &str) -> Option<Diagnostic>
         severity,
         code,
         message,
+        range: None,
     })
 }
 
@@ -118,6 +120,7 @@ fn parse_colon_diagnostic_line(workspace_root: &Path, line: &str) -> Option<Diag
         severity,
         code,
         message,
+        range: None,
     })
 }
 
