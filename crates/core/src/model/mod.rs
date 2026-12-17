@@ -27,5 +27,6 @@ pub use project::{
     GitCommitEntry, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
     OutlineSymbol, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, ToolchainSettings, WorkspaceSearchMatch,
+    ResourceEntry, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
+    SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };

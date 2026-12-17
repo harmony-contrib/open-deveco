@@ -288,6 +288,7 @@ pub(super) fn allocate_free_local_port() -> u16 {
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
+    super::sdk::poll_sdk_events();
     let services = app_services();
     let streamed = services.build.drain_output();
     let hilogs = services.device.drain_hilog();

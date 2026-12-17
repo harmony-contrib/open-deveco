@@ -28,7 +28,9 @@
 
 ---
 
-[设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → SDK 与工具链设置…」/「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
+[设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → SDK 与工具链设置…」/「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链、SDK 管理和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
+
+**SDK Manager 页签**：`SDK 管理` 页由 [store/sdk.rs](../crates/ui/src/store/sdk.rs) 驱动，提供 SDK 根目录选择、镜像源清单 URL、可选 HTTP 代理、已安装 API 版本与组件/磁盘占用列表（支持卸载）、在线组件包勾选列表（默认安装全部缺失项）、实时下载/校验/解压进度条与取消按钮；安装完成后自动回填 SDK/HDC 等工具链并同步 `DeviceService` / `LspService`。打开工程时会扫描本地已安装版本，若 `build-profile.json5` 的 `compileSdkVersion` 对应版本缺失，在状态栏显示提示并点击直达 SDK Manager。
 
 [plugins/](../crates/ui/src/plugins/) 管理安装、工作区授权、主题选择、命令面板和右键交互。以 App 为异步任务所有者，按注册表代号、文档和选区验证延迟返回的编辑。通过 [PluginService](module-core.md#4-插件协议) 读取贡献和调度命令。
 

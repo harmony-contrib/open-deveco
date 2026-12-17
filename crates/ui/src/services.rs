@@ -6,8 +6,9 @@ use open_deveco_core::{
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
     LogRecordLevel, LogService, LspService, OutlineSymbol, PreviewService, PreviewState,
     ProfileSampleKind, ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, TerminalService, ToolchainSettings,
-    LanguageToolchainReport, LanguageToolchainService,
+    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, SdkService, TerminalService, ToolchainSettings, LanguageToolchainReport,
+    LanguageToolchainService,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -155,6 +156,51 @@ impl ProjectService for FallbackStub {
     }
     fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
         Ok(None)
+    }
+}
+
+impl SdkService for FallbackStub {
+    fn name(&self) -> &'static str {
+        "fallback-sdk"
+    }
+    fn scan_installed_versions(&self, _sdk_root: &Path) -> CoreResult<Vec<SdkInstalledVersion>> {
+        Ok(Vec::new())
+    }
+    fn list_sdk_packages(
+        &self,
+        _sdk_root: &Path,
+        _mirror_url: Option<&str>,
+        _proxy_url: Option<&str>,
+    ) -> CoreResult<Vec<SdkPackageInfo>> {
+        Ok(Vec::new())
+    }
+    fn install_sdk_packages(
+        &self,
+        sdk_root: &Path,
+        _packages: &[SdkPackageInfo],
+        _mirror_url: Option<&str>,
+        _proxy_url: Option<&str>,
+        _progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+        _cancelled: &(dyn Fn() -> bool + Send + Sync),
+    ) -> CoreResult<Vec<SdkInstalledVersion>> {
+        self.scan_installed_versions(sdk_root)
+    }
+    fn uninstall_sdk_package(
+        &self,
+        _sdk_root: &Path,
+        _api_version: &str,
+        _component: Option<&str>,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    fn load_sdk_manager_config(&self) -> CoreResult<SdkManagerConfig> {
+        Ok(SdkManagerConfig::default())
+    }
+    fn save_sdk_manager_config(&self, _config: &SdkManagerConfig) -> CoreResult<()> {
+        Ok(())
+    }
+    fn cancel_sdk_task(&self) -> CoreResult<()> {
+        Ok(())
     }
 }
 
@@ -306,6 +352,7 @@ fn fallback_services() -> AppServices {
         syntax: Arc::new(open_deveco_core::NoSyntax),
         lsp: stub.clone(),
         project: stub.clone(),
+        sdk: stub.clone(),
         build: stub.clone(),
         device: stub.clone(),
         dap: stub.clone(),

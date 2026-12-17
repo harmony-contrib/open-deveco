@@ -28,15 +28,16 @@ pub use model::{
     ModuleInfo, ModuleKind, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage,
     OhpmSearchResult, OutlineSymbol, ParameterInfo, PluginHighlight, PreviewNode, PreviewSnapshot,
     PreviewState, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
-    SignatureInfo, SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange,
-    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch,
-    WorkspaceSymbol,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SdkComponentKind,
+    SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
+    SignatureHelp, SignatureInfo, SigningConfig, SourceBreakpoint, TextEdit, TextPosition,
+    TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot,
+    WorkspaceSearchMatch, WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LanguageToolchainService, LogService,
-    LspService, PreviewService, ProfilerService, ProjectService, TerminalService,
+    LspService, PreviewService, ProfilerService, ProjectService, SdkService, TerminalService,
 };
 
 #[cfg(all(test, feature = "ide"))]

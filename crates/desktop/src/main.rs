@@ -16,7 +16,7 @@ use nsh_core::platform::Appearance;
 use nsh_platform_gpui as platform;
 use open_deveco_build::BuildRunner;
 use open_deveco_cj::CangjieManager;
-use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectService};
+use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectService, SdkService};
 use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
@@ -75,12 +75,14 @@ fn assemble_services() -> AppServices {
         syntax,
         plugin_tools,
     } = plugins::assemble(dap.clone(), project.clone());
+    let sdk: Arc<dyn SdkService> = project.clone();
     AppServices {
         plugins,
         syntax,
         plugin_tools,
         lsp,
         project,
+        sdk,
         build: Arc::new(BuildRunner::new()),
         device,
         dap,

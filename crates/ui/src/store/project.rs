@@ -242,6 +242,7 @@ pub fn import_and_open_project(folder: PathBuf) {
         }
     });
     super::lsp::update_plugin_inventory();
+    super::sdk::refresh_sdk_installed();
 }
 
 pub(super) fn build_tree_and_files(

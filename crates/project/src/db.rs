@@ -201,6 +201,14 @@ impl ProjectDb {
         Ok(())
     }
 
+    pub fn load_setting_pub(&self, key: &str) -> CoreResult<Option<String>> {
+        self.load_setting(key)
+    }
+
+    pub fn save_setting_pub(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
+        self.save_setting(key, value)
+    }
+
     fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
         let conn = self.open_conn()?;
         let mut stmt = conn

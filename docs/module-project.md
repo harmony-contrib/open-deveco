@@ -20,6 +20,7 @@
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区全文检索（`search_workspace_text`，跳过缓存、符号链接与二进制文件） |
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、`ohpm`/`ohpm-rs`、`hvigorw`、`hdc`、`node` |
+| [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、拉取在线 JSON 清单（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、跨平台防 Zip Slip 安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
 | [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页（参考 `dove-ohos/ohpm_dashboard`） |
 | [../crates/project/src/git.rs](../crates/project/src/git.rs) | 系统 `git` CLI 安全封装（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`），含命令超时、URL/Commit 参数注入防护与工作区边界校验 |
 | [../crates/project/src/watcher.rs](../crates/project/src/watcher.rs) | `WorkspaceWatcher` 基于 `notify` 的工作区监听与构建缓存过滤 |
@@ -37,6 +38,13 @@
 - **后续扩展点**：
   - 引入 `ohosvscode/project-detector` 或更精细的 `resources/` 限定符匹配时，只需替换 `scanner` 目录（如 `scanner/detect.rs`、`scanner/resources.rs`）内部实现，保持 `ProjectService` 不变；
   - 全局搜索后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换。
+- **SDK Manager（`sdk_manager.rs`）**：
+  - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；
+  - `fetch_packages` 从 JSON 清单（`packages` / `items` 数组）解析 `api_version`、`component`、`name`、`version`、`platform`、`size`、`sha256`、`url`，相对 URL 基于清单地址解析；
+  - `install_packages` 将文件缓存到 `<sdk_root>/.sdk-downloads`，以 `Range` 续传，校验 SHA-256 后安全解压到 `<sdk_root>/<APIxx>/<component>`，逐条检查绝对路径/`..`/空条目与解压总量上限，完成删除缓存；
+  - `uninstall_sdk_package` 支持按组件或整个 API 版本目录卸载；配置通过 SQLite `settings` 表键 `sdk.install_dir` / `sdk.mirror_url` / `sdk.proxy_url` 持久化；
+  - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消。
+
 - **测试命令**：`cargo test -p open-deveco-project -j 1`
 
 ## 插件 API 1.6

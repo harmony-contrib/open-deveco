@@ -108,7 +108,7 @@
 
 | 组件 | 所需工具 / 库 | 来源 | 职责 | 集成方式 |
 | :--- | :--- | :--- | :--- | :--- |
-| **SDK 下载与版本管理** | `ohosvscode/sdk-downloader`（或 Rust 自研下载器） | `ohosvscode` | 断点续传下载 OpenHarmony SDK、API 版本切换、`ets.sdkPath` 管理 | OpenHarmony SDK 可开源获取；当前支持本地自动探测与路径浏览校验，**内置下载器与 HarmonyOS NEXT 闭源 SDK 见第 4 节** |
+| **SDK 下载与版本管理** | 自研 Rust `sdk_manager`（`ureq` 3 + `sha2` + `zip`）参考 `ohosvscode/sdk-downloader` | 自研 / `ohosvscode` | 本地多 API 版本/组件扫描、OpenHarmony 在线清单拉取（支持镜像源/HTTP 代理）、Range 断点续传、SHA-256 校验、防路径穿越安全解压、卸载与工具链回填 | **已集成**（`crates/project/src/sdk_manager.rs` + `crates/ui` SDK Manager 页签）；HarmonyOS NEXT 闭源 SDK 仅支持指向本机已有 DevEco Studio SDK 目录 |
 | **构建任务编排（Hvigor）** | `hvigor` / `hvigorw` | Huawei Command Line Tools / 工程自带 | 执行 `assembleHap`、`assembleHsp`、`assembleApp`、Clean、Sync 等 | **已集成**：`crates/build` 流式子进程调用 `./hvigorw`，解析构建日志与错误诊断定位 |
 | **Hvigor Sync 模型解析** | `[占位: hvigor-sync-adapter]` | 需适配 Hvigor 模型输出 | 解析 Hvigor daemon/tooling 输出的模块依赖图、编译产物路径、NDK CMake 参数 | **`[占位 / 当前以静态 JSON5 + CLI 输出解析为主]`** |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Hvigor 内部自动调用） | SDK 自带二进制 |

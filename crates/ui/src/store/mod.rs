@@ -9,8 +9,8 @@ use open_deveco_core::{
     BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState,
     Diagnostic, DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
     LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint,
-    ToolchainSettings, WorkspaceSymbol,
+    ProjectInfo, RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion,
+    SdkPackageInfo, SignatureHelp, SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -25,6 +25,7 @@ mod ohpm;
 mod plugin;
 mod project;
 mod requests;
+mod sdk;
 mod settings;
 mod tools;
 
@@ -40,6 +41,7 @@ pub(crate) use plugin::seed_plugin_editor;
 pub(crate) use plugin::{plugin_file, split_file_index};
 pub use project::*;
 pub(crate) use requests::{cancel_annotations, request_annotations};
+pub use sdk::*;
 pub use settings::*;
 pub(crate) use tools::{
     cancel_tool, coverage_decorations, discover_tests, has_report, launch_tool, report_panel,
@@ -347,6 +349,14 @@ pub(super) struct IdeState {
     local_history_modal: Option<(usize, String)>,
     git_modal: Option<(usize, String)>,
     preview_revision: u64,
+    sdk_packages: Vec<SdkPackageInfo>,
+    sdk_installed: Vec<SdkInstalledVersion>,
+    sdk_selected: Vec<String>,
+    sdk_progress: Option<SdkDownloadProgress>,
+    sdk_busy: bool,
+    sdk_notice: Option<SharedString>,
+    sdk_mirror_url: String,
+    sdk_proxy_url: String,
 }
 
 pub(super) enum BuildJobKind {
@@ -615,6 +625,14 @@ impl Default for IdeState {
             local_history_modal: None,
             git_modal: None,
             preview_revision: 0,
+            sdk_packages: Vec::new(),
+            sdk_installed: Vec::new(),
+            sdk_selected: Vec::new(),
+            sdk_progress: None,
+            sdk_busy: false,
+            sdk_notice: None,
+            sdk_mirror_url: String::new(),
+            sdk_proxy_url: String::new(),
         }
     }
 }

@@ -156,7 +156,7 @@ fn menu_bar_row() -> impl IntoElement {
                             .into_element(),
                         menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                         menu_divider().into_element(),
-                        menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings)
+                        menu_action(tr("menu.sdk_settings"), store::open_sdk_settings)
                             .into_element(),
                         menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                         menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
@@ -247,7 +247,7 @@ fn menu_bar_row() -> impl IntoElement {
                         menu_action(tr("vcs.open"), crate::plugins::vcs::open).into_element(),
                         crate::plugins::tool_windows(),
                         menu_divider().into_element(),
-                        menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings)
+                        menu_action(tr("menu.sdk_settings"), store::open_sdk_settings)
                             .into_element(),
                         menu_action(tr("menu.open_device_manager"), store::open_device_window)
                             .into_element(),
@@ -937,6 +937,32 @@ fn status_bar() -> impl IntoElement {
                                 ),
                         ),
                 )
+                .child(when(
+                    move || store::sdk_notice().is_some(),
+                    || {
+                        nsh_base::button()
+                            .on_press(store::open_sdk_manager)
+                            .h(px(18.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 11.5, move || {
+                                color(crate::theme::WARNING)
+                            }))
+                            .child(
+                                text(move || store::sdk_notice().unwrap_or_default())
+                                    .max_w(px(240.0))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().foreground),
+                            )
+                    },
+                ))
                 .child(crate::plugins::command_menu("statusBar"))
                 .child(
                     text(store::status_message)
@@ -1054,10 +1080,10 @@ mod tests {
         app.wait_for("文件")?;
         app.press("文件")?;
         app.press("SDK 与工具链设置...")?;
-        app.wait_for("SDK 与构建工具链")?;
+        app.wait_for("SDK 来源与安装目录")?;
         app.wait_for("SDK 根目录")?;
-        app.wait_for("自动探测")?;
-        app.press("取消")?;
+        app.wait_for("拉取在线清单")?;
+        app.press("关闭")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
     }
 
