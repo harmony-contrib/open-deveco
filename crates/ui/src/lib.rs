@@ -38,7 +38,7 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-/// Open-DevEco 跨平台根组件（在 NSH 0.9 窗口模型下显式声明桌面主窗口，默认进入欢迎启动页）。
+/// Open-DevEco 跨平台根组件，显式声明 NSH 桌面主窗口，默认进入欢迎页。
 #[component]
 pub fn App() -> impl IntoElement {
     plugins::initialize();

@@ -3,6 +3,7 @@
 - **路径**：[../crates/desktop/](../crates/desktop/)
 - **定位**：**Windows / Linux / macOS** 统一桌面宿主入口，负责实例化所有独立功能 Crate 并通过 `nsh-platform-gpui` 启动桌面窗口。
 - **关键依赖**：`nsh-core`、`nsh-platform-gpui`、`log` 以及全部 `open-deveco-*` 业务 Crate。
+- **渲染后端**：NSH 0.10.0 通过 `nsh-platform-gpui` 引入 `gpui-fast` 和 `gpui-fast-platform`，具体版本由工作区 `Cargo.lock` 锁定。
 
 ---
 

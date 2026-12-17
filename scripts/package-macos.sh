@@ -52,7 +52,9 @@ try:
     # builds and signature checks have succeeded on the staging filesystem.
     with TemporaryDirectory(prefix=".package-", dir=out) as staging:
         stage = Path(staging)
-        run("nsh", "package", desktop, "--target", "macos", "--out", stage)
+        # NSH 0.10 only signs on request. Preserve the host's entitlements
+        # when we re-sign the bundle after adding the language server.
+        run("nsh", "package", desktop, "--target", "macos", "--sign", "-", "--out", stage)
         app = stage / name
         macos = app / "Contents" / "MacOS"
         if not macos.is_dir():
