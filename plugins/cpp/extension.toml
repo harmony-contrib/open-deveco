@@ -1,0 +1,17 @@
+id = "open-deveco.cpp"
+name = "C and C++ Language Services"
+description = "Code intelligence and formatting for C and C++ through clangd."
+names = { zh-CN = "C 和 C++ 语言服务", zh-TW = "C 和 C++ 語言服務", ru = "Языковые службы C и C++" }
+descriptions = { zh-CN = "通过 clangd 提供 C 和 C++ 代码补全、导航和格式化。", zh-TW = "透過 clangd 提供 C 和 C++ 程式碼補全、導覽和格式化。", ru = "Дополнение кода, навигация и форматирование для C и C++ с помощью clangd." }
+version = "1.0.0"
+schema_version = 1
+api_version = "^1.5"
+permissions = []
+
+[[languages]]
+id = "open-deveco.cpp.clangd"
+name = "clangd"
+targets = ["cpp"]
+priority = 0
+adapter = "clangd"
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]

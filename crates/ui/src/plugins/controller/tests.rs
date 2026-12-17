@@ -1,0 +1,869 @@
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+
+use nsh_base::{
+    button, editor,
+    editor::{EditorApi, EditorCommand, EditorPosition, EditorSelection},
+};
+use nsh_core::platform::Os;
+use nsh_engine::{EngineConfig, Root, Size};
+use nsh_testing::Headless;
+use open_deveco_core::plugin::{Command, PluginInfo, Request, Response, Theme};
+
+use crate::{
+    App,
+    i18n::{self, LanguageOption},
+    plugins::{self, EditorTarget, Target, commands::dispatch},
+};
+
+use super::*;
+
+struct FakeHost(Mutex<Catalog>);
+
+impl PluginService for FakeHost {
+    fn catalog(&self) -> Arc<Catalog> {
+        Arc::new(self.0.lock().unwrap().clone())
+    }
+
+    fn set_enabled(&self, _: &str, enabled: bool) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        catalog.generation += 1;
+        catalog.plugins[0].enabled = enabled;
+        catalog.plugins[0].authorized = enabled;
+        catalog.plugins[0].workspace_only = false;
+        catalog.commands.clear();
+        catalog.themes.clear();
+        catalog.active_theme = None;
+        if enabled {
+            catalog.themes.push(Theme {
+                id: "ocean".into(),
+                name: "Ocean".into(),
+                colors: [("background".into(), "#112233".into())].into(),
+                ..Theme::default()
+            });
+        }
+        Ok(())
+    }
+
+    fn enable_in_workspace(&self, id: &str, generation: u64) -> Result<(), String> {
+        assert_eq!(generation, self.catalog().generation);
+        self.set_enabled(id, true)?;
+        let mut snapshot = self.0.lock().unwrap();
+        snapshot.plugins[0].workspace_only = true;
+        snapshot.commands.push(Command {
+            id: "example.tools.inspect".into(),
+            plugin_id: id.into(),
+            title: "Inspect".into(),
+            keybinding: "mod+shift+u".into(),
+            ..Command::default()
+        });
+        Ok(())
+    }
+
+    fn set_settings(
+        &self,
+        id: &str,
+        generation: u64,
+        values: BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        assert_eq!(generation, catalog.generation);
+        let plugin = &mut catalog.plugins[0];
+        assert_eq!(plugin.id, id);
+        plugin.values = plugin
+            .settings
+            .iter()
+            .map(|setting| {
+                let current = values.get(&setting.key).unwrap_or(&setting.default);
+                setting.validate(current).unwrap();
+                (setting.key.clone(), current.clone())
+            })
+            .collect();
+        catalog.generation += 1;
+        Ok(())
+    }
+
+    fn available_updates(&self) -> Result<Vec<open_deveco_core::plugin::Release>, String> {
+        Ok(vec![open_deveco_core::plugin::Release {
+            id: "example.signed".into(),
+            name: "Signed Demo".into(),
+            version: "2.0.0".into(),
+            digest: "verified".into(),
+            ..Default::default()
+        }])
+    }
+
+    fn install_release(&self, release: &open_deveco_core::plugin::Release) -> Result<(), String> {
+        assert_eq!(release.digest, "verified");
+        let mut catalog = self.0.lock().unwrap();
+        catalog.generation += 1;
+        catalog.plugins.push(PluginInfo {
+            id: release.id.clone(),
+            name: release.name.clone(),
+            version: release.version.clone(),
+            signed: true,
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+        let mut catalog = self.0.lock().unwrap();
+        catalog.generation += 1;
+        catalog.active_theme = theme.map(str::to_owned);
+        Ok(())
+    }
+
+    fn invoke(&self, request: Request) -> Result<Response, String> {
+        if request.command == "example.tools.overlay" {
+            assert_eq!(request.kind, "extension");
+            assert_eq!(request.data["point"], "ui.editorAnnotations");
+            assert_eq!(request.target, "active.ets");
+            assert_eq!(request.text, "abc");
+            return Ok(Response {
+                data: json!({"annotations":[
+                    {"kind":"lens","line":0,"column":2,"title":"Review expression","command":"example.tools.inspect"},
+                    {"kind":"gutter","line":0,"column":0,"color":"#116699"},
+                    {"kind":"decoration","line":0,"column":0,"end_line":0,"end_column":1,"color":"#ff00ff"}
+                ]}),
+                ..Default::default()
+            });
+        }
+        if request.kind == "editor" {
+            let event = request.data["event"].as_str().unwrap();
+            assert_eq!(request.target, "active.ets");
+            if event == "close" {
+                assert!(request.text.is_empty());
+                return Ok(Response::default());
+            }
+            if event == "submit" {
+                assert_eq!(request.data["action"], "example.tools.upper");
+                assert_eq!(request.data["panel"]["id"], request.command);
+                let value = request.data["panel"]["values"]["title"].as_str().unwrap();
+                return Ok(Response {
+                    data: json!({"editor":{"text":value.to_uppercase()}}),
+                    ..Default::default()
+                });
+            }
+            assert!(matches!(event, "open" | "refresh"));
+            return Ok(Response {
+                data: json!({"panel":{
+                    "title":format!("Preview {}",request.text),
+                    "fields":[{"id":"title","label":"Title","kind":"text","value":request.text}],
+                    "actions":["example.tools.upper"]
+                }}),
+                ..Default::default()
+            });
+        }
+        if request.command == "example.tools.submit"
+            && request.data["panel"]["id"] == "example.tools.tabs"
+        {
+            assert_eq!(
+                request.data["panel"],
+                json!({"id":"example.tools.tabs","tab":"compose","values":{"phrase":"draft"}})
+            );
+            return Ok(Response {
+                data: json!({"panel":{"title":"Notebook","tabs":[
+                    {"id":"compose","title":"Compose","text":"Draft submitted"},
+                    {"id":"notes","title":"Notes","text":"Notes text"}
+                ]}}),
+                ..Default::default()
+            });
+        }
+        if request.command == "example.tools.submit" {
+            assert_eq!(
+                request.data["panel"],
+                json!({"id":"example.tools.form","values":{
+                    "phrase":"hello","enabled":true,"mode":"dash"
+                }})
+            );
+            return Ok(Response {
+                data: json!({"panel":{"title":"Updated preview","text":"HELLO"}}),
+                ..Default::default()
+            });
+        }
+        if request.command == "example.tools.inspect" {
+            if request.data.get("name").is_some() {
+                assert_eq!(request.data["name"], "Review expression");
+                assert_eq!((request.line, request.column), (0, 2));
+                assert_eq!(request.data["location"], "commandPalette");
+            }
+            return Ok(Response {
+                data: serde_json::json!({
+                    "panel": {"title": "Inspection", "rows": [{"label": "Source", "value": "Wasm"}]}
+                }),
+                ..Response::default()
+            });
+        }
+        assert_eq!(request.selection, "abc");
+        assert_eq!(request.target, "active.ets");
+        assert_eq!(request.language, "arkts");
+        assert!(request.text.is_empty());
+        Ok(Response {
+            replace_selection: Some(request.selection.to_uppercase()),
+            ..Response::default()
+        })
+    }
+}
+
+fn setup(enabled: bool, workspace_active: bool) {
+    setup_with(enabled, workspace_active, |_| {});
+}
+
+fn setup_with(enabled: bool, workspace_active: bool, configure: impl FnOnce(&mut Catalog)) {
+    let mut catalog = Catalog {
+        workspace_active,
+        plugins: vec![PluginInfo {
+            id: "example.tools".into(),
+            enabled,
+            authorized: enabled,
+            name: "Tools Demo".into(),
+            version: "1.2.0".into(),
+            permissions: vec![
+                "editor.read-selection".into(),
+                "editor.replace-selection".into(),
+            ],
+            ..PluginInfo::default()
+        }],
+        commands: if enabled {
+            vec![Command {
+                id: "example.tools.upper".into(),
+                plugin_id: "example.tools".into(),
+                title: "Uppercase".into(),
+                keybinding: "mod+shift+u".into(),
+                ..Command::default()
+            }]
+        } else {
+            vec![]
+        },
+        ..Catalog::default()
+    };
+    configure(&mut catalog);
+    let workbench = Arc::new(Workbench::collect(&catalog));
+    let service = Arc::new(FakeHost(Mutex::new(catalog)));
+    global::<Host>().set(Host {
+        owner: Owner::current(),
+        catalog: service.catalog(),
+        workbench,
+        service,
+    });
+    theme::apply_ide_theme();
+    i18n::init_i18n(LanguageOption::En);
+}
+
+#[test]
+fn welcome_opens_settings_at_plugins_then_switches_to_appearance() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.0), px(720.0)),
+        ..EngineConfig::new(Root::of::<App>())
+    })
+    .expect("start App");
+    ui.wait_for("插件")?;
+    ui.press("插件")?;
+    ui.wait_for("设置")?;
+    ui.wait_for("已安装的插件")?;
+    ui.wait_for("从目录安装")?;
+    ui.wait_for("暂未安装插件")?;
+    ui.press("外观与行为")?;
+    ui.wait_for("主题配色")?;
+    ui.press("关闭")
+}
+
+#[component]
+fn PluginManager() -> impl IntoElement {
+    setup(false, false);
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(|| {
+            let active = catalog();
+            let ocean =
+                tokens().color("background") == Some(AdaptiveColor::rgb(0x112233, 0x112233));
+            format!("theme {} {}", active.generation, ocean)
+        }))
+        .child(plugins::settings_plugins())
+        .child(plugins::settings_themes())
+}
+
+#[test]
+fn enabling_theme_and_revoking_permissions_activates_then_restores_tokens() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.0), px(720.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<PluginManager>())
+    })
+    .expect("start manager");
+    ui.wait_for("Tools Demo")?;
+    ui.type_text("id:plugin-search", "OTHER")?;
+    ui.wait_for("No matching plugins")?;
+    ui.clear("id:plugin-search")?;
+    ui.type_text("id:plugin-search", "EXAMPLE")?;
+    ui.wait_for("Read selected text")?;
+    ui.press("Allow and Enable")?;
+    ui.wait_for("Ocean")?;
+    ui.press("Ocean")?;
+    ui.wait_for("theme 2 true")?;
+    ui.press("Disable")?;
+    ui.wait_for("theme 3 false")
+}
+
+#[component]
+fn WorkspaceManager() -> impl IntoElement {
+    setup(false, true);
+    plugins::bind_shortcuts();
+    store::set_status_custom("Ready");
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(store::status_message))
+        .child(plugins::settings_plugins())
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn a_scoped_grant_adds_a_panel_command_and_revocation_releases_its_shortcut() -> Result<(), String>
+{
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<WorkspaceManager>());
+    config.environment.os = Os::MacOs;
+    let mut ui = Headless::start(config).expect("start workspace");
+    ui.wait_for("Enable in This Workspace")?;
+    ui.press("Enable in This Workspace")?;
+    ui.wait_for("This workspace only")?;
+    ui.press_key("mod+shift+u")?;
+    ui.wait_for("Inspection")?;
+    ui.wait_for("Wasm")?;
+    ui.press("Done")?;
+    ui.press("Disable")?;
+    ui.wait_for("Enable in This Workspace")?;
+    ui.press_key("mod+shift+u")?;
+    // A leaked handler would dispatch against the revoked catalog and
+    // synchronously set an unavailable-command error on the status bar.
+    ui.wait_for("Ready")
+}
+
+#[component]
+fn PluginEditor() -> impl IntoElement {
+    setup(true, true);
+    store::seed_plugin_editor();
+    let handle = EditorTarget::Primary.mount();
+    let tab = Target::Tab(1).context();
+    assert_eq!(tab.filename, "inactive.rs");
+    assert!(tab.read_only);
+    assert_eq!(
+        Target::Tree {
+            name: "src".into(),
+            is_dir: true
+        }
+        .context()
+        .filename,
+        "src"
+    );
+    let active = EditorTarget::Primary;
+    plugins::bind_shortcuts();
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(
+            button()
+                .on_press(move || {
+                    let api = handle.api::<EditorApi>().unwrap();
+                    api.set_selections(vec![EditorSelection::new(
+                        EditorPosition::default(),
+                        EditorPosition::new(0, 3),
+                    )]);
+                })
+                .child(text("Select all")),
+        )
+        .child(
+            button()
+                .on_press(move || {
+                    dispatch(
+                        "commandPalette",
+                        &Target::Editor(active),
+                        "example.tools.upper",
+                    );
+                })
+                .child(text("Run")),
+        )
+        .child(
+            button()
+                .on_press(move || {
+                    handle.api::<EditorApi>().unwrap().run(EditorCommand::Undo);
+                })
+                .child(text("Undo")),
+        )
+        .child(
+            button()
+                .on_press(move || {
+                    let guard = Target::Editor(active)
+                        .capture(&mut Request::default(), false)
+                        .unwrap();
+                    handle
+                        .api::<EditorApi>()
+                        .unwrap()
+                        .set_selections(vec![EditorSelection::default()]);
+                    assert!(guard.apply("overwritten".into()).is_none());
+                })
+                .child(text("Change selection")),
+        )
+        .child(text(|| format!("buffer {}", store::active_content())))
+        .child(
+            editor()
+                .component_ref(&handle)
+                .w_full()
+                .h(px(250.0))
+                .value(|| Some(store::active_content()))
+                .on_change(move |value: &SharedString| {
+                    active.changed(None);
+                    store::update_active_content(value.clone());
+                })
+                .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                    active.changed(Some(selections))
+                }),
+        )
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn command_result_is_a_single_undoable_selection_edit() -> Result<(), String> {
+    let mut config = EngineConfig::new(nsh_testing::windowed_root::<PluginEditor>());
+    config.environment.os = Os::MacOs;
+    let mut ui = Headless::start(config).expect("start editor");
+    ui.wait_for("buffer abc")?;
+    ui.press("Select all")?;
+    ui.press("Change selection")?;
+    ui.wait_for("buffer abc")?;
+    for source in ["run", "key", "palette"] {
+        ui.press("Select all")?;
+        match source {
+            "key" => ui.press_key("mod+shift+u")?,
+            "palette" => {
+                ui.press_key("mod+shift+p")?;
+                ui.wait_for("Uppercase")?;
+                ui.press("Uppercase")?;
+            }
+            _ => ui.press("Run")?,
+        }
+        ui.wait_for("buffer ABC")?;
+        ui.press("Undo")?;
+        ui.wait_for("buffer abc")?;
+    }
+    Ok(())
+}
+
+#[component]
+fn TypedSettings() -> impl IntoElement {
+    setup_with(false, false, |catalog| {
+        catalog.plugins[0].settings = serde_json::from_value(json!([
+            {"key":"count","title":"Count","default":2,"min":1,"max":5},
+            {"key":"prefix","title":"Prefix","default":""},
+            {"key":"enabled","title":"Preview","default":false},
+            {"key":"mode","title":"Mode","default":"space","choices":["space","dash"]}
+        ]))
+        .unwrap();
+    });
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(|| {
+            let snapshot = catalog();
+            let values = &snapshot.plugins[0].values;
+            format!(
+                "saved {} {} {} {} {}",
+                snapshot.generation,
+                values
+                    .get("count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                values
+                    .get("prefix")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                values
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_default(),
+                values
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            )
+        }))
+        .child(plugins::settings_plugins())
+}
+
+#[test]
+fn settings_validate_save_reload_and_reset_while_disabled() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.0), px(1260.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<TypedSettings>())
+    })
+    .expect("settings");
+    ui.wait_for("Plugin settings")?;
+    ui.press("Plugin settings")?;
+    ui.wait_for("Count")?;
+    let count = "id:plugin-field-example.tools-count";
+    ui.clear(count)?;
+    ui.type_text(count, "6")?;
+    ui.wait_for("Maximum value 5")?;
+    ui.clear(count)?;
+    ui.type_text(count, "4")?;
+    ui.type_text("id:plugin-field-example.tools-prefix", "Demo")?;
+    ui.press("Yes")?;
+    ui.press("dash")?;
+    ui.press("Save configuration")?;
+    ui.wait_for("saved 1 4 Demo true dash")?;
+    ui.press("Plugin settings")?;
+    ui.press("Plugin settings")?;
+    ui.type_text("id:plugin-field-example.tools-prefix", "X")?;
+    ui.press("Save configuration")?;
+    ui.wait_for("saved 2 4 DemoX true dash")?;
+    ui.press("Restore defaults")?;
+    ui.wait_for("saved 3 2  false space")
+}
+
+#[component]
+fn FormPanel() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        for (provider, id, title) in [
+            ("example.tools", "example.tools.submit", "Submit preview"),
+            ("foreign", "foreign.action", "Foreign command"),
+        ] {
+            catalog.commands.push(Command {
+                plugin_id: provider.into(),
+                id: id.into(),
+                title: title.into(),
+                ..Default::default()
+            });
+        }
+        for (id, point, config) in [
+            (
+                "example.tools.form",
+                "ui.toolWindow",
+                json!({
+                    "title":"Composer","fields":[
+                        {"id":"phrase","label":"Phrase","kind":"text"},
+                        {"id":"enabled","label":"Uppercase","kind":"boolean","value":false},
+                        {"id":"mode","label":"Delimiter","kind":"enum","options":["space","dash"]}
+                    ],"actions":["example.tools.submit","foreign.action"]
+                }),
+            ),
+            (
+                "example.tools.tabs",
+                "ui.toolWindow",
+                json!({"title":"Notebook","tabs":[
+                    {"id":"notes","title":"Notes","text":"Notes text"},
+                    {"id":"compose","title":"Compose","fields":[{"id":"phrase","label":"Draft","kind":"text"}],"actions":["example.tools.submit"]}
+                ]}),
+            ),
+            (
+                "example.tools.picker",
+                "ui.quickPick",
+                json!({"title":"Pick a tool","actions":["example.tools.upper","foreign.action"]}),
+            ),
+        ] {
+            catalog
+                .extensions
+                .push(open_deveco_core::plugin::Extension {
+                    plugin_id: "example.tools".into(),
+                    id: id.into(),
+                    point: point.into(),
+                    version: 1,
+                    config,
+                    ..Default::default()
+                });
+        }
+    });
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(crate::controls::top_menu(
+            "Tools",
+            vec![plugins::tool_windows()],
+        ))
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn workbench_filters_foreign_actions_and_updates_a_form_in_place() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.0), px(880.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<FormPanel>())
+    })
+    .expect("form");
+    ui.wait_for("Tools")?;
+    ui.press("Tools")?;
+    ui.wait_for("Pick a tool · example.tools")?;
+    ui.press("Pick a tool · example.tools")?;
+    ui.wait_for("Uppercase")?;
+    ui.wait_for_gone("Foreign command", Duration::from_secs(1))?;
+    ui.press("Done")?;
+    ui.press("Tools")?;
+    ui.press("Composer · example.tools")?;
+    ui.wait_for("Phrase")?;
+    ui.wait_for_gone("Foreign command", Duration::from_secs(1))?;
+    ui.type_text("id:plugin-field-example.tools.form-phrase", "hello")?;
+    ui.press("Yes")?;
+    ui.press("dash")?;
+    ui.press("Submit preview")?;
+    ui.wait_for("Updated preview")?;
+    ui.wait_for("HELLO")
+}
+
+#[test]
+fn signed_releases_share_search_and_install_into_the_active_catalog() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.0), px(1080.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<PluginManager>())
+    })
+    .expect("plugin manager");
+    ui.wait_for("Check sources")?;
+    ui.press("Check sources")?;
+    ui.wait_for("Available plugins and updates")?;
+    ui.type_text("id:plugin-search", "signed")?;
+    ui.wait_for("Install")?;
+    ui.press("Install")?;
+    ui.wait_for_gone("Available plugins and updates", Duration::from_secs(1))?;
+    ui.wait_for("Signed Demo")?;
+    ui.wait_for("Verified publisher signature")
+}
+
+#[component]
+fn MainMenuPlugin() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.commands.push(Command {
+            id: "example.tools.inspect".into(),
+            plugin_id: "example.tools".into(),
+            title: "View source".into(),
+            ..Default::default()
+        });
+        catalog.menus.push(open_deveco_core::plugin::Menu {
+            location: "menu.code".into(),
+            command: "example.tools.inspect".into(),
+            ..Default::default()
+        });
+    });
+    view()
+        .w_full()
+        .h_full()
+        .child(crate::controls::top_menu(
+            "Code",
+            vec![plugins::main_menu("menu.code")],
+        ))
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn commands_registered_in_the_main_menu_dispatch_through_the_host() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+        MainMenuPlugin,
+    >()))
+    .expect("menu");
+    ui.wait_for("Code")?;
+    ui.press("Code")?;
+    ui.wait_for("View source")?;
+    ui.press("View source")?;
+    ui.wait_for("Inspection")
+}
+
+#[component]
+fn CustomEditor() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0].permissions.extend([
+            "editor.read-document".to_string(),
+            "editor.edit-document".to_string(),
+        ]);
+        for (id, title, editable) in [
+            ("example.tools.card", "Card view", true),
+            ("example.tools.read", "Preview only", false),
+        ] {
+            catalog
+                .extensions
+                .push(open_deveco_core::plugin::Extension {
+                    id: id.into(),
+                    plugin_id: "example.tools".into(),
+                    point: "ui.editor".into(),
+                    version: 1,
+                    executable: true,
+                    config: json!({"title":title,"editable":editable,"default":editable,"extensions":["ets"]}),
+                });
+        }
+    });
+    store::seed_plugin_editor();
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .child(text(store::status_message))
+        .child(text(|| {
+            format!(
+                "buffer {} dirty {}",
+                store::active_content(),
+                store::is_tab_dirty(0)
+            )
+        }))
+        .child(
+            button()
+                .on_press(|| mutate(|host| host.set_enabled("example.tools", false)))
+                .child(text("Revoke")),
+        )
+        .child(crate::editor::editor_pane())
+}
+
+#[test]
+fn plugin_editor_updates_the_original_buffer_with_undo_save_and_revocation() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1024.0), px(800.0)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<CustomEditor>())
+    })
+    .expect("custom editor");
+    ui.wait_for("Preview abc")?;
+    ui.press("inactive.rs")?;
+    ui.wait_for_gone("Card view", Duration::from_secs(1))?;
+    ui.wait_for_gone("Preview abc", Duration::from_secs(1))?;
+    ui.press("active.ets")?;
+    ui.wait_for("Preview abc")?;
+    ui.press("Source")?;
+    ui.wait_for_gone("Preview abc", Duration::from_secs(1))?;
+    ui.press("Card view")?;
+    ui.wait_for("Preview abc")?;
+    ui.type_text("id:plugin-field-example.tools.card-title", "x")?;
+    ui.press("Uppercase")?;
+    ui.wait_for("buffer ABCX dirty true")?;
+    ui.wait_for("Preview ABCX")?;
+    ui.press("Save")?;
+    ui.wait_for("buffer ABCX dirty false")?;
+    ui.press("Undo edit")?;
+    ui.wait_for("Preview abc")?;
+    ui.press("Source")?;
+    ui.wait_for_gone("Preview abc", Duration::from_secs(1))?;
+    ui.press("Preview only")?;
+    ui.wait_for("Preview abc")?;
+    ui.wait_for("Read-only preview")?;
+    ui.press("Uppercase")?;
+    ui.wait_for("Plugins · Read-only preview")?;
+    ui.wait_for("buffer abc dirty true")?;
+    ui.press("Revoke")?;
+    ui.wait_for_gone("Preview abc", Duration::from_secs(1))?;
+    ui.wait_for_gone("Card view", Duration::from_secs(1))
+}
+
+#[test]
+fn tool_window_keeps_drafts_and_uses_tab_id_after_reordering() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(880.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<FormPanel>())
+    })
+    .expect("tabs");
+    ui.wait_for("Tools")?;
+    ui.press("Tools")?;
+    ui.press("Notebook · example.tools")?;
+    ui.wait_for("Notes text")?;
+    ui.press("Compose")?;
+    ui.wait_for("Draft")?;
+    ui.type_text("id:plugin-field-example.tools.tabs-compose-phrase", "draft")?;
+    ui.press("Notes")?;
+    ui.press("Compose")?;
+    ui.press("Submit preview")?;
+    ui.wait_for("Draft submitted")
+}
+
+#[component]
+fn BuiltinPlugin() -> impl IntoElement {
+    setup_with(false, true, |catalog| {
+        let plugin = &mut catalog.plugins[0];
+        plugin.builtin = true;
+        plugin.permissions = vec![
+            "workspace.read".into(),
+            "workspace.write".into(),
+            "network.https".into(),
+        ];
+        plugin.host.read = vec!["src/".into()];
+        plugin.host.write = vec!["build/".into()];
+        plugin.host.hosts = vec!["example.test".into()];
+    });
+    plugins::settings_plugins()
+}
+
+#[test]
+fn bundled_plugins_show_exact_scopes_and_only_support_global_toggle() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(1080.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<BuiltinPlugin>())
+    })
+    .expect("builtin");
+    for label in ["Built-in plugin", "src/", "build/", "example.test"] {
+        ui.wait_for(label)?;
+    }
+    for label in ["Enable in This Workspace", "Reload", "Uninstall"] {
+        ui.wait_for_gone(label, Duration::from_secs(1))?;
+    }
+    ui.press("Allow and Enable")?;
+    ui.wait_for("Disable")
+}
+
+#[component]
+fn AnnotatedEditor() -> impl IntoElement {
+    setup_with(true, true, |catalog| {
+        catalog.plugins[0]
+            .permissions
+            .push("editor.read-document".into());
+        catalog
+            .extensions
+            .push(open_deveco_core::plugin::Extension {
+                id: "example.tools.overlay".into(),
+                plugin_id: "example.tools".into(),
+                point: "ui.editorAnnotations".into(),
+                version: 1,
+                executable: true,
+                config: json!({"extensions":["ets"]}),
+            });
+        catalog.commands.push(Command {
+            id: "example.tools.inspect".into(),
+            plugin_id: "example.tools".into(),
+            title: "Inspect".into(),
+            ..Default::default()
+        });
+    });
+    store::seed_plugin_editor();
+    plugins::annotations::watch();
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            button()
+                .on_press(|| mutate(|host| host.set_enabled("example.tools", false)))
+                .child(text("Revoke")),
+        )
+        .child(text(|| {
+            format!("Marks {}", plugins::annotations::decorations().len())
+        }))
+        .child(crate::editor::editor_pane())
+        .child(plugins::plugin_window())
+}
+
+#[test]
+fn editor_block_invokes_its_owner_and_disappears_on_switch_and_revoke() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(1040.), px(880.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<AnnotatedEditor>())
+    })
+    .expect("annotated editor");
+    ui.wait_for("Marks 2")?;
+    ui.wait_for("Review expression")?;
+    ui.press("Review expression")?;
+    ui.wait_for("Inspection")?;
+    ui.press("Done")?;
+    ui.press("inactive.rs")?;
+    ui.wait_for("Marks 0")?;
+    ui.wait_for_gone("Review expression", Duration::from_secs(1))?;
+    ui.press("active.ets")?;
+    ui.wait_for("Review expression")?;
+    ui.press("Revoke")?;
+    ui.wait_for("Marks 0")?;
+    ui.wait_for_gone("Review expression", Duration::from_secs(1))
+}

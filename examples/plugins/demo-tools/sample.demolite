@@ -1,0 +1,12 @@
+/// Demo Lite uses the packaged syntax file.
+/// Try completing “fn” or “say”.
+fn main() {
+  /* Blocks can nest /* without closing the parent */ here. */
+  let count = 42
+  hello("count = ${count}")
+  let message = <<GREETING
+Welcome to Demo Lite.
+GREETING
+  print(message)
+  return count
+}

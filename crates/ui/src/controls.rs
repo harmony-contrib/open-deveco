@@ -2,6 +2,9 @@
 
 #![allow(dead_code)]
 
+mod preferences;
+pub(crate) use preferences::{language_choices, log_choices};
+
 use nsh_base::{
     ButtonElement, button, context_menu, input, menu, menu_item, menu_separator, submenu, tab,
     theme,

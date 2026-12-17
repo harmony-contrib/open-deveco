@@ -90,6 +90,7 @@ pub fn trigger_sync() {
         push_log(s, format!("[sync] Starting project sync at {}", root.display()));
     });
 
+    crate::plugins::build_started("sync");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
@@ -143,6 +144,7 @@ pub fn trigger_build() {
         push_log(s, format!("[build] Starting {target:?} build for module '{module_name}'"));
     });
 
+    crate::plugins::build_started("build");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
@@ -210,6 +212,7 @@ pub fn trigger_run() {
         );
     });
 
+    crate::plugins::build_started("run");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
@@ -317,6 +320,12 @@ pub fn poll_runtime_streams() {
         }
     };
 
+    if let Some(outcome) = &finished {
+        let success = outcome.report.as_ref().is_ok_and(|report| report.success);
+        let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
+            && !matches!(outcome.debug_session, Some(Ok(_)));
+        crate::plugins::build_finished(success, failed);
+    }
     let ohpm_search_done = {
         let mut guard = ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
@@ -358,6 +367,7 @@ pub fn poll_runtime_streams() {
     let debug_changed = match (&live_debug_snap, state().with(|s| s.debug_snapshot.clone())) {
         (Some(new_s), Some(old_s)) => new_s != &old_s,
         (Some(_), None) => true,
+        (None, Some(_)) if active_debug_sid.is_some() => true,
         _ => false,
     };
 
@@ -405,6 +415,10 @@ pub fn poll_runtime_streams() {
                 s.last_paused_location = None;
             }
             s.debug_snapshot = Some(snap);
+        } else if active_debug_sid.is_some() && s.debug_session_id == active_debug_sid {
+            s.debug_session_id = None;
+            s.debug_snapshot = None;
+            s.last_paused_location = None;
         }
         if let Some(search_out) = ohpm_search_done {
             s.ohpm_busy = false;

@@ -184,5 +184,5 @@ pub fn rename_local(
             });
         }
     }
-    Ok(Some(WorkspaceEdit { file_edits }))
+    Ok(Some(WorkspaceEdit { file_edits, snapshot: None }))
 }

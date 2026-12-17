@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use crate::plugin::Catalog;
 
 /// 支持的语言类型标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -9,6 +11,41 @@ pub enum LanguageId {
     Cpp,
     Cangjie,
     Rust,
+    /// The exact id belongs to the current plugin catalog, not a stale document snapshot.
+    Plugin,
+    PlainText,
+}
+
+impl LanguageId {
+    /// Shared by project scanning, editor and LSP. An extension cannot shadow a built-in.
+    pub fn builtin(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "ets" => Some(Self::ArkTs),
+            "ts" | "mts" | "cts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
+            "json5" | "json" | "jsonc" => Some(Self::Json5),
+            "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "inl" => Some(Self::Cpp),
+            "cj" => Some(Self::Cangjie),
+            "rs" => Some(Self::Rust),
+            _ => None,
+        }
+    }
+
+    pub fn from_path(path: &Path, catalog: &Catalog) -> Self {
+        Self::builtin(path).unwrap_or_else(|| {
+            if catalog.language_for_path(path).is_some() {
+                Self::Plugin
+            } else {
+                Self::PlainText
+            }
+        })
+    }
+}
+
+/// UTF-8 byte span emitted by a host grammar or a guest parser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginHighlight {
+    pub range: std::ops::Range<usize>,
+    pub scope: String,
 }
 
 /// 诊断严重级别。
@@ -92,6 +129,68 @@ pub struct TextEdit {
     pub new_text: String,
 }
 
+impl TextRange {
+    /// Convert sorted, disjoint LSP ranges to UTF-8 byte spans in a single
+    /// pass, rejecting out-of-document positions and split surrogate pairs.
+    pub fn byte_ranges(
+        content: &str,
+        ranges: impl IntoIterator<Item = Self>,
+    ) -> crate::CoreResult<Vec<std::ops::Range<usize>>> {
+        let mut offset = 0;
+        let mut pos = TextPosition::default();
+        let mut advance = |target: TextPosition| -> crate::CoreResult<usize> {
+            while pos != target {
+                if (pos.line, pos.column) > (target.line, target.column) {
+                    return Err(crate::CoreError::InvalidInput(
+                        "overlapping or invalid UTF-16 ranges".into(),
+                    ));
+                }
+                let remaining = &content[offset..];
+                let Some(ch) = remaining.chars().next() else {
+                    return Err(crate::CoreError::InvalidInput(
+                        "range endpoint is outside the document".into(),
+                    ));
+                };
+                offset += ch.len_utf8();
+                if ch == '\n' || ch == '\r' && remaining.as_bytes().get(1) == Some(&b'\n') {
+                    if ch == '\r' {
+                        offset += 1;
+                    }
+                    pos.line += 1;
+                    pos.column = 0;
+                } else {
+                    pos.column += ch.len_utf16() as u32;
+                }
+            }
+            Ok(offset)
+        };
+        ranges
+            .into_iter()
+            .map(|range| Ok(advance(range.start)?..advance(range.end)?))
+            .collect()
+    }
+}
+
+impl TextEdit {
+    /// Apply non-overlapping editor/LSP edits measured in UTF-16 code units.
+    /// Offsets are against the same immutable snapshot, including for adjacent
+    /// edits. Validate both endpoints instead of splitting a surrogate pair.
+    pub fn apply_all(content: &str, edits: &[Self]) -> crate::CoreResult<String> {
+        let mut sorted: Vec<_> = edits.iter().collect();
+        sorted.sort_by_key(|edit| (edit.range.start.line, edit.range.start.column));
+        let ranges = TextRange::byte_ranges(content, sorted.iter().map(|edit| edit.range))?;
+        let mut result = String::with_capacity(content.len());
+        let mut previous = 0;
+        for (edit, range) in sorted.into_iter().zip(ranges) {
+            result.push_str(&content[previous..range.start]);
+            result.push_str(&edit.new_text);
+            previous = range.end;
+        }
+        result.push_str(&content[previous..]);
+        Ok(result)
+    }
+}
+
 /// 单个文件的编辑集合。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEdit {
@@ -99,10 +198,23 @@ pub struct FileEdit {
     pub edits: Vec<TextEdit>,
 }
 
+/// Host-owned preconditions for edits from a plugin. Document keys are
+/// never sent to Wasm. Each entry stores the exact revision and text read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEditSnapshot {
+    pub root: Option<PathBuf>,
+    pub generation: u64,
+    /// Inventory revision for requests that include unopened files.
+    pub inventory_revision: Option<i64>,
+    /// Positive revisions identify open buffers. Negative revisions identify disk snapshots.
+    pub documents: std::collections::BTreeMap<PathBuf, (i64, String)>,
+}
+
 /// 跨文件工作区编辑（符号重命名 / Code Action 的编辑结果）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspaceEdit {
     pub file_edits: Vec<FileEdit>,
+    pub snapshot: Option<std::sync::Arc<WorkspaceEditSnapshot>>,
 }
 
 impl WorkspaceEdit {

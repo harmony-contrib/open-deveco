@@ -39,6 +39,18 @@ pub fn rename_symbol_modal() -> impl IntoElement {
                     .placeholder(tr_string("modals.rename_symbol_placeholder")),
             )
             .child(when(
+                || store::plugin_rename_preview().is_some(),
+                || {
+                    scroll().w_full().max_h(px(240.0)).child(
+                        text(|| store::plugin_rename_preview().unwrap_or_default())
+                            .w_full()
+                            .text_size(px(12.0))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().popover_foreground),
+                    )
+                },
+            ))
+            .child(when(
                 move || store::rename_symbol_error().is_some(),
                 || {
                     text(move || store::rename_symbol_error().unwrap_or_default())
@@ -57,7 +69,18 @@ pub fn rename_symbol_modal() -> impl IntoElement {
                         tr("modals.cancel"),
                         store::cancel_rename_symbol,
                     ))
-                    .child(primary_button(tr("modals.ok"), store::commit_rename_symbol)),
+                    .child(primary_button(
+                        || {
+                            if store::plugin_rename_preview().is_some() {
+                                tr("modals.plugin_rename_apply")()
+                            } else if store::plugin_rename_request() {
+                                tr("modals.plugin_rename_preview")()
+                            } else {
+                                tr("modals.ok")()
+                            }
+                        },
+                        store::commit_rename_symbol,
+                    )),
             ),
     )
 }
@@ -162,7 +185,15 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             .enumerate()
                             .collect::<Vec<_>>()
                     },
-                    |(idx, _)| *idx,
+                    |(idx, symbol)| {
+                        (
+                            *idx,
+                            symbol.file.clone(),
+                            symbol.range.start.line,
+                            symbol.range.start.column,
+                            symbol.name.clone(),
+                        )
+                    },
                     |item, _| {
                         let (idx, symbol) = item.get_untracked();
                         let file_name = symbol

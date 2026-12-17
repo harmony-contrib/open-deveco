@@ -1,0 +1,271 @@
+id = "example.demo-tools"
+name = "Demo Tools"
+version = "0.1.0"
+description = "A sample language, editor tools and Ocean color scheme"
+schema_version = 1
+api_version = "^1.6"
+component = "extension.wasm"
+permissions = [
+    "editor.read-selection", "editor.replace-selection", "editor.read-document",
+    "editor.edit-document", "storage.private", "editor.read-workspace",
+    "editor.edit-workspace", "editor.index-workspace", "extension.test.runner",
+    "extension.ide.events", "project.read", "workspace.read", "workspace.write",
+    "host.events", "syntax.read", "syntax.write", "extension.vcs.provider", "vcs.read",
+]
+themes = ["themes/ocean.json"]
+
+[host]
+read = ["demo-tools/input"]
+write = ["demo-tools/output"]
+
+[[settings]]
+key = "warnTodo"
+title = "Show TODO diagnostics"
+titles = { zh-CN = "显示 TODO 诊断", zh-TW = "顯示 TODO 診斷", ru = "Диагностика TODO" }
+default = true
+
+[[settings]]
+key = "maxWarnings"
+title = "Maximum warnings"
+titles = { zh-CN = "警告数量上限", zh-TW = "警告數量上限", ru = "Максимум предупреждений" }
+default = 100
+min = 1
+max = 500
+
+[[settings]]
+key = "heading"
+title = "Panel title"
+titles = { zh-CN = "面板标题", zh-TW = "面板標題", ru = "Заголовок панели" }
+default = "Demo Tools"
+
+[[settings]]
+key = "lineEnding"
+title = "Line endings"
+titles = { zh-CN = "换行符", zh-TW = "換行符", ru = "Окончания строк" }
+default = "Auto"
+choices = ["Auto", "LF", "CRLF"]
+
+[[languages]]
+id = "demo"
+name = "Demo"
+extensions = ["demo"]
+filenames = ["Demofile"]
+line_comment = "//"
+keywords = ["let", "fn", "print", "return", "TODO"]
+snippets = { greet = 'hello("world")' }
+snippet_file = "languages/demo.code-snippets"
+tab_size = 2
+workspace = true
+index_workspace = true
+providers = ["definition", "references", "rename", "completion", "diagnostics", "hover", "format", "semanticTokens", "documentSymbol"]
+
+[[languages]]
+id = "demolite"
+name = "Demo Lite"
+extensions = ["demolite"]
+line_comment = "//"
+grammar_file = "languages/demo.tmLanguage.json"
+snippet_file = "languages/demo.code-snippets"
+patterns = { "constant.numeric" = '[0-9]+' }
+
+[[languages]]
+id = "demoarkts"
+name = "Demo ArkTS completions"
+targets = ["arkts"]
+providers = ["completion"]
+
+[[languages]]
+id = "demots"
+name = "Demo TypeScript"
+extensions = ["demots"]
+grammar = "typescript"
+
+[languages.queries]
+runnables = "languages/runnables.scm"
+
+[[commands]]
+id = "example.demo-tools.report"
+title = "Generate demo project report"
+titles = { zh-CN = "生成演示工程报告", zh-TW = "產生示範專案報告", ru = "Создать отчёт о демонстрационном проекте" }
+
+[[commands]]
+id = "example.demo-tools.uppercase"
+title = "Convert selection to uppercase"
+titles = { zh-CN = "选区转为大写", zh-TW = "選取範圍轉成大寫", ru = "Перевести выделение в верхний регистр" }
+keybinding = "mod+shift+u"
+when = 'language == "demo" && editor.hasSelection'
+enable_when = '!editor.readOnly'
+
+[[commands]]
+id = "example.demo-tools.functions"
+title = "List TypeScript functions"
+titles = { zh-CN = "列出 TypeScript 函数", zh-TW = "列出 TypeScript 函式", ru = "Показать функции TypeScript" }
+when = 'language == "demots"'
+
+[[commands]]
+id = "example.demo-tools.inspect"
+title = "Inspect item"
+titles = { zh-CN = "查看所选项", zh-TW = "查看所選項目", ru = "Показать выбранный элемент" }
+
+[[commands]]
+id = "example.demo-tools.apply"
+title = "Apply first line"
+titles = { zh-CN = "应用首行修改", zh-TW = "套用首行修改", ru = "Изменить первую строку" }
+when = 'editor.view == "example.demo-tools.editor"'
+enable_when = '!editor.readOnly'
+
+[[commands]]
+id = "example.demo-tools.preview"
+title = "Preview text"
+titles = { zh-CN = "预览文本", zh-TW = "預覽文字", ru = "Предпросмотр текста" }
+
+[[menus]]
+location = "editor.context"
+command = "example.demo-tools.uppercase"
+group = "edit"
+order = 10
+
+[[menus]]
+location = "editorTab.context"
+command = "example.demo-tools.inspect"
+group = "tools"
+
+[[menus]]
+location = "projectTree.context"
+command = "example.demo-tools.inspect"
+group = "tools"
+
+[[menus]]
+location = "toolbar"
+command = "example.demo-tools.inspect"
+
+[[menus]]
+location = "statusBar"
+command = "example.demo-tools.inspect"
+
+[[extensions]]
+point = "example.text-metrics"
+id = "example.demo-tools.word-count"
+version = 1
+executable = true
+config = { units = "words" }
+
+[[extensions]]
+point = "ui.toolWindow"
+id = "example.demo-tools.window"
+version = 1
+[extensions.config]
+title = "Demo Tools"
+text = "Sample language tools"
+rows = [{ label = "Language", value = "Demo" }]
+fields = [
+    { id = "phrase", label = "Text", kind = "text", value = "Hello World" },
+    { id = "uppercase", label = "Uppercase", kind = "boolean", value = true },
+    { id = "delimiter", label = "Separator", kind = "enum", value = "dash", options = ["space", "dash"] },
+]
+actions = ["example.demo-tools.preview", "example.demo-tools.inspect", "example.demo-tools.uppercase"]
+
+[[extensions]]
+point = "ui.fileIcon"
+id = "example.demo-tools.icon"
+version = 1
+config = { extensions = ["demo"], filenames = ["Demofile"], icon = "FileCodeCorner", color = "#2bb8e8" }
+
+[[menus]]
+location = "menu.code"
+command = "example.demo-tools.preview"
+
+[[extensions]]
+point = "ui.quickPick"
+id = "example.demo-tools.picker"
+version = 1
+config = { title = "Demo commands", actions = ["example.demo-tools.preview", "example.demo-tools.inspect", "example.demo-tools.uppercase"] }
+
+[[dependencies]]
+id = "example.sea-glass"
+version = "^1"
+optional = true
+
+[[extensions]]
+point = "ui.editor"
+id = "example.demo-tools.editor"
+version = 1
+executable = true
+config = { title = "Demo Designer", extensions = ["demo"], editable = true }
+
+[[extensions]]
+point = "test.runner"
+id = "example.demo-tools.tests"
+version = 1
+executable = true
+config = { title = "Demo Tools · Language tests", cases = true, coverage = true }
+
+[[extensions]]
+point = "ide.events"
+id = "example.demo-tools.events"
+version = 1
+executable = true
+config = { events = ["document.saved"], extensions = ["demo"] }
+
+[[extensions]]
+point = "ui.editorAnnotations"
+id = "example.demo-tools.annotations"
+version = 1
+executable = true
+config = { extensions = ["demo"], filenames = ["Demofile"] }
+
+[[languages]]
+id = "demots.local"
+name = "Local JavaScript, TypeScript and ArkTS refactorings"
+targets = ["demots", "typescript", "arkts"]
+providers = ["refactor"]
+
+[[languages]]
+id = "demots.shared"
+name = "JavaScript, TypeScript and ArkTS project refactorings"
+targets = ["demots", "typescript", "arkts"]
+providers = ["refactor"]
+workspace = true
+index_workspace = true
+
+[[extensions]]
+point = "vcs.provider"
+id = "example.demo-tools.review"
+version = 1
+executable = true
+config = { title = "Demo Git", operations = ["status", "diff", "history", "branches", "conflict", "blame"], git = true }
+
+[[extensions]]
+point = "refactor.provider"
+id = "example.demo-tools.extract"
+version = 1
+executable = true
+config = { language = "demots.local", kind = "extract.variable", title = "Extract variable", titles = { zh-CN = "提取变量", zh-TW = "擷取變數", ru = "Извлечь переменную" }, parameter = true, default = "value", selection = true }
+
+[[extensions]]
+point = "refactor.provider"
+id = "example.demo-tools.extractFunction"
+version = 1
+executable = true
+config = { language = "demots.local", kind = "extract.function", title = "Extract local function", titles = { zh-CN = "提取局部函数", zh-TW = "擷取區域函式", ru = "Извлечь локальную функцию" }, parameter = true, default = "compute", selection = true }
+
+[[extensions]]
+point = "refactor.provider"
+id = "example.demo-tools.inline"
+version = 1
+executable = true
+config = { language = "demots.local", kind = "inline.constant", title = "Inline constant", titles = { zh-CN = "内联常量", zh-TW = "內嵌常數", ru = "Встроить константу" } }
+
+[[extensions]]
+point = "refactor.provider"
+id = "example.demo-tools.renameFunction"
+version = 1
+executable = true
+config = { language = "demots.shared", kind = "rename.function", title = "Rename function in project", titles = { zh-CN = "在项目中重命名函数", zh-TW = "在專案中重新命名函式", ru = "Переименовать функцию в проекте" }, parameter = true, default = "calculate" }
+
+[[extensions]]
+point = "refactor.provider"
+id = "example.demo-tools.swapParameters"
+version = 1
+executable = true
+config = { language = "demots.shared", kind = "changeSignature", title = "Swap function parameters and arguments", titles = { zh-CN = "交换函数的两个形参和实参", zh-TW = "交換函式的兩個參數與引數", ru = "Поменять два параметра и аргумента местами" } }

@@ -6,3 +6,5 @@
 .DS_Store
 .idea/
 .vscode/
+/examples/plugins/demo-tools/extension.wasm
+/examples/plugins/tree-notes/tree-sitter-tree-notes.wasm

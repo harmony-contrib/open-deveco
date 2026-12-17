@@ -301,6 +301,9 @@ impl LanguageToolchainService for FallbackLangStub {
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
+        plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+        plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+        syntax: Arc::new(open_deveco_core::NoSyntax),
         lsp: stub.clone(),
         project: stub.clone(),
         build: stub.clone(),

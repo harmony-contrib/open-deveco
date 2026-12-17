@@ -1,0 +1,411 @@
+use open_deveco_plugin::{PluginHost, api::PluginService};
+use std::{fs, path::Path};
+use tempfile::TempDir;
+
+fn fixture(id: &str, body: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write_manifest(dir.path(), id, body);
+    dir
+}
+fn write_manifest(dir: &Path, id: &str, body: &str) {
+    fs::write(
+        dir.join("extension.toml"),
+        format!(
+            "id='{id}'\nname='Sample'\nversion='0.1.0'\napi_version='1'\nschema_version=1\n{body}"
+        ),
+    )
+    .unwrap();
+}
+fn host() -> (TempDir, PluginHost) {
+    let dir = tempfile::tempdir().unwrap();
+    let host = PluginHost::open(dir.path().to_owned()).unwrap();
+    (dir, host)
+}
+const THEME: &str = "themes=['theme.json']";
+const LANGUAGE: &str = "[[languages]]\nid='sample'\nname='Sample'\nextensions=['sample']\n";
+fn theme(dir: &Path, color: &str) {
+    fs::write(
+        dir.join("theme.json"),
+        format!(r##"{{"name":"A","id":"sample.a","colors":{{"primary":"{color}"}}}}"##),
+    )
+    .unwrap();
+}
+
+#[test]
+fn atomic_refresh_with_permission_upgrade_and_reversible_removal() {
+    let (root, host) = host();
+    let src = fixture("sample", THEME);
+    theme(src.path(), "#005588");
+    let id = host.install(src.path()).unwrap();
+    assert!(host.install(src.path()).is_err());
+    host.set_theme(Some("sample.a")).unwrap();
+    let snapshot = host.catalog();
+    theme(src.path(), "invalid");
+    assert!(host.reload(&id).is_err());
+    assert_eq!(host.catalog().generation, snapshot.generation);
+    assert_eq!(host.catalog().themes[0].colors["primary"], "#005588");
+    write_manifest(src.path(), "renamed", THEME);
+    assert!(host.reload(&id).is_err());
+    write_manifest(
+        src.path(),
+        "sample",
+        &format!("permissions=['editor.read-selection']\n{THEME}"),
+    );
+    theme(src.path(), "#abcdef");
+    host.reload(&id).unwrap();
+    assert!(!host.catalog().plugins[0].enabled);
+    assert!(host.catalog().themes.is_empty() && host.catalog().active_theme.is_none());
+    host.set_enabled(&id, true).unwrap();
+    assert_eq!(host.catalog().themes[0].colors["primary"], "#abcdef");
+    assert_eq!(snapshot.themes[0].colors["primary"], "#005588");
+    host.set_theme(Some("sample.a")).unwrap();
+    drop(host);
+    let host = PluginHost::open(root.path().to_owned()).unwrap();
+    assert_eq!(host.catalog().active_theme.as_deref(), Some("sample.a"));
+    host.set_enabled(&id, false).unwrap();
+    assert!(host.catalog().active_theme.is_none());
+    host.uninstall(&id).unwrap();
+    assert!(src.path().join("extension.toml").exists());
+    assert!(
+        root.path()
+            .join("packages")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn package_copy_outlives_source_and_detects_tampering_without_blocking_other_plugins() {
+    let (root, host) = host();
+    let src = fixture("sample", THEME);
+    theme(src.path(), "#ffffff");
+    host.install(src.path()).unwrap();
+    let copy = root
+        .path()
+        .join("packages")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    drop(src);
+    let lang = fixture("other", LANGUAGE);
+    host.install(lang.path()).unwrap();
+    assert_eq!(host.catalog().themes.len(), 1);
+    assert!(host.reload("sample").is_err());
+    drop(host);
+    theme(&copy, "#112233");
+    let host = PluginHost::open(root.path().to_owned()).unwrap();
+    let snapshot = host.catalog();
+    assert!(
+        snapshot
+            .plugins
+            .iter()
+            .any(|p| p.id == "sample" && !p.enabled && p.error.is_some())
+    );
+    assert!(snapshot.themes.is_empty());
+    assert_eq!(
+        snapshot
+            .language_for_path(Path::new("foo.SAMPLE"))
+            .unwrap()
+            .id,
+        "sample"
+    );
+    host.uninstall("sample").unwrap();
+    assert_eq!(host.catalog().plugins.len(), 1);
+}
+
+#[test]
+fn conflict_does_not_publish_or_drop_an_active_provider() {
+    let (_dir, host) = host();
+    let src = fixture("first", LANGUAGE);
+    let other = fixture("second", LANGUAGE);
+    host.install(src.path()).unwrap();
+    assert!(host.install(other.path()).is_err());
+    host.set_enabled("first", false).unwrap();
+    host.install(other.path()).unwrap();
+    assert!(host.set_enabled("first", true).is_err());
+    assert_eq!(host.catalog().languages[0].plugin_id, "second");
+    for _ in 0..3 {
+        host.reload("second").unwrap();
+    }
+    assert_eq!(host.catalog().languages.len(), 1);
+}
+
+#[test]
+fn invalid_inputs_do_not_change_registry() {
+    let (_dir, host) = host();
+    let before = host.catalog().generation;
+    for bad in [
+        "permissions=['network']",
+        "themes=['../theme.json']",
+        "themes=['/etc/passwd']",
+        "themes=['C:\\bad.json']",
+        "component='bad.wasm'",
+        "unknown='field'",
+        "[[commands]]\nid='other.bad'\ntitle='X'",
+        "[[menus]]\ncommand='missing'\nlocation='editor.context'",
+        "[[languages]]\nid='bad'\nname='Bad'\nextensions=['foo']\nserver=true",
+        "[[languages]]\nid='bad'\nname='Bad'\nextensions=['foo']\nproviders=['hover']",
+    ] {
+        let src = fixture("sample", bad);
+        assert!(host.install(src.path()).is_err(), "accepted {bad}");
+    }
+    let src = fixture("sample", "");
+    for bad in ["schema_version=2", "api_version='100'"] {
+        fs::write(
+            src.path().join("extension.toml"),
+            format!("id='sample'\nname='Sample'\nversion='1.0.0'\n{bad}\n"),
+        )
+        .unwrap();
+        assert!(host.install(src.path()).is_err());
+    }
+    assert_eq!(before, host.catalog().generation);
+}
+
+#[test]
+fn concurrent_profile_writers_do_not_clobber_the_active_registry() {
+    let (root, first) = host();
+    let other = PluginHost::open(root.path().to_owned()).unwrap();
+    let src = fixture("a", LANGUAGE);
+    first.install(src.path()).unwrap();
+    let src = fixture("b", "");
+    assert!(other.install(src.path()).is_err());
+    assert_eq!(
+        PluginHost::open(root.path().to_owned())
+            .unwrap()
+            .catalog()
+            .plugins[0]
+            .id,
+        "a"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinks_and_preserves_non_unicode_source_paths() {
+    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    let (root, host) = host();
+    let src = fixture("sample", THEME);
+    theme(src.path(), "#004488");
+    let raw = std::ffi::OsString::from_vec(vec![b'x', 0xff]);
+    let encoded = serde_json::to_vec(&raw).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<std::ffi::OsString>(&encoded).unwrap(),
+        raw
+    );
+    // APFS rejects non UTF-8 filenames. Still verify the registry encoding above.
+    let dir = src.path().join(if cfg!(target_os = "macos") {
+        std::ffi::OsString::from("示例")
+    } else {
+        raw
+    });
+    fs::create_dir(&dir).unwrap();
+    write_manifest(&dir, "sample", THEME);
+    symlink(src.path().join("theme.json"), dir.join("theme.json")).unwrap();
+    assert!(host.install(&dir).is_err());
+    fs::remove_file(dir.join("theme.json")).unwrap();
+    theme(&dir, "#654321");
+    host.install(&dir).unwrap();
+    drop(host);
+    let host = PluginHost::open(root.path().to_owned()).unwrap();
+    host.reload("sample").unwrap();
+    assert_eq!(host.catalog().themes[0].colors["primary"], "#654321");
+}
+
+#[test]
+fn workspace_grants_are_persistent_scoped_and_revocable() {
+    let (dir, host) = host();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    let src = fixture(
+        "sample",
+        &format!("permissions=['editor.read-document']\n{LANGUAGE}"),
+    );
+    host.install(src.path()).unwrap();
+    assert!(
+        host.enable_in_workspace("sample", host.catalog().generation)
+            .is_err()
+    );
+    let stale = host.catalog().generation;
+    host.set_workspace(Some(&a));
+    assert!(host.enable_in_workspace("sample", stale).is_err());
+    host.enable_in_workspace("sample", host.catalog().generation)
+        .unwrap();
+    assert!(host.catalog().plugins[0].workspace_only);
+    assert_eq!(host.catalog().languages.len(), 1);
+    host.set_workspace(Some(&b));
+    assert!(host.catalog().languages.is_empty());
+    drop(host);
+    let host = PluginHost::open(dir.path().to_owned()).unwrap();
+    assert!(host.catalog().languages.is_empty());
+    host.set_workspace(Some(&a));
+    assert_eq!(host.catalog().languages.len(), 1);
+    host.set_enabled("sample", false).unwrap();
+    host.set_workspace(None);
+    host.set_workspace(Some(&a));
+    assert!(host.catalog().languages.is_empty());
+}
+
+const PREFERENCES: &str = r#"
+[[settings]]
+key = "enabled"
+title = "Enable warnings"
+default = true
+[[settings]]
+key = "limit"
+title = "Warning limit"
+default = 2
+min = 1
+max = 5
+[[settings]]
+key = "color"
+title = "Color"
+default = "green"
+choices = ["red", "green"]
+"#;
+
+#[test]
+fn preferences_are_isolated_persistent_and_migrated_atomically() {
+    use serde_json::json;
+    let (profile, host) = host();
+    let first = fixture("a", PREFERENCES);
+    let second = fixture("b", PREFERENCES);
+    host.install(first.path()).unwrap();
+    host.install(second.path()).unwrap();
+    let generation = host.catalog().generation;
+    host.set_settings(
+        "a",
+        generation,
+        [
+            ("enabled".into(), json!(false)),
+            ("limit".into(), json!(5)),
+            ("color".into(), json!("green")),
+        ]
+        .into(),
+    )
+    .unwrap();
+    assert!(
+        host.set_settings("a", generation, Default::default())
+            .is_err()
+    );
+    assert_eq!(host.catalog().plugins[0].values["enabled"], false);
+    assert_eq!(host.catalog().plugins[1].values["enabled"], true);
+    drop(host);
+    let host = PluginHost::open(profile.path().into()).unwrap();
+    assert_eq!(host.catalog().plugins[0].values["limit"], 5);
+    let generation = host.catalog().generation;
+    for (key, value) in [
+        ("unknown", json!(true)),
+        ("limit", json!(0)),
+        ("enabled", json!(1)),
+        ("color", json!("blue")),
+    ] {
+        assert!(
+            host.set_settings("a", generation, [(key.into(), value)].into())
+                .is_err()
+        );
+        assert_eq!(host.catalog().generation, generation);
+    }
+    write_manifest(
+        first.path(),
+        "a",
+        &PREFERENCES.replace("max = 5", "max = 4"),
+    );
+    assert!(host.reload("a").unwrap_err().contains("limit"));
+    assert_eq!(host.catalog().generation, generation);
+    assert_eq!(host.catalog().plugins[0].values["limit"], 5);
+    write_manifest(
+        first.path(),
+        "a",
+        &PREFERENCES.replace("default = \"green\"", "default = \"red\""),
+    );
+    host.reload("a").unwrap();
+    assert_eq!(host.catalog().plugins[0].values["color"], "red");
+    assert_eq!(host.catalog().plugins[0].values["limit"], 5);
+    host.set_settings("a", host.catalog().generation, Default::default())
+        .unwrap();
+    assert_eq!(host.catalog().plugins[0].values["limit"], 2);
+    assert_eq!(host.catalog().plugins[0].values["enabled"], true);
+}
+
+#[test]
+fn malformed_schema_and_unrelated_grants_fail_at_install() {
+    let (_profile, host) = host();
+    for invalid in [
+        format!("{PREFERENCES}\n{PREFERENCES}"),
+        PREFERENCES.replace("max = 5", "max = 1"),
+        PREFERENCES.replace("default = 2", "default = 2.5"),
+        PREFERENCES.replace("default = true", "default = []"),
+        PREFERENCES.replace("default = \"green\"", "default = \"blue\""),
+        PREFERENCES.replace("\"red\", \"green\"", "\"green\", \"green\""),
+        "permissions=['extension.something.unrelated']".into(),
+    ] {
+        let dir = fixture("sample", &invalid);
+        assert!(host.install(dir.path()).is_err(), "accepted {invalid}");
+    }
+}
+
+#[test]
+fn compatible_api_ranges_and_scoped_extension_grants() {
+    let (_profile, host) = host();
+    let dir = fixture("sample", "");
+    let path = dir.path().join("extension.toml");
+    let base = fs::read_to_string(&path).unwrap();
+    for invalid in ["^2", "<1.0.0", "invalid"] {
+        fs::write(
+            &path,
+            base.replace("api_version='1'", &format!("api_version='{invalid}'")),
+        )
+        .unwrap();
+        assert!(host.install(dir.path()).is_err());
+    }
+    let body = r#"
+permissions=["extension.tools.check"]
+[[extensions]]
+id="sample.inspect"
+point="tools.check"
+version=2
+"#;
+    fs::write(
+        &path,
+        base.replace("api_version='1'", "api_version='>=1.0, <2'") + body,
+    )
+    .unwrap();
+    let id = host.install(dir.path()).unwrap();
+    assert!(!host.catalog().has_permission(&id, "extension.tools.check"));
+    host.set_enabled(&id, true).unwrap();
+    assert!(host.catalog().has_permission(&id, "extension.tools.check"));
+    assert_eq!(host.catalog().contributions("tools.check", 2).count(), 1);
+    let upgraded = fs::read_to_string(&path)
+        .unwrap()
+        .replace("tools.check", "tools.review");
+    fs::write(&path, upgraded).unwrap();
+    host.reload(&id).unwrap();
+    assert!(!host.catalog().has_permission(&id, "extension.tools.review"));
+    assert!(host.catalog().extensions.is_empty());
+}
+
+#[test]
+fn workspace_languages_require_separate_read_and_edit_grants() {
+    let (_root, host) = host();
+    for (permissions, missing) in [
+        (
+            "'editor.read-document','editor.edit-document'",
+            "editor.read-workspace",
+        ),
+        (
+            "'editor.read-document','editor.edit-document','editor.read-workspace'",
+            "editor.edit-workspace",
+        ),
+    ] {
+        let body =
+            format!("permissions=[{permissions}]\n{LANGUAGE}workspace=true\nproviders=['rename']");
+        let dir = fixture("sample", &body);
+        let error = host.install(dir.path()).unwrap_err();
+        assert!(error.contains(missing), "{error}");
+    }
+}

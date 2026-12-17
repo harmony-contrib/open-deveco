@@ -683,6 +683,9 @@ mod tests {
             }],
         });
         set_app_services(AppServices {
+            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+            syntax: Arc::new(open_deveco_core::NoSyntax),
             lsp: mock.clone(),
             project: mock.clone(),
             build: mock.clone(),

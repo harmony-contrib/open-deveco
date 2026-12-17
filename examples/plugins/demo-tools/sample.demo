@@ -1,0 +1,4 @@
+fn main() {
+  // TODO select "world" and choose Convert selection to uppercase
+  hello("world")
+}

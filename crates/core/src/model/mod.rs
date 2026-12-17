@@ -20,8 +20,8 @@ pub use event::{
 };
 pub use lsp::{
     CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
-    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, SignatureHelp,
-    SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceSymbol,
+    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight, SignatureHelp,
+    SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     GitCommitEntry, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,

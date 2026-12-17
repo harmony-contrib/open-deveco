@@ -1,5 +1,5 @@
-//! 独立 SDK 与 HarmonyOS / OpenHarmony 工具链设置窗口（持久化到 SQLite settings 表）。
-
+//! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+mod navigation;
 use std::path::{Path, PathBuf};
 
 use nsh_base::theme;
@@ -9,12 +9,12 @@ use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    badge_pill, lucide_icon, primary_icon_button, secondary_button, secondary_icon_button,
-    section_header, text_field, version_badge,
+    language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
+    secondary_button, secondary_icon_button, section_header, text_field, version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
-use crate::store;
+use crate::store::{self, SettingsPage};
 
 use super::{tool_window, window_title_bar};
 
@@ -156,8 +156,12 @@ fn footer_hint_text() -> SharedString {
     match store::ui_language() {
         LanguageOption::ZhCn => "支持自动探测环境变量与本地常见安装目录，保存后立即同步 HDC 与 LSP",
         LanguageOption::ZhTw => "支援自動偵測環境變數與本機常見安裝目錄，儲存後立即同步 HDC 與 LSP",
-        LanguageOption::En => "Auto-detect scans environment & standard locations; saving syncs HDC and LSP",
-        LanguageOption::Ru => "Автопоиск проверяет окружение и типовые пути; сохранение обновит HDC и LSP",
+        LanguageOption::En => {
+            "Auto-detect scans environment & standard locations; saving syncs HDC and LSP"
+        }
+        LanguageOption::Ru => {
+            "Автопоиск проверяет окружение и типовые пути; сохранение обновит HDC и LSP"
+        }
     }
     .into()
 }
@@ -194,7 +198,9 @@ fn sdk_group_badge() -> SharedString {
         (PathPickerKind::File, store::draft_hvigorw_path()),
     ]
     .into_iter()
-    .filter(|(kind, val)| !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing)
+    .filter(|(kind, val)| {
+        !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing
+    })
     .count();
     format!("{ready}/3").into()
 }
@@ -206,7 +212,9 @@ fn runtime_group_badge() -> SharedString {
         (PathPickerKind::Folder, store::draft_java_home()),
     ]
     .into_iter()
-    .filter(|(kind, val)| !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing)
+    .filter(|(kind, val)| {
+        !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing
+    })
     .count();
     format!("{ready}/3").into()
 }
@@ -272,9 +280,9 @@ fn validation_label(kind: PathPickerKind, status: PathValidation) -> SharedStrin
 
 pub fn settings_window() -> impl IntoElement {
     tool_window(
-        "open-deveco-settings",
+        "open-deveco-preferences",
         WindowKind::Dialog,
-        (620.0, 560.0),
+        (900.0, 630.0),
         tr_string("settings.title"),
         store::show_settings_modal,
         store::set_settings_window_open,
@@ -291,152 +299,112 @@ fn settings_window_content() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .overflow_hidden()
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
+        .bg(|| theme().background)
+        .text_color(|| theme().foreground)
         .child(window_title_bar(
             Lucide::Settings,
             tr("settings.title"),
             None,
         ))
-        .child(settings_header())
         .child(
-            scroll()
+            view()
                 .flex_1()
                 .w_full()
-                .min_w(px(0.0))
                 .min_h(px(0.0))
+                .flex_row()
+                .child(navigation::sidebar())
                 .child(
                     view()
-                        .w_full()
+                        .flex_1()
                         .min_w(px(0.0))
-                        .px_5()
-                        .py_4()
+                        .h_full()
                         .flex_col()
-                        .gap_4()
-                        .child(sdk_toolchain_group())
-                        .child(runtime_toolchain_group()),
+                        .child(navigation::heading())
+                        .child(when(
+                            || store::settings_page() == SettingsPage::Appearance,
+                            || page(appearance()),
+                        ))
+                        .child(when(
+                            || store::settings_page() == SettingsPage::Plugins,
+                            || page(crate::plugins::settings_plugins()),
+                        ))
+                        .child(when(
+                            || store::settings_page() == SettingsPage::Toolchains,
+                            || page(toolchains()),
+                        ))
+                        .child(when(
+                            || store::settings_page() == SettingsPage::Logging,
+                            || page(logging()),
+                        )),
                 ),
         )
         .child(settings_footer())
 }
 
-fn settings_header() -> impl IntoElement {
+fn page(body: impl IntoElement) -> impl IntoElement {
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .child(view().w_full().min_w(px(0.0)).flex_col().p_5().child(body))
+}
+
+fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
     view()
         .w_full()
-        .px_5()
-        .pt_3()
-        .pb_3()
         .flex_col()
-        .gap_2p5()
-        .border_b_1()
-        .border_color(move || theme().border)
+        .gap_3()
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2p5()
-                        .child(
-                            view()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .flex_shrink_0()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().muted)
-                                .border_1()
-                                .border_color(move || theme().border)
-                                .items_center()
-                                .justify_center()
-                                .child(lucide_icon(Lucide::Wrench, 14.0, move || {
-                                    color(theme().ring)
-                                })),
-                        )
-                        .child(
-                            text(tr("settings.subtitle"))
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(12.0))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                )
-                .child(secondary_icon_button(
-                    Lucide::Sparkles,
-                    tr("settings.auto_detect"),
-                    store::detect_toolchain_draft,
-                )),
+            text(tr(title))
+                .text_size(px(14.0))
+                .line_height(LineHeight::Normal)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(content)
+}
+
+fn appearance() -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_5()
+        .child(group("welcome.language_title", language_choices()))
+        .child(view().w_full().h(px(1.0)).bg(|| theme().border))
+        .child(crate::plugins::settings_themes())
+}
+
+fn logging() -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(group("welcome.log_level_title", log_choices()))
+        .child(
+            text(tr("welcome.log_level_desc"))
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
         )
         .child(
-            view()
-                .w_full()
-                .px_3()
-                .py_2()
-                .rounded(move || theme().radius)
-                .bg(move || theme().muted)
-                .border_1()
-                .border_color(move || theme().border)
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(lucide_icon(
-                            move || {
-                                if configured_counts().1 > 0 {
-                                    Lucide::CircleCheckBig
-                                } else {
-                                    Lucide::Info
-                                }
-                            },
-                            13.5,
-                            move || {
-                                if configured_counts().1 > 0 {
-                                    color(crate::theme::SUCCESS)
-                                } else {
-                                    color(theme().muted_foreground)
-                                }
-                            },
-                        ))
-                        .child(
-                            text(detection_banner_text)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(11.5))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().foreground),
-                        ),
-                )
-                .child(badge_pill(
-                    move || -> SharedString {
-                        let (configured, _) = configured_counts();
-                        format!("{configured} / 6").into()
-                    },
-                    move || {
-                        let (configured, ready) = configured_counts();
-                        if configured > 0 && ready == configured {
-                            crate::theme::SUCCESS
-                        } else if configured > 0 {
-                            theme().ring
-                        } else {
-                            theme().muted_foreground
-                        }
-                    },
-                )),
+            text(store::log_dir_summary)
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
         )
+}
+
+fn toolchains() -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .child(
+            text(detection_banner_text)
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(sdk_toolchain_group())
+        .child(runtime_toolchain_group())
 }
 
 fn sdk_toolchain_group() -> impl IntoElement {
@@ -536,43 +504,40 @@ fn runtime_toolchain_group() -> impl IntoElement {
 }
 
 fn settings_footer() -> impl IntoElement {
+    let show_save =
+        || store::settings_page() == SettingsPage::Toolchains || store::toolchain_changed();
     view()
         .w_full()
+        .flex_shrink_0()
         .px_5()
         .py_3()
         .flex_row()
         .items_center()
-        .justify_between()
         .gap_3()
         .border_t_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(lucide_icon(Lucide::Info, 12.0, move || {
-                    color(theme().muted_foreground)
-                }))
-                .child(
-                    text(footer_hint_text)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                ),
+            text(move || {
+                if store::settings_page() == SettingsPage::Toolchains {
+                    footer_hint_text()
+                } else if store::toolchain_changed() {
+                    tr("settings.unsaved")()
+                } else {
+                    tr("settings.immediate")()
+                }
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(px(12.0))
+            .text_color(|| theme().muted_foreground),
         )
-        .child(
+        .child(when(show_save, || {
             view()
-                .flex_shrink_0()
                 .flex_row()
-                .items_center()
                 .gap_2()
+                .items_center()
                 .child(secondary_button(
                     tr("modals.cancel"),
                     store::close_settings_modal,
@@ -581,8 +546,12 @@ fn settings_footer() -> impl IntoElement {
                     Lucide::Check,
                     tr("settings.save"),
                     store::save_toolchain_modal,
-                )),
-        )
+                ))
+        }))
+        .child(when(
+            move || !show_save(),
+            || primary_button(tr("modals.close"), store::close_settings_modal),
+        ))
 }
 
 fn field_row(
@@ -714,7 +683,7 @@ mod tests {
         app.wait_for("SDK 与工具链")?;
         app.press("SDK 与工具链")?;
 
-        app.wait_for("SDK 与工具链设置")?;
+        app.wait_for("设置")?;
         app.wait_for("SDK 与构建工具链")?;
         app.wait_for("设备通信与运行时环境")?;
         app.wait_for("SDK 根目录")?;
@@ -740,7 +709,7 @@ mod tests {
 
         let title = app
             .screen()
-            .layout("SDK 与工具链设置")?
+            .layout("设置")?
             .ok_or_else(|| "window title should have layout".to_owned())?;
         assert!(
             title.bounds.origin.y >= Points(0.0),
@@ -805,6 +774,11 @@ mod tests {
         // Verify file picker updates draft ohpm path with OpenDialog::files().
         app.on_pick_paths(vec![dummy_ohpm.clone()])?;
         app.press("ohpm - 浏览…")?;
+        app.wait_for("2/3")?;
+        app.press("id:plugins.title")?;
+        app.wait_for("已安装的插件")?;
+        app.wait_for("SDK 与工具链有未保存的更改")?;
+        app.press("id:welcome.toolchain_title")?;
         app.wait_for("2/3")?;
         assert!(
             app.screen().file_requests().iter().any(|req| {

@@ -132,11 +132,30 @@ fn project_tree_body() -> impl IntoElement {
                     !is_dir && file_idx.is_some() && store::active_file_index() == file_idx
                 };
 
-                let file_icon = match lang {
+                let fallback = match lang {
                     Some(LanguageId::Json5) => Lucide::Braces,
                     _ => Lucide::FileCode,
                 };
 
+                let icon_name = name.clone();
+                let expanded = is_dir
+                    .then(|| computed(move || !store::is_dir_collapsed(&id_for_folder)));
+                let file_icon = crate::plugins::file_icon(
+                    move || icon_name.clone(),
+                    fallback,
+                    expanded,
+                    move |tint| {
+                        if selected() {
+                            color(theme().sidebar_primary_foreground)
+                        } else if let Some(tint) = tint {
+                            color(tint)
+                        } else if is_dir {
+                            color(theme().ring)
+                        } else {
+                            color(theme().muted_foreground)
+                        }
+                    },
+                );
                 let target_dir_for_menu = if is_dir {
                     snapshot.id.to_string()
                 } else {
@@ -194,31 +213,7 @@ fn project_tree_body() -> impl IntoElement {
                         )
                         .otherwise(|| view().w(px(14.0)).h(px(14.0))),
                     )
-                    .child(lucide_icon(
-                        move || {
-                            if is_dir {
-                                if store::is_dir_collapsed(&id_for_folder) {
-                                    Lucide::Folder
-                                } else {
-                                    Lucide::FolderOpen
-                                }
-                            } else {
-                                file_icon
-                            }
-                        },
-                        13.5,
-                        move || {
-                            if selected() {
-                                color(theme().sidebar_primary_foreground)
-                            } else if is_dir {
-                                color(theme().ring)
-                            } else if file_icon == Lucide::Braces {
-                                color(crate::theme::WARNING)
-                            } else {
-                                color(theme().muted_foreground)
-                            }
-                        },
-                    ))
+                    .child(file_icon)
                     .child(
                         text(name)
                             .flex_1()
@@ -282,6 +277,13 @@ fn project_tree_body() -> impl IntoElement {
                     .into_element(),
                 );
 
+                menu_items.push(crate::plugins::menu_items(
+                    "projectTree.context",
+                    crate::plugins::Target::Tree {
+                        name: snapshot.name,
+                        is_dir,
+                    },
+                ));
                 with_context_menu(row_btn, menu_items)
             },
         )),

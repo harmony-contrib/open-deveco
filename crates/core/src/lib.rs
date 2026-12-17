@@ -2,11 +2,22 @@
 //!
 //! 仅定义跨模块共享的领域 DTO、错误类型与服务 Trait，不包含任何具体业务实现。
 
-pub mod error;
-pub mod model;
-pub mod services;
+pub mod plugin;
 
+#[cfg(feature = "ide")]
+pub mod error;
+#[cfg(feature = "ide")]
+pub mod model;
+#[cfg(feature = "ide")]
+pub mod services;
+#[cfg(feature = "ide")]
+mod syntax;
+#[cfg(feature = "ide")]
+pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
+
+#[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};
+#[cfg(feature = "ide")]
 pub use model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
     CompletionKind, DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle,
@@ -15,18 +26,20 @@ pub use model::{
     GitCommitEntry, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, InlayHint, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     ModuleInfo, ModuleKind, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage,
-    OhpmSearchResult, OutlineSymbol, ParameterInfo, PreviewNode, PreviewSnapshot, PreviewState,
-    ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo, ProjectTemplateKind,
-    ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp, SignatureInfo,
-    SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange, ToolchainSettings,
-    UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    OhpmSearchResult, OutlineSymbol, ParameterInfo, PluginHighlight, PreviewNode, PreviewSnapshot,
+    PreviewState, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
+    SignatureInfo, SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange,
+    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
+#[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LanguageToolchainService, LogService,
     LspService, PreviewService, ProfilerService, ProjectService, TerminalService,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ide"))]
 mod tests {
     use super::*;
 

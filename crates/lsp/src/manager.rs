@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use open_deveco_core::{LanguageId, ResourceEntry, ToolchainSettings};
 
@@ -10,23 +10,74 @@ pub(super) struct OpenDoc {
     pub(super) language: LanguageId,
     pub(super) content: String,
     pub(super) version: i64,
+    pub(super) plugin_symbols: Option<(u64, Vec<open_deveco_core::WorkspaceSymbol>)>,
 }
+
+mod backend;
+use crate::registry::{Adapter, Registry};
+use backend::Backend;
 
 #[derive(Default)]
 pub(super) struct Sidecars {
-    pub(super) arkts: Option<LspClient>,
-    pub(super) clangd: Option<LspClient>,
-    pub(super) arkts_probed: bool,
-    pub(super) clangd_probed: bool,
+    backends: HashMap<Adapter, Arc<Backend>>,
+    registry: Arc<Registry>,
+    oxk: bool,
+    settings: ToolchainSettings,
+    root: Option<PathBuf>,
+}
+
+impl Sidecars {
+    fn close(&self, path: &Path, language: LanguageId) {
+        for route in self.registry.native(path, language) {
+            if let Some(server) = self.backends.get(&route) {
+                server.close(path);
+            }
+        }
+    }
+
+    fn send(&mut self, manager: &LspManager, path: &Path, doc: &OpenDoc, previous: Option<&str>) {
+        for route in self.registry.native(path, doc.language) {
+            self.sync_route(manager, route, path, doc, previous);
+        }
+    }
+
+    fn sync_route(
+        &mut self,
+        manager: &LspManager,
+        route: Adapter,
+        path: &Path,
+        doc: &OpenDoc,
+        previous: Option<&str>,
+    ) {
+        let Some(root) = self.root.as_ref() else {
+            return;
+        };
+        if !route.enabled(self.oxk) {
+            return;
+        }
+        let server = self.backends.entry(route).or_insert_with(|| {
+            Backend::start(
+                route,
+                root.clone(),
+                self.settings.clone(),
+                manager.arkts_override.clone(),
+            )
+        });
+        server.send(path, doc, previous);
+    }
 }
 
 /// 多语言 LSP 管理器。
 #[derive(Default)]
 pub struct LspManager {
     pub(super) workspace_root: RwLock<Option<PathBuf>>,
-    pub(super) toolchain: RwLock<ToolchainSettings>,
+    pub(super) arkts_override: Option<(PathBuf, Option<PathBuf>)>,
+    pub(super) system_oxk: bool,
     pub(super) docs: RwLock<HashMap<PathBuf, OpenDoc>>,
+    pub(super) document_clock: std::sync::atomic::AtomicI64,
     pub(super) sidecars: Mutex<Sidecars>,
+    pub(super) registry: RwLock<Option<Arc<Registry>>>,
+    pub(super) plugins: crate::plugin::PluginLanguages,
     pub(super) resources: RwLock<Vec<ResourceEntry>>,
 }
 
@@ -42,24 +93,16 @@ impl LspManager {
     }
 
     pub(super) fn infer_language(&self, path: &Path) -> LanguageId {
-        if let Some(doc) = self.docs.read().unwrap_or_else(|e| e.into_inner()).get(path) {
+        if let Some(doc) = self
+            .docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            && !matches!(doc.language, LanguageId::PlainText | LanguageId::Plugin)
+        {
             return doc.language;
         }
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "ets" => LanguageId::ArkTs,
-            "ts" | "tsx" | "js" | "jsx" => LanguageId::TypeScript,
-            "json5" | "json" => LanguageId::Json5,
-            "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" => LanguageId::Cpp,
-            "cj" => LanguageId::Cangjie,
-            "rs" => LanguageId::Rust,
-            _ => LanguageId::ArkTs,
-        }
+        self.plugins.resolve(path)
     }
 
     pub(super) fn open_docs_snapshot(&self) -> Vec<(PathBuf, String)> {
@@ -67,6 +110,7 @@ impl LspManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|(_, doc)| matches!(doc.language, LanguageId::ArkTs | LanguageId::TypeScript))
             .map(|(p, doc)| (p.clone(), doc.content.clone()))
             .collect()
     }
@@ -78,53 +122,164 @@ impl LspManager {
             .clone()
     }
 
-    pub(super) fn ensure_arkts_sidecar(&self) {
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.arkts.is_some() || guard.arkts_probed {
+    /// Pin a native arkts-lsp executable and, optionally, the HMS SDK.
+    /// Only absolute paths are accepted. An invalid explicit setting never
+    /// silently launches another binary from PATH.
+    pub fn with_arkts_lsp(mut self, executable: PathBuf, hms_path: Option<PathBuf>) -> Self {
+        self.arkts_override = Some((executable, hms_path));
+        self
+    }
+
+    /// Allow this host to discover the optional system oxk installation.
+    /// Other embedders must supply an explicit OXK_PATH to start oxk.
+    pub fn with_system_oxk(mut self) -> Self {
+        self.system_oxk = true;
+        self
+    }
+
+    pub(crate) fn update_routes(&self) {
+        let registry = self.registry();
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::replace(&mut servers.registry, registry.clone());
+        if old.adapters == registry.adapters {
             return;
         }
-        guard.arkts_probed = true;
-        let root = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let tc = self
-            .toolchain
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some((bin, args)) = jsonrpc::find_arkts_sidecar_binary(&root, &tc) {
-            match LspClient::start("arkts-language-server", &bin, &args, &root) {
-                Ok(client) => guard.arkts = Some(client),
-                Err(err) => log::warn!("Failed to start @arkts/language-server: {err}"),
+        let mut retired = Vec::new();
+        servers.backends.retain(|route, backend| {
+            let keep = registry.adapters.values().any(|set| set.contains(route));
+            if !keep {
+                retired.push(backend.clone());
             }
+            keep
+        });
+        // Preserve processes and document versions unrelated to this change.
+        for (path, doc) in self.docs.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let before = old.native(path, doc.language);
+            let after = registry.native(path, doc.language);
+            for route in before.difference(&after) {
+                if let Some(backend) = servers.backends.get(route) {
+                    backend.close(path);
+                }
+            }
+            for route in after.difference(&before) {
+                servers.sync_route(self, *route, path, doc, None);
+            }
+        }
+        drop(servers);
+        for backend in retired {
+            backend.stop();
         }
     }
 
-    pub(super) fn ensure_clangd_sidecar(&self) {
-        let mut guard = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.clangd.is_some() || guard.clangd_probed {
+    pub(crate) fn client(
+        &self,
+        route: Adapter,
+        document: Option<(&Path, LanguageId)>,
+    ) -> Option<Arc<LspClient>> {
+        // Select the document and its server in the same workspace. An analysis
+        // queued before a project switch must not send an old URI to a new process.
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let server = servers.backends.get(&route)?.clone();
+        if let Some((path, language)) = document {
+            let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+            if docs.get(path)?.language != language {
+                return None;
+            }
+        }
+        drop(servers);
+        // Never hold the routing lock while waiting for initialize or an RPC.
+        server.client()
+    }
+
+    pub(super) fn configure_backends(&self, root: Option<&Path>, settings: &ToolchainSettings) {
+        let registry = self.registry();
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let switch = root.is_none() || servers.root.as_deref() != root;
+        let sdk_changed = servers.settings.sdk_path != settings.sdk_path;
+        let node_changed = servers.settings.node_path != settings.node_path;
+        let adapters_changed = servers.registry.adapters != registry.adapters;
+        servers.registry = registry;
+        if !switch && !sdk_changed && !node_changed && !adapters_changed {
             return;
         }
-        guard.clangd_probed = true;
-        let root = self
-            .workspace_root
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
-        let tc = self
-            .toolchain
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some((bin, args)) = jsonrpc::find_clangd_binary(&tc) {
-            match LspClient::start("clangd", &bin, &args, &root) {
-                Ok(client) => guard.clangd = Some(client),
-                Err(err) => log::warn!("Failed to start clangd: {err}"),
+        let mut retired = std::mem::take(&mut servers.backends);
+        if !switch
+            && !sdk_changed
+            && !adapters_changed
+            && let Some(clangd) = retired.remove(&Adapter::Clangd)
+        {
+            servers.backends.insert(Adapter::Clangd, clangd);
+        }
+        servers.oxk =
+            self.system_oxk || std::env::var_os("OXK_PATH").is_some_and(|path| !path.is_empty());
+        servers.root = root.map(Path::to_owned);
+        servers.settings = settings.clone();
+        if switch {
+            *self
+                .workspace_root
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = servers.root.clone();
+            self.docs.write().unwrap_or_else(|e| e.into_inner()).clear();
+            self.resources
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.release_plugin_connections();
+        } else {
+            // Restart only affected backends, preserving unsaved changes.
+            let docs = self.docs.read().unwrap_or_else(|e| e.into_inner());
+            for (path, doc) in docs.iter() {
+                if sdk_changed || adapters_changed || doc.language != LanguageId::Cpp {
+                    servers.send(self, path, doc, None);
+                }
             }
+        }
+        drop(servers);
+        for backend in retired.into_values() {
+            backend.stop();
+        }
+    }
+
+    pub(super) fn sync_document(&self, path: &Path, language: LanguageId, content: &str) {
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let mut docs = self.docs.write().unwrap_or_else(|e| e.into_inner());
+        if docs
+            .get(path)
+            .is_some_and(|old| old.language == language && old.content == content)
+        {
+            return;
+        }
+        let old = docs.insert(
+            path.to_owned(),
+            OpenDoc {
+                language,
+                content: content.to_owned(),
+                version: self.next_document_revision(),
+                plugin_symbols: None,
+            },
+        );
+        let previous = old.as_ref().and_then(|old| {
+            if old.language != language {
+                servers.close(path, old.language);
+                self.plugins.close_document(path);
+                None
+            } else {
+                Some(old.content.as_str())
+            }
+        });
+        servers.send(self, path, &docs[path], previous);
+    }
+
+    pub(super) fn remove_document(&self, path: &Path) {
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = self
+            .docs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+        if let Some(doc) = removed {
+            self.plugins.close_document(path);
+            servers.close(path, doc.language);
         }
     }
 }
