@@ -1,0 +1,77 @@
+# 独立语法服务
+
+[open-deveco-syntax](../crates/syntax/src/lib.rs) 只依赖核心契约和解析库。桌面宿主将同一实例注入编辑器与语言插件适配器。打开文件即可高亮，SDK、工程索引和语言服务可在随后就绪。ArkTS 类型推导、补全与导航见 [LSP 模块](module-lsp.md) 和 [ArkTS 原生服务](arkts-server.md)。
+
+## 语言选择
+
+内置解析器列表和文件类型映射在 [builtin.rs](../crates/syntax/src/builtin.rs)。`SyntaxService::language_for_path` 选择高亮模式，`LanguageId` 选择语义服务。例如 `.tsx` 与 `.ts` 分别使用 TSX 和 TypeScript 语法，共享同一工程的 tsrs 进程。
+
+| 语法名 | 文件示例 |
+| --- | --- |
+| `arkts` | `.ets`，使用 tree-sitter-arkts 和 [oxk-zed 177d6cc 的高亮规则](../crates/syntax/queries/arkts/highlights.scm)（[MIT](../crates/syntax/queries/arkts/LICENSE)） |
+| `typescript`、`tsx`、`javascript`、`jsx` | `.ts`、`.mts`、`.cts`、`.tsx`、`.js`、`.mjs`、`.cjs`、`.jsx` |
+| `c`、`cpp`、`rust`、`go`、`java`、`python` | `.c`、`.h`、`.cpp`、`.rs`、`.go`、`.java`、`.py` 等 |
+| `json`、`json5`、`yaml` | JSON 使用专门的解析器。JSON5 和 JSONC 用 JavaScript 对象语法着色，由语言服务校验配置 |
+| `html`、`css`、`bash` | `.html`、`.css`、`.sh` 和 `.bash`。HTML 内的 script 和 style 使用独立查询 |
+
+## API 1.5 插件
+
+要给新的扩展名套用现有语法，在 `[[languages]]` 设置 `grammar = "typescript"` 等内置名称即可。插件可以单独替换任意查询。要提供自己的解析器，使用 [Tree Notes](../examples/plugins/tree-notes/extension.toml) 的结构。
+
+```toml
+api_version = "^1.5"
+permissions = ["editor.read-document"]
+
+[[languages]]
+id = "tree_notes"
+name = "Tree Notes"
+extensions = ["tnotes"]
+grammar = "tree_notes"
+grammar_wasm = "tree-sitter-tree-notes.wasm"
+
+[languages.queries]
+highlights = "queries/highlights.scm"
+folds = "queries/folds.scm"
+outline = "queries/outline.scm"
+injections = "queries/injections.scm"
+brackets = "queries/brackets.scm"
+indents = "queries/indents.scm"
+textobjects = "queries/textobjects.scm"
+```
+
+- `grammar_wasm` 使用 Tree-sitter 的核心 Wasm 语法模块，导出 `tree_sitter_tree_notes`。插件命令另用 Rust SDK 的 Wasm Component 和 `invoke-v1`。
+- 原内联 `languages.highlights` 改为 `languages.queries.highlights`，值是包内 UTF-8 文件路径。`@keyword`、`@function.method` 等捕获名供主题映射，`@_` 前缀供查询内部使用。
+- `@fold` 捕获多行节点。`@item` 包裹 `@name`，`(#set! kind "class")` 指定符号类型。按节点范围计算父级和大纲深度。折叠行从 0 开始，大纲行从 1 开始。符号使用从 0 开始的行和 UTF-16 列，着色片段使用 UTF-8 字节区间。
+- `@injection.content` 的语法来自 `@injection.language` 或 `(#set! injection.language "arkts")`。仅允许注入内置语法，每次最多 64 个片段和 3 层嵌套。
+- 选择 `grammar_file` 或 `patterns` 的插件使用 TextMate JSON 规则子集与 Oniguruma。支持本地仓库、递归、捕获、环视、反向引用和跨行块，不能同时声明 Tree-sitter 语法。可选的 `semanticTokens` 结果支持字节区间或 LSP 相对编码。
+
+## 结构查询和只读语法树
+
+| 查询文件 | 捕获与用途 |
+| --- | --- |
+| `brackets` | 同一匹配中的 `@open` 与 `@close` 定义一对括号 |
+| `indents` | `@indent` 定义缩进区间，可用 `@end` 或 `@outdent` 标出结束位置 |
+| `textobjects` | `@function.around`、`@entry.inside` 等捕获提供结构选择区间 |
+| `runnables` | `@run`、可选 `@run.name` 和 `(#set! command "example.demo-tools.functions")` 生成操作。必须授权读取文档，命令只能来自同一个插件 |
+
+[查询示例](../examples/plugins/demo-tools/languages/runnables.scm)将 `.demots` 函数绑定到命令。插件可调用 `host::syntax_tree("plugin:demots")` 或传入 `arkts` 等内置语法名称。需要 `syntax.read` 与 `editor.read-document`。宿主只为当前请求提供文档，复用已有树，按需返回最多 4096 个具名节点。节点含父索引、字段名、语法种类和 UTF-8 字节范围。超限直接报错。Wasm 语法使用独立工作进程，同一文档锁覆盖解析与节点读取。高亮请求无需序列化语法树。
+
+## 生命周期与限制
+
+[引擎](../crates/syntax/src/engine.rs) 复用编译后的查询和上一棵语法树。变更按公共前后缀计算 UTF-8 安全的 `InputEdit`。相同文本的多个查询复用快照。按最近使用顺序最多缓存 12 个语法实例。内置语法输入上限为 2 MiB，插件为 512 KiB。每份查询结果最多 32,768 个着色区间、4,096 个折叠和 4,096 个大纲符号。
+
+宿主校验相对路径、摘要、授权和目录代号。插件语法模块最大 12 MiB。宿主只以当前 IDE 程序和 `--syntax-worker` 参数运行[子进程](../crates/syntax/src/worker.rs)，经长度帧发送语法、查询和文档。初始化限时 30 秒，单次解析限时 3 秒。协议错误和超时会终止子进程。重新加载插件后重建相应缓存。工作进程隔离故障，不提供操作系统级文件系统沙箱。
+
+## 验证
+
+```sh
+cargo test -p open-deveco-syntax -j 1 -- --test-threads=1
+scripts/test-grammar.sh
+scripts/test-plugin.sh
+```
+
+[语法构建脚本](../scripts/build-plugin-grammar.sh)需要 Tree-sitter CLI、Node 和 Emscripten 或带 Wasm 后端的 Clang 与 wasm-ld。集成测试覆盖中文符号、注入的 ArkTS、增量编辑、停用插件及损坏模块重载。Rust 插件示例另需 `wasm32-wasip2` 目标。
+
+## 插件 API 1.6
+
+`SyntaxService::syntax_tree` 从同一次解析提取最多 4096 个命名节点，保留父节点序号、字段、类型和 UTF-8 区间。`SyntaxStructure::has_syntax_errors` 反映根节点的错误状态，增量修复后重新计算。宿主在接受[节点编辑](module-plugin-sdk.md#api-16-的节点级重构)前重解析候选文本，语法层不提交编辑。

@@ -21,7 +21,7 @@
    - 创建 `ProjectManager`，从 SQLite `settings` 读取 `log.level`（默认 `Error`），初始化 `open_deveco_log::init_global_logger`（若数据目录不可写则回退至系统临时目录）。
    - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。
    - 实例化其余模块（包括 `ArkPreviewService`、`ArkProfilerService`、`LspManager`、`BuildRunner`、`DapManager`、`PtyTerminalManager` 及 `CangjieManager` / `RustOhosManager` / `CppNdkManager`）并打包为 `AppServices`。
-2. `--headless` 模式：打印全部 12 个服务后端名称（`lsp`, `project`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。
+2. `--headless` 模式：输出插件启用与安装数量、12 个服务后端名称（`lsp`, `project`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。
 3. **NSH 应用图标机制**：
    - 应用安装/桌面启动/任务栏与 Dock 图标统一在 [../crates/desktop/nsh.json](../crates/desktop/nsh.json) 的 `"icon"` 字段声明（覆盖 `macos`、`windows`、`linux`、`ios`、`web` 以及 `android` / `harmonyos` 分层图标，全部指向 `assets/app-icon*.png` 1024×1024 资源），由 `nsh run` / `nsh package` 按目标平台自动生成 `.icns`、Win32 `.ico` / 嵌入资源、Linux `.desktop` 与各移动端图标资产，不再手工维护 PowerShell 脚本、`crates/desktop/build.rs` 或手写 `.desktop` 安装逻辑。
    - 欢迎页（36 px）与工作区顶栏（18 px）共用 [`controls::app_icon`](../crates/ui/src/controls.rs)，通过 `APP_ICON_SVG` 渲染与桌面图标同款的双色圆环和代码括号。[应用内 SVG](../assets/icon.svg) 省略阴影与 `<filter>`，保留小尺寸下的笔画清晰度。
@@ -29,9 +29,25 @@
 
 ---
 
-## 3. 测试与运行命令
+[plugins.rs](../crates/desktop/src/plugins.rs) 从用户应用数据目录加载[本地插件宿主](module-plugin.md)，同时嵌入 [ArkTS](../plugins/arkts/extension.toml) 和 [C/C++](../plugins/cpp/extension.toml) 清单。两项均可在设置中独立停用，用户包不能注册内置适配器。宿主通过弱引用连接只读语法树回调，启动有界事件队列，并将同一注册表注入 LSP 与 UI。原生语言服务器由宿主读取用户单独指定的绝对路径与参数。插件清单不能提供可执行路径。
+
+[tools.rs](../crates/desktop/src/tools.rs) 实现 `core::plugin::ToolService`，将已授权的本地任务与 MCP 操作交给插件宿主，调试器交给 `DapManager`。桌面端在启动时读取用户配置目录下的 `open-deveco/plugin-tools.toml` 和 `open-deveco/plugin-sources.toml`。配置示例见[宿主文档](module-plugin.md)。注册表代号变化时重新校验调试会话并刷新语言服务。
+
+工作区激活时，桌面端将已获权的 `run.task`、`test.runner` 和 `vcs.action` 加入工具列表。Wasm 动作通过 `PluginService` 调用。本机动作只使用用户配置的路径、参数与工作区。测试和变更报告由宿主统一校验，再通过 `ToolResult::Report` 交给工作台。调试适配器支持 launch 和 attach，插件权限失效后结束对应会话。
+
+## 3. 语法工作进程和原生语言服务
+
+`AppServices.syntax` 与 LSP 插件适配器共享[语法服务](module-syntax.md)。宿主在装配服务之前识别内部 `--syntax-worker` 参数，子进程只处理经过长度限制的语法请求。禁用、卸载或重新加载插件会清除对应缓存。`--headless` 显示内置语法数量。
+
+在 IDE 旁放置 [arkts-lsp](arkts-server.md) 即可启用 OHOS OXC 与 tsrs。macOS 应用使用 `scripts/package-macos.sh` 一起打包和签名。开发时可以指定 `ARKTS_LSP_PATH` 和 `OXK_PATH` 绝对路径。桌面版也会探测程序目录和系统路径中的 `oxk`。
+
+## 4. 测试与运行命令
 
 - 单元测试：`cargo test -p open-deveco-desktop -j 1`
 - 构建二进制：`cargo build -p open-deveco-desktop -j 1`
 - 无头检查：`./target/debug/open-deveco --headless`
 - 图形启动：`./target/debug/open-deveco`
+
+## 插件 API 1.6
+
+宿主装配语法树读取器和重构服务，通过 `Tools` 接入覆盖率，并将版本控制操作交由 [VCS 调度器](../crates/desktop/src/vcs.rs)。调度器核对工作区、授权代次及操作种类。读取 Git 数据需要显式配置和 `vcs.read`。用户确认后只执行预览时选中的操作。

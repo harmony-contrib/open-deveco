@@ -27,7 +27,7 @@
 
 | 模块类别 | 仓库 / 包名 | 来源 | 能力与在 `open-deveco` 中的定位 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过 `oxc_*` (`0.153`) 落地本地解析/格式化/Lint，完整语义类型检查待核验 |
+| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过 `oxc_*` (`OHOS 1526b2c9`) 落地本地解析/格式化/Lint，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
 | **用户侧 Rust-ArkTS 模板参考（非 IDE 本体依赖）** | `ohos-rs/ohos-rs`（`ohrs` CLI、`napi-ohos` 等）、`ohos-rs/example` | `ohos-rs` / `richerfu` | Fork 自 `napi-rs`，供**鸿蒙应用开发者**使用 Rust 编写 `.so` 原生模块并暴露给 ArkTS | 已用于 `crates/rs` 探测与 `ProjectTemplateKind::RustNative` 模板脚手架，非 IDE 自身运行依赖 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有适用于桌面宿主机的 `hdc`、LSP Wrapper、脚手架等独立仓库 | **`[占位 / 待核验]`** |
 
@@ -39,7 +39,7 @@
 | :--- | :--- | :--- | :--- |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；后续基于 `ExternalSigner` 对接 `PLACEHOLDER-06` AGC 远端签名 |
 | **`harmony-contrib/ohpm-rs`** | `harmony-contrib` | 纯 Rust 重写的 OpenHarmony 包管理器 CLI（注意：其内部 `ohpm-core/LICENSE` 为 `All rights reserved` 未开源授权，严禁以 Rust Crate 形式内嵌至本项目 GPL-3.0 核心源码中） | **`crates/build` 外部 CLI 备份替代方案**：通过 `ToolchainSettings::ohpm_path` / `$CARGO_HOME/bin` / `PATH` 以外部子进程方式调度 `ohpm-rs` CLI 替代 Node.js 版官方 `ohpm` |
-| **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/lsp` 折叠范围主用依赖**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
+| **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
 | **`harmony-contrib/ohos-qemu`** | `harmony-contrib` | OpenHarmony 标准系统 QEMU 虚拟机镜像与宿主机启动配置 | **`crates/device` 开源模拟器主用参考 / 闭源模拟器备份**：填补 `PLACEHOLDER-03` 中桌面无真机调试的模拟器运行空白（启动后通过 `hdc` 连接） |
 | **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配及 Rust+ArkTS 混合应用工程模板演进 |
 
@@ -55,6 +55,13 @@
 | :--- | :--- | :--- | :--- |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.9.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.9.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Terminal`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
+| **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
+| **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以用户指定的 Ed25519 公钥验证离线发布包 |
+| **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 17 种语言模式，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
+| **TextMate 规则** | `onig` 6.5.3（MIT）、`onig_sys` 69.9.3 与 Oniguruma（BSD-2-Clause） | [rust-onig](https://github.com/rust-onig/rust-onig) | 仅用于插件显式声明的 JSON 规则和内联正则，支持环视与反向引用 |
+| **插件 SDK 与协议测试** | `wit-bindgen` 0.57、`wat` 1（两者均可选 MIT） | [WIT](https://github.com/bytecodealliance/wit-bindgen)、[wasm-tools](https://github.com/bytecodealliance/wasm-tools) | 仅 Wasm 客体使用绑定生成，WAT 仅用于测试 |
+| **清单、安装与校验** | `toml` 1.2、`semver` 1、`sha2` 0.10、`tempfile` 3（MIT OR Apache-2.0） | crates.io | 清单解析、版本校验、内容摘要、暂存与原子替换。协议沿用 Serde 与 serde_json |
 | **界面图标（仅构建期）** | `lucide-static-svg`（`1.92.0`，MIT AND ISC）、`base64`（`0.22`，MIT OR Apache-2.0） | [Lucide SVG](https://crates.io/crates/lucide-static-svg)、[base64](https://crates.io/crates/base64)、[图标许可](assets/lucide.LICENSE) | `crates/ui/build.rs` 生成独立的具名 SVG 数据 URI，NSH 按主题绘制 |
 | **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-gpui`（`0.9.0`, `gpui-fast` 后端） | `longbridge/nsh` / crates.io | 统一在 Windows / Linux / macOS 三大桌面平台通过 GPUI GPU 加速绘制 `crates/ui`，并处理多窗口、输入法与剪贴板 |
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
@@ -68,14 +75,15 @@
 
 ### 3.2 语言服务层（LSP、语法分析、Lint、Formatting）
 
-这是对标 DevEco Studio 编码体验最核心的一环。目前社区中纯 Rust 的 ArkTS 全量语义类型推导尚未完全替代 TS 编译器，因此采用 **混合 LSP 架构**：
+语法着色独立于语言服务器。ArkTS 语义分析使用 [oxk-zed 的原生服务](docs/arkts-server.md)，通过独立二进制隔离不同版本的 OXC。
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_codegen` / `oxc_allocator` / `oxc_span` (`0.153`, MIT)；`ohos-rs/oxc-ark` (`oxk`) 参考规则；`harmony-contrib/tree-sitter-arkts` + `tree-sitter` | crates.io / `ohos-rs` / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
-| **ArkTS 完整 LSP 与语义检查** | `@arkts/language-server`、`packages/language-service`、`packages/language-plugin`、`packages/vfs` | `ohosvscode/arkTS` | 基于 **Volar** 架构的 LSP，处理补全、跳转定义（F12）、重命名、Hover、ArkUI DSL 虚拟代码映射 | **已支持 Sidecar 托管**（需本机 Node/Sidecar） |
-| **ArkTS 编译器前端** | `ohos-typescript`（OpenHarmony `third_party_typescript`） | OpenHarmony / `ohosvscode` | 提供 `ScriptKind.ETS`、ArkUI 装饰器（`@Component`、`@State` 等）与 SDK `.d.ts` 类型检查 | `@arkts/language-server` 核心依赖 |
-| **ArkTS 纯 Rust 类型推导** | `[占位: Rust ArkTS Semantic / Type Checker]` | 待定 / 未来替代 | 若要彻底摆脱 Node.js 版 `ohos-typescript`，需等待 `oxc` 类型检查器 + ArkTS 规则完善 | **`[占位 / 暂无成熟开源方案]`** |
+| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
+| **格式化器辅助依赖** | `fast-glob` 1.1.2、`natord` 1.0.9、`nodejs-built-in-modules` 1.0.0（MIT） | crates.io | OHOS `oxc_formatter` 的匹配与排序逻辑 | 按 Cargo.lock 锁定 |
+| **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
+| **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT，本地验证 0.10.0） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
+| **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
 | **JSON5 配置校验** | `json5` + 自研规则校验（可选升级 `jsonschema`） | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` | **基础校验已集成**（多 API 版本完整 Schema 可持续补全） |
 | **C / C++ (Native NDK)** | `clangd`（随 OpenHarmony NDK 提供）+ `compile_commands.json` 探测 | LLVM / OHOS NDK | C++ 代码补全、跳转、诊断；工具链探测已独立拆分至 `crates/cpp` | **探测与 Sidecar 入口已集成** |
 | **仓颉 (Cangjie)（可选）** | `cangjie_tools` (`cjc`, `cjpm`, `LSPServer`, `cjfmt`) | OpenHarmony `third_party_cangjie_tools` | 仓颉工具链探测与 `cjpm.toml` 识别已独立拆分至 `crates/cj` | **骨架已集成 / LSP 深度接入规划中** |
@@ -154,7 +162,7 @@
 | **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 仅确认核心关联仓库；其余衍生仓库待进一步核验 | 后续定期复盘 `ohos-rs` / `harmony-contrib` 新仓库并补充至第 2 节 |
 | **`PLACEHOLDER-02`** | **ArkUI Previewer 真实离屏帧流** | **Phase 6 已落地** `ArkPreviewService` AST 结构化预览与 SDK `rich_previewer` 探测；尚未对接 `rich_previewer` 像素帧渲染与交互回传 | 保持 `PreviewService` Trait 稳定，在 `crates/preview` 内部增补 `rich_previewer` 子进程协议与帧流输出 |
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 已支持在设置窗口手动浏览与校验本地 DevEco SDK 路径；Phase 7 基于 `harmony-contrib/ohos-qemu` 补齐开源模拟器管理 |
-| **`PLACEHOLDER-04`** | **ArkTS 纯 Rust 语义分析与类型推导** | `oxc_parser` 已覆盖极速解析/Lint/格式化，完整 ArkTS 1.0/1.1/1.2 类型系统仍依赖 `ohos-typescript` | 已保留 `LspService` 双层架构（第一层 `oxc` + 第二层 `@arkts/language-server` Sidecar），后续随 `oxc` 演进逐步下沉 |
+| **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 当前通过静态 JSON5 解析 + `hvigorw` CLI 输出满足日常开发，后续按需适配 Hvigor Tooling Model |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | 本地签名已通过 **`hapsigner`（纯 Rust 零 JRE）** 解决；AGC 登录、OAuth、云测与自动申请证书仍属闭源生态 | 在 `crates/build/src/signing.rs` 基于 `hapsigner::ExternalSigner` 扩展远端签名，云端流程通过外部 `connect-api-cli` 解耦 |
 | **`PLACEHOLDER-07`** | **Profiler 深度可视化（Heap/Trace/火焰图）与符号反解** | **Phase 6 已落地** Inspector 布局抓取、`.cpuprofile` 热点分析与 FaultLog 拉取摘要；尚未覆盖 `.heapsnapshot`、`hitrace` 时间轴与 `sourcemap`/`llvm-addr2line` 反解 | 在 `crates/profiler` 增量扩展解析器，配合 NSH `canvas` 绘制交互式火焰图与多轨时间轴 |
@@ -170,8 +178,8 @@
    - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` `0.9.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
    - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS；未来鸿蒙版新增宿主接入 `nsh-platform-harmonyos`）
 2. **语言智能（`crates/lsp` + `crates/cj` / `rs` / `cpp`）**：
-   - `oxc_parser` / `oxc_codegen` (`0.153`) + `json5` 提供第一层零延迟离线解析、Lint、格式化与导入补全
-   - JSON-RPC 2.0 Stdio Sidecar 按需托管 `@arkts/language-server` 与 NDK `clangd`
+   - `oxc_parser` / `oxc_formatter` (`OHOS 1526b2c9`) + `json5` 提供第一层离线解析、Lint、格式化与导入补全
+   - JSON-RPC 2.0 Stdio Sidecar 按需托管 `arkts-lsp`、`oxk` 与 NDK `clangd`
 3. **工程、包管理与版本控制（`crates/project`）**：
    - `rusqlite`（`bundled`）+ `json5` + `notify` + `ureq` + 隔离封装的 `git` CLI
 4. **构建与签名（`crates/build`）**：
