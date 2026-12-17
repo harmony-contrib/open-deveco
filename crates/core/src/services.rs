@@ -95,6 +95,37 @@ pub trait LspService: Send + Sync {
     fn folding_ranges(&self, _path: &Path, _content: &str) -> CoreResult<Vec<FoldingRange>> {
         Ok(Vec::new())
     }
+    /// Replace the host file inventory and invalidate outdated disk results.
+    fn set_workspace_files(&self, _root: &Path, _paths: Vec<PathBuf>) {}
+    /// Build the permission-filtered disk index. Run on a worker.
+    fn index_workspace(&self) -> CoreResult<usize> {
+        Ok(0)
+    }
+    /// Symbols in the current buffer, including unsaved edits.
+    fn document_symbols(
+        &self,
+        _path: &Path,
+        _content: &str,
+    ) -> CoreResult<Vec<crate::OutlineSymbol>> {
+        Ok(Vec::new())
+    }
+    /// Compute a preview against one host-owned snapshot without editing buffers.
+    fn refactor(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _provider: &str,
+        _range: TextRange,
+        _parameter: &str,
+    ) -> CoreResult<WorkspaceEdit> {
+        Err(crate::CoreError::InvalidInput(
+            "Refactoring unavailable".into(),
+        ))
+    }
+    /// Reject stale or out-of-scope workspace edits before any buffer is modified.
+    fn validate_workspace_edit(&self, _edit: &WorkspaceEdit) -> CoreResult<()> {
+        Ok(())
+    }
     fn workspace_symbols(&self, _query: &str) -> CoreResult<Vec<WorkspaceSymbol>> {
         Ok(Vec::new())
     }
@@ -132,7 +163,11 @@ pub trait ProjectService: Send + Sync {
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn take_workspace_changed(&self) -> bool;
-    fn resolve_resource(&self, workspace_root: &Path, resource_expr: &str) -> CoreResult<Option<String>>;
+    fn resolve_resource(
+        &self,
+        workspace_root: &Path,
+        resource_expr: &str,
+    ) -> CoreResult<Option<String>>;
     fn list_ohpm_modules(&self, _workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
         Ok(Vec::new())
     }
@@ -199,6 +234,14 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<Vec<LocalHistoryEntry>> {
         Ok(Vec::new())
     }
+    /// Preview and confirm Git operations against the current repository revision.
+    fn git_vcs(
+        &self,
+        _workspace_root: &Path,
+        _request: &crate::plugin::vcs::Request,
+    ) -> CoreResult<crate::plugin::vcs::Response> {
+        Err(crate::CoreError::NotImplemented("git vcs"))
+    }
     fn git_branch(&self, _workspace_root: &Path) -> CoreResult<Option<String>> {
         Ok(None)
     }
@@ -238,8 +281,17 @@ pub trait ProjectService: Send + Sync {
 pub trait BuildService: Send + Sync {
     fn name(&self) -> &'static str;
     fn sync_project(&self, workspace_root: &Path) -> CoreResult<()>;
-    fn build(&self, workspace_root: &Path, target: BuildTarget, sign: bool) -> CoreResult<BuildArtifact>;
-    fn run_sync(&self, workspace_root: &Path, toolchain: &ToolchainSettings) -> CoreResult<BuildReport> {
+    fn build(
+        &self,
+        workspace_root: &Path,
+        target: BuildTarget,
+        sign: bool,
+    ) -> CoreResult<BuildArtifact>;
+    fn run_sync(
+        &self,
+        workspace_root: &Path,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<BuildReport> {
         let _ = toolchain;
         self.sync_project(workspace_root)?;
         Ok(BuildReport {
@@ -305,11 +357,7 @@ pub trait DeviceService: Send + Sync {
     fn dump_ui_layout(&self, _device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
     }
-    fn pull_fault_logs(
-        &self,
-        _device_id: &str,
-        _limit: usize,
-    ) -> CoreResult<Vec<FaultLogSummary>> {
+    fn pull_fault_logs(&self, _device_id: &str, _limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         Ok(Vec::new())
     }
 }
@@ -370,11 +418,13 @@ pub trait PreviewService: Send + Sync {
         _source: Option<&str>,
         _toolchain: &ToolchainSettings,
     ) -> CoreResult<PreviewSnapshot> {
-        Err(crate::CoreError::NotImplemented(if entry_file.as_os_str().is_empty() {
-            "previewer"
-        } else {
-            "ArkUI Previewer snapshot"
-        }))
+        Err(crate::CoreError::NotImplemented(
+            if entry_file.as_os_str().is_empty() {
+                "previewer"
+            } else {
+                "ArkUI Previewer snapshot"
+            },
+        ))
     }
 }
 
@@ -431,7 +481,10 @@ pub trait LanguageToolchainService: Send + Sync {
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
+    pub plugins: Arc<dyn crate::plugin::PluginService>,
+    pub plugin_tools: Arc<dyn crate::plugin::ToolService>,
     pub lsp: Arc<dyn LspService>,
+    pub syntax: Arc<dyn crate::SyntaxService>,
     pub project: Arc<dyn ProjectService>,
     pub build: Arc<dyn BuildService>,
     pub device: Arc<dyn DeviceService>,

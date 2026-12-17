@@ -3,6 +3,8 @@
 pub mod dialogs;
 pub mod entry;
 pub mod lsp;
+mod refactor;
+pub use refactor::refactor_dialog;
 
 pub use dialogs::{clone_repo_modal, git_modal, local_history_modal, new_project_modal};
 pub use entry::{delete_confirm_modal, new_entry_modal, rename_modal};

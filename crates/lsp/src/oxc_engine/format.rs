@@ -1,30 +1,33 @@
 use open_deveco_core::{CoreError, CoreResult, LanguageId};
 use oxc_allocator::Allocator;
-use oxc_codegen::{Codegen, CodegenOptions};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_formatter::{JsFormatOptions, QuoteStyle, Semicolons};
 
 use super::text::strip_simple_strings;
 
-/// 格式化 TypeScript / ArkTS / C++ 源码：
-/// - 纯 TS 且无语法错误且不含评论时可由 `oxc_codegen` 规范生成，或采用保留 ArkTS 语法与注释的结构化缩进器。
-pub fn format_source_code(language: LanguageId, content: &str) -> CoreResult<String> {
-    if language == LanguageId::TypeScript && !content.contains("//") && !content.contains("/*") {
+/// Use the OHOS formatter for ArkTS and the JS/TS family, including comments.
+pub fn format_source_code(
+    path: &std::path::Path,
+    language: LanguageId,
+    content: &str,
+) -> CoreResult<String> {
+    if matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
         let allocator = Allocator::default();
-        let ret = Parser::new(&allocator, content, SourceType::ts()).parse();
-        if ret.diagnostics.is_empty() {
-            let built = Codegen::new()
-                .with_options(CodegenOptions::default())
-                .build(&ret.program);
-            if !built.code.is_empty() {
-                return Ok(built.code);
+        let source_type = super::source_type(path, language);
+        let options = if language == LanguageId::ArkTs {
+            JsFormatOptions {
+                quote_style: QuoteStyle::Single,
+                semicolons: Semicolons::AsNeeded,
+                ..Default::default()
             }
         } else {
-            return Err(CoreError::InvalidInput(format!(
-                "cannot format TypeScript with {} syntax error(s)",
-                ret.diagnostics.len()
-            )));
-        }
+            JsFormatOptions::default()
+        };
+        let formatted = oxc_formatter::format(&allocator, content, source_type, options)
+            .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+        return formatted
+            .print()
+            .map(|printed| printed.into_code())
+            .map_err(|error| CoreError::Internal(error.to_string()));
     }
 
     Ok(format_brace_indented(content, 2))
@@ -65,4 +68,65 @@ fn format_brace_indented(content: &str, indent_width: usize) -> String {
         joined.push('\n');
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn offline_ets_preserves_decorators_comments_and_arkui_chains() {
+        let path = Path::new("Main.ets");
+        let language = LanguageId::ArkTs;
+        let source = r#"@Entry
+@Component
+struct Main {
+  @State title: string = 'struct 示例'
+  build() {
+    Column() {
+      // 保留说明
+      Text(this.title).fontSize(18)
+    }.padding(4)
+  }
+}
+"#;
+        assert!(super::super::source_type(path, language).is_arkui());
+        let formatted = format_source_code(path, language, source).unwrap();
+        for token in [
+            "struct Main",
+            "@State",
+            "'struct 示例'",
+            "// 保留说明",
+            ".padding(4)",
+            ".fontSize(18)",
+        ] {
+            assert!(formatted.contains(token), "{token}: {formatted}");
+        }
+        assert!(super::super::lint_arkts_or_ts(path, language, &formatted).is_empty());
+        assert_eq!(
+            format_source_code(path, language, &formatted).unwrap(),
+            formatted
+        );
+        let broken = source.replace("Text(this.title)", "Text(this.title + )");
+        assert!(format_source_code(path, language, &broken).is_err());
+        assert!(!super::super::lint_arkts_or_ts(path, language, &broken).is_empty());
+    }
+
+    #[test]
+    fn offline_parser_keeps_jsx_and_typescript_syntax() {
+        for (name, source) in [
+            (
+                "page.tsx",
+                "const element: JSX.Element = <Card name='你好' />;",
+            ),
+            ("page.jsx", "const element = <Card name='你好' />;"),
+        ] {
+            let path = Path::new(name);
+            let lang = LanguageId::builtin(path).unwrap();
+            let formatted = format_source_code(path, lang, source).unwrap();
+            assert!(formatted.contains("<Card"));
+            assert!(super::super::lint_arkts_or_ts(path, lang, &formatted).is_empty());
+        }
+    }
 }

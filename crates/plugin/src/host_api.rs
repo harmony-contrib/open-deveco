@@ -1,0 +1,389 @@
+//! The sole guest-to-host import. Requests carry data, never authority.
+mod files;
+mod https;
+mod syntax;
+
+use crate::{
+    PluginHost, Registry,
+    api::{
+        Request,
+        host::{Context, HostCall, HostEvent, HostOptions},
+    },
+    package::valid_id,
+};
+use serde::Serialize;
+use std::{
+    sync::{Arc, RwLock, Weak, mpsc::SyncSender},
+    time::Instant,
+};
+
+const MAX_CALLS: usize = 32;
+const MAX_REQUEST: usize = 512 << 10;
+const MAX_EVENT: usize = 16 << 10;
+const MAX_TRAFFIC: usize = 4 << 20;
+
+pub(super) fn validate(options: &HostOptions, permissions: &[String]) -> Result<(), String> {
+    for (permission, scopes) in [
+        ("workspace.read", &options.read),
+        ("workspace.write", &options.write),
+        ("network.https", &options.hosts),
+    ] {
+        if permissions.iter().any(|p| p == permission) == scopes.is_empty() {
+            return Err(format!(
+                "{permission} requires both permission and explicit host scopes"
+            ));
+        }
+        if scopes.len() > 32 {
+            return Err(format!("Too many {permission} scopes"));
+        }
+        for scope in scopes {
+            if permission == "network.https" {
+                https::validate_host(scope)?;
+            } else {
+                files::validate_path(scope)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl PluginHost {
+    /// Register one bounded, nonblocking queue for guest notifications.
+    /// The embedding application owns delivery and subscriber authorization.
+    pub fn set_event_sender(&self, sender: SyncSender<HostEvent>) -> Result<(), String> {
+        self.events
+            .set(sender)
+            .map_err(|_| "Plugin event sender already set".to_owned())
+    }
+
+    pub(super) fn host_context(
+        &self,
+        snapshot: &Registry,
+        id: &str,
+        request: &Request,
+    ) -> Result<HostContext, String> {
+        let manifest = &snapshot.entries[id]
+            .package
+            .as_ref()
+            .map_err(Clone::clone)?
+            .manifest;
+        let incoming = request.kind == "service"
+            || (matches!(request.kind.as_str(), "extension" | "serviceResult")
+                && manifest
+                    .extensions
+                    .iter()
+                    .any(|ext| ext.id == request.command && ext.point == "plugin.events"));
+        // Never infer a document from a target, path, event or guest data.
+        let text = (!incoming
+            && !request.text.is_empty()
+            && request.text.len() <= MAX_REQUEST
+            && snapshot.catalog.has_permission(id, "syntax.read")
+            && snapshot.catalog.has_permission(id, "editor.read-document"))
+        .then(|| Arc::<str>::from(request.text.as_str()));
+        Ok(HostContext {
+            text,
+            syntax: self.syntax.get().cloned(),
+            documents: syntax::documents(request, &snapshot.catalog, id)?,
+            current: Arc::downgrade(&self.current),
+            options: manifest.host.clone(),
+            events: self.events.get().cloned(),
+            meta: Context {
+                generation: snapshot.catalog.generation,
+                workspace: snapshot.workspace.is_some(),
+                plugin_id: id.to_owned(),
+                kind: request.kind.clone(),
+                command: request.command.clone(),
+            },
+            incoming,
+            calls: 0,
+            traffic: 0,
+            downloaded: false,
+        })
+    }
+}
+
+/// Installed for one guest invocation, never retained by a cached instance.
+pub(super) struct HostContext {
+    current: Weak<RwLock<Arc<Registry>>>,
+    text: Option<Arc<str>>,
+    syntax: Option<crate::SyntaxReader>,
+    documents: Vec<syntax::Document>,
+    options: HostOptions,
+    events: Option<SyncSender<HostEvent>>,
+    meta: Context,
+    incoming: bool,
+    calls: usize,
+    traffic: usize,
+    downloaded: bool,
+}
+
+fn encode(value: impl Serialize) -> Result<String, String> {
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+impl HostContext {
+    pub(super) fn persistent_generation(&self) -> Option<u64> {
+        (self.options.persistent && !self.incoming).then_some(self.meta.generation)
+    }
+
+    /// Parse before mutably borrowing the store so guest strings need no
+    /// unbounded copy. An invalid operation cannot fall through to a default.
+    pub(super) fn parse(input: &str) -> Result<HostCall, String> {
+        if input.len() > MAX_REQUEST {
+            return Err("Host request too large".into());
+        }
+        serde_json::from_str(input).map_err(|_| "Invalid host call".into())
+    }
+
+    fn authorized<T>(
+        &self,
+        permission: Option<&str>,
+        deadline: Instant,
+        action: impl FnOnce(&Registry) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let shared = self.current.upgrade().ok_or("Plugin host stopped")?;
+        let registry = shared.read().map_err(|_| "Plugin host interrupted")?;
+        let catalog = &registry.catalog;
+        if Instant::now() >= deadline
+            || self.meta.generation != catalog.generation
+            || !catalog
+                .plugins
+                .iter()
+                .any(|p| p.id == self.meta.plugin_id && p.enabled)
+        {
+            return Err("Plugin invocation expired".into());
+        }
+        if let Some(permission) = permission
+            && (self.incoming || !catalog.has_permission(&self.meta.plugin_id, permission))
+        {
+            return Err(format!("Missing or unavailable permission: {permission}"));
+        }
+        action(&registry)
+    }
+
+    pub(super) fn call(
+        &mut self,
+        call: HostCall,
+        bytes: usize,
+        deadline: Instant,
+    ) -> Result<String, String> {
+        // A 64-document refactoring must be able to inspect each document,
+        // without increasing the budget for unrelated host operations.
+        if !matches!(&call, HostCall::DocumentSyntaxTree { language,uri }
+            if self.take_syntax_allowance(language,uri))
+        {
+            self.calls += 1;
+        }
+        self.traffic += bytes;
+        if self.calls > MAX_CALLS || self.traffic > MAX_TRAFFIC {
+            return Err("Host request quota exceeded".into());
+        }
+        let result = match call {
+            HostCall::Project {} => {
+                self.authorized(Some("project.read"), deadline, |registry| {
+                    let model = registry
+                        .project
+                        .as_ref()
+                        .filter(|_| registry.workspace.is_some())
+                        .ok_or("No active project")?;
+                    project_summary(model)
+                })?
+            }
+            HostCall::SyntaxTree { language } => self.syntax_tree(language, None, deadline)?,
+            HostCall::DocumentSyntaxTree { language, uri } => {
+                self.syntax_tree(language, Some(&uri), deadline)?
+            }
+            HostCall::Context {} => self.authorized(None, deadline, |_| encode(&self.meta))?,
+            HostCall::Log { message } => self.authorized(None, deadline, |_| {
+                if message.len() > 1024 || message.chars().any(char::is_control) {
+                    return Err("Expected a single log line up to 1024 bytes".into());
+                }
+                log::info!(target: "plugin", "[{}] {}", self.meta.plugin_id, message);
+                encode(())
+            })?,
+            HostCall::Emit { topic, data } => {
+                self.authorized(Some("host.events"), deadline, |_| {
+                    if !valid_id(&topic) || bytes > MAX_EVENT {
+                        return Err("Invalid event topic or event exceeds 16 KiB".into());
+                    }
+                    self.events
+                        .as_ref()
+                        .ok_or("Plugin event queue unavailable")?
+                        .try_send(HostEvent {
+                            plugin_id: self.meta.plugin_id.clone(),
+                            generation: self.meta.generation,
+                            topic,
+                            data,
+                        })
+                        .map_err(|_| "Plugin event queue full or disconnected")?;
+                    encode(())
+                })?
+            }
+            HostCall::Download { url } => {
+                if self.downloaded {
+                    return Err("Only one download per invocation".into());
+                }
+                self.downloaded = true;
+                self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
+                // Never hold the registry guard while waiting for DNS or TLS.
+                let data = https::download(&self.options.hosts, &url, deadline)?;
+                self.authorized(Some("network.https"), deadline, |_| Ok(()))?;
+                encode(data)?
+            }
+            HostCall::ListDir { path } => {
+                let dir = self.workspace("workspace.read", deadline)?;
+                encode(files::list(dir, &self.options.read, &path)?)?
+            }
+            HostCall::ReadFile { path } => {
+                let dir = self.workspace("workspace.read", deadline)?;
+                encode(files::read(dir, &self.options.read, &path)?)?
+            }
+            HostCall::WriteFile { path, text } => {
+                if self.meta.kind != "command" {
+                    return Err("Only an explicit command can create files".into());
+                }
+                let dir = self.workspace("workspace.write", deadline)?;
+                let target = files::target(dir, &self.options.write, &path, &text)?;
+                // Serialize the final create_new with revocation. Once opened,
+                // this handle exclusively identifies the newly created file.
+                let file =
+                    self.authorized(Some("workspace.write"), deadline, |_| target.create())?;
+                files::write(file, &text)?;
+                encode(())?
+            }
+        };
+        self.traffic += result.len();
+        if self.traffic > MAX_TRAFFIC {
+            return Err("Host response quota exceeded".into());
+        }
+        self.authorized(None, deadline, |_| Ok(result))
+    }
+
+    fn workspace(&self, permission: &str, deadline: Instant) -> Result<cap_std::fs::Dir, String> {
+        let path = self.authorized(Some(permission), deadline, |registry| {
+            registry
+                .workspace
+                .clone()
+                .ok_or_else(|| "No active workspace".to_string())
+        })?;
+        files::open_workspace(path.as_ref())
+    }
+}
+
+fn project_summary(project: &crate::api::host::Project) -> Result<String, String> {
+    // Metadata originates in workspace files. Validate all fields including
+    // targets and version strings, even for custom embedding applications.
+    let safe = |value: &String| {
+        value.len() <= 256
+            && !value.contains(['/', '\\', ':'])
+            && !value.chars().any(char::is_control)
+    };
+    if !safe(&project.name)
+        || !project.bundle_name.iter().all(safe)
+        || project.modules.len() > 256
+        || project.modules.iter().any(|module| {
+            !safe(&module.name)
+                || !safe(&module.kind)
+                || module.targets.len() + module.abilities.len() + module.device_types.len() > 256
+                || !module
+                    .targets
+                    .iter()
+                    .chain(&module.abilities)
+                    .chain(&module.device_types)
+                    .chain(&module.compile_sdk_version)
+                    .chain(&module.compatible_sdk_version)
+                    .all(safe)
+        })
+    {
+        return Err("Invalid or oversized project metadata".into());
+    }
+    let result = encode(project)?;
+    if result.len() > 256 << 10 {
+        return Err("Project metadata exceeds 256 KiB".into());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::host::{Project, ProjectModule};
+
+    #[test]
+    fn project_metadata_only_allows_names_and_targets() {
+        let mut model = Project {
+            name: "示例".into(),
+            bundle_name: None,
+            modules: vec![ProjectModule {
+                name: "entry".into(),
+                kind: "entry".into(),
+                targets: vec!["default".into()],
+                ..Default::default()
+            }],
+        };
+        assert!(project_summary(&model).unwrap().contains("default"));
+        for path in ["/home/user/project", "C:\\project", "../other"] {
+            model.modules[0].targets[0] = path.to_owned();
+            assert!(project_summary(&model).is_err());
+        }
+    }
+    #[test]
+    fn a_retired_generation_cannot_emit_or_read_project_metadata() {
+        use crate::api::{Catalog, PluginInfo};
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let shared = Arc::new(RwLock::new(Arc::new(Registry {
+            catalog: Arc::new(Catalog {
+                generation: 7,
+                plugins: vec![PluginInfo {
+                    id: "sample".into(),
+                    enabled: true,
+                    permissions: vec!["host.events".into(), "project.read".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })));
+        let (sender, rx) = sync_channel(1);
+        let mut host = HostContext {
+            current: Arc::downgrade(&shared),
+            text: None,
+            syntax: None,
+            documents: vec![],
+            options: Default::default(),
+            events: Some(sender),
+            meta: Context {
+                generation: 7,
+                workspace: true,
+                plugin_id: "sample".into(),
+                kind: "command".into(),
+                command: "sample.run".into(),
+            },
+            incoming: false,
+            calls: 0,
+            traffic: 0,
+            downloaded: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let event = || HostCall::Emit {
+            topic: "demo.changed".into(),
+            data: serde_json::Value::Null,
+        };
+        assert!(host.call(event(), 32, deadline).is_ok());
+        rx.try_recv().unwrap();
+        host.incoming = true;
+        assert!(host.call(event(), 32, deadline).is_err());
+        host.incoming = false;
+        assert!(host.call(event(), 32, Instant::now()).is_err());
+        Arc::make_mut(&mut Arc::make_mut(&mut *shared.write().unwrap()).catalog).generation = 8;
+        assert!(host.call(event(), 32, deadline).is_err());
+        assert!(
+            host.call(HostCall::Project {}, 32, deadline)
+                .unwrap_err()
+                .contains("expired")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+}

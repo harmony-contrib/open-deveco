@@ -10,7 +10,7 @@ use nsh_core::LineHeight;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    GitCommitEntry, LanguageId, LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind,
+    GitCommitEntry, LocalHistoryEntry, NewProjectConfig, ProjectTemplateKind,
 };
 
 use crate::controls::{
@@ -83,16 +83,6 @@ fn open_folder_picker(
             }
         }
     });
-}
-
-fn language_for_diff(lang: LanguageId) -> SharedString {
-    match lang {
-        LanguageId::ArkTs | LanguageId::TypeScript => "typescript",
-        LanguageId::Json5 => "json",
-        LanguageId::Cpp => "cpp",
-        LanguageId::Cangjie | LanguageId::Rust => "rust",
-    }
-    .into()
 }
 
 fn format_timestamp_ms(ms: i64) -> String {
@@ -1158,7 +1148,7 @@ fn local_history_state() -> Signal<LocalHistoryModalState> {
 fn load_local_history_for(idx: usize, action: String) {
     let services = app_services();
     let root = store::current_project_root();
-    let Some((_full_path, rel_path, language, current_content)) = store::file_info_at(idx) else {
+    let Some((full_path, rel_path, language, current_content)) = store::file_info_at(idx) else {
         local_history_state().update(|s| {
             s.loaded_key = Some((idx, action));
             s.file_idx = idx;
@@ -1179,7 +1169,7 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(language_for_diff(language));
+                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries = entries;
                 s.selected_id = selected_id;
@@ -1192,7 +1182,7 @@ fn load_local_history_for(idx: usize, action: String) {
                 s.loaded_key = Some((idx, action));
                 s.file_idx = idx;
                 s.rel_path = rel_path;
-                s.language = Some(language_for_diff(language));
+                s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
                 s.current_content = current_content;
                 s.entries.clear();
                 s.selected_id = None;
@@ -1819,9 +1809,9 @@ fn load_git_modal_for(idx: usize, action: String) {
     git_state().update(|s| {
         s.loaded_key = Some((idx, action));
         s.file_idx = idx;
+        s.language = Some(crate::highlighter::editor_language_name(&full_path, language).into());
         s.full_path = full_path;
         s.rel_path = rel_path;
-        s.language = Some(language_for_diff(language));
         s.current_content = current_content;
         s.commits = commits;
         s.selected_commit = selected_commit;
@@ -2432,6 +2422,7 @@ pub fn git_modal() -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use open_deveco_core::LanguageId;
     use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
@@ -2777,6 +2768,9 @@ mod tests {
         let prev = app_services();
         let mock = Arc::new(MockServices(state));
         set_app_services(AppServices {
+            plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
+            plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
+            syntax: Arc::new(open_deveco_core::NoSyntax),
             lsp: mock.clone(),
             project: mock.clone(),
             build: mock.clone(),

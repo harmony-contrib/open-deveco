@@ -4,4 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Standalone plugin hosts and Wasm guests need only the shared plugin protocol.
+default = ["ide"]
+ide = []
+
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true

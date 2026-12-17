@@ -70,6 +70,7 @@ pub fn debug_panel() -> impl IntoElement {
                                             DebugBackendKind::ArktsDap => "arkts-dap",
                                             DebugBackendKind::LldbDap => "lldb-dap",
                                             DebugBackendKind::ArkCdp => "ark-cdp",
+                                            DebugBackendKind::Plugin => "plugin-dap",
                                         };
                                         let state = match snap.status {
                                             DebugSessionStatus::Starting => "Starting".to_owned(),

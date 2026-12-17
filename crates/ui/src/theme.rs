@@ -3,7 +3,7 @@
 use nsh_base::theme_overrides;
 use nsh_core::prelude::*;
 
-const DEVECO_THEME_JSON: &str = r##"{
+pub(crate) const DEVECO_THEME_JSON: &str = r##"{
   "cssVars": {
     "theme": {
       "radius": "6px"
@@ -73,6 +73,32 @@ pub(crate) const WARNING: AdaptiveColor = AdaptiveColor::rgb(0x8b5500, 0xf9c46b)
 /// 在根组件初始化时应用 DevEco 风格主题 Token。
 pub fn apply_ide_theme() {
     set_tokens(theme_overrides(DEVECO_THEME_JSON).expect("invalid built-in IDE theme"));
+}
+
+pub(crate) fn active_plugin_theme(
+    catalog: &open_deveco_core::plugin::Catalog,
+) -> Option<&open_deveco_core::plugin::Theme> {
+    let id = catalog.active_theme.as_ref()?;
+    catalog.themes.iter().find(|theme| &theme.id == id)
+}
+
+pub(crate) fn apply_plugin_theme(catalog: &open_deveco_core::plugin::Catalog) {
+    let Some(theme) = active_plugin_theme(catalog) else {
+        return apply_ide_theme();
+    };
+    let json = serde_json::json!({
+        "cssVars": {"light": theme.colors, "dark": theme.colors}
+    });
+    match theme_overrides(&json.to_string()) {
+        Ok(overrides) => {
+            let base = theme_overrides(DEVECO_THEME_JSON).expect("invalid built-in IDE theme");
+            set_tokens(overrides.over(&base));
+        }
+        Err(err) => {
+            log::warn!("Failed to apply theme {}: {err}", theme.id);
+            apply_ide_theme();
+        }
+    }
 }
 
 #[cfg(test)]

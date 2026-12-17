@@ -1,0 +1,41 @@
+id = "open-deveco.arkts"
+name = "ArkTS Language Services"
+description = "ArkTS, TypeScript, JavaScript and Harmony configuration support with optional Oxk formatting and linting."
+names = { zh-CN = "ArkTS 语言服务", zh-TW = "ArkTS 語言服務", ru = "Языковые службы ArkTS" }
+descriptions = { zh-CN = "支持 ArkTS、TypeScript、JavaScript 和鸿蒙工程配置。可用 Oxk 格式化和检查代码。", zh-TW = "支援 ArkTS、TypeScript、JavaScript 和鴻蒙專案設定。可使用 Oxk 格式化並檢查程式碼。", ru = "Поддержка ArkTS, TypeScript, JavaScript и конфигурации HarmonyOS. Форматирование и анализ кода с помощью Oxk." }
+version = "1.0.0"
+schema_version = 1
+api_version = "^1.5"
+permissions = []
+
+[[languages]]
+id = "open-deveco.arkts.native"
+name = "ArkTS Language Server"
+targets = ["arkts", "typescript"]
+priority = 0
+adapter = "arkts-lsp"
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol"]
+
+[[languages]]
+id = "open-deveco.arkts.resources"
+name = "Harmony Resource Intelligence"
+targets = ["json5"]
+priority = 0
+adapter = "arkts-lsp"
+methods = ["diagnostics", "completion", "hover", "definition", "references"]
+
+[[languages]]
+id = "open-deveco.arkts.format"
+name = "Oxk Formatter"
+targets = ["arkts", "typescript", "json5"]
+priority = 0
+adapter = "oxk-format"
+methods = ["format"]
+
+[[languages]]
+id = "open-deveco.arkts.lint"
+name = "Oxk Linter"
+targets = ["arkts"]
+priority = -10
+adapter = "oxk-lint"
+methods = ["diagnostics", "codeAction"]

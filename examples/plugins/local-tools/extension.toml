@@ -1,0 +1,32 @@
+id = "example.local-tools"
+version = "0.1.0"
+name = "Local developer tools"
+description = "Only actions mapped in your user profile appear in the menus."
+schema_version = 1
+api_version = "^1.2"
+permissions = ["extension.debug.adapter", "extension.mcp.server", "extension.run.task", "extension.test.runner", "extension.vcs.action"]
+
+[[extensions]]
+point = "debug.adapter"
+id = "example.local-tools.debug.adapter"
+version = 1
+
+[[extensions]]
+point = "mcp.server"
+id = "example.local-tools.mcp.server"
+version = 1
+
+[[extensions]]
+point = "run.task"
+id = "example.local-tools.run.task"
+version = 1
+
+[[extensions]]
+point = "test.runner"
+id = "example.local-tools.test.runner"
+version = 1
+
+[[extensions]]
+point = "vcs.action"
+id = "example.local-tools.vcs.action"
+version = 1

@@ -9,6 +9,8 @@ pub enum DebugBackendKind {
     ArktsDap,
     LldbDap,
     ArkCdp,
+    /// 使用用户配置的本机 DAP 适配器。
+    Plugin,
 }
 
 /// 源码断点（1-based 行号）。

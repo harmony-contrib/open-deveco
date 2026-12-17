@@ -1,0 +1,727 @@
+//! Local package installer and isolated Wasm component host.
+//! UI-independent. Privileged host tools are separate from Wasm execution.
+mod annotations;
+mod dependency;
+mod editor;
+mod events;
+mod host_api;
+mod lifecycle;
+mod package;
+pub mod point;
+mod refactor;
+mod registry;
+mod runtime;
+mod service;
+mod source;
+mod storage;
+pub mod tools;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use api::{Catalog, Context, PluginService, Release, Request, Response};
+pub use lifecycle::{Lifecycle, LifecycleKind};
+pub use open_deveco_core::plugin as api;
+use package::Package;
+pub use package::PluginManifest;
+use registry::{Entry, Record, Registry, remove_copy, writer_lock};
+use runtime::Runtime;
+pub use source::package_digest;
+use source::{Import, Sources};
+
+/// Read named syntax nodes for the supplied document. The host owns parser selection.
+pub type SyntaxReader =
+    Arc<dyn Fn(&str, &str) -> Result<Vec<api::host::SyntaxNode>, String> + Send + Sync>;
+
+/// One host per application profile. Management is serialized. Readers only
+/// take a short lock to clone a snapshot, including during package compilation.
+pub struct PluginHost {
+    dir: PathBuf,
+    sources: Sources,
+    current: Arc<RwLock<Arc<Registry>>>,
+    syntax: OnceLock<SyntaxReader>,
+    closes: OnceLock<std::sync::mpsc::SyncSender<Arc<Registry>>>,
+    events: OnceLock<std::sync::mpsc::SyncSender<api::host::HostEvent>>,
+    writer: Mutex<()>,
+    engine: OnceLock<Result<Runtime, String>>,
+    lifecycle: OnceLock<lifecycle::Observer>,
+    on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl PluginHost {
+    pub fn open(dir: PathBuf) -> Result<Self, String> {
+        Self::open_with_sources(dir, &[])
+    }
+
+    /// Open a profile with an explicit, trusted TOML configuration. Each
+    /// `[[sources]]` entry binds an exact plugin `id` to an absolute
+    /// `directory` and a 32-byte Ed25519 `public_key` in hexadecimal.
+    /// No source directory is read until a scan, update or signed reload.
+    pub fn open_with_sources(dir: PathBuf, bytes: &[u8]) -> Result<Self, String> {
+        let sources = Sources::parse(bytes)?;
+        fs::create_dir_all(dir.join("packages")).map_err(|e| e.to_string())?;
+        let current = Registry::load(&dir)?;
+        Ok(Self {
+            dir,
+            sources,
+            current: Arc::new(RwLock::new(Arc::new(current))),
+            syntax: OnceLock::new(),
+            closes: OnceLock::new(),
+            events: OnceLock::new(),
+            writer: Mutex::new(()),
+            engine: OnceLock::new(),
+            lifecycle: OnceLock::new(),
+            on_change: OnceLock::new(),
+        })
+    }
+
+    /// Install trusted language manifests embedded by the application.
+    /// Only the enabled state is persisted. Executable paths remain host-owned.
+    pub fn with_builtin_languages(mut self, manifests: &[&str]) -> Result<Self, String> {
+        let mut next = (*self.snapshot()).clone();
+        for text in manifests {
+            let manifest = PluginManifest::builtin(text)?;
+            if next
+                .builtins
+                .insert(manifest.id.clone(), Arc::new(manifest))
+                .is_some()
+            {
+                return Err("Duplicate built-in plugin ID".into());
+            }
+        }
+        // Ignore only the colliding package for this host. Preserve the
+        // installation and approvals on disk for unrelated embedding hosts.
+        let conflicts: Vec<_> = next
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let package = entry.package.as_ref().ok()?;
+                next.check_reserved(&package.manifest)
+                    .err()
+                    .map(|reason| (id.clone(), reason))
+            })
+            .collect();
+        for (id, reason) in conflicts {
+            log::warn!("Ignoring installed plugin {id}: {reason}");
+            next.entries.insert(id, Entry::new(Err(reason)));
+        }
+        next.rebuild()?;
+        self.current = Arc::new(RwLock::new(Arc::new(next)));
+        Ok(self)
+    }
+
+    /// Compare the active project and grant snapshot immediately before a tool runs.
+    pub fn workspace_matches(&self, root: &Path, generation: u64) -> bool {
+        let snapshot = self.snapshot();
+        snapshot.workspace.as_deref() == Some(root.as_os_str())
+            && snapshot.catalog.generation == generation
+    }
+
+    /// Bind an optional syntax provider. It must never reenter a guest.
+    pub fn set_syntax_reader(&self, reader: SyntaxReader) -> Result<(), String> {
+        self.syntax
+            .set(reader)
+            .map_err(|_| "Syntax reader already registered".into())
+    }
+
+    /// Notify the embedding application to release services belonging to retired plugins.
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
+        self.on_change
+            .set(Box::new(callback))
+            .map_err(|_| "Plugin callback already set".into())
+    }
+
+    fn snapshot(&self) -> Arc<Registry> {
+        self.current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn runtime(&self) -> Result<&Runtime, String> {
+        self.engine
+            .get_or_init(Runtime::new)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn update<T>(
+        &self,
+        change: impl FnOnce(&mut Registry) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| "Plugin writer interrupted")?;
+        let previous = self.snapshot();
+        let file = writer_lock(&self.dir, &previous.index)?;
+        let mut next = (*previous).clone();
+        let result = change(&mut next)?;
+        if next.catalog.generation == previous.catalog.generation {
+            next.rebuild()?;
+        }
+        next.index.commit(&self.dir)?;
+        let mut active = self.current.write().unwrap_or_else(|e| e.into_inner());
+        next.project = active.project.clone();
+        if active.catalog.generation != previous.catalog.generation {
+            // A workspace switch during compilation invalidates any in-flight calls.
+            next.workspace = active.workspace.clone();
+            next.catalog = active.catalog.clone();
+            for entry in next.entries.values_mut() {
+                entry.compiled = Arc::default();
+            }
+            next.rebuild()?;
+        }
+        let next = Arc::new(next);
+        let previous = std::mem::replace(&mut *active, next.clone());
+        drop(active);
+        let mut changed = previous.index.records != next.index.records
+            || previous.index.disabled_builtins != next.index.disabled_builtins;
+        let mut cleanup = Ok(());
+        for (id, old) in &previous.entries {
+            if next
+                .entries
+                .get(id)
+                .is_none_or(|new| !Arc::ptr_eq(&new.compiled, &old.compiled))
+            {
+                changed = true;
+                old.cancel();
+                let record = &previous.index.records[id];
+                if !next.entries.contains_key(id) {
+                    cleanup = storage::remove(&self.dir, id, record);
+                }
+                if !next
+                    .index
+                    .records
+                    .values()
+                    .any(|r| r.digest == record.digest)
+                {
+                    remove_copy(&self.dir, record);
+                }
+            }
+        }
+        drop(file);
+        drop(writer);
+        if changed && let Some(callback) = self.on_change.get() {
+            callback();
+        }
+        self.notify_lifecycle(&previous, &next);
+        cleanup?;
+        Ok(result)
+    }
+
+    fn import(
+        &self,
+        state: &mut Registry,
+        import: Import,
+        replace: Option<&str>,
+    ) -> Result<String, String> {
+        let Import {
+            source,
+            package,
+            pin,
+        } = import;
+        let manifest = &package.manifest;
+        let id = manifest.id.clone();
+        state.check_reserved(manifest)?;
+        let mut workspaces = std::collections::BTreeSet::new();
+        let enabled = if let Some(old) = replace {
+            if id != old {
+                return Err("Reload cannot change the plugin ID".into());
+            }
+            // New capabilities always need renewed user consent.
+            if state.entries[old].package.as_ref().is_ok_and(|p| {
+                manifest.host == p.manifest.host
+                    && manifest
+                        .permissions
+                        .iter()
+                        .all(|perm| p.manifest.permissions.contains(perm))
+            }) {
+                workspaces.clone_from(&state.index.records[old].workspaces);
+                state.index.records[old].enabled
+            } else {
+                false
+            }
+        } else {
+            if state.entries.contains_key(&id) {
+                return Err(format!("Already installed: {id}"));
+            }
+            manifest.permissions.is_empty()
+        };
+        let settings = state
+            .index
+            .records
+            .get(&id)
+            .map(|record| record.settings.clone())
+            .unwrap_or_default();
+        manifest.effective_settings(&settings).map_err(|error| {
+            format!("Incompatible settings for {id}: {error}. Reset preferences before reloading.")
+        })?;
+        let compiled = package
+            .component()
+            .map(|b| self.runtime()?.compile(b))
+            .transpose()?;
+        let mut storage_id = state
+            .index
+            .records
+            .get(&id)
+            .and_then(|r| r.storage_id.clone());
+        if storage_id.is_none()
+            && manifest
+                .permissions
+                .iter()
+                .any(|perm| perm == "storage.private")
+        {
+            storage_id = Some(storage::allocate(&self.dir)?);
+        }
+        let record = Record {
+            pin,
+            storage_id,
+            source: source.into_os_string(),
+            digest: package.digest.clone(),
+            enabled,
+            workspaces,
+            settings,
+        };
+        let packages = self.dir.join("packages");
+        // Check the proposed registrations before publishing a copy.
+        let mut entry = Entry::new(Ok(&package));
+        if let Some(compiled) = compiled {
+            entry.compiled = Arc::new(OnceLock::from(Ok(compiled)));
+        }
+        state.entries.insert(id.clone(), entry);
+        state.index.records.insert(id.clone(), record);
+        state.rebuild()?;
+        package.persist(&packages)?;
+        Ok(id)
+    }
+
+    fn compiled<'a>(
+        &self,
+        snapshot: &'a Registry,
+        id: &str,
+    ) -> Result<&'a runtime::Compiled, String> {
+        snapshot.entries[id]
+            .compiled
+            .get_or_init(|| {
+                let digest = &snapshot.index.records[id].digest;
+                let package = Package::read(&self.dir.join("packages").join(digest))?;
+                if &package.digest != digest {
+                    return Err("Package fingerprint mismatch".into());
+                }
+                self.runtime()?
+                    .compile(package.component().ok_or("Missing plugin component")?)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn dispatch_from(
+        &self,
+        mut req: Request,
+        event: Option<&api::host::HostEvent>,
+    ) -> Result<Response, String> {
+        let snapshot = self.snapshot();
+        let catalog = &snapshot.catalog;
+        if req.generation != 0 && req.generation != catalog.generation {
+            return Err("Stale plugin invocation".into());
+        }
+        req.generation = catalog.generation;
+        let context = Context {
+            filename: req.target.clone(),
+            editor_view: if req.kind == "editor" {
+                req.command.clone()
+            } else {
+                String::new()
+            },
+            language: req.language.clone(),
+            has_selection: !req.selection.is_empty(),
+            is_dir: req.data["is_dir"].as_bool().unwrap_or(false),
+            read_only: req.data["read_only"].as_bool().unwrap_or(false),
+        };
+        let mut annotation = false;
+        let id = match req.kind.as_str() {
+            "command" => {
+                let location = req.data["location"].as_str().unwrap_or("commandPalette");
+                catalog
+                    .actions(location, &context)
+                    .into_iter()
+                    .find(|action| action.command.id == req.command && action.enabled)
+                    .ok_or("Command is not available in this context")?
+                    .command
+                    .plugin_id
+            }
+            "extension" | "editor" => {
+                let ext = catalog
+                    .extensions
+                    .iter()
+                    .find(|e| {
+                        e.id == req.command
+                            && e.executable
+                            && match e.point.as_str() {
+                                "plugin.service" | "refactor.provider" => false,
+                                "ui.editor" => req.kind == "editor" && e.version == 1,
+                                _ => req.kind == "extension",
+                            }
+                    })
+                    .ok_or("Unknown executable contribution")?;
+                if ext.point == "ide.events" {
+                    events::authorize(catalog, ext, &mut req)?;
+                } else if ext.point == "plugin.events" {
+                    events::authorize_plugin(catalog, ext, event, &mut req)?;
+                } else if ext.point == "ui.editorAnnotations" {
+                    annotations::authorize(ext, &mut req)?;
+                    annotation = true;
+                } else if req.kind == "extension"
+                    && matches!(
+                        req.data["point"].as_str(),
+                        Some("ide.events" | "plugin.events" | "ui.editorAnnotations")
+                    )
+                {
+                    return Err("Reserved IDE event payload".into());
+                }
+                ext.plugin_id.clone()
+            }
+            "refactor" => refactor::authorize(catalog, &mut req)?,
+            kind => catalog
+                .languages
+                .iter()
+                .find(|l| l.id == req.language && l.providers.iter().any(|p| p == kind))
+                .ok_or("Unknown language provider")?
+                .plugin_id
+                .clone(),
+        };
+        let entry = &snapshot.entries[&id];
+        let manifest = &entry.package.as_ref().map_err(Clone::clone)?.manifest;
+        // Ignore caller-supplied settings even for trusted embedding applications.
+        req.settings = catalog
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == id && plugin.enabled)
+            .ok_or("Inactive plugin")?
+            .values
+            .clone();
+        if req.kind == "extension" {
+            // Generic providers receive only an explicit payload, never ambient editor context.
+            if !annotation {
+                req.target.clear();
+                req.text.clear();
+            }
+            req.language.clear();
+            req.line = 0;
+            req.column = 0;
+            req.selection.clear();
+        }
+        if matches!(req.kind.as_str(), "definition" | "references" | "rename")
+            && !manifest
+                .languages
+                .iter()
+                .any(|language| language.id == req.language && language.workspace)
+            && let Some(params) = req.data.as_object_mut()
+        {
+            params.remove("workspaceDocuments");
+        }
+        let is_editor = req.kind == "editor";
+        let editable = is_editor && editor::authorize(manifest, &mut req)?;
+        if is_editor
+            && req.data["event"] == "submit"
+            && !catalog.actions("commandPalette", &context).iter().any(|a| {
+                a.enabled && a.command.plugin_id == id && req.data["action"] == a.command.id
+            })
+        {
+            return Err("Editor action unavailable in this view".into());
+        }
+        if (req.kind == "command" || is_editor)
+            && let Some(panel) = req.data.get("panel").filter(|v| !v.is_null())
+        {
+            let panel_id = panel
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or("Missing panel ID")?;
+            if !manifest.commands.iter().any(|cmd| cmd.id == panel_id)
+                && !manifest.extensions.iter().any(|ext| ext.id == panel_id)
+            {
+                return Err("Panel does not belong to this command's plugin".into());
+            }
+            if let Some(tab) = panel.get("tab")
+                && !tab.as_str().is_some_and(package::valid_id)
+            {
+                return Err("Invalid panel tab".into());
+            }
+            let fields = panel
+                .get("values")
+                .and_then(|v| v.as_object())
+                .ok_or("Missing panel values")?;
+            if fields.len() > 16
+                || fields.iter().any(|(key, value)| {
+                    key.is_empty()
+                        || key.len() > 128
+                        || !value.is_boolean() && value.as_str().is_none_or(|s| s.len() > 4096)
+                })
+            {
+                return Err("Invalid panel values".into());
+            }
+        }
+        let granted = |permission: &str| manifest.permissions.iter().any(|p| p == permission);
+        if !granted("editor.read-selection") {
+            req.selection.clear();
+        }
+        if !granted("editor.read-document") {
+            req.text.clear();
+        }
+        let (ticket, storage) = if granted("storage.private") {
+            let (ticket, values) =
+                storage::Ticket::begin(&self.dir, &id, &snapshot.index.records[&id])?;
+            (Some(ticket), Some(values))
+        } else {
+            (None, None)
+        };
+        let source = annotation.then(|| req.text.clone());
+        let is_command = req.kind == "command";
+        let call = api::storage::Call {
+            request: req,
+            storage,
+        };
+        let api::storage::Reply {
+            response: reply,
+            storage,
+        } = self.invoke_component(&snapshot, &id, call)?;
+        if let Some(text) = source {
+            annotations::check_reply(manifest, &text, &reply)?;
+        }
+        if is_editor {
+            editor::check_reply(&reply, editable)?;
+        }
+        if reply.replace_selection.is_some()
+            && (!is_command
+                || context.read_only
+                || !context.has_selection
+                || !granted("editor.replace-selection"))
+        {
+            return Err("Selection edit not permitted".into());
+        }
+        if let Some(values) = storage {
+            ticket
+                .ok_or("Missing storage.private permission")?
+                .commit(self, &snapshot, values)?;
+        }
+        Ok(reply)
+    }
+}
+
+impl PluginService for PluginHost {
+    fn workspace_matches(&self, root: &Path, generation: u64) -> bool {
+        PluginHost::workspace_matches(self, root, generation)
+    }
+
+    fn catalog(&self) -> Arc<Catalog> {
+        self.snapshot().catalog.clone()
+    }
+
+    fn grammar_bytes(&self, generation: u64, language: &str) -> Result<Arc<[u8]>, String> {
+        let current = self.current.read().unwrap_or_else(|e| e.into_inner());
+        let catalog = &current.catalog;
+        if generation != catalog.generation {
+            return Err("Stale grammar request".into());
+        }
+        let lang = catalog
+            .languages
+            .iter()
+            .find(|lang| lang.id == language && !lang.grammar_wasm.is_empty())
+            .ok_or("No active Wasm grammar for this language")?;
+        if !catalog.has_permission(&lang.plugin_id, "editor.read-document") {
+            return Err("Missing editor.read-document permission".into());
+        }
+        let loaded = current.entries[&lang.plugin_id]
+            .package
+            .as_ref()
+            .map_err(Clone::clone)?;
+        loaded
+            .grammars
+            .get(&lang.grammar_wasm)
+            .cloned()
+            .ok_or_else(|| "Missing installed grammar".into())
+    }
+
+    fn set_workspace(&self, root: Option<&Path>) {
+        let workspace = root
+            .filter(|p| p.is_absolute())
+            .map(|p| p.as_os_str().to_owned());
+        let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
+        if current.workspace == workspace {
+            return;
+        }
+        let mut next = (**current).clone();
+        next.workspace = workspace;
+        next.project = None;
+        for (id, entry) in &mut next.entries {
+            if !next.index.records[id].workspaces.is_empty()
+                || entry
+                    .package
+                    .as_ref()
+                    .is_ok_and(|p| p.manifest.host.persistent)
+            {
+                entry.compiled = Arc::default();
+            }
+        }
+        // All identifiers, even in currently inactive workspaces, were
+        // checked at publication. A workspace change only filters the view.
+        next.rebuild().expect("validated plugin registry");
+        for (id, old) in &current.entries {
+            if !Arc::ptr_eq(&next.entries[id].compiled, &old.compiled) {
+                old.cancel();
+            }
+        }
+        let next = Arc::new(next);
+        let previous = std::mem::replace(&mut *current, next.clone());
+        drop(current);
+        if let Some(callback) = self.on_change.get() {
+            callback();
+        }
+        self.notify_closed(&previous);
+        self.notify_lifecycle(&previous, &next);
+    }
+
+    fn set_project(&self, root: &Path, project: Option<api::host::Project>) {
+        let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
+        if current.workspace.as_deref() == Some(root.as_os_str()) && current.project != project {
+            Arc::make_mut(&mut *current).project = project;
+        }
+    }
+
+    fn enable_in_workspace(&self, id: &str, generation: u64) -> Result<(), String> {
+        self.update(|state| {
+            if generation != state.catalog.generation {
+                return Err("Plugin or workspace changed before approval".into());
+            }
+            let workspace = state.workspace.clone().ok_or("No active workspace")?;
+            state
+                .entries
+                .get(id)
+                .ok_or("Unknown plugin")?
+                .package
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let record = state.index.records.get_mut(id).ok_or("Unknown plugin")?;
+            record.enabled = false;
+            record.workspaces.insert(workspace);
+            Ok(())
+        })
+    }
+
+    fn install(&self, dir: &Path) -> Result<String, String> {
+        self.update(|state| self.import(state, self.sources.local(dir)?, None))
+    }
+
+    fn available_updates(&self) -> Result<Vec<Release>, String> {
+        self.sources.updates(&self.snapshot().index.records)
+    }
+
+    fn install_release(&self, release: &Release) -> Result<(), String> {
+        self.update(|state| {
+            let previous = state.index.records.get(&release.id);
+            let (verified, import) = self.sources.signed(&release.id, previous)?;
+            if verified != *release
+                || verified.installed_version.as_ref() == Some(&verified.version)
+            {
+                return Err("Release changed. Refresh the list of available plugins.".into());
+            }
+            let replace = previous.map(|_| release.id.as_str());
+            self.import(state, import, replace).map(|_| ())
+        })
+    }
+
+    fn reload(&self, id: &str) -> Result<(), String> {
+        self.update(|state| {
+            let record = state.index.records.get(id).ok_or("Unknown plugin")?;
+            let import = if record.pin.is_some() {
+                self.sources.signed(id, Some(record))?.1
+            } else {
+                self.sources.local(Path::new(&record.source))?
+            };
+            self.import(state, import, Some(id)).map(|_| ())
+        })
+    }
+
+    fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.update(|state| {
+            if state.builtins.contains_key(id) {
+                if enabled {
+                    state.index.disabled_builtins.remove(id);
+                } else {
+                    state.index.disabled_builtins.insert(id.to_owned());
+                }
+                return Ok(());
+            }
+            let record = state.index.records.get_mut(id).ok_or("Unknown plugin")?;
+            let entry = state.entries.get_mut(id).ok_or("Unknown plugin")?;
+            if enabled {
+                entry.package.as_ref().map_err(Clone::clone)?;
+            }
+            if !enabled {
+                entry.compiled = Arc::default();
+            }
+            record.workspaces.clear();
+            record.enabled = enabled;
+            Ok(())
+        })
+    }
+
+    fn set_settings(
+        &self,
+        id: &str,
+        generation: u64,
+        mut values: BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        self.update(|state| {
+            if generation != state.catalog.generation {
+                return Err("Plugin settings changed. Reopen preferences and try again.".into());
+            }
+            let loaded = state
+                .entries
+                .get(id)
+                .ok_or("Unknown plugin")?
+                .package
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let manifest = &loaded.manifest;
+            manifest.effective_settings(&values)?;
+            for field in &manifest.settings {
+                if values.get(&field.key) == Some(&field.default) {
+                    values.remove(&field.key);
+                }
+            }
+            state
+                .index
+                .records
+                .get_mut(id)
+                .ok_or("Unknown plugin")?
+                .settings = values;
+            Ok(())
+        })
+    }
+
+    fn set_theme(&self, id: Option<&str>) -> Result<(), String> {
+        self.update(|state| {
+            if id.is_some_and(|id| !state.catalog.themes.iter().any(|t| t.id == id)) {
+                return Err("Unknown plugin theme".into());
+            }
+            state.index.theme = id.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    fn uninstall(&self, id: &str) -> Result<(), String> {
+        self.update(|state| {
+            state.entries.remove(id).ok_or("Unknown plugin")?;
+            state.index.records.remove(id);
+            Ok(())
+        })
+    }
+
+    fn invoke(&self, request: Request) -> Result<Response, String> {
+        self.dispatch_from(request, None)
+    }
+}

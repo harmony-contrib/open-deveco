@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-open-deveco-core.workspace = true
+open-deveco-core = { workspace = true, features = ["ide"] }
 nsh-core.workspace = true
 nsh-base.workspace = true
 log.workspace = true

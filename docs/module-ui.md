@@ -10,8 +10,8 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/ArkTS 语言高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
-| [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | `ArkTsHighlighter` 增量行级高亮器（通过 `register_language` / `register_highlighter` 覆盖 `import`/`from`/`as`、包名字符串、装饰器与 ArkTS 类型关键字） |
+| [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/语法高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
+| [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | 通过 `SyntaxService` 注册内置和插件语法，在 NSH 后台高亮任务中将语法捕获映射为逐行色块及主题颜色 |
 | [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
@@ -28,6 +28,10 @@
 
 ---
 
+[设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
+
+[plugins/](../crates/ui/src/plugins/) 管理安装、工作区授权、主题选择、命令面板和右键交互。以 App 为异步任务所有者，按注册表代号、文档和选区验证延迟返回的编辑。通过 [PluginService](module-core.md#4-插件协议) 读取贡献和调度命令。
+
 ## 2. 协作者开发指南
 
 1. **NSH 响应式规则**：
@@ -38,3 +42,60 @@
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
 3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`F2`，弹窗输入后多文件安全应用 `WorkspaceEdit` 并写入本地历史快照）、Code Actions（编辑器 `Mod+.` 或菜单）、Signature Help（输入 `(` / `,` 自动浮层）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
+
+[工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。
+
+[工具交互](../crates/ui/src/store/tools.rs) 通过 `core::plugin::ToolService` 展示和取消已授权动作，界面只处理动作 ID 与结果。工作台支持主菜单、右键菜单、交互式工具窗口、快捷选择、可配置的文件及文件夹图标。跨文件编辑通过一次状态更新应用，用户可从“代码”菜单撤销最近一组仍有效的插件修改。
+
+
+[后台请求](../crates/ui/src/store/requests.rs) 按操作类型在后台调度。每类同时保留一个执行中的请求和最新的待执行请求，连续输入时合并分析、补全、悬浮提示、签名和符号搜索。打开文件、主编辑器输入、对同一文件的分屏输入、格式化与保存都会触发诊断、折叠和大纲刷新。返回结果须匹配当前文件路径、原始缓冲区快照和适用的插件版本。返回欢迎页时撤销待处理请求并关闭工作区语言服务。
+
+## 3. 插件编辑器与预览
+
+[自定义编辑器](../crates/ui/src/plugins/custom_editor.rs) 在工作区的主编辑器上方提供「源码」与匹配视图的切换按钮。插件可声明 `ui.editor` 版本 1 的可执行扩展点。以下配置为 `.demo` 文件及名为 `Demofile` 的文件添加视图。
+
+```toml
+[[extensions]]
+point = "ui.editor"
+id = "example.forms.card"
+version = 1
+executable = true
+config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], editable = true, default = false }
+```
+
+- 插件需申请 `editor.read-document`。启用 `editable` 并取得 `editor.edit-document` 授权后可提交全文替换。文件名精确匹配，扩展名忽略 ASCII 大小写。超过 512 KiB 的文档继续使用源码编辑器。
+- 若配置 `default = true`，进入匹配文件时优先打开首个获权的默认视图。用户可随时切回源码。同一文件内输入文本不会重新切换视图。
+- 宿主调用 `kind = "editor"` 的请求，以扩展 ID 作为 `command`。打开、内容变更、提交与关闭分别对应 `data.event` 的 `open`、`refresh`、`submit`、`close`。关闭时只发元数据。切换文件、关闭视图或插件失效时，未完成的响应失效。
+- 插件通过 `Response.data.panel` 返回与工具窗口相同的行、表单字段及同插件命令 ID 列表。按钮提交在 `data.action` 传命令 ID，在 `data.panel` 传视图 ID 与 `values`。只有提交事件允许通过 `Response.data.editor.text` 返回完整文本。
+- 用 `when = 'editor.view == "example.forms.card"'` 将操作限定在该视图，用 `enable_when = '!editor.readOnly'` 控制可写条件。界面显示按钮和宿主提交时都会核对条件。
+- 写回前复核授权、插件代号、原文件、编辑器修订号及原文。原 NSH 编辑器始终保留，写回作为一次可撤销编辑进入原缓冲区。保存沿用现有文件写入与本地历史流程。
+
+### 插件测试和变更面板
+
+[结果面板](../crates/ui/src/store/tools/results.rs)按测试组或暂存状态展示结果。运行单个用例只更新原组内的同名行。用户开启保存时发现后，已授权的 Wasm 订阅在保存事件处理完毕时刷新当前报告。后台刷新不会选中面板。本机调试绑定使用用户指定的名称。版本控制结果只能跳转到工程文件列表中的路径，文件比较沿用现有 Git 弹窗。操作字段和例子见[本机工具](module-plugin.md#发现运行和调试单个测试)。
+
+## 4. 语法高亮
+
+主编辑器、分屏、本地历史与 Git 对比都通过 [SyntaxService](../crates/core/src/syntax.rs) 选择语法。内置解析器按文件路径匹配，即使语言服务器未启动，也能区分 TypeScript、TSX、JavaScript、JSX 等语法。插件语法使用 `plugin:<language.id>` 请求同一服务。只提供关键字的语言保留轻量逐行着色。
+
+[捕获映射](../crates/ui/src/highlighter/captures.rs) 校验 UTF-8 字节边界，优先保留嵌套范围中更精确的捕获。主题的 `syntax` 可以设置 `function.method` 等具体作用域。匹配时先查完整作用域，再查逐级父作用域，最后回落到已有通用颜色键。主编辑器和分屏通过[主题颜色缓存](../crates/ui/src/highlighter/overlay.rs)复用后台的同一次解析结果。切换文件、修改内容或重载插件时，仅当语言、原文与注册表版本一致才采用结果。
+
+内置文档的高亮上限为 2 MiB，插件文档为 512 KiB。主题自定义颜色最多覆盖 64 KiB 以内文档的 512 个区间，超出后仍使用常规语法颜色。
+
+### 编辑器内的语法操作与插件标记
+
+[编辑器标记](../crates/ui/src/plugins/annotations.rs)在主编辑器上使用 NSH 的行内块、行号栏和文本区间着色。输入后等待 90 毫秒再处理，只保留正在处理的一次和最新一次请求。源文件超过 512 KiB 时不请求标记。切换文件、打开插件编辑器或撤销授权后，原来的按钮和异步结果均失效。
+
+- ArkTS、TypeScript、TSX、JavaScript、JSX 以及提供对应语法查询的插件语言可在右键菜单中选择包含光标的语法对象和缩进块，或从括号跳转到配对位置。语法查询返回 UTF-8 字节区间。可运行对象要求插件具有 `editor.read-document` 权限，只可调用同插件的命令。启动时复查命令面板的条件，传入 `line`、`column` 及从原文提取的 `data.name`。
+- 可执行扩展点 `ui.editorAnnotations` 版本 1 需要 `editor.read-document`，通过 `config.extensions` 或 `config.filenames` 指定匹配的文件。宿主通过 `target` 和 `text` 传入文件名和当前缓冲区，支持返回至多 256 个 `data.annotations`。每项位置使用从零开始的行号和 UTF-16 列号。声明 `kind = "lens"` 时，`title` 是可见文本，声明同插件 `command` 后才可点击。`gutter` 标记行号栏，`decoration` 使用半开区间，需要 `end_line` 和 `end_column`。这两种标记均支持 `#rrggbb` 颜色。
+- 支持通过 `targets` 为既有语言附加提供者。启停后刷新原生文件的语法与诊断。插件重命名仍需预览，内容修改先进入可撤销的内存缓冲区，由用户保存。工程索引和改写范围由语言服务再次验证。
+
+## 5. 插件事件、授权和工具窗口
+
+[事件适配器](../crates/ui/src/plugins/events.rs)向获准的 `ide.events` 订阅者串行发送工作区激活、文档打开与关闭、激活与失活、首次脏标记、文本变化、保存、构建开始和完成及调试状态变化。文档事件只传文件名。构建事件携带 `operation`，完成时另有 `success`。调试事件只携带 `state`。工作区关闭事件由宿主发出。设置页显示插件申请的具体读写范围和 HTTPS 主机。内置包支持全局启停。
+
+工具窗口的 `config` 或命令响应 `data.panel` 可用 `tabs` 声明 1 至 8 个标签。各标签使用唯一字符串 `id` 和 `title`，可独立声明 `text`、`rows`、`fields` 和 `actions`。切换时保留各自的草稿。提交时只传当前标签的 `data.panel.tab`、窗口的 `data.panel.id` 和该标签的 `data.panel.values`。响应重排标签时仍按 ID 恢复原标签。
+
+## 插件 API 1.6
+
+通过代码菜单或主编辑器右键菜单选择适用的重构。申请预览时保留原始文档和授权代次，参数变化使旧结果失效。确认后按事务更新缓冲区，保留最多 20 批撤销记录及 16 MiB 历史预算。用户编辑相关文件会使旧历史失效。测试报告可筛选未完全覆盖的文件、导航或重跑。工具菜单中的版本控制窗口可选择提供方，写操作分预览和确认两步。

@@ -5,6 +5,10 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod plugins;
+mod tools;
+mod vcs;
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -17,7 +21,6 @@ use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
 use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
-use open_deveco_lsp::LspManager;
 use open_deveco_preview::ArkPreviewService;
 use open_deveco_profiler::ArkProfilerService;
 use open_deveco_project::ProjectManager;
@@ -65,12 +68,22 @@ fn assemble_services() -> AppServices {
         device.configure_toolchain(&toolchain);
     }
 
+    let dap = Arc::new(DapManager::new());
+    let plugins::Services {
+        plugins,
+        lsp,
+        syntax,
+        plugin_tools,
+    } = plugins::assemble(dap.clone(), project.clone());
     AppServices {
-        lsp: Arc::new(LspManager::new()),
+        plugins,
+        syntax,
+        plugin_tools,
+        lsp,
         project,
         build: Arc::new(BuildRunner::new()),
         device,
-        dap: Arc::new(DapManager::new()),
+        dap,
         preview: Arc::new(ArkPreviewService::new()),
         profiler: Arc::new(ArkProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
@@ -83,6 +96,15 @@ fn assemble_services() -> AppServices {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--syntax-worker")) {
+        return match open_deveco_syntax::serve_worker() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let services = assemble_services();
     log::info!(
         "Open-DevEco initialized (log level: {}, log dir: {})",
@@ -94,6 +116,16 @@ fn main() -> ExitCode {
         return match inspect_shell_state(&services) {
             Ok(state) => {
                 println!("Open-DevEco NSH (GPUI) desktop shell initialized (headless):");
+                let catalog = services.plugins.catalog();
+                println!(
+                    "  plugins  : {} active, {} installed",
+                    catalog.plugins.iter().filter(|p| p.enabled).count(),
+                    catalog.plugins.len()
+                );
+                println!(
+                    "  syntax   : {} Tree-sitter languages",
+                    services.syntax.languages().len()
+                );
                 println!("  lsp      : {}", state.lsp_backend);
                 println!("  project  : {}", state.project_backend);
                 println!("  build    : {}", state.build_backend);
@@ -152,7 +184,10 @@ mod tests {
         assert_eq!(state.rs_backend, "rs-manager(ohrs+cargo+rust-analyzer)");
         assert_eq!(state.cpp_backend, "cpp-manager(cmake+clangd+lldb)");
         assert_eq!(state.preview_backend, "preview-service(arkui-ast+rich)");
-        assert_eq!(state.profiler_backend, "profiler-service(cpuprofile+faultlog)");
+        assert_eq!(
+            state.profiler_backend,
+            "profiler-service(cpuprofile+faultlog)"
+        );
     }
 
     #[test]
@@ -179,7 +214,9 @@ mod tests {
             let bytes = fs::read(&full)
                 .unwrap_or_else(|err| panic!("missing icon asset {}: {err}", full.display()));
             assert!(
-                bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" && &bytes[12..16] == b"IHDR",
+                bytes.len() >= 24
+                    && &bytes[0..8] == b"\x89PNG\r\n\x1a\n"
+                    && &bytes[12..16] == b"IHDR",
                 "{} is not a valid PNG file",
                 full.display()
             );

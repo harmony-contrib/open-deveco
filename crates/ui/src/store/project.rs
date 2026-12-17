@@ -14,7 +14,11 @@ pub fn current_screen() -> AppScreen {
 pub fn window_title() -> String {
     state().with(|s| match s.screen {
         AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
-        AppScreen::Workspace => format!("Open-DevEco — {} ({})", s.project.name, s.project.root.display()),
+        AppScreen::Workspace => format!(
+            "Open-DevEco — {} ({})",
+            s.project.name,
+            s.project.root.display()
+        ),
     })
 }
 
@@ -77,9 +81,8 @@ pub fn open_project_dialog() {
             Ok(None) => {}
             Err(err) => {
                 state().update(|s| {
-                    s.welcome_notice = Some(
-                        format!("{}: {err}", nsh_core::t!("status.err_open_dialog")).into(),
-                    );
+                    s.welcome_notice =
+                        Some(format!("{}: {err}", nsh_core::t!("status.err_open_dialog")).into());
                 });
             }
         }
@@ -105,14 +108,11 @@ pub fn import_and_open_project(folder: PathBuf) {
         }
     };
 
-    let toolchain = state().with(|s| s.toolchain.clone());
-    let _ = services.lsp.configure_workspace(&project.root, &toolchain);
-
     let db_err = services.project.save_recent_project(&project).err();
     let scanned = services.project.list_project_files(&project.root);
 
-    let (tree_nodes, mut files, collapsed_dirs) = match scanned {
-        Ok(items) => build_tree_and_files(&project.root, items),
+    let items = match scanned {
+        Ok(items) => items,
         Err(err) => {
             state().update(|s| {
                 s.welcome_notice =
@@ -122,10 +122,18 @@ pub fn import_and_open_project(folder: PathBuf) {
         }
     };
 
+    let toolchain = state().with(|s| s.toolchain.clone());
+    release_workspace_documents(&services);
+    services.plugins.set_workspace(Some(&project.root));
+    services
+        .plugins
+        .set_project(&project.root, Some((&project).into()));
+    crate::plugins::workspace_changed();
+    services.lsp.configure_workspace(&project.root, &toolchain);
+    let (tree_nodes, mut files, collapsed_dirs) = build_tree_and_files(&project.root, items);
     let initial_file_idx = pick_initial_file_index(&files);
     let mut open_tabs = Vec::new();
     let mut active_file_index = None;
-    let mut initial_diagnostics = Vec::new();
     let mut initial_log = format!(
         "[project] Opened {} ({} entries)",
         project.root.display(),
@@ -136,15 +144,9 @@ pub fn import_and_open_project(folder: PathBuf) {
         if let Some(entry) = files.get_mut(idx) {
             match services.project.read_project_file(&entry.full_path) {
                 Ok(text) => {
-                    let _ = services.lsp.open_document(
-                        &entry.full_path,
-                        entry.language,
-                        &text,
-                    );
-                    initial_diagnostics = services
+                    let _ = services
                         .lsp
-                        .lint_document(&entry.full_path, &text)
-                        .unwrap_or_default();
+                        .open_document(&entry.full_path, entry.language, &text);
                     entry.content = Some(text.into());
                     open_tabs.push(idx);
                     active_file_index = Some(idx);
@@ -176,24 +178,12 @@ pub fn import_and_open_project(folder: PathBuf) {
         .index_resources(&project.root)
         .unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
-    let initial_outline = active_file_index
-        .and_then(|idx| files.get(idx))
-        .and_then(|f| {
-            f.content
-                .as_ref()
-                .and_then(|c| services.project.extract_outline(&f.full_path, c.as_str()).ok())
-        })
-        .unwrap_or_default();
     let watch_err = services.project.watch_workspace(&project.root).err();
     let ohpm_modules = services
         .project
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
-    let git_branch = services
-        .project
-        .git_branch(&project.root)
-        .ok()
-        .flatten();
+    let git_branch = services.project.git_branch(&project.root).ok().flatten();
 
     let root_display = project.root.display().to_string();
 
@@ -213,15 +203,8 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.rename_draft.clear();
         s.rename_error = None;
         s.resources = resources;
-        s.outline = initial_outline;
-        s.diagnostics = initial_diagnostics;
         s.pending_jump = None;
-        if let Some(idx) = active_file_index {
-            if let Some(file) = s.files.get(idx).cloned() {
-                let content = file.content.clone().unwrap_or_default();
-                refresh_active_lsp_analysis(&services, s, &file.full_path, content.as_str());
-            }
-        }
+        refresh_active_lsp_analysis(&services, s);
         s.ohpm_modules = ohpm_modules;
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
@@ -258,6 +241,7 @@ pub fn import_and_open_project(folder: PathBuf) {
             push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
         }
     });
+    super::lsp::update_plugin_inventory();
 }
 
 pub(super) fn build_tree_and_files(
@@ -268,6 +252,7 @@ pub(super) fn build_tree_and_files(
     let mut files = Vec::new();
     let mut collapsed_dirs = Vec::new();
 
+    let catalog = app_services().plugins.catalog();
     for item in items {
         let node_id: SharedString = item.relative_path.clone().into();
         if item.is_dir {
@@ -286,8 +271,8 @@ pub(super) fn build_tree_and_files(
             });
         } else {
             let file_idx = files.len();
-            let lang = item.language.unwrap_or(LanguageId::TypeScript);
             let full_path = root.join(&item.relative_path);
+            let lang = LanguageId::from_path(&full_path, &catalog);
             files.push(FileEntry {
                 full_path,
                 path: item.relative_path.into(),
@@ -304,7 +289,7 @@ pub(super) fn build_tree_and_files(
                 depth: item.depth,
                 is_dir: false,
                 file_index: Some(file_idx),
-                language: item.language,
+                language: (lang != LanguageId::PlainText).then_some(lang),
             });
         }
     }
@@ -329,7 +314,12 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
     }
     files
         .iter()
-        .position(|f| matches!(f.language, LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript))
+        .position(|f| {
+            matches!(
+                f.language,
+                LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript
+            )
+        })
         .or_else(|| (!files.is_empty()).then_some(0))
 }
 
@@ -387,7 +377,45 @@ pub fn close_clone_repo_modal() {
     state().update(|s| s.show_clone_repo_modal = false);
 }
 
+fn release_workspace_documents(services: &AppServices) {
+    super::requests::cancel_all();
+    state().update(|s| {
+        if s.screen != AppScreen::Workspace {
+            return;
+        }
+        for file in s.open_tabs.iter().filter_map(|&i| s.files.get(i)) {
+            if let Err(err) = services.lsp.close_document(&file.full_path) {
+                log::warn!("LSP close: {err}");
+            }
+        }
+        services
+            .lsp
+            .set_workspace_files(&s.project.root, Vec::new());
+        s.refactoring = None;
+        s.plugin_preview = None;
+        s.show_rename_symbol_modal = false;
+        s.plugin_undo = None;
+        s.workspace_symbol_query.clear();
+        s.workspace_symbol_results.clear();
+        s.show_workspace_symbol_modal = false;
+        s.outline.clear();
+        s.diagnostics.clear();
+        s.folding_ranges.clear();
+        s.signature_help = None;
+        s.code_actions.clear();
+        s.show_code_actions_modal = false;
+        s.reference_results.clear();
+    });
+}
+
 pub fn back_to_welcome() {
+    let services = app_services();
+    release_workspace_documents(&services);
+    if let Err(error) = services.lsp.shutdown() {
+        log::warn!("LSP shutdown: {error}");
+    }
+    services.plugins.set_workspace(None);
+    crate::plugins::workspace_changed();
     state().update(|s| {
         s.screen = AppScreen::Welcome;
     });
@@ -514,7 +542,12 @@ pub fn cycle_selected_module() {
             .unwrap_or(0);
         s.selected_module = choices[next_idx].clone().into();
         s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.module_switched"), s.selected_module).into(),
+            format!(
+                "{}{}",
+                nsh_core::t!("status.module_switched"),
+                s.selected_module
+            )
+            .into(),
         );
     });
 }
@@ -564,12 +597,15 @@ pub fn open_resource_entry(entry: ResourceEntry) {
             }
             s.active_file_index = Some(idx);
             s.status_message = StatusText::Custom(
-                format!("{} ({}:{})", entry.resource_expr, entry.qualifier, entry.line).into(),
+                format!(
+                    "{} ({}:{})",
+                    entry.resource_expr, entry.qualifier, entry.line
+                )
+                .into(),
             );
         } else {
-            s.status_message = StatusText::Custom(
-                format!("{} -> {}", entry.resource_expr, entry.value).into(),
-            );
+            s.status_message =
+                StatusText::Custom(format!("{} -> {}", entry.resource_expr, entry.value).into());
         }
     });
 }
@@ -586,7 +622,73 @@ pub fn refresh_workspace_tree() {
     refresh_workspace_tree_inner("[project] Workspace tree refreshed");
 }
 
+/// A normal watcher refresh preserves editor buffers. A user-confirmed
+/// branch switch also reloads clean tabs from the new checkout.
+pub(crate) fn refresh_after_branch_switch() {
+    refresh_workspace_tree();
+    let services = app_services();
+    let project = services.project.clone();
+    let root = current_project_root();
+    let source = root.clone();
+    let previous = state().with(|s| {
+        s.open_tabs
+            .iter()
+            .filter_map(|i| s.files.get(*i))
+            .filter(|f| !f.dirty)
+            .map(|f| (f.full_path.clone(), f.content.clone()))
+            .collect::<std::collections::HashMap<_, _>>()
+    });
+    let paths = previous.keys().cloned().collect::<Vec<_>>();
+    crate::plugins::background_task(
+        move |_| {
+            let branch = project.git_branch(&source).map_err(|e| e.to_string())?;
+            let mut loaded = Vec::new();
+            for path in paths {
+                match project.read_project_file(&path) {
+                    Ok(text) => loaded.push((path, text)),
+                    Err(err) => log::warn!("Failed to reload {}: {err}", path.display()),
+                }
+            }
+            Ok((branch, loaded))
+        },
+        move |result| {
+            if root != current_project_root() || current_screen() != AppScreen::Workspace {
+                return;
+            }
+            let (branch, loaded) = match result {
+                Ok(value) => value,
+                Err(err) => {
+                    set_status_custom(err);
+                    return;
+                }
+            };
+            state().update(|s| {
+                s.git_branch = branch;
+                for (path, text) in loaded {
+                    if let Some((idx, file)) = s
+                        .files
+                        .iter_mut()
+                        .enumerate()
+                        .find(|(_, f)| f.full_path == path && !f.dirty)
+                        && s.open_tabs.contains(&idx)
+                        && previous.get(&path) == Some(&file.content)
+                    {
+                        if let Err(err) = services.lsp.change_document(&path, file.language, &text)
+                        {
+                            log::warn!("LSP checkout refresh failed: {err}");
+                        }
+                        file.content = Some(text.into());
+                    }
+                }
+                s.plugin_undo = None;
+                refresh_active_lsp_analysis(&services, s);
+            });
+        },
+    );
+}
+
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
+    super::tools::invalidate_coverage();
     let services = app_services();
     let log_owned = log_msg.to_owned();
     let root = state().with(|s| s.project.root.clone());
@@ -614,7 +716,9 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
 
         for nf in &mut new_files {
             if let Some(prev) = old_by_path.iter().find(|o| o.full_path == nf.full_path) {
-                nf.content = prev.content.clone();
+                if prev.dirty || old_tabs.contains(&nf.full_path) {
+                    nf.content = prev.content.clone();
+                }
                 nf.dirty = prev.dirty;
                 nf.pinned = prev.pinned;
             }
@@ -624,14 +728,21 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
+            } else if let Err(err) = services.lsp.close_document(&p) {
+                log::warn!("LSP removed document: {err}");
             }
         }
-        let next_active =
-            old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
+        let next_active = old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
         s.tree_nodes = tree_nodes;
         s.files = new_files;
+        if s.plugin_undo
+            .as_mut()
+            .is_some_and(|undo| !undo.rebind(&s.files))
+        {
+            s.plugin_undo = None;
+        }
         s.open_tabs = next_tabs;
         s.active_file_index = next_active;
         s.split_file_index = next_split;
@@ -639,8 +750,13 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
             s.split_mode = None;
         }
         s.resources = resources;
+        s.refactoring = None;
+        s.plugin_preview = None;
+        s.workspace_symbol_results.clear();
+        s.reference_results.clear();
         push_log(s, log_owned);
     });
+    super::lsp::update_plugin_inventory();
 }
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
@@ -716,7 +832,10 @@ pub fn commit_new_entry() {
         format!("{parent}/{name}")
     };
     let rel_path = PathBuf::from(&rel_str);
-    if let Err(err) = services.project.create_project_entry(&root, &rel_path, is_dir) {
+    if let Err(err) = services
+        .project
+        .create_project_entry(&root, &rel_path, is_dir)
+    {
         state().update(|s| {
             s.new_entry_error =
                 Some(format!("{}: {err}", nsh_core::t!("status.err_create_failed")).into());
@@ -761,7 +880,10 @@ pub fn commit_delete_entry() {
     let Some(rel) = target else {
         return;
     };
-    match services.project.delete_project_entry(&root, Path::new(&rel)) {
+    match services
+        .project
+        .delete_project_entry(&root, Path::new(&rel))
+    {
         Ok(()) => {
             state().update(|s| {
                 s.delete_target_rel = None;
@@ -782,4 +904,3 @@ pub fn commit_delete_entry() {
         }
     }
 }
-

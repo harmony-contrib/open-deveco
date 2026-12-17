@@ -1,0 +1,519 @@
+//! Results are scoped to one authorization snapshot. Never open a path
+//! supplied by a runner directly. Resolve it against the current project.
+use super::{coverage, launch_operation, launch_tool, tool_running};
+use crate::{
+    controls::{secondary_button, secondary_icon_button},
+    i18n::tr,
+    icons::Lucide,
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use open_deveco_core::plugin::{ChangeKind, TestRequest, TestStatus, ToolAction, ToolReport};
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Default, Clone)]
+struct Last(Option<Arc<(ToolAction, ToolReport)>>);
+
+#[derive(Default, Clone)]
+struct Watch {
+    runner: Option<(u64, String)>,
+    pending: bool,
+}
+
+pub(super) fn watching(action: &ToolAction) -> bool {
+    global::<Watch>().with(|w| {
+        w.runner
+            .as_ref()
+            .is_some_and(|(generation, id)| action.generation == *generation && action.id == *id)
+    })
+}
+
+pub(super) fn stop_watch() {
+    global::<Watch>().set(Watch::default());
+}
+
+pub(crate) fn test_document_saved(generation: u64, event: &str) {
+    if global::<Watch>().with_untracked(|w| w.runner.is_none()) {
+        return;
+    }
+    if let Some(current) = live()
+        && current.0.generation == generation
+        && watching(&current.0)
+        && current.0.discovery_events.iter().any(|id| id == event)
+    {
+        global::<Watch>().update(|w| w.pending = true);
+        flush_watch();
+    }
+}
+
+// Coalesce saves while an earlier request is running. Refresh only the
+// displayed report, never a local process or a retired plugin.
+pub(super) fn flush_watch() {
+    if !global::<Watch>().with_untracked(|w| w.pending) || tool_running() {
+        return;
+    }
+    global::<Watch>().update(|w| w.pending = false);
+    if let Some(current) = live()
+        && watching(&current.0)
+        && !current.0.discovery_events.is_empty()
+    {
+        super::start(current.0.clone(), TestRequest::Discover, true);
+    }
+}
+
+fn merge_case(previous: &mut ToolReport, incoming: ToolReport, suite: &str, name: &str) -> bool {
+    let (ToolReport::Tests { cases }, ToolReport::Tests { cases: mut updates }) =
+        (previous, incoming)
+    else {
+        return false;
+    };
+    if updates.len() != 1 || updates[0].suite != suite || updates[0].name != name {
+        return false;
+    }
+    let Some(target) = cases
+        .iter_mut()
+        .find(|c| c.suite == suite && c.name == name)
+    else {
+        return false;
+    };
+    *target = updates.remove(0);
+    true
+}
+
+pub(super) fn publish(action: ToolAction, operation: &TestRequest, report: ToolReport) {
+    if let TestRequest::RunCase { suite, name } = operation {
+        global::<Last>().update(|last| {
+            if let Some(current) = last.0.as_mut()
+                && current.0.id == action.id
+                && current.0.generation == action.generation
+            {
+                let (_, previous) = Arc::make_mut(current);
+                if !merge_case(previous, report, suite, name) {
+                    log::warn!("Test result no longer matches the selected case");
+                }
+            }
+        });
+    } else {
+        if !watching(&action) || matches!(report, ToolReport::Coverage { .. }) {
+            stop_watch();
+        }
+        global::<Last>().set(Last(Some(Arc::new((action, report)))));
+    }
+}
+
+pub(super) fn clear_coverage() {
+    if current_coverage().is_some() {
+        global::<Last>().set(Last::default());
+    }
+}
+
+pub(super) fn current_coverage() -> Option<Arc<(ToolAction, ToolReport)>> {
+    global::<Last>()
+        .with(|v| v.0.clone())
+        .filter(|v| matches!(v.1, ToolReport::Coverage { .. }))
+}
+
+pub(super) fn live() -> Option<Arc<(ToolAction, ToolReport)>> {
+    let value = global::<Last>().with(|v| v.0.clone())?;
+    if crate::plugins::catalog().generation != value.0.generation
+        || store::current_screen() != store::AppScreen::Workspace
+    {
+        return None;
+    }
+    let root = store::current_project_root();
+    app_services()
+        .plugin_tools
+        .actions(&root)
+        .iter()
+        .any(|current| current.generation == value.0.generation && current.id == value.0.id)
+        .then_some(value)
+}
+
+pub(crate) fn has_report() -> bool {
+    live().is_some()
+}
+
+pub(super) fn navigate(action: &ToolAction, file: &str, line: u32, diff: bool) {
+    if live().is_none_or(|v| v.0.id != action.id || v.0.generation != action.generation) {
+        return;
+    }
+    let item = store::state().with(|s| {
+        s.files
+            .iter()
+            .enumerate()
+            .find(|(_, f)| {
+                f.full_path
+                    .strip_prefix(&s.project.root)
+                    .is_ok_and(|p| p == std::path::Path::new(file))
+            })
+            .map(|(i, f)| (i, f.full_path.clone()))
+    });
+    if let Some((idx, path)) = item {
+        if diff {
+            store::open_git_stub(idx, "git_compare");
+        } else {
+            store::open_diagnostic_location(path, line, 1);
+        }
+    } else {
+        store::set_status_custom(nsh_core::t!("plugin_tools.file_missing"));
+    }
+}
+
+struct Row<'a> {
+    label: String,
+    case: Option<(&'a str, &'a str)>,
+    detail: &'a str,
+    state: &'static str,
+    file: Option<&'a str>,
+    line: u32,
+    diff: bool,
+    change: Option<&'a open_deveco_core::plugin::VcsChange>,
+}
+
+fn groups(report: &ToolReport, failures: bool) -> BTreeMap<String, Vec<Row<'_>>> {
+    let mut groups = BTreeMap::<String, Vec<Row>>::new();
+    match report {
+        ToolReport::Coverage { .. } => (),
+        ToolReport::Tests { cases } => {
+            for case in cases {
+                if failures && case.status != TestStatus::Failed {
+                    continue;
+                }
+                let key = match case.status {
+                    TestStatus::Discovered => "plugin_tools.discovered",
+                    TestStatus::Passed => "plugin_tools.passed",
+                    TestStatus::Failed => "plugin_tools.failed_case",
+                    TestStatus::Skipped => "plugin_tools.skipped",
+                };
+                let mut label = case.name.clone();
+                if let Some(ms) = case.duration_ms {
+                    label.push_str(&format!("  ·  {ms} ms"));
+                }
+                if let Some(file) = &case.file {
+                    label.push_str(&format!("  ·  {file}:{}", case.line.unwrap_or(1)));
+                }
+                groups.entry(case.suite.clone()).or_default().push(Row {
+                    label,
+                    case: Some((&case.suite, &case.name)),
+                    detail: &case.message,
+                    state: key,
+                    file: case.file.as_deref(),
+                    line: case.line.unwrap_or(1),
+                    diff: false,
+                    change: None,
+                });
+            }
+        }
+        ToolReport::Changes { changes } => {
+            for change in changes {
+                let key = match change.status {
+                    ChangeKind::Modified => "plugin_tools.modified",
+                    ChangeKind::Added => "plugin_tools.added",
+                    ChangeKind::Deleted => "plugin_tools.deleted",
+                    ChangeKind::Renamed => "plugin_tools.renamed",
+                    ChangeKind::Copied => "plugin_tools.copied",
+                    ChangeKind::Conflicted => "plugin_tools.conflicted",
+                    ChangeKind::Untracked => "plugin_tools.untracked",
+                };
+                let group = if change.staged {
+                    "plugin_tools.staged"
+                } else {
+                    "plugin_tools.unstaged"
+                };
+                let label = change
+                    .previous
+                    .as_ref()
+                    .map_or_else(|| change.path.clone(), |p| format!("{p} → {}", change.path));
+                groups.entry(nsh_core::t!(group)).or_default().push(Row {
+                    label,
+                    case: None,
+                    detail: &change.message,
+                    state: key,
+                    file: (change.status != ChangeKind::Deleted).then_some(&change.path),
+                    line: 1,
+                    diff: change.status != ChangeKind::Untracked,
+                    change: Some(change),
+                });
+            }
+        }
+    }
+    groups
+}
+
+fn row_view(action: &ToolAction, row: Row<'_>, debuggers: &[ToolAction]) -> impl IntoElement {
+    let mut line = view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2();
+    let status = row.state;
+    let front = button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            text(tr(status))
+                .text_size(px(12.0))
+                .text_color(move || match status {
+                    "plugin_tools.failed_case" | "plugin_tools.conflicted" => theme().destructive,
+                    "plugin_tools.passed" => crate::theme::SUCCESS,
+                    _ => theme().ring,
+                }),
+        )
+        .child(
+            text(SharedString::from(row.label))
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
+        );
+    if let Some(path) = row.file {
+        let key = action.clone();
+        let file = path.to_owned();
+        line = line.child(front.on_press(move || navigate(&key, &file, row.line, false)));
+        if row.diff {
+            let key = action.clone();
+            let file = path.to_owned();
+            line = line.child(secondary_button(tr("plugin_tools.compare"), move || {
+                navigate(&key, &file, 1, true)
+            }));
+        }
+    } else {
+        line = line.child(front);
+    }
+    if let Some(change) = row.change {
+        line = line.child(crate::plugins::vcs::file_actions(action, change));
+    }
+    if let Some((suite, name)) = row.case {
+        if action.test_cases {
+            let key = action.clone();
+            let select = TestRequest::RunCase {
+                suite: suite.into(),
+                name: name.into(),
+            };
+            line = line.child(
+                secondary_icon_button(Lucide::Play, tr("plugin_tools.run_case"), move || {
+                    launch_operation(key.clone(), select.clone());
+                })
+                .disabled(tool_running),
+            );
+        }
+        for debugger in debuggers.iter().filter(|tool| {
+            tool.generation == action.generation
+                && tool.test_debug.as_ref().is_some_and(|binding| {
+                    binding.runner == action.id && binding.suite == suite && binding.name == name
+                })
+        }) {
+            let key = debugger.clone();
+            let title = SharedString::from(format!(
+                "{} · {}",
+                nsh_core::t!("plugin_tools.debug_case"),
+                key.title
+            ));
+            line = line.child(
+                secondary_icon_button(Lucide::Bug, title, move || {
+                    launch_tool(key.clone());
+                })
+                .disabled(tool_running),
+            );
+        }
+    }
+    let mut result = view().flex_col().w_full().child(line);
+    if !row.detail.is_empty() {
+        result = result.child(
+            text(SharedString::from(row.detail.to_owned()))
+                .px_3()
+                .text_size(px(12.0))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    result
+}
+
+#[derive(Clone)]
+struct Snapshot(Option<Arc<(ToolAction, ToolReport)>>);
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn report_panel() -> impl IntoElement {
+    let filter = signal(false);
+    let current = computed(|| Snapshot(live()));
+    dynamic(move || {
+        let Some(snapshot) = current.get().0 else {
+            return text(tr("plugin_tools.no_results")).into_element();
+        };
+        let (action, report) = snapshot.as_ref();
+        if let ToolReport::Coverage { files } = report {
+            return coverage::panel(action, files).into_element();
+        }
+        let replay = action.clone();
+        let mut header = view()
+            .px_3()
+            .py_1()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                text(SharedString::from(action.title.clone()))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(view().flex_1());
+        if let ToolReport::Changes { changes } = report {
+            header = header.child(crate::plugins::vcs::report_actions(action, changes));
+        }
+        if let ToolReport::Tests { cases } = report {
+            if action.test_coverage {
+                let runner = action.clone();
+                header = header.child(
+                    secondary_button(tr("coverage.run"), move || {
+                        store::run_coverage(runner.clone())
+                    })
+                    .disabled(tool_running),
+                );
+            }
+            let n = cases
+                .iter()
+                .filter(|c| c.status == TestStatus::Failed)
+                .count();
+            header = header
+                .child(
+                    text(SharedString::from(format!(
+                        "{}  {n}/{}",
+                        nsh_core::t!("plugin_tools.failed_case"),
+                        cases.len()
+                    )))
+                    .text_size(px(12.0)),
+                )
+                .child(secondary_button(
+                    tr(if filter.get() {
+                        "plugin_tools.all"
+                    } else {
+                        "plugin_tools.failures"
+                    }),
+                    move || filter.update(|f| *f = !*f),
+                ));
+        }
+        header = header.child(
+            secondary_icon_button(Lucide::RefreshCw, tr("plugin_tools.rerun"), move || {
+                launch_tool(replay.clone())
+            })
+            .disabled(tool_running),
+        );
+        let mut body = view().p_2().w_full().flex_col().gap_1();
+        let debuggers = app_services()
+            .plugin_tools
+            .actions(&store::current_project_root())
+            .into_iter()
+            .filter(|tool| tool.debugger && tool.test_debug.is_some())
+            .collect::<Vec<_>>();
+        let grouped = groups(report, filter.get());
+        if grouped.is_empty() {
+            body = body.child(text(tr("plugin_tools.no_results")));
+        }
+        if !action.discovery_events.is_empty() {
+            let runner = action.clone();
+            body = body.child(secondary_button(
+                tr(if watching(action) {
+                    "plugin_tools.stop_watch"
+                } else {
+                    "plugin_tools.watch"
+                }),
+                move || {
+                    if watching(&runner) {
+                        stop_watch();
+                    } else {
+                        global::<Watch>().set(Watch {
+                            runner: Some((runner.generation, runner.id.clone())),
+                            pending: false,
+                        });
+                    }
+                },
+            ));
+        }
+        for (group, rows) in grouped {
+            let open = signal(true);
+            let label = format!("{group}  ({})", rows.len());
+            body = body.child(
+                button()
+                    .w_full()
+                    .px_1()
+                    .py_1()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .on_press(move || open.update(|v| *v = !*v))
+                    .child(crate::controls::lucide_icon(
+                        move || {
+                            if open.get() {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronRight
+                            }
+                        },
+                        13.0,
+                        || color(theme().muted_foreground),
+                    ))
+                    .child(
+                        text(SharedString::from(label))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            );
+            let mut list = view().w_full().pl_3().flex_col().gap_1();
+            for row in rows {
+                list = list.child(row_view(action, row, &debuggers));
+            }
+            body = body.child(list.style_when(move || !open.get(), |s| s.hidden()));
+        }
+        view()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(header)
+            .child(scroll().w_full().flex_1().min_h(px(0.0)).child(body))
+            .into_element()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerun_keeps_other_suites_and_only_replaces_the_selected_case() {
+        let tests = |rows: serde_json::Value| {
+            serde_json::from_value::<ToolReport>(
+                serde_json::json!({"kind": "tests", "cases": rows}),
+            )
+            .unwrap()
+        };
+        let mut tree = tests(serde_json::json!([
+            {"suite":"one","name":"same","status":"failed"},
+            {"suite":"two","name":"same","status":"discovered"}
+        ]));
+        let update = tests(serde_json::json!([{"suite":"two","name":"same","status":"passed"}]));
+        assert!(!merge_case(&mut tree, update.clone(), "one", "same"));
+        assert!(merge_case(&mut tree, update, "two", "same"));
+        assert_eq!(groups(&tree, true).len(), 1);
+        let all = groups(&tree, false);
+        assert_eq!(all["one"][0].state, "plugin_tools.failed_case");
+        assert_eq!(all["two"][0].state, "plugin_tools.passed");
+    }
+}

@@ -41,11 +41,42 @@ pub fn set_log_level(level: LogRecordLevel) {
     });
 }
 
-pub fn open_settings_modal() {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPage {
+    Appearance,
+    Plugins,
+    Toolchains,
+    Logging,
+}
+
+pub fn settings_page() -> SettingsPage {
+    state().with(|s| s.settings_page)
+}
+
+pub fn select_settings_page(page: SettingsPage) {
     state().update(|s| {
-        s.toolchain_draft = s.toolchain.clone();
+        if !s.show_settings_modal {
+            s.toolchain_draft = s.toolchain.clone();
+        }
+        s.settings_page = page;
         s.show_settings_modal = true;
     });
+}
+
+pub fn open_preferences() {
+    select_settings_page(SettingsPage::Appearance);
+}
+
+pub fn open_plugin_settings() {
+    select_settings_page(SettingsPage::Plugins);
+}
+
+pub fn open_toolchain_settings() {
+    select_settings_page(SettingsPage::Toolchains);
+}
+
+pub fn toolchain_changed() -> bool {
+    state().with(|s| s.toolchain_draft != s.toolchain)
 }
 
 pub fn close_settings_modal() {
@@ -59,9 +90,9 @@ pub fn show_settings_modal() -> bool {
 }
 
 pub fn set_settings_window_open(open: bool) {
-    if open {
-        open_settings_modal();
-    } else {
+    if open && !show_settings_modal() {
+        open_preferences();
+    } else if !open {
         close_settings_modal();
     }
 }
@@ -140,7 +171,7 @@ pub fn save_toolchain_modal() {
         Ok(()) => {
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
-            let _ = services.lsp.configure_workspace(&root, &draft);
+            services.lsp.configure_workspace(&root, &draft);
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = false;

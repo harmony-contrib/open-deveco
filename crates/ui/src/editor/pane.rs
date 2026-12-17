@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use nsh_base::editor::{
-    Editor, EditorApi, EditorCodeActionRequest, EditorCompletionItem, EditorCompletionKind,
-    EditorCompletionRequest, EditorDecoration, EditorDefinitionRequest, EditorDefinitionTrigger,
-    EditorDiagnostic, EditorDiagnosticSeverity, EditorFoldRange, EditorGutterMark,
-    EditorGutterPlacement, EditorHoverEvent, EditorOverviewRulerLane, EditorOverviewRulerMark,
-    EditorPosition, EditorRange, EditorSelection,
+    EditorApi, EditorCodeActionRequest, EditorCompletionItem, EditorCompletionKind,
+    EditorCompletionRequest, EditorContextMenuEvent, EditorDecoration, EditorDefinitionRequest,
+    EditorDefinitionTrigger, EditorDiagnostic, EditorDiagnosticSeverity, EditorFoldRange,
+    EditorGutterMark, EditorGutterPlacement, EditorHoverEvent, EditorOverviewRulerLane,
+    EditorOverviewRulerMark, EditorPosition, EditorRange, EditorSelection,
 };
 use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
@@ -18,6 +18,7 @@ use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, TextPosit
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
+use crate::plugins::{self, EditorTarget, Target};
 use crate::store::{self, SplitDirection};
 
 use super::tab_menu::tab_context_menu_items;
@@ -38,10 +39,16 @@ pub fn editor_pane() -> impl IntoElement {
             |item, _| {
                 let idx = item.get_untracked();
                 let selected = move || store::active_file_index() == Some(idx);
-                let file_icon = match store::tab_language(idx) {
+                let fallback = match store::tab_language(idx) {
                     Some(LanguageId::Json5) => Lucide::Braces,
                     _ => Lucide::FileCode,
                 };
+                let file_icon = plugins::file_icon(
+                    move || store::tab_label(idx),
+                    fallback,
+                    None,
+                    |tint| color(tint.unwrap_or_else(|| theme().ring)),
+                );
                 let tab_pill = view()
                     .relative()
                     .h(px(36.0))
@@ -71,13 +78,7 @@ pub fn editor_pane() -> impl IntoElement {
                         move || store::is_tab_pinned(idx),
                         || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
                     ))
-                    .child(lucide_icon(file_icon, 13.5, move || {
-                        if file_icon == Lucide::Braces {
-                            color(crate::theme::WARNING)
-                        } else {
-                            color(theme().ring)
-                        }
-                    }))
+                    .child(file_icon)
                     .child(
                         nsh_base::button()
                             .selected(selected)
@@ -129,7 +130,9 @@ pub fn editor_pane() -> impl IntoElement {
                             .bg(move || theme().ring)
                     }));
 
-                with_context_menu(tab_pill, tab_context_menu_items(idx))
+                let mut items = tab_context_menu_items(idx);
+                items.push(plugins::menu_items("editorTab.context", Target::Tab(idx)));
+                with_context_menu(tab_pill, items)
             },
         )),
     );
@@ -206,7 +209,7 @@ pub fn editor_pane() -> impl IntoElement {
                             .child(
                                 resizable_panel()
                                     .min_size(px(140.0))
-                                    .child(primary_editor_view()),
+                                    .child(plugins::editor_workspace(primary_editor_view())),
                             )
                             .child(
                                 resizable_panel()
@@ -318,21 +321,30 @@ fn to_editor_decorations(breakpoints: Vec<u32>, paused_line: Option<u32>) -> Vec
 }
 
 fn primary_editor_view() -> impl IntoElement {
-    let editor_ref = component_ref::<Editor>();
-    let jump_ref = editor_ref.clone();
+    let editor_ref = EditorTarget::Primary.mount();
+    let syntax = EditorTarget::Primary.syntax();
+    let coverage = store::coverage_decorations(false);
+    let debug_marks = computed(|| {
+        (
+            store::active_file_breakpoints(),
+            store::active_debug_paused_line(),
+        )
+    });
+    let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if let Some((line, col)) = store::take_pending_jump() {
+            // A source location must never transfer focus to a hidden buffer.
+            plugins::show_source();
             store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
-                api.focus();
             }
         }
     });
-    let comp_ref = editor_ref.clone();
-    let def_ref = editor_ref.clone();
+    let comp_ref = editor_ref;
+    let def_ref = editor_ref;
 
     view()
         .relative()
@@ -354,11 +366,15 @@ fn primary_editor_view() -> impl IntoElement {
                 .language(move || Some(store::active_editor_language()))
                 .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
                 .decorations(move || {
-                    to_editor_decorations(
-                        store::active_file_breakpoints(),
-                        store::active_debug_paused_line(),
-                    )
+                    let (breakpoints, paused_line) = debug_marks.get();
+                    let mut decorations = coverage.get();
+                    decorations.extend(to_editor_decorations(breakpoints, paused_line));
+                    decorations.extend(syntax.get());
+                    decorations.extend(plugins::annotations::decorations());
+                    decorations
                 })
+                .blocks(plugins::annotations::blocks)
+                .render_block(plugins::annotations::render)
                 .fold_ranges(move || {
                     Some(
                         store::active_folding_ranges()
@@ -380,10 +396,16 @@ fn primary_editor_view() -> impl IntoElement {
                     "-".into(),
                 ])
                 .accessibility_label(tr("editor.code_editor"))
+                .on_focus(|| EditorTarget::Primary.focused())
+                .on_context_menu(|event: &EditorContextMenuEvent| {
+                    plugins::editor_menu(EditorTarget::Primary, event);
+                })
                 .on_change(move |next: &SharedString| {
+                    EditorTarget::Primary.changed(None);
                     store::update_active_content(next.clone());
                 })
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                    EditorTarget::Primary.changed(Some(selections));
                     if let Some(primary) = selections.last() {
                         store::set_editor_cursor(primary.head.line, primary.head.column);
                         store::set_editor_cursor_pos(
@@ -406,48 +428,48 @@ fn primary_editor_view() -> impl IntoElement {
                     });
                 })
                 .on_completion_request(move |req: &EditorCompletionRequest| {
-                    let items: Vec<EditorCompletionItem> =
-                        store::request_completions(req.position.line, req.position.column)
-                            .into_iter()
-                            .map(|item| {
-                                let mut ed_item = EditorCompletionItem::new(item.label);
-                                ed_item.kind = Some(to_editor_completion_kind(item.kind));
-                                ed_item.detail = item.detail.map(Into::into);
-                                ed_item.documentation = item.documentation.map(Into::into);
-                                ed_item.insert_text = item.insert_text.map(Into::into);
-                                ed_item
-                            })
-                            .collect();
-                    if let Some(api) = comp_ref.api::<EditorApi>() {
-                        api.present_completions(req.id, items, Some(false));
-                    }
-                })
-                .on_definition_request(move |req: &EditorDefinitionRequest| match req.trigger {
-                    EditorDefinitionTrigger::Hover => {
-                        if store::lookup_definition(
-                            req.position.line,
-                            req.position.column,
-                            false,
-                        )
-                        .is_some()
-                        {
-                            if let Some(api) = def_ref.api::<EditorApi>() {
-                                api.present_definition_link(req.id, req.range);
+                    let id = req.id;
+                    store::request_completions_async(
+                        req.position.line,
+                        req.position.column,
+                        move |results| {
+                            let items = results
+                                .into_iter()
+                                .map(|item| {
+                                    let mut ed_item = EditorCompletionItem::new(item.label);
+                                    ed_item.kind = Some(to_editor_completion_kind(item.kind));
+                                    ed_item.detail = item.detail.map(Into::into);
+                                    ed_item.documentation = item.documentation.map(Into::into);
+                                    ed_item.insert_text = item.insert_text.map(Into::into);
+                                    ed_item
+                                })
+                                .collect();
+                            if let Some(api) = comp_ref.api::<EditorApi>() {
+                                api.present_completions(id, items, Some(false));
                             }
-                        }
-                    }
-                    EditorDefinitionTrigger::Press | EditorDefinitionTrigger::Key => {
-                        let _ = store::lookup_definition(
-                            req.position.line,
-                            req.position.column,
-                            true,
-                        );
-                    }
+                        },
+                    );
+                })
+                .on_definition_request(move |req: &EditorDefinitionRequest| {
+                    let hover = req.trigger == EditorDefinitionTrigger::Hover;
+                    let (id, range) = (req.id, req.range);
+                    store::lookup_definition_async(
+                        req.position.line,
+                        req.position.column,
+                        !hover,
+                        move |result| {
+                            if hover
+                                && result.is_some()
+                                && let Some(api) = def_ref.api::<EditorApi>()
+                            {
+                                api.present_definition_link(id, range);
+                            }
+                        },
+                    );
                 })
                 .on_hover(move |ev: &EditorHoverEvent| {
                     let first_diag = ev.diagnostics.first().map(|d| d.message.as_str());
-                    let _ =
-                        store::request_hover(ev.position.line, ev.position.column, first_diag);
+                    store::request_hover(ev.position.line, ev.position.column, first_diag);
                 })
                 .on_line_number_press(move |line0: &u32| {
                     store::toggle_breakpoint_at_line(*line0);
@@ -520,6 +542,9 @@ fn signature_help_popup() -> impl IntoElement {
 }
 
 fn split_editor_view() -> impl IntoElement {
+    let editor_ref = EditorTarget::Split.mount();
+    let syntax = EditorTarget::Split.syntax();
+    let coverage = store::coverage_decorations(true);
     view()
         .flex_1()
         .w_full()
@@ -574,6 +599,19 @@ fn split_editor_view() -> impl IntoElement {
         )
         .child(
             editor()
+                .component_ref(&editor_ref)
+                .decorations(move || {
+                    let mut decorations = coverage.get();
+                    decorations.extend(syntax.get());
+                    decorations
+                })
+                .on_focus(|| EditorTarget::Split.focused())
+                .on_context_menu(|event: &EditorContextMenuEvent| {
+                    plugins::editor_menu(EditorTarget::Split, event);
+                })
+                .on_selection_change(|selections: &Vec<EditorSelection>| {
+                    EditorTarget::Split.changed(Some(selections));
+                })
                 .flex_1()
                 .w_full()
                 .h_full()
@@ -583,6 +621,7 @@ fn split_editor_view() -> impl IntoElement {
                 .language(move || Some(store::split_editor_language()))
                 .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {
+                    EditorTarget::Split.changed(None);
                     store::update_split_content(next.clone());
                 }),
         )

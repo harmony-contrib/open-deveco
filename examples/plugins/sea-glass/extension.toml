@@ -1,0 +1,29 @@
+id = "example.sea-glass"
+name = "Sea Glass"
+version = "1.0.0"
+schema_version = 1
+api_version = "1"
+themes = ["theme.json"]
+
+# Absolute SVG path commands in a 24 × 24 viewport. The IDE supplies the SVG
+# wrapper, currentColor stroke and rounded corners. No image files are needed.
+[[extensions]]
+point = "ui.fileIcon"
+id = "example.sea-glass.arkts"
+version = 1
+[extensions.config]
+extensions = ["ets"]
+filenames = ["Arkfile"]
+color = "#159985"
+path = "M4 3 H14 L20 9 V21 H4 Z M14 3 V9 H20 M7 17 L10 12 H14 L17 17 M9 15 H15"
+
+[[extensions]]
+point = "ui.folderIcon"
+id = "example.sea-glass.sources"
+version = 1
+[extensions.config]
+folders = ["src", "ets"]
+color = "#159985"
+path = "M3 5 H9 L12 8 H21 V20 H3 Z M10 12 L8 14 10 16 M14 12 L16 14 14 16"
+expandedColor = "#007467"
+expandedPath = "M2 19 V5 H9 L12 8 H20 V11 M2 19 L5 11 H23 L20 19 Z"

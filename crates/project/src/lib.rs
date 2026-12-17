@@ -350,6 +350,14 @@ impl ProjectService for ProjectManager {
             })
     }
 
+    fn git_vcs(
+        &self,
+        workspace_root: &Path,
+        request: &open_deveco_core::plugin::vcs::Request,
+    ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
+        git::vcs::execute(workspace_root, request)
+    }
+
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
         git::git_branch(workspace_root)
     }

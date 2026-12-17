@@ -1,0 +1,13 @@
+[package]
+name = "demo-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "extension"
+crate-type = ["cdylib"]
+
+[dependencies]
+open-deveco-plugin-sdk.workspace = true

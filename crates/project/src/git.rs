@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use open_deveco_core::{CoreError, CoreResult, GitCommitEntry};
 
+pub(crate) mod vcs;
+
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -42,7 +44,48 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_git_inner(cwd, args, timeout, None)
+}
+
+fn run_git_inner<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = Command::new("git");
+    if limit.is_some() {
+        // Never let the IDE's own environment redirect a user-selected
+        // index mutation to an unrelated worktree or inject pathspecs.
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_NAMESPACE",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+            "GIT_EXTERNAL_DIFF",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.args([
+            "--literal-pathspecs",
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "color.ui=never",
+        ]);
+    }
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -53,27 +96,31 @@ where
         cmd.current_dir(dir);
     }
 
-    let mut child = cmd.spawn().map_err(|err| {
-        CoreError::ProcessFailed(format!("failed to spawn git CLI: {err}"))
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| CoreError::ProcessFailed(format!("failed to spawn git CLI: {err}")))?;
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let stdout_handle = thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    fn read_output(
+        pipe: Option<impl Read + Send + 'static>,
+        limit: Option<usize>,
+    ) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let max = limit.map_or(u64::MAX, |n| n as u64 + 1);
+                pipe.by_ref().take(max).read_to_end(&mut buf)?;
+                if buf.len() as u64 == max {
+                    std::io::copy(&mut pipe, &mut std::io::sink())?;
+                }
+            }
+            Ok(buf)
+        })
+    }
+    let stdout_handle = read_output(stdout_pipe, limit);
+    let stderr_handle = read_output(stderr_pipe, limit);
 
     let started = Instant::now();
     let exit_code = loop {
@@ -103,8 +150,23 @@ where
         }
     };
 
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    let collect = |worker: thread::JoinHandle<std::io::Result<Vec<u8>>>| -> CoreResult<Vec<u8>> {
+        let output = worker
+            .join()
+            .map_err(|_| CoreError::ProcessFailed("Git output worker failed".into()))?
+            .map_err(|error| CoreError::ProcessFailed(error.to_string()))?;
+        if limit.is_some_and(|n| output.len() > n) {
+            return Err(CoreError::InvalidInput(
+                "Git output exceeds the review limit".into(),
+            ));
+        }
+        Ok(output)
+    };
+    let stdout_bytes = collect(stdout_handle)?;
+    let stderr_bytes = collect(stderr_handle)?;
+    if limit.is_some() && std::str::from_utf8(&stdout_bytes).is_err() {
+        return Err(CoreError::InvalidInput("Git output must be UTF-8".into()));
+    }
 
     Ok(GitOutput {
         exit_code,

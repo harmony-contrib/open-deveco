@@ -1,0 +1,14 @@
+[package]
+name = "open-deveco-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust SDK for authoring Open-DevEco WebAssembly extensions"
+
+[dependencies]
+open-deveco-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_env = "p2"))'.dependencies]
+wit-bindgen.workspace = true

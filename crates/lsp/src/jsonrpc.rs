@@ -1,20 +1,19 @@
-//! 第二层标准 LSP JSON-RPC 2.0 Stdio 客户端与 Sidecar 管理（`@arkts/language-server` & `clangd`）。
+//! 第二层标准 LSP JSON-RPC 2.0 Stdio 客户端与 Sidecar 管理（`arkts-lsp` & `clangd`）。
 
 use std::collections::HashMap;
-use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use open_deveco_core::{
     CodeAction, CompletionItem, CompletionKind, CoreError, CoreResult, Diagnostic,
     DiagnosticSeverity, FileEdit, FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink,
-    ParameterInfo, SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange,
-    ToolchainSettings, WorkspaceEdit, WorkspaceSymbol,
+    ParameterInfo, SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit,
+    WorkspaceSymbol,
 };
 use serde_json::{Value, json};
 
@@ -64,33 +63,36 @@ pub fn read_lsp_frame(reader: &mut impl BufRead) -> CoreResult<Option<Value>> {
     Ok(Some(val))
 }
 
-pub fn path_to_uri(path: &Path) -> String {
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
-    }
+mod discovery;
+mod protocol;
+mod sync;
+mod writer;
+
+type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>;
+
+struct Diagnostics {
+    version: i64,
+    published: Option<Vec<Diagnostic>>,
 }
 
-pub fn uri_to_path(uri: &str) -> PathBuf {
-    let raw = uri.strip_prefix("file://").unwrap_or(uri);
-    #[cfg(target_os = "windows")]
-    let clean = raw.strip_prefix('/').unwrap_or(raw);
-    #[cfg(not(target_os = "windows"))]
-    let clean = raw;
-    PathBuf::from(clean)
-}
+pub(crate) use discovery::start_arkts;
+pub use discovery::{find_arkts_sidecar_binary, find_clangd_binary};
+pub use protocol::{path_to_uri, uri_to_path};
 
 /// 单个正在运行的 LSP Sidecar 子进程客户端。
 pub struct LspClient {
     name: String,
     child: Mutex<Option<Child>>,
-    stdin: Mutex<Option<ChildStdin>>,
+    writer: writer::Writer,
     next_id: AtomicI64,
-    pending: Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>,
-    published_diagnostics: Arc<Mutex<HashMap<PathBuf, Vec<Diagnostic>>>>,
+    incremental: bool,
+    pull_diagnostics: bool,
+    supports_formatting: bool,
+    supports_document_symbols: bool,
+    pub(crate) supports_workspace_symbols: bool,
+    pending: Pending,
+    published_diagnostics: Arc<Mutex<HashMap<PathBuf, Diagnostics>>>,
+    diagnostic_publication: Arc<Condvar>,
 }
 
 impl std::fmt::Debug for LspClient {
@@ -106,7 +108,24 @@ impl LspClient {
         args: &[String],
         workspace_root: &Path,
     ) -> CoreResult<Self> {
-        let name = name.into();
+        Self::start_with_options(
+            name.into(),
+            program,
+            args,
+            workspace_root,
+            Value::Null,
+            None,
+        )
+    }
+
+    pub(crate) fn start_with_options(
+        name: String,
+        program: &Path,
+        args: &[String],
+        workspace_root: &Path,
+        options: Value,
+        startup_cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Self> {
         let mut child = Command::new(program)
             .args(args)
             .current_dir(workspace_root)
@@ -121,19 +140,35 @@ impl LspClient {
                 ))
             })?;
 
-        let stdin = child.stdin.take();
+        let stdin = child.stdin.take().expect("LSP stdin configured as piped");
+        let folders = json!([{
+            "uri":path_to_uri(workspace_root),
+            "name":workspace_root.file_name().unwrap_or_default().to_string_lossy()
+        }]);
         let stdout = child.stdout.take();
         let pending = Arc::new(Mutex::new(HashMap::<i64, mpsc::Sender<Value>>::new()));
-        let diagnostics = Arc::new(Mutex::new(HashMap::<PathBuf, Vec<Diagnostic>>::new()));
+        let writer = writer::Writer::new(stdin, pending.clone());
+        let diagnostics = Arc::new(Mutex::new(HashMap::<PathBuf, Diagnostics>::new()));
 
+        let diagnostic_publication = Arc::new(Condvar::new());
         if let Some(out) = stdout {
+            let publication = diagnostic_publication.clone();
             let pending_map = Arc::clone(&pending);
             let diag_map = Arc::clone(&diagnostics);
             let sidecar_name = name.clone();
+            let output = writer.clone();
+            let options = options.clone();
+            let folders = folders.clone();
             thread::spawn(move || {
                 let mut reader = BufReader::new(out);
                 while let Ok(Some(msg)) = read_lsp_frame(&mut reader) {
-                    if let Some(id) = msg.get("id").and_then(Value::as_i64) {
+                    if msg.get("id").is_some() && msg.get("method").is_some() {
+                        let reply = protocol::server_reply(&msg, &options, &folders);
+                        if let Err(error) = output.send(reply) {
+                            log::warn!("LSP server reply failed: {error}");
+                            break;
+                        }
+                    } else if let Some(id) = msg.get("id").and_then(Value::as_i64) {
                         if let Some(tx) = pending_map
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -144,34 +179,59 @@ impl LspClient {
                     } else if msg.get("method").and_then(Value::as_str)
                         == Some("textDocument/publishDiagnostics")
                     {
-                        if let Some(params) = msg.get("params") {
-                            if let Some((path, diags)) = parse_publish_diagnostics(params) {
-                                diag_map
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(path, diags);
-                            }
+                        let params = &msg["params"];
+                        if let Some((path, diags)) = parse_publish_diagnostics(params)
+                            && let Some(snapshot) = diag_map
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get_mut(&path)
+                            && params["version"]
+                                .as_i64()
+                                .is_none_or(|v| v == snapshot.version)
+                        {
+                            snapshot.published = Some(diags);
+                            publication.notify_all();
                         }
                     }
                 }
+                output.close();
+                pending_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
                 log::info!("LSP sidecar '{sidecar_name}' stdout loop exited");
             });
         }
 
-        let client = Self {
+        let mut client = Self {
             name,
             child: Mutex::new(Some(child)),
-            stdin: Mutex::new(stdin),
+            writer,
             next_id: AtomicI64::new(1),
+            incremental: false,
+            pull_diagnostics: false,
+            supports_formatting: false,
+            supports_document_symbols: false,
+            supports_workspace_symbols: false,
             pending,
             published_diagnostics: diagnostics,
+            diagnostic_publication,
         };
 
+        // Only ArkTS has host-managed configuration sections. oxk initializes
+        // from settings in initializationOptions and would otherwise process
+        // the first didOpen before its workspace/configuration round-trip.
+        let configuration = options.get("ets").is_some();
         let init_params = json!({
             "processId": std::process::id(),
             "rootUri": path_to_uri(workspace_root),
+            "workspaceFolders": folders,
+            "initializationOptions": options,
             "capabilities": {
+                "general": { "positionEncodings": ["utf-16"] },
                 "textDocument": {
+                    "diagnostic": {},
+                    "publishDiagnostics": { "versionSupport": true },
                     "completion": { "completionItem": { "snippetSupport": true } },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
                     "definition": { "linkSupport": false },
@@ -188,34 +248,70 @@ impl LspClient {
                         }
                     },
                     "inlayHint": {},
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "foldingRange": {}
                 },
-                "workspace": { "symbol": {} }
+                "workspace": { "configuration": configuration, "workspaceFolders": true, "symbol": {} }
             }
         });
-        let _ = client.request("initialize", init_params, Duration::from_secs(5))?;
+        // The native ArkTS server loads SDK declarations and system resources
+        // before replying. Bound cold startup separately from query latency.
+        let timeout = Duration::from_secs(if startup_cancelled.is_some() { 90 } else { 5 });
+        let init = client.request_inner("initialize", init_params, timeout, startup_cancelled)?;
+        let capabilities = &init["capabilities"];
+        if capabilities["positionEncoding"]
+            .as_str()
+            .is_some_and(|encoding| encoding != "utf-16")
+        {
+            return Err(CoreError::ProcessFailed(
+                "LSP server requires a non-UTF-16 encoding".into(),
+            ));
+        }
+        let sync = &capabilities["textDocumentSync"];
+        client.incremental = sync.as_u64().or_else(|| sync["change"].as_u64()) == Some(2);
+        client.pull_diagnostics = capabilities["diagnosticProvider"].is_object()
+            || capabilities["diagnosticProvider"] == true;
+        let formatting = &init["capabilities"]["documentFormattingProvider"];
+        client.supports_formatting = formatting == true || formatting.is_object();
+        let symbols = &init["capabilities"]["documentSymbolProvider"];
+        client.supports_document_symbols = symbols == true || symbols.is_object();
+        let symbols = &capabilities["workspaceSymbolProvider"];
+        client.supports_workspace_symbols = symbols == true || symbols.is_object();
         client.notify("initialized", json!({}))?;
         log::info!("Initialized LSP sidecar '{}'", client.name);
         Ok(client)
     }
 
     pub fn notify(&self, method: &str, params: Value) -> CoreResult<()> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params
-        });
-        let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(stdin) = guard.as_mut() else {
-            return Err(CoreError::ProcessFailed(format!(
-                "LSP sidecar '{}' stdin closed",
-                self.name
-            )));
-        };
-        write_lsp_frame(stdin, &payload)
+        let mut payload = json!({"jsonrpc":"2.0", "method":method});
+        if !params.is_null() {
+            payload["params"] = params;
+        }
+        self.writer.send(payload)
+    }
+
+    pub(super) fn document_symbols(&self, path: &Path) -> CoreResult<Value> {
+        if !self.supports_document_symbols {
+            return Ok(Value::Null);
+        }
+        self.request(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": path_to_uri(path) } }),
+            Duration::from_millis(1200),
+        )
     }
 
     pub fn request(&self, method: &str, params: Value, timeout: Duration) -> CoreResult<Value> {
+        self.request_inner(method, params, timeout, None)
+    }
+
+    fn request_inner(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -223,28 +319,37 @@ impl LspClient {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
 
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        });
-        {
-            let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(stdin) = guard.as_mut() else {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                return Err(CoreError::ProcessFailed(format!(
-                    "LSP sidecar '{}' stdin closed",
-                    self.name
-                )));
-            };
-            write_lsp_frame(stdin, &payload)?;
+        let mut payload = json!({"jsonrpc":"2.0", "id":id, "method":method});
+        if !params.is_null() {
+            payload["params"] = params;
         }
-
-        match rx.recv_timeout(timeout) {
+        if let Err(error) = self.writer.send(payload) {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(error);
+        }
+        let reply = if let Some(cancelled) = cancelled {
+            let started = std::time::Instant::now();
+            loop {
+                if cancelled.load(Ordering::Acquire) {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                    return Err(CoreError::ProcessFailed("LSP workspace retired".into()));
+                }
+                let remaining = timeout.saturating_sub(started.elapsed());
+                match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                    Err(mpsc::RecvTimeoutError::Timeout) if started.elapsed() < timeout => continue,
+                    result => break result,
+                }
+            }
+        } else {
+            rx.recv_timeout(timeout)
+        };
+        match reply {
             Ok(resp) => {
                 if let Some(err) = resp.get("error") {
                     Err(CoreError::ProcessFailed(format!(
@@ -254,11 +359,15 @@ impl LspClient {
                     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
                 }
             }
-            Err(_) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CoreError::ProcessFailed(format!(
+                "LSP '{method}' disconnected"
+            ))),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&id);
+                let _ = self.notify("$/cancelRequest", json!({"id":id}));
                 Err(CoreError::ProcessFailed(format!(
                     "LSP '{method}' timed out after {}ms",
                     timeout.as_millis()
@@ -268,21 +377,38 @@ impl LspClient {
     }
 
     pub fn did_open(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
-        let lang_id = match language {
-            LanguageId::ArkTs => "ets",
-            LanguageId::TypeScript => "typescript",
-            LanguageId::Json5 => "json5",
-            LanguageId::Cpp => "cpp",
-            LanguageId::Cangjie => "cangjie",
-            LanguageId::Rust => "rust",
-        };
+        self.open_version(path, language, 1, content)
+    }
+
+    pub(super) fn open_version(
+        &self,
+        path: &Path,
+        language: LanguageId,
+        version: i64,
+        content: &str,
+    ) -> CoreResult<()> {
+        self.open_with_id(path, sync::language_id(path, language)?, version, content)
+    }
+
+    pub(super) fn did_open_as(&self, path: &Path, lang_id: &str, content: &str) -> CoreResult<()> {
+        self.open_with_id(path, lang_id, 1, content)
+    }
+
+    fn open_with_id(
+        &self,
+        path: &Path,
+        lang_id: &str,
+        version: i64,
+        content: &str,
+    ) -> CoreResult<()> {
+        self.track_document(path, version);
         self.notify(
             "textDocument/didOpen",
             json!({
                 "textDocument": {
                     "uri": path_to_uri(path),
                     "languageId": lang_id,
-                    "version": 1,
+                    "version": version,
                     "text": content
                 }
             }),
@@ -290,6 +416,25 @@ impl LspClient {
     }
 
     pub fn did_change(&self, path: &Path, version: i64, content: &str) -> CoreResult<()> {
+        self.send_change(path, version, json!({"text":content}))
+    }
+
+    pub(super) fn change_from(
+        &self,
+        path: &Path,
+        version: i64,
+        old: &str,
+        new: &str,
+    ) -> CoreResult<()> {
+        if self.incremental {
+            self.send_change(path, version, sync::replacement(old, new))
+        } else {
+            self.did_change(path, version, new)
+        }
+    }
+
+    fn send_change(&self, path: &Path, version: i64, replacement: Value) -> CoreResult<()> {
+        self.track_document(path, version);
         self.notify(
             "textDocument/didChange",
             json!({
@@ -297,12 +442,13 @@ impl LspClient {
                     "uri": path_to_uri(path),
                     "version": version
                 },
-                "contentChanges": [{ "text": content }]
+                "contentChanges": [replacement]
             }),
         )
     }
 
     pub fn did_close(&self, path: &Path) -> CoreResult<()> {
+        self.clear_diagnostics(path);
         self.notify(
             "textDocument/didClose",
             json!({
@@ -311,14 +457,110 @@ impl LspClient {
         )
     }
 
+    /// An empty successful report is authoritative. Absence means the server
+    /// could not provide a report and the local engine may supply diagnostics.
+    pub(super) fn document_diagnostics(&self, path: &Path) -> Option<Vec<Diagnostic>> {
+        if self.pull_diagnostics {
+            match self.request(
+                "textDocument/diagnostic",
+                json!({"textDocument":{"uri": path_to_uri(path)}}),
+                Duration::from_secs(3),
+            ) {
+                Ok(report) => {
+                    if let Some(items) = report["items"].as_array() {
+                        return Some(parse_diagnostics(path, items));
+                    }
+                }
+                Err(err) => log::debug!("LSP diagnostics failed: {err}"),
+            }
+        }
+        // Push-only servers (clangd and oxk lint) publish asynchronously.
+        // Wait only on the analysis worker, with a short bounded deadline.
+        self.wait_for_diagnostics(path)
+    }
+
+    fn track_document(&self, path: &Path, version: i64) {
+        self.published_diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                protocol::absolute(path),
+                Diagnostics {
+                    version,
+                    published: None,
+                },
+            );
+    }
+
     pub fn diagnostics_for(&self, path: &Path) -> Vec<Diagnostic> {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canon = protocol::absolute(path);
         self.published_diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&canon)
-            .cloned()
+            .and_then(|slot| slot.published.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn clear_diagnostics(&self, path: &Path) {
+        let canonical = protocol::absolute(path);
+        self.published_diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&canonical);
+    }
+
+    /// Servers may publish after didOpen/didChange. Bound the wait on
+    /// the worker thread so a silent server cannot stall the editor.
+    fn wait_for_diagnostics(&self, path: &Path) -> Option<Vec<Diagnostic>> {
+        let canonical = protocol::absolute(path);
+        let diagnostics = self
+            .published_diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (diagnostics, _) = self
+            .diagnostic_publication
+            .wait_timeout_while(diagnostics, Duration::from_millis(250), |entries| {
+                entries
+                    .get(&canonical)
+                    .is_some_and(|slot| slot.published.is_none())
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        diagnostics
+            .get(&canonical)
+            .and_then(|slot| slot.published.clone())
+    }
+
+    pub(super) fn format(
+        &self,
+        path: &Path,
+        text: &str,
+        tab_size: u32,
+    ) -> CoreResult<Option<String>> {
+        if !self.supports_formatting {
+            return Ok(None);
+        }
+        let result = self.request(
+            "textDocument/formatting",
+            json!({
+                "textDocument": { "uri": path_to_uri(path) },
+                "options": { "tabSize": tab_size, "insertSpaces": true }
+            }),
+            Duration::from_millis(1200),
+        )?;
+        if result.is_null() {
+            return Ok(None);
+        }
+        let edits = result
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(parse_text_edit_value)
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| CoreError::InvalidInput("invalid formatting edits".into()))?;
+        TextEdit::apply_all(text, &edits).map(Some)
     }
 
     pub fn complete(&self, path: &Path, pos: TextPosition) -> CoreResult<Vec<CompletionItem>> {
@@ -458,14 +700,25 @@ impl LspClient {
         Ok(parse_workspace_symbols_response(&res))
     }
 
+    pub(super) fn retire(self: Arc<Self>) {
+        thread::spawn(move || self.shutdown());
+    }
+
     pub fn shutdown(&self) {
+        let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
         let _ = self.request("shutdown", Value::Null, Duration::from_millis(500));
         let _ = self.notify("exit", Value::Null);
-        let _ = self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(mut child) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        // Allow the queued exit notification to reach a responsive server.
+        for _ in 0..10 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
         }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -475,10 +728,15 @@ impl Drop for LspClient {
     }
 }
 
-fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
+pub(super) fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
     let uri = params.get("uri")?.as_str()?;
     let path = uri_to_path(uri);
     let arr = params.get("diagnostics")?.as_array()?;
+    let diagnostics = parse_diagnostics(&path, arr);
+    Some((path, diagnostics))
+}
+
+fn parse_diagnostics(path: &Path, arr: &[Value]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for d in arr {
         let line = d
@@ -486,15 +744,17 @@ fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>
             .and_then(|r| r.get("start"))
             .and_then(|s| s.get("line"))
             .and_then(Value::as_u64)
-            .unwrap_or(0) as u32
-            + 1;
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+            .saturating_add(1);
         let column = d
             .get("range")
             .and_then(|r| r.get("start"))
             .and_then(|s| s.get("character"))
             .and_then(Value::as_u64)
-            .unwrap_or(0) as u32
-            + 1;
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+            .saturating_add(1);
         let severity = match d.get("severity").and_then(Value::as_u64).unwrap_or(1) {
             1 => DiagnosticSeverity::Error,
             2 => DiagnosticSeverity::Warning,
@@ -511,7 +771,7 @@ fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>
             other => other.to_string(),
         });
         out.push(Diagnostic {
-            file: path.clone(),
+            file: path.to_owned(),
             line,
             column,
             severity,
@@ -519,10 +779,10 @@ fn parse_publish_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>
             message,
         });
     }
-    Some((path, out))
+    out
 }
 
-fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
+pub(super) fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
     let items_arr = res
         .get("items")
         .and_then(Value::as_array)
@@ -550,7 +810,8 @@ fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
             let insert_text = item
-                .get("insertText")
+                .pointer("/textEdit/newText")
+                .or_else(|| item.get("insertText"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
             let documentation = item.get("documentation").and_then(|d| match d {
@@ -572,7 +833,7 @@ fn parse_completion_response(res: &Value) -> Vec<CompletionItem> {
         .collect()
 }
 
-fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
+pub(super) fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
     let contents = res.get("contents")?;
     let text = match contents {
         Value::String(s) => s.clone(),
@@ -590,11 +851,11 @@ fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
     };
     (!text.trim().is_empty()).then_some(HoverInfo {
         contents: text,
-        range: None,
+        range: res.get("range").and_then(parse_range_value),
     })
 }
 
-fn parse_definition_response(res: &Value) -> Option<LocationLink> {
+pub(super) fn parse_definition_response(res: &Value) -> Option<LocationLink> {
     let obj = if let Some(arr) = res.as_array() {
         arr.first()?
     } else {
@@ -603,24 +864,24 @@ fn parse_definition_response(res: &Value) -> Option<LocationLink> {
     parse_location_value(obj)
 }
 
-fn range_to_json(range: TextRange) -> Value {
+pub(super) fn range_to_json(range: TextRange) -> Value {
     json!({
         "start": { "line": range.start.line, "character": range.start.column },
         "end": { "line": range.end.line, "character": range.end.column }
     })
 }
 
-fn parse_range_value(v: &Value) -> Option<TextRange> {
+pub(super) fn parse_range_value(v: &Value) -> Option<TextRange> {
     let start = v.get("start")?;
     let end = v.get("end")?;
     Some(TextRange {
         start: TextPosition {
-            line: start.get("line")?.as_u64()? as u32,
-            column: start.get("character")?.as_u64()? as u32,
+            line: u32::try_from(start.get("line")?.as_u64()?).ok()?,
+            column: u32::try_from(start.get("character")?.as_u64()?).ok()?,
         },
         end: TextPosition {
-            line: end.get("line")?.as_u64()? as u32,
-            column: end.get("character")?.as_u64()? as u32,
+            line: u32::try_from(end.get("line")?.as_u64()?).ok()?,
+            column: u32::try_from(end.get("character")?.as_u64()?).ok()?,
         },
     })
 }
@@ -641,7 +902,7 @@ fn parse_location_value(obj: &Value) -> Option<LocationLink> {
     })
 }
 
-fn parse_locations_response(res: &Value) -> Vec<LocationLink> {
+pub(super) fn parse_locations_response(res: &Value) -> Vec<LocationLink> {
     match res {
         Value::Array(arr) => arr.iter().filter_map(parse_location_value).collect(),
         Value::Object(_) => parse_location_value(res).into_iter().collect(),
@@ -649,13 +910,13 @@ fn parse_locations_response(res: &Value) -> Vec<LocationLink> {
     }
 }
 
-fn parse_text_edit_value(v: &Value) -> Option<TextEdit> {
+pub(super) fn parse_text_edit_value(v: &Value) -> Option<TextEdit> {
     let range = parse_range_value(v.get("range")?)?;
     let new_text = v.get("newText")?.as_str()?.to_owned();
     Some(TextEdit { range, new_text })
 }
 
-fn parse_workspace_edit(res: &Value) -> Option<WorkspaceEdit> {
+pub(super) fn parse_workspace_edit(res: &Value) -> Option<WorkspaceEdit> {
     if res.is_null() {
         return None;
     }
@@ -707,10 +968,13 @@ fn parse_workspace_edit(res: &Value) -> Option<WorkspaceEdit> {
     {
         return None;
     }
-    Some(WorkspaceEdit { file_edits })
+    Some(WorkspaceEdit {
+        file_edits,
+        snapshot: None,
+    })
 }
 
-fn parse_code_actions_response(res: &Value) -> Vec<CodeAction> {
+pub(super) fn parse_code_actions_response(res: &Value) -> Vec<CodeAction> {
     let Some(arr) = res.as_array() else {
         return Vec::new();
     };
@@ -747,7 +1011,7 @@ fn markup_text(v: &Value) -> Option<String> {
     }
 }
 
-fn parse_signature_help_response(res: &Value) -> Option<SignatureHelp> {
+pub(super) fn parse_signature_help_response(res: &Value) -> Option<SignatureHelp> {
     if res.is_null() {
         return None;
     }
@@ -810,7 +1074,7 @@ fn parse_signature_help_response(res: &Value) -> Option<SignatureHelp> {
     })
 }
 
-fn parse_inlay_hints_response(res: &Value) -> Vec<InlayHint> {
+pub(super) fn parse_inlay_hints_response(res: &Value) -> Vec<InlayHint> {
     let Some(arr) = res.as_array() else {
         return Vec::new();
     };
@@ -842,7 +1106,7 @@ fn parse_inlay_hints_response(res: &Value) -> Vec<InlayHint> {
         .collect()
 }
 
-fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
+pub(super) fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
     let Some(arr) = res.as_array() else {
         return Vec::new();
     };
@@ -863,7 +1127,7 @@ fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
         .collect()
 }
 
-fn completion_kind_from_symbol_kind(kind: u64) -> CompletionKind {
+pub(super) fn completion_kind_from_symbol_kind(kind: u64) -> CompletionKind {
     match kind {
         5 | 10 | 23 => CompletionKind::Class,
         6 => CompletionKind::Method,
@@ -900,84 +1164,6 @@ fn parse_workspace_symbols_response(res: &Value) -> Vec<WorkspaceSymbol> {
             })
         })
         .collect()
-}
-
-pub fn find_arkts_sidecar_binary(
-    workspace_root: &Path,
-    toolchain: &ToolchainSettings,
-) -> Option<(PathBuf, Vec<String>)> {
-    let node_bin = resolve_tool(
-        toolchain.node_path.as_deref(),
-        &["node", "node.exe"],
-        &[],
-    )?;
-
-    let mut script_candidates = Vec::new();
-    if let Ok(explicit) = env::var("OPEN_DEVECO_ARKTS_LS") {
-        if !explicit.trim().is_empty() {
-            script_candidates.push(PathBuf::from(explicit));
-        }
-    }
-    script_candidates.push(
-        workspace_root.join("node_modules/@arkts/language-server/bin/arkts-language-server.js"),
-    );
-    if let Some(sdk) = toolchain.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
-        script_candidates.push(
-            Path::new(sdk).join("ets/build-tools/ets-loader/node_modules/@arkts/language-server/bin/arkts-language-server.js"),
-        );
-    }
-
-    for script in script_candidates {
-        if script.is_file() {
-            return Some((
-                node_bin,
-                vec![script.display().to_string(), "--stdio".to_owned()],
-            ));
-        }
-    }
-    None
-}
-
-pub fn find_clangd_binary(toolchain: &ToolchainSettings) -> Option<(PathBuf, Vec<String>)> {
-    let mut extra_dirs = Vec::new();
-    if let Some(sdk) = toolchain.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
-        let sdk_path = Path::new(sdk);
-        extra_dirs.push(sdk_path.join("native/llvm/bin"));
-        extra_dirs.push(sdk_path.join("default/openharmony/native/llvm/bin"));
-    }
-    let clangd = resolve_tool(None, &["clangd", "clangd.exe"], &extra_dirs)?;
-    Some((clangd, vec!["--background-index=false".to_owned()]))
-}
-
-fn resolve_tool(
-    explicit: Option<&str>,
-    names: &[&str],
-    extra_dirs: &[PathBuf],
-) -> Option<PathBuf> {
-    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    for dir in extra_dirs {
-        for name in names {
-            let c = dir.join(name);
-            if c.is_file() {
-                return Some(c);
-            }
-        }
-    }
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        for name in names {
-            let c = dir.join(name);
-            if c.is_file() {
-                return Some(c);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

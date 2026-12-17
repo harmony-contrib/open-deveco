@@ -3,75 +3,16 @@ use std::path::Path;
 use open_deveco_core::{Diagnostic, DiagnosticSeverity, LanguageId};
 use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
-use oxc_span::SourceType;
 
 use super::text::{byte_offset_to_line_col_1based, strip_simple_strings};
-
-/// 对 `.ets` 做等字节长度的 ArkTS `struct` 语法预归一化（保持行列与字节偏移完全一致）。
-fn preprocess_arkts_for_oxc(source: &str) -> String {
-    // Replace top-level/decorated `struct <Name>` with `class  <Name>` (exact same byte length = 7!)
-    // wait: "struct" = 6 bytes, "class " = 6 bytes -> exact 1:1 byte-for-byte replacement!
-    let bytes = source.as_bytes();
-    let mut out = source.to_owned();
-    let out_bytes = unsafe { out.as_bytes_mut() };
-
-    let mut i = 0;
-    while i + 7 <= bytes.len() {
-        if &bytes[i..i + 6] == b"struct" {
-            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
-            let next_ok = bytes[i + 6].is_ascii_whitespace();
-            if prev_ok && next_ok {
-                out_bytes[i..i + 6].copy_from_slice(b"class ");
-                i += 6;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
-/// 判断该语法错误行是否为 ArkUI DSL 尾随闭包语法（如 `Column() { ... }` / `Row({ ... }) { ... }`）导致的 TS 误报。
-fn is_arkui_trailing_builder_line(source: &str, line_1based: u32) -> bool {
-    let Some(line_text) = source.lines().nth(line_1based.saturating_sub(1) as usize) else {
-        return false;
-    };
-    let trimmed = line_text.trim();
-    // Examples: `Column() {`, `Column({ space: 12 }) {`, `ForEach(...) {`, `NavDestination() {`
-    if let Some(before_brace) = trimmed.strip_suffix('{') {
-        let before = before_brace.trim_end();
-        if before.ends_with(')') {
-            let first_ident = before
-                .split('(')
-                .next()
-                .unwrap_or("")
-                .trim();
-            if !first_ident.is_empty()
-                && !matches!(
-                    first_ident,
-                    "if" | "else if" | "for" | "while" | "switch" | "catch" | "function"
-                )
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
 
 /// 运行 `oxc_parser` + ArkTS Code Linter 检查，返回精确行列号诊断列表。
 pub fn lint_arkts_or_ts(path: &Path, language: LanguageId, content: &str) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let is_ets = language == LanguageId::ArkTs;
-    let normalized = if is_ets {
-        preprocess_arkts_for_oxc(content)
-    } else {
-        content.to_owned()
-    };
-
+    let source_type = super::source_type(path, language);
     let allocator = Allocator::default();
-    let source_type = SourceType::ts().with_jsx(false);
-    let ret = Parser::new(&allocator, &normalized, source_type)
+    let ret = Parser::new(&allocator, content, source_type)
         .with_options(ParseOptions {
             parse_regular_expression: true,
             ..ParseOptions::default()
@@ -79,22 +20,9 @@ pub fn lint_arkts_or_ts(path: &Path, language: LanguageId, content: &str) -> Vec
         .parse();
 
     for err in &ret.diagnostics {
-        let offset = err
-            .labels
-            .first()
-            .map(|l| l.offset() as usize)
-            .unwrap_or(0);
+        let offset = err.labels.first().map(|l| l.offset() as usize).unwrap_or(0);
         let (line, column) = byte_offset_to_line_col_1based(content, offset);
-        if is_ets && is_arkui_trailing_builder_line(content, line) {
-            continue;
-        }
         let msg = err.to_string();
-        if is_ets && msg.contains("Expected `;` or line break") && line > 1 {
-            // ArkUI trailing closure blocks can occasionally spill onto the next line's `}`
-            if is_arkui_trailing_builder_line(content, line - 1) {
-                continue;
-            }
-        }
         diags.push(Diagnostic {
             file: path.to_path_buf(),
             line,
@@ -114,12 +42,7 @@ pub fn lint_arkts_or_ts(path: &Path, language: LanguageId, content: &str) -> Vec
     diags
 }
 
-fn run_arkts_lint_rules(
-    path: &Path,
-    is_ets: bool,
-    content: &str,
-    out: &mut Vec<Diagnostic>,
-) {
+fn run_arkts_lint_rules(path: &Path, is_ets: bool, content: &str, out: &mut Vec<Diagnostic>) {
     let mut has_entry = false;
     let mut has_build = false;
     let mut entry_line = 1u32;

@@ -1,0 +1,62 @@
+{
+  "name": "Demo Lite",
+  "scopeName": "source.demolite",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#quoted" },
+    { "include": "#heredoc" },
+    {
+      "match": "\\b(fn)\\s+([[:alpha:]_][[:alnum:]_]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "keyword.control.demo" },
+        "2": { "name": "entity.name.function.demo" }
+      }
+    },
+    { "name": "keyword.control.demo", "match": "\\b(?:fn|let|return|if|else)\\b" },
+    { "name": "support.function.demo", "match": "(?<!\\.)\\b(?:hello|print)(?=\\s*\\()" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.documentation.demo",
+          "begin": "^(/// )",
+          "while": "^(/// )",
+          "beginCaptures": { "1": { "name": "punctuation.definition.comment.demo" } },
+          "whileCaptures": { "1": { "name": "punctuation.definition.comment.demo" } }
+        },
+        { "name": "comment.line.demo", "match": "//.*" },
+        {
+          "name": "comment.block.demo",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "patterns": [{ "include": "#comments" }]
+        }
+      ]
+    },
+    "quoted": {
+      "name": "string.quoted.double.demo",
+      "begin": "\"",
+      "end": "\"",
+      "repository": {
+        "interpolation": {
+          "name": "variable.interpolation.demo",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "$self" }]
+        }
+      },
+      "patterns": [
+        { "name": "constant.character.escape.demo", "match": "\\\\." },
+        { "include": "#interpolation" }
+      ]
+    },
+    "heredoc": {
+      "name": "string.unquoted.demo",
+      "begin": "<<([A-Z_]+)$",
+      "end": "^(\\1)$",
+      "beginCaptures": { "1": { "name": "entity.name.tag.demo" } },
+      "endCaptures": { "1": { "name": "entity.name.tag.demo" } }
+    }
+  }
+}

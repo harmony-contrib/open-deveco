@@ -1,0 +1,10 @@
+package open-deveco:plugin@1.0.0;
+
+/// The host supplies a filtered JSON Request. A successful call returns a
+/// JSON Response. An error carries a displayable message, never an edit.
+world extension {
+    /// Synchronous, scoped host service. No ambient WASI capabilities.
+    import host-call-v1: func(request: string) -> result<string, string>;
+
+    export invoke-v1: func(request: string) -> result<string, string>;
+}

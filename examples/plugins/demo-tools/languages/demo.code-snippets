@@ -1,0 +1,13 @@
+{
+  "Function": {
+    "scope": "demo,demolite",
+    "prefix": ["fn", "function"],
+    "body": ["fn ${1:name}(${2:arg}) {", "  $0", "}"],
+    "description": "Define a function with a parameter"
+  },
+  "Greeting": {
+    "prefix": "say",
+    "body": "hello(\"${1:world}\")$0",
+    "description": "Greet a name"
+  }
+}
