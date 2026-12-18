@@ -171,6 +171,19 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
             && trace.sizes[3].1 > trace.sizes[4].1
             && trace.sizes[4].1.abs_diff(trace.sizes[5].1) <= 1
     })?;
+    // A size notification can arrive while the context menu still owns
+    // keyboard focus. Exercise the shortcut from the actual terminal.
+    app.wait_for_gone("Split Down", Duration::from_secs(1))?;
+    app.press("id:terminal-tab-3")?;
+    app.press_key("enter")?;
+    app.wait_until("input in the lower pane", Duration::from_secs(1), |_| {
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 6 && data == b"\r")
+    })?;
     app.press_key("ctrl+w")?;
     app.wait_for_gone("id:terminal-surface-5", Duration::from_secs(1))?;
     app.press_key("enter")?;
