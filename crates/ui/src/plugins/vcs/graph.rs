@@ -687,9 +687,9 @@ fn workbench() -> AnyElement {
             "vcs.push",
             Operation::Push,
         ))
-        .child(icon_button(
+        .child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();

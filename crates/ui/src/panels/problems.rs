@@ -118,9 +118,9 @@ fn toolbar(filter: Signal<Filter>) -> View {
                 .child(scope(false, "inspection.current"))
                 .child(scope(true, "inspection.project"))
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::Play,
-                        tr("inspection.inspect"),
+                        "inspection.inspect",
                         || false,
                         inspection::start,
                     )
@@ -136,9 +136,9 @@ fn toolbar(filter: Signal<Filter>) -> View {
                     )
                 }))
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::Wrench,
-                        tr("inspection.fix"),
+                        "inspection.fix",
                         || false,
                         inspection::fix_current,
                     )
@@ -216,14 +216,13 @@ fn toolbar(filter: Signal<Filter>) -> View {
         )
 }
 
-fn issue(d: &Diagnostic) -> impl IntoElement {
+fn issue(d: &Diagnostic, row: nsh_base::ButtonElement) -> impl IntoElement {
     let (icon, sev) = diagnostic_icon(d.severity);
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
     let message = d.message.clone();
     let code = d.code.clone().unwrap_or_default();
-    button()
-        .w_full()
+    row.w_full()
         .min_w(px(0.))
         .h(px(25.))
         .pl(px(38.))
@@ -263,7 +262,14 @@ fn issue(d: &Diagnostic) -> impl IntoElement {
         .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}"))))
 }
 
-fn file_header(path: PathBuf, n: usize, closed: bool, filter: Signal<Filter>) -> View {
+fn file_header(
+    path: PathBuf,
+    n: usize,
+    closed: bool,
+    filter: Signal<Filter>,
+    rows: crate::controls::rows::Rows,
+    rank: usize,
+) -> View {
     let root = store::current_project_root();
     let name = path
         .file_name()
@@ -280,50 +286,49 @@ fn file_header(path: PathBuf, n: usize, closed: bool, filter: Signal<Filter>) ->
     let icon = file_icon_for_path(&name, None);
     let target = path.clone();
     let mut header = row().h(px(27.)).w_full().px_2().child(
-        button()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .flex_row()
-            .gap_1p5()
-            .items_center()
-            .test_id("inspection.group")
-            .hover(|s| s.bg(|| theme().accent))
-            .on_press(move || {
-                filter.update(|f| {
-                    if !f.collapsed.remove(&target) {
-                        f.collapsed.insert(target.clone());
-                    }
-                })
+        rows.group(rank, !closed, move || {
+            filter.update(|f| {
+                if !f.collapsed.remove(&target) {
+                    f.collapsed.insert(target.clone());
+                }
             })
-            .child(lucide_icon(
-                if closed {
-                    Lucide::ChevronRight
-                } else {
-                    Lucide::ChevronDown
-                },
-                13.,
-                || color(theme().muted_foreground),
-            ))
-            .child(semantic_icon(icon, 15.))
-            .child(
-                text(name)
-                    .text_size(px(12.5))
-                    .text_color(|| theme().foreground),
-            )
-            .child(
-                text(n.to_string())
-                    .text_size(px(11.5))
-                    .text_color(|| theme().muted_foreground),
-            )
-            .child(
-                text(dir)
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .text_size(px(11.5))
-                    .text_color(|| theme().muted_foreground),
-            ),
+        })
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .flex_row()
+        .gap_1p5()
+        .items_center()
+        .test_id("inspection.group")
+        .hover(|s| s.bg(|| theme().accent))
+        .child(lucide_icon(
+            if closed {
+                Lucide::ChevronRight
+            } else {
+                Lucide::ChevronDown
+            },
+            13.,
+            || color(theme().muted_foreground),
+        ))
+        .child(semantic_icon(icon, 15.))
+        .child(
+            text(name)
+                .text_size(px(12.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(n.to_string())
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(dir)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        ),
     );
     if inspection::script(&path) {
         header = header.child(
@@ -339,7 +344,7 @@ fn file_header(path: PathBuf, n: usize, closed: bool, filter: Signal<Filter>) ->
     header
 }
 
-fn list(filter: Signal<Filter>) -> View {
+fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
     let all = inspection::rows();
     let filter_state = filter.get();
     let mut groups = BTreeMap::new();
@@ -381,12 +386,23 @@ fn list(filter: Signal<Filter>) -> View {
                 .text_color(|| theme().muted_foreground),
         );
     }
+    let mut rank = 0;
     for (path, items) in groups {
         let closed = filter_state.collapsed.contains(path);
-        content = content.child(file_header(path.clone(), items.len(), closed, filter));
+        content = content.child(file_header(
+            path.clone(),
+            items.len(),
+            closed,
+            filter,
+            rows,
+            rank,
+        ));
+        rank += 1;
         if !closed {
             for item in items {
-                content = content.child(issue(item));
+                let at = rank;
+                rank += 1;
+                content = content.child(issue(item, rows.leaf(move || at, 1)));
             }
         }
     }
@@ -394,6 +410,7 @@ fn list(filter: Signal<Filter>) -> View {
 }
 
 pub fn problems_panel() -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     let filter = signal(Filter::default());
     view()
         .size_full()
@@ -405,6 +422,6 @@ pub fn problems_panel() -> impl IntoElement {
                 .flex_1()
                 .w_full()
                 .min_h(px(0.))
-                .child(dynamic(move || list(filter))),
+                .child(dynamic(move || list(filter, rows))),
         )
 }

@@ -162,7 +162,13 @@ pub(super) fn set_running(run: bool) {
                     state().update(|s| {
                         s.hilog_running = false;
                     });
-                    set_status_custom(format!("{} · {e}", nsh_core::t!("status.hilog_prefix")));
+                    let msg = format!("{} · {e}", nsh_core::t!("status.hilog_prefix"));
+                    notices::post(
+                        notices::Level::Error,
+                        msg.clone(),
+                        Some(notices::Action::Toolchain),
+                    );
+                    set_status_custom(msg);
                 }
             }
         },

@@ -33,6 +33,7 @@ pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;
 pub(crate) mod navigation;
+pub(crate) mod notices;
 mod ohpm;
 mod plugin;
 mod project;
@@ -181,6 +182,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Notifications,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -189,6 +191,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Notifications => "interaction.notices",
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",

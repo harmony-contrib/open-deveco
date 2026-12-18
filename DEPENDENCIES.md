@@ -54,6 +54,7 @@
 
 | 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
+| **通知时间** | 「chrono」0.4（MIT OR Apache-2.0，clock） | crates.io | 按本地时区显示通知到达时间。 |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **设备图像与录制（`crates/device`）** | `image` 0.25（MIT OR Apache-2.0，`jpeg`/`png`/`gif`） | crates.io | 为设备文件预览、Inspector 及屏幕镜像提供 PNG 图像，通过 `GifEncoder` 增量编码录制文件 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |

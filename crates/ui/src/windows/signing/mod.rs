@@ -246,6 +246,7 @@ fn error(message: String) {
     });
 }
 fn note(key: &'static str) {
+    store::notices::post(store::notices::Level::Success, nsh_core::t!(key), None);
     state().update(|s| {
         s.message = nsh_core::t!(key);
         s.failed = false;
@@ -283,7 +284,10 @@ fn run<T: Send + 'static>(
             state().update(|s| s.busy = false);
             match result {
                 Ok(value) => finish(value),
-                Err(e) => error(e),
+                Err(e) => {
+                    store::notices::post(store::notices::Level::Error, e.clone(), None);
+                    error(e)
+                }
             }
         });
     });

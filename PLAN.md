@@ -4,6 +4,10 @@
 
 ---
 
+## 工作区交互（[#43](https://github.com/harmony-contrib/open-deveco/issues/43)）
+
+- [x] [界面层](docs/module-ui.md)统一快捷键提示、任务通知、最近标签切换、树与结果列表的键盘导航。
+
 ## 工作区原地操作（[#40](https://github.com/harmony-contrib/open-deveco/issues/40)）
 
 - [x] [工作区](docs/module-ui.md)支持工程树行内操作、工具栏配置与设备选择、分支搜索、状态栏跳转和窄面板选项。

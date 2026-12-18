@@ -165,6 +165,7 @@ pub fn open_project_dialog() {
             }
             Ok(None) => {}
             Err(err) => {
+                super::notices::picker_error(&err);
                 state().update(|s| {
                     s.welcome_notice =
                         Some(format!("{}: {err}", nsh_core::t!("status.err_open_dialog")).into());
@@ -527,7 +528,7 @@ fn assemble_tree(
     Ok((tree, files, collapsed))
 }
 
-pub(super) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
     let roots = workspace_folders();
     if roots.len() == 1 {
         return Some((roots[0].clone(), id.into()));
@@ -1393,6 +1394,41 @@ mod tests {
             app.wait_for_gone("id:tree-edit", Duration::from_secs(1))?;
             app.wait_for("id:project-node:entry/src/Index.ets")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tree_keyboard_reveals_children_and_tabs_keep_modified_buffers() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let index = "id:project-node:entry/src/Index.ets";
+        let timeout = Duration::from_secs(1);
+        ui.wait_for(index)?;
+        ui.press("id:project-node:")?;
+        ui.wait_for_gone(index, timeout)?;
+        ui.press_key("right")?;
+        ui.wait_for(index)?;
+        for key in ["down", "right", "left"] {
+            ui.press_key(key)?;
+        }
+        ui.wait_for_gone(index, timeout)?;
+        for key in ["left", "up", "home", "end", "enter"] {
+            ui.press_key(key)?;
+        }
+        ui.wait_for("id:editor-tab-2")?;
+        ui.press_key("x")?;
+        ui.wait_for("id:tab-unsaved")?;
+        ui.press_key("ctrl+tab")?;
+        assert!(ui.screen().selected("id:editor-tab-0")?);
+        ui.press_key("ctrl+shift+tab")?;
+        assert!(ui.screen().selected("id:editor-tab-2")?);
+        ui.press("id:close-tab-2")?;
+        ui.wait_for_gone("id:tab-unsaved", timeout)?;
+        ui.press("id:project-node:README.md")?;
+        ui.wait_for("xsample")?;
+        ui.wait_for("id:tab-unsaved")?;
         Ok(())
     }
 

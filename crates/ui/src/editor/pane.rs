@@ -15,7 +15,7 @@ use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, TextPosition, TextRange};
 
-use crate::controls::{icon_button, lucide_icon, with_context_menu};
+use crate::controls::{lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget, Target};
@@ -25,10 +25,17 @@ use super::tab_menu::tab_context_menu_items;
 
 fn unsaved_indicator() -> impl IntoElement {
     view()
+        .test_id("tab-unsaved")
         .accessible(true)
         .label(tr("editor.unsaved"))
         .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
-        .child(lucide_icon(Lucide::Asterisk, 13.0, || color(theme().ring)))
+        .child(
+            view()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(|| theme().ring),
+        )
 }
 
 pub fn editor_pane() -> impl IntoElement {
@@ -46,6 +53,7 @@ pub fn editor_pane() -> impl IntoElement {
                 let idx = item.get_untracked();
                 let active = computed(move || store::active_file_index() == Some(idx));
                 let selected = move || active.get();
+                let hovered = signal(false);
                 let anchor = element_ref();
                 effect(move || {
                     if selected() {
@@ -59,6 +67,13 @@ pub fn editor_pane() -> impl IntoElement {
                 );
                 let tab_item = view()
                     .element_ref(&anchor)
+                    .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))
+                    .on_mouse_leave(move |_: &nsh_core::MouseEvent| hovered.set(false))
+                    .on_mouse_up(move |e: &nsh_core::MouseEvent| {
+                        if e.button == Some(nsh_core::MouseButton::Middle) {
+                            store::close_tab(idx);
+                        }
+                    })
                     .relative()
                     .h(px(40.0))
                     .flex_row()
@@ -84,6 +99,7 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("editor-tab-{idx}"))
                             .selected(selected)
+                            .tooltip(nsh_base::tooltip().child(text(move || store::tab_path(idx))))
                             .on_press(move || super::activate_file(idx))
                             .h_full()
                             .flex_row()
@@ -120,6 +136,12 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("close-tab-{idx}"))
                             .accessibility_label(tr("editor.close_tab"))
+                            .tooltip(
+                                nsh_base::tooltip()
+                                    .child(text(crate::controls::action_hint("editor.close_tab"))),
+                            )
+                            .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
+                            .focus_visible(|s| s.opacity(1.))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
                             .h(px(18.0))
@@ -170,6 +192,32 @@ pub fn editor_pane() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .child(tab_bar)
                 .child(when(
+                    || store::open_tabs().len() > 1,
+                    || {
+                        crate::controls::icon_menu(
+                            Lucide::ChevronDown,
+                            "interaction.open_tabs",
+                            24.,
+                        )
+                        .child(dynamic(|| {
+                            store::navigation::recent_tabs()
+                                .into_iter()
+                                .map(|idx| {
+                                    crate::controls::context_menu_action(
+                                        (Some(idx) == store::active_file_index())
+                                            .then_some(Lucide::Check),
+                                        store::tab_label(idx),
+                                        None,
+                                        || false,
+                                        move || super::activate_file(idx),
+                                    )
+                                    .into_element()
+                                })
+                                .collect::<Vec<_>>()
+                        }))
+                    },
+                ))
+                .child(when(
                     move || store::active_file_index().is_some(),
                     || {
                         view()
@@ -177,9 +225,9 @@ pub fn editor_pane() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Columns2,
-                                tr("editor.split_right"),
+                                "editor.split_right",
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -187,9 +235,9 @@ pub fn editor_pane() -> impl IntoElement {
                                     }
                                 },
                             ))
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Rows2,
-                                tr("editor.split_down"),
+                                "editor.split_down",
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
                                     if let Some(idx) = store::active_file_index() {

@@ -98,7 +98,8 @@ where
                         .min_w(px(0.))
                         .w_full()
                         .h_full()
-                        .children(content().into_elements()),
+                        .children(content().into_elements())
+                        .child(crate::notices::stack()),
                 )
                 .into_elements()
         })

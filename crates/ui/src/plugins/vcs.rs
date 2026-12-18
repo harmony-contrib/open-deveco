@@ -388,10 +388,22 @@ fn submit(operation: Operation, intent: Intent) {
                             w.sidebar = w.result.clone();
                         }
                     }
-                    Err(message) => w.error = Some(message),
+                    Err(message) => {
+                        store::notices::post(
+                            store::notices::Level::Error,
+                            message.clone(),
+                            Some(store::notices::Action::Git),
+                        );
+                        w.error = Some(message);
+                    }
                 }
             });
             if applied {
+                store::notices::post(
+                    store::notices::Level::Success,
+                    nsh_core::t!("vcs.applied"),
+                    Some(store::notices::Action::Git),
+                );
                 global::<Draft>().update(|d| match operation {
                     Operation::Commit { .. }
                     | Operation::CommitFile { .. }

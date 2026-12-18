@@ -140,7 +140,14 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
                 }
                 match res {
                     Ok(value) => finish(value),
-                    Err(e) => Self::message(e),
+                    Err(e) => {
+                        store::notices::post(
+                            store::notices::Level::Error,
+                            e.clone(),
+                            Some(store::notices::Action::Toolchain),
+                        );
+                        Self::message(e)
+                    }
                 }
             },
         );

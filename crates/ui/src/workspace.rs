@@ -464,7 +464,7 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::
     nsh_base::button()
         .test_id(key)
         .accessibility_label(tr(key))
-        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .tooltip(nsh_base::tooltip().child(text(crate::controls::action_hint(key))))
         .on_press(on_press)
         .w(px(30.))
         .h(px(30.))
@@ -1380,7 +1380,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         stripe_button(
             focused,
             tab.icon(),
-            tr(tab.i18n_key()),
+            move || tab.i18n_key(),
             move || store::show_left_sidebar() && store::active_left_tab() == tab,
             move || store::select_left_stripe_tab(tab),
         )
@@ -1400,7 +1400,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
             stripe_button(
                 focused,
                 LeftToolTab::Git.icon(),
-                tr("vcs.commit_tab"),
+                || "vcs.commit_tab",
                 || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Git,
                 crate::plugins::vcs::toggle,
             )
@@ -1425,11 +1425,11 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
             dock,
             BottomTab::Git.icon(),
             move || {
-                SharedString::from(nsh_core::t!(if store::git::selected().is_some() {
+                if store::git::selected().is_some() {
                     "vcs.git"
                 } else {
                     "vcs.open"
-                }))
+                }
             },
             crate::plugins::vcs::graph::visible,
             crate::plugins::vcs::graph::toggle,
@@ -1440,7 +1440,7 @@ fn dock_button(focused: Signal<bool>, tab: BottomTab) -> impl IntoElement {
     stripe_button(
         focused,
         tab.icon(),
-        tr(tab.i18n_key()),
+        move || tab.i18n_key(),
         move || store::show_bottom_panel() && store::active_bottom_tab() == tab,
         move || store::select_bottom_stripe_tab(tab),
     )
@@ -1515,7 +1515,13 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Notifications,
+                    crate::notices::timeline,
+                )
+                .otherwise(auxiliary_tools)
+            })
         }),
     )
 }
@@ -1566,7 +1572,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         stripe_button(
             focused,
             tab.icon(),
-            tr(tab.i18n_key()),
+            move || tab.i18n_key(),
             move || store::show_right_panel() && store::active_right_tab() == tab,
             move || store::select_right_stripe_tab(tab),
         )
@@ -1581,6 +1587,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::Notifications))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
@@ -1594,14 +1601,14 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(stripe_button(
             focused,
             Lucide::Smartphone,
-            tr("tabs.device"),
+            || "tabs.device",
             store::show_device_window,
             store::toggle_device_window,
         ))
         .child(stripe_button(
             focused,
             Lucide::Package,
-            tr("tabs.ohpm"),
+            || "tabs.ohpm",
             store::show_ohpm_window,
             store::toggle_ohpm_window,
         ))

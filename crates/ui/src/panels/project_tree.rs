@@ -176,9 +176,9 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
         .items_center()
         .child(add)
         .child(view().w(px(1.)).h(px(18.)).mx_0p5().bg(|| theme().border))
-        .child(icon_button(
+        .child(crate::controls::command_button(
             Lucide::LocateFixed,
-            tr("explorer.locate_file"),
+            "explorer.locate_file",
             || false,
             move || {
                 store::locate_active_file();
@@ -197,6 +197,7 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
 }
 
 fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     scroll()
         .flex_1()
         .w_full()
@@ -212,7 +213,7 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                 .child(each(
                     store::visible_tree_nodes,
                     |node| (node.id.clone(), node.file_index, node.root_path.clone()),
-                    move |node, _| {
+                    move |node, rank| {
                         let snapshot = node.get_untracked();
                         let indent = px((snapshot.depth * 18) as f32);
                         let is_dir = snapshot.is_dir;
@@ -255,11 +256,25 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             });
                         }
 
-                        let row_btn = nsh_base::button()
+                        let path = store::tree_target(snapshot.id.as_str())
+                            .map(|(root, relative)| root.join(relative))
+                            .unwrap_or_else(|| snapshot.id.as_str().into());
+                        let toggle = snapshot.id.clone();
+                        let row_focus = element_ref();
+                        let row_btn = rows
+                            .node(
+                                move || rank.get(),
+                                snapshot.depth,
+                                row_focus,
+                                move || expanded.map(|open| open.get()),
+                                move || store::toggle_dir(toggle.clone()),
+                            )
+                            .tooltip(nsh_base::tooltip().child(text(path.display().to_string())))
                             .test_id(&format!("project-node:{}", snapshot.id))
                             .selected(selected)
                             .on_press(move || {
                                 if is_dir {
+                                    row_focus.focus();
                                     store::toggle_dir(node_id.clone());
                                 } else if let Some(idx) = file_idx {
                                     crate::editor::activate_file(idx);

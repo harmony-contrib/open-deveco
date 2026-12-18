@@ -184,6 +184,11 @@ pub(super) fn poll() {
         } else {
             "status.build_failed"
         });
+        super::notices::job(
+            success,
+            job.cancel.load(Ordering::Acquire),
+            s.status_message.resolve(),
+        );
         match result {
             Ok(report) => {
                 for file in report.artifacts {

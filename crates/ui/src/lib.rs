@@ -11,6 +11,7 @@ mod highlighter;
 mod i18n;
 mod icons;
 mod modals;
+mod notices;
 mod panels;
 mod plugins;
 mod services;
@@ -123,6 +124,7 @@ fn root_content() -> impl IntoElement {
 }
 
 fn shell() -> impl IntoElement {
+    store::notices::start_clock();
     if !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal {
         provide_context(windows::InlineHost);
     }
@@ -163,7 +165,8 @@ fn shell() -> impl IntoElement {
             .child(windows::scaffold::source_window())
             .child(welcome::help_window())
             .child(plugins::vcs::merge::window())
-            .child(plugins::plugin_window()),
+            .child(plugins::plugin_window())
+            .child(notices::stack()),
     )
 }
 
