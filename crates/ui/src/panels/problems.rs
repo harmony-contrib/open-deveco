@@ -1,106 +1,410 @@
-//! 底部面板：Problems 问题诊断列表与点击跳转定位。
-
-use nsh_base::theme;
-use nsh_core::LineHeight;
+//! File and project diagnostics use the same filter and navigation controls.
+use crate::{
+    controls::{icon_button, lucide_icon, semantic_icon, text_field},
+    i18n::{tr, tr_string},
+    icons::{Lucide, diagnostic_icon, file_icon_for_path},
+    store::{
+        self,
+        inspection::{self, report},
+    },
+};
+use nsh_base::{button, theme};
 use nsh_core::prelude::*;
+use open_deveco_core::{Diagnostic, DiagnosticSeverity as Severity};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
-use crate::controls::semantic_icon;
-use crate::i18n::tr;
-use crate::icons::diagnostic_icon;
-use crate::store;
+fn row() -> View {
+    view().flex_row().items_center().min_w(px(0.)).gap_1()
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Filter {
+    rule: String,
+    severity: Option<Severity>,
+    collapsed: BTreeSet<PathBuf>,
+}
+impl Filter {
+    fn accepts(&self, d: &Diagnostic) -> bool {
+        let level = match self.severity {
+            Some(Severity::Information) => {
+                matches!(d.severity, Severity::Information | Severity::Hint)
+            }
+            Some(level) => level == d.severity,
+            None => true,
+        };
+        level
+            && (self.rule.is_empty()
+                || d.code.as_ref().is_some_and(|code| {
+                    code.to_lowercase()
+                        .contains(&self.rule.trim().to_lowercase())
+                }))
+    }
+}
+
+fn scope(project: bool, key: &'static str) -> impl IntoElement {
+    let selected = move || report().with(|r| r.workspace == project);
+    button()
+        .h(px(26.))
+        .px_2()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .style_when(selected, |s| s.bg(|| theme().accent))
+        .hover(|s| s.bg(|| theme().accent))
+        .on_press(move || {
+            if project {
+                inspection::show_workspace()
+            } else {
+                inspection::show_current()
+            }
+        })
+        .child(
+            text(tr(key))
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .test_id(key)
+}
+
+fn severity_filter(level: Severity, filter: Signal<Filter>) -> impl IntoElement {
+    let (icon, key) = diagnostic_icon(level);
+    let selected = move || filter.with(|f| f.severity == Some(level));
+    button()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_1p5()
+        .h(px(25.))
+        .rounded(px(4.))
+        .test_id(key)
+        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .hover(|s| s.bg(|| theme().accent))
+        .style_when(selected, |s| s.bg(|| theme().accent))
+        .on_press(move || {
+            filter.update(|f| {
+                f.severity = if f.severity == Some(level) {
+                    None
+                } else {
+                    Some(level)
+                }
+            })
+        })
+        .child(semantic_icon(icon, 14.))
+        .child(
+            text(move || {
+                inspection::rows()
+                    .iter()
+                    .filter(|d| {
+                        d.severity == level
+                            || (level == Severity::Information && d.severity == Severity::Hint)
+                    })
+                    .count()
+                    .to_string()
+            })
+            .text_size(px(11.5))
+            .text_color(|| theme().foreground),
+        )
+}
+
+fn toolbar(filter: Signal<Filter>) -> View {
+    let busy = || report().with(|r| r.busy);
+    super::panel_toolbar()
+        .child(
+            row()
+                .child(super::panel_title(store::BottomTab::Problems))
+                .child(scope(false, "inspection.current"))
+                .child(scope(true, "inspection.project"))
+                .child(
+                    icon_button(
+                        Lucide::Play,
+                        tr("inspection.inspect"),
+                        || false,
+                        inspection::start,
+                    )
+                    .disabled(busy)
+                    .test_id("inspection.run"),
+                )
+                .child(when(busy, || {
+                    icon_button(
+                        Lucide::Square,
+                        tr("inspection.stop"),
+                        || false,
+                        inspection::stop,
+                    )
+                }))
+                .child(
+                    icon_button(
+                        Lucide::Wrench,
+                        tr("inspection.fix"),
+                        || false,
+                        inspection::fix_current,
+                    )
+                    .disabled(|| {
+                        !store::active_file_snapshot().is_some_and(|(p, _)| inspection::script(&p))
+                    })
+                    .test_id("inspection.fix"),
+                )
+                .child(when(
+                    || report().with(|s| s.workspace),
+                    move || {
+                        icon_button(
+                            Lucide::ListChecks,
+                            tr("inspection.fix_project"),
+                            || false,
+                            inspection::fix_project,
+                        )
+                        .disabled(move || busy() || inspection::rows().is_empty())
+                        .test_id("inspection.fix_project")
+                    },
+                ))
+                .child(when(store::can_undo_plugin_workspace_edit, || {
+                    icon_button(
+                        Lucide::Undo2,
+                        tr("inspection.undo"),
+                        || false,
+                        || {
+                            if store::undo_plugin_workspace_edit() {
+                                store::set_status_custom(
+                                    nsh_core::t!("inspection.undone").to_string(),
+                                );
+                            }
+                        },
+                    )
+                    .test_id("inspection.undo")
+                }))
+                .child(
+                    icon_button(
+                        Lucide::Download,
+                        tr("inspection.export"),
+                        || false,
+                        inspection::export,
+                    )
+                    .disabled(move || busy() || inspection::rows().is_empty())
+                    .test_id("inspection.export"),
+                ),
+        )
+        .child(
+            row()
+                .child(severity_filter(Severity::Error, filter))
+                .child(severity_filter(Severity::Warning, filter))
+                .child(severity_filter(Severity::Information, filter))
+                .child(
+                    text_field()
+                        .w(px(165.))
+                        .h(px(26.))
+                        .placeholder(tr_string("inspection.filter"))
+                        .value(move || filter.with(|f| f.rule.clone()))
+                        .on_change(move |s: &str| filter.update(|f| f.rule = s.to_owned()))
+                        .test_id("inspection.filter"),
+                )
+                .child(when(
+                    move || filter.with(|f| !f.rule.is_empty() || f.severity.is_some()),
+                    move || {
+                        icon_button(
+                            Lucide::X,
+                            tr("inspection.clear"),
+                            || false,
+                            move || filter.set(Filter::default()),
+                        )
+                        .test_id("inspection.clear")
+                    },
+                ))
+                .child(super::hide_tool()),
+        )
+}
+
+fn issue(d: &Diagnostic) -> impl IntoElement {
+    let (icon, sev) = diagnostic_icon(d.severity);
+    let file = d.file.clone();
+    let (line, col) = (d.line, d.column);
+    let message = d.message.clone();
+    let code = d.code.clone().unwrap_or_default();
+    button()
+        .w_full()
+        .min_w(px(0.))
+        .h(px(25.))
+        .pl(px(38.))
+        .pr_3()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .test_id("inspection.problem")
+        .hover(|s| s.bg(|| theme().accent))
+        .on_press(move || store::open_diagnostic_location(file.clone(), line, col))
+        .child(
+            view()
+                .accessible(true)
+                .label(tr(sev))
+                .child(semantic_icon(icon, 14.)),
+        )
+        .child(
+            text(message.clone())
+                .text_size(px(12.))
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(code.clone())
+                .text_size(px(11.))
+                .max_w(px(240.))
+                .truncate()
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(format!("{line}:{col}"))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}"))))
+}
+
+fn file_header(path: PathBuf, n: usize, closed: bool, filter: Signal<Filter>) -> View {
+    let root = store::current_project_root();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let dir = path
+        .strip_prefix(&root)
+        .unwrap_or(&path)
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .display()
+        .to_string();
+    let icon = file_icon_for_path(&name, None);
+    let target = path.clone();
+    let mut header = row().h(px(27.)).w_full().px_2().child(
+        button()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex_row()
+            .gap_1p5()
+            .items_center()
+            .test_id("inspection.group")
+            .hover(|s| s.bg(|| theme().accent))
+            .on_press(move || {
+                filter.update(|f| {
+                    if !f.collapsed.remove(&target) {
+                        f.collapsed.insert(target.clone());
+                    }
+                })
+            })
+            .child(lucide_icon(
+                if closed {
+                    Lucide::ChevronRight
+                } else {
+                    Lucide::ChevronDown
+                },
+                13.,
+                || color(theme().muted_foreground),
+            ))
+            .child(semantic_icon(icon, 15.))
+            .child(
+                text(name)
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(n.to_string())
+                    .text_size(px(11.5))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                text(dir)
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(|| theme().muted_foreground),
+            ),
+    );
+    if inspection::script(&path) {
+        header = header.child(
+            icon_button(
+                Lucide::Wrench,
+                tr("inspection.fix_file"),
+                || false,
+                move || inspection::fix_file(&path),
+            )
+            .test_id("inspection.fix_file"),
+        );
+    }
+    header
+}
+
+fn list(filter: Signal<Filter>) -> View {
+    let all = inspection::rows();
+    let filter_state = filter.get();
+    let mut groups = BTreeMap::new();
+    for item in all.iter().filter(|d| filter_state.accepts(d)) {
+        groups.entry(&item.file).or_insert_with(Vec::new).push(item);
+    }
+    let mut content = view().w_full().flex_col().py_1();
+    if let Some(message) = report().with(|s| {
+        if !s.workspace {
+            None
+        } else if s.busy {
+            Some(nsh_core::t!("inspection.running").to_string())
+        } else {
+            s.error.clone()
+        }
+    }) {
+        content = content.child(
+            text(message)
+                .px_3()
+                .py_1()
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        );
+        if groups.is_empty() {
+            return content;
+        }
+    }
+    if groups.is_empty() {
+        let key = if all.is_empty() {
+            "panels.problems_empty"
+        } else {
+            "inspection.empty"
+        };
+        return content.child(
+            text(tr(key))
+                .px_3()
+                .py_2()
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    for (path, items) in groups {
+        let closed = filter_state.collapsed.contains(path);
+        content = content.child(file_header(path.clone(), items.len(), closed, filter));
+        if !closed {
+            for item in items {
+                content = content.child(issue(item));
+            }
+        }
+    }
+    content
+}
 
 pub fn problems_panel() -> impl IntoElement {
+    let filter = signal(Filter::default());
     view()
         .size_full()
         .min_h(px(0.))
         .flex_col()
+        .child(toolbar(filter))
         .child(
-            super::panel_toolbar()
-                .child(super::panel_title(crate::store::BottomTab::Problems))
-                .child(super::hide_tool()),
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(dynamic(move || list(filter))),
         )
-        .child(diagnostics_list())
-}
-
-fn diagnostics_list() -> impl IntoElement {
-    scroll().flex_1().w_full().min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .p_3()
-            .flex_col()
-            .gap_1()
-            .child(when(
-                move || store::diagnostics().is_empty(),
-                || {
-                    text(tr("panels.problems_empty"))
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().foreground)
-                },
-            ))
-            .child(each(
-                move || {
-                    store::diagnostics()
-                        .into_iter()
-                        .enumerate()
-                        .collect::<Vec<_>>()
-                },
-                |(idx, d)| {
-                    (
-                        *idx,
-                        d.file.clone(),
-                        d.line,
-                        d.column,
-                        d.severity as u8,
-                        d.message.clone(),
-                    )
-                },
-                |item, _| {
-                    let (_, diag) = item.get_untracked();
-                    let (icon, sev_key) = diagnostic_icon(diag.severity);
-                    let loc_text = format!("{}:{}:{}", diag.file.display(), diag.line, diag.column);
-                    let msg_text = diag.message.clone();
-                    let file_jump = diag.file.clone();
-                    let line_jump = diag.line;
-                    let col_jump = diag.column;
-
-                    nsh_base::button()
-                        .on_press(move || {
-                            store::open_diagnostic_location(file_jump.clone(), line_jump, col_jump)
-                        })
-                        .w_full()
-                        .min_w(px(0.0))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .hover(|s| s.bg(move || theme().accent))
-                        .child(
-                            view()
-                                .accessible(true)
-                                .label(tr(sev_key))
-                                .tooltip(nsh_base::tooltip().child(text(tr(sev_key))))
-                                .child(semantic_icon(icon, 14.)),
-                        )
-                        .child(
-                            text(msg_text)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .text_size(px(12.0))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(
-                            text(loc_text)
-                                .truncate()
-                                .text_size(px(11.0))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().muted_foreground),
-                        )
-                },
-            )),
-    )
 }

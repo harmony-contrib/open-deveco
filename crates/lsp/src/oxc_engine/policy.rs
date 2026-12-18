@@ -1,0 +1,336 @@
+//! One immutable policy per inspection. Editor requests compare the exact config bytes.
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use open_deveco_core::{CoreError, CoreResult, DiagnosticSeverity as Level, LanguageId};
+use oxc_formatter::{JsFormatOptions, QuoteStyle, Semicolons, TrailingCommas};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Config {
+    files: Vec<String>,
+    ignore: Vec<String>,
+    rule_set: Option<Vec<String>>,
+    rules: BTreeMap<String, Value>,
+    #[serde(alias = "format")]
+    formatter: Option<Style>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Style {
+    #[serde(alias = "tabWidth")]
+    indent_width: Option<u8>,
+    #[serde(alias = "printWidth")]
+    line_width: Option<u16>,
+    quote_style: Option<String>,
+    single_quote: Option<bool>,
+    #[serde(alias = "trailingComma")]
+    trailing_commas: Option<String>,
+    semi: Option<bool>,
+}
+
+fn invalid(message: impl std::fmt::Display) -> CoreError {
+    CoreError::InvalidInput(format!("code-linter.json5: {message}"))
+}
+
+impl Style {
+    fn options(&self, ark: bool) -> CoreResult<JsFormatOptions> {
+        let mut options = JsFormatOptions::default();
+        if let Some(width) = self.indent_width {
+            options.indent_width = width
+                .try_into()
+                .map_err(|_| invalid("invalid indentWidth"))?;
+        }
+        if let Some(width) = self.line_width {
+            options.line_width = width.try_into().map_err(|_| invalid("invalid lineWidth"))?;
+        }
+        options.quote_style = match self.quote_style.as_deref() {
+            Some("single") => QuoteStyle::Single,
+            Some("double") => QuoteStyle::Double,
+            None if self.single_quote.unwrap_or(ark) => QuoteStyle::Single,
+            None => QuoteStyle::Double,
+            _ => return Err(invalid("quoteStyle must be single or double")),
+        };
+        options.semicolons = if self.semi.unwrap_or(!ark) {
+            Semicolons::Always
+        } else {
+            Semicolons::AsNeeded
+        };
+        options.trailing_commas = match self.trailing_commas.as_deref() {
+            Some("all") | None => TrailingCommas::All,
+            Some("es5") => TrailingCommas::Es5,
+            Some("none") => TrailingCommas::None,
+            _ => return Err(invalid("trailingComma must be all, es5 or none")),
+        };
+        Ok(options)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    Recommended,
+    Strict,
+    Performance,
+    Security,
+}
+
+macro_rules! rules {
+    ($($name:ident, $group:ident, $level:ident, $code:literal $(| $alias:literal)*;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub(super) enum Rule { $($name,)+ }
+        impl Rule {
+            fn parse(code: &str) -> Option<Self> {
+                match code {
+                    $($code $(| $alias)* => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+
+            fn preset(group: Group) -> impl Iterator<Item = (Self, Setting)> {
+                [$( (Group::$group, Self::$name, $code, Level::$level), )+]
+                    .into_iter()
+                    .filter(move |(g, ..)| {
+                        *g == group || (group == Group::Strict && *g == Group::Recommended)
+                    })
+                    .map(|(_, rule, code, level)| (rule, Setting { code: code.into(), level }))
+            }
+        }
+    };
+}
+rules! {
+    Var, Recommended, Error, "arkts-no-var" | "@arkts/no-var" | "no-var" | "@typescript-eslint/no-var";
+    Any, Recommended, Warning, "arkts-no-any-unknown" | "@arkts/no-any-unknown" | "@typescript-eslint/no-explicit-any";
+    Equality, Recommended, Warning, "arkts-no-loose-eq" | "@arkts/no-loose-eq" | "eqeqeq" | "@typescript-eslint/eqeqeq";
+    Ignore, Recommended, Warning, "arkts-no-ts-ignore" | "@arkts/no-ts-ignore" | "@typescript-eslint/ban-ts-comment";
+    Entry, Recommended, Error, "arkui-entry-build" | "@arkts/entry-build" | "@arkui/entry-build";
+    Debugger, Recommended, Warning, "no-debugger";
+    Unknown, Strict, Error, "@arkts/no-unknown";
+    NonNull, Strict, Warning, "@typescript-eslint/no-non-null-assertion";
+    Unused, Strict, Warning, "@typescript-eslint/no-unused-vars";
+    Const, Strict, Warning, "prefer-const" | "@typescript-eslint/prefer-const";
+    Delete, Strict, Error, "@arkts/no-delete";
+    With, Strict, Error, "@arkts/no-with";
+    ForIn, Strict, Warning, "@arkts/no-for-in";
+    Intersection, Strict, Error, "@arkts/no-intersection-types" | "arkts-no-intersection-types";
+    Mapped, Strict, Error, "@arkts/no-mapped-types" | "arkts-no-mapped-types";
+    TypeLiteral, Strict, Error, "@arkts/no-obj-literals-as-types" | "arkts-no-obj-literals-as-types";
+    Symbol, Strict, Error, "@arkts/no-symbol" | "arkts-no-symbol";
+    SyncInBuild, Performance, Warning, "@performance/no-sync-in-build";
+    NewInBuild, Performance, Warning, "@performance/no-new-in-build" | "@performance/no-object-in-build";
+    ForEach, Performance, Warning, "@performance/prefer-lazy-foreach" | "@performance/prefer-lazy-for-each";
+    Key, Performance, Warning, "@arkui/foreach-key";
+    Credential, Security, Error, "@security/no-hardcoded-credentials" | "@security/no-hardcoded-password";
+    Crypto, Security, Error, "@security/no-weak-crypto" | "@security/no-insecure-crypto";
+    NewFunction, Security, Error, "@security/no-new-func" | "no-new-func";
+    ImpliedEval, Security, Error, "@security/no-implied-eval" | "@typescript-eslint/no-implied-eval";
+    Eval, Security, Error, "@security/no-eval" | "no-eval";
+}
+
+pub(super) struct Setting {
+    pub code: Box<str>,
+    pub level: Level,
+}
+
+pub(crate) struct Policy {
+    root: PathBuf,
+    pub configured: bool,
+    files: GlobSet,
+    ignore: GlobSet,
+    settings: BTreeMap<Rule, Setting>,
+    style: Option<Style>,
+}
+
+fn patterns(items: Vec<String>) -> CoreResult<GlobSet> {
+    let mut set = GlobSetBuilder::new();
+    for item in items {
+        let item = item.trim_start_matches("./").trim_end_matches('/');
+        set.add(
+            GlobBuilder::new(item)
+                .literal_separator(true)
+                .backslash_escape(false)
+                .build()
+                .map_err(invalid)?,
+        );
+    }
+    set.build().map_err(invalid)
+}
+
+fn severity(value: &Value) -> CoreResult<Option<Level>> {
+    let value = value.get(0).unwrap_or(value);
+    match value.as_str() {
+        Some("warn" | "warning") => Ok(Some(Level::Warning)),
+        Some("error") => Ok(Some(Level::Error)),
+        Some("off") => Ok(None),
+        _ if value == 0 || value == false => Ok(None),
+        _ if value == 1 => Ok(Some(Level::Warning)),
+        _ if value == 2 || value == true => Ok(Some(Level::Error)),
+        _ => Err(invalid("expected error, warn or off")),
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            configured: false,
+            files: GlobSet::empty(),
+            ignore: GlobSet::empty(),
+            settings: Rule::preset(Group::Recommended).collect(),
+            style: None,
+        }
+    }
+}
+
+impl Policy {
+    fn parse(root: &Path, text: &str) -> CoreResult<Self> {
+        let mut cfg: Config = json5::from_str(text).map_err(invalid)?;
+        let mut settings = BTreeMap::new();
+        for name in cfg.rule_set.unwrap_or_else(|| vec!["recommended".into()]) {
+            let group = match name.as_str() {
+                "recommended"
+                | "plugin:@typescript-eslint/recommended"
+                | "plugin:@arkts/recommended" => Group::Recommended,
+                "strict"
+                | "plugin:@typescript-eslint/strict"
+                | "plugin:@typescript-eslint/all"
+                | "plugin:@arkts/strict"
+                | "plugin:@arkts/all" => Group::Strict,
+                "performance" | "plugin:@performance/recommended" | "plugin:@performance/all" => {
+                    Group::Performance
+                }
+                "security" | "plugin:@security/recommended" | "plugin:@security/all" => {
+                    Group::Security
+                }
+                _ => return Err(invalid(format!("unsupported ruleSet {name}"))),
+            };
+            settings.extend(Rule::preset(group));
+        }
+        // The combined ArkTS rule covers both keywords. A narrower override
+        // for just one keyword takes precedence, regardless of key order.
+        for code in ["arkts-no-any-unknown", "@arkts/no-any-unknown"] {
+            if let Some(value) = cfg.rules.remove(code) {
+                for rule in [Rule::Any, Rule::Unknown] {
+                    Self::override_rule(&mut settings, rule, code, &value)?;
+                }
+            }
+        }
+        for (code, value) in cfg.rules {
+            let Some(rule) = Rule::parse(&code) else {
+                continue;
+            };
+            Self::override_rule(&mut settings, rule, &code, &value)?;
+        }
+        if let Some(style) = &cfg.formatter {
+            style.options(true)?;
+        }
+        Ok(Self {
+            root: root.into(),
+            configured: true,
+            files: patterns(cfg.files)?,
+            ignore: patterns(cfg.ignore)?,
+            settings,
+            style: cfg.formatter,
+        })
+    }
+
+    fn override_rule(
+        settings: &mut BTreeMap<Rule, Setting>,
+        rule: Rule,
+        code: &str,
+        value: &Value,
+    ) -> CoreResult<()> {
+        if let Some(level) = severity(value)? {
+            settings.insert(
+                rule,
+                Setting {
+                    code: code.into(),
+                    level,
+                },
+            );
+        } else {
+            settings.remove(&rule);
+        }
+        Ok(())
+    }
+
+    pub(super) fn rule(&self, id: Rule) -> Option<&Setting> {
+        self.settings.get(&id)
+    }
+    pub(crate) fn accepts(&self, path: &Path) -> bool {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        (self.files.is_empty() || self.files.is_match(relative))
+            && !relative.ancestors().any(|p| self.excluded(p))
+    }
+    pub(crate) fn ignores_dir(&self, path: &Path) -> bool {
+        self.excluded(path.strip_prefix(&self.root).unwrap_or(path))
+    }
+    fn excluded(&self, relative: &Path) -> bool {
+        matches!(
+            relative.file_name().and_then(|s| s.to_str()),
+            Some(
+                "node_modules"
+                    | "oh_modules"
+                    | ".git"
+                    | ".hvigor"
+                    | "build"
+                    | "target"
+                    | ".idea"
+                    | ".cxx"
+                    | ".preview"
+            )
+        ) || self.ignore.is_match(relative)
+    }
+    pub(crate) fn format(&self, kind: LanguageId) -> CoreResult<Option<JsFormatOptions>> {
+        self.style
+            .as_ref()
+            .map(|f| f.options(kind == LanguageId::ArkTs))
+            .transpose()
+    }
+}
+
+struct Cached {
+    root: PathBuf,
+    source: Option<String>,
+    policy: Arc<Policy>,
+}
+
+#[derive(Default)]
+pub(crate) struct PolicyCache(Mutex<Option<Cached>>);
+impl PolicyCache {
+    pub(crate) fn load(&self, root: &Path) -> CoreResult<Arc<Policy>> {
+        let path = root.join("code-linter.json5");
+        let source = match fs::read_to_string(&path) {
+            Ok(s) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(invalid(e)),
+        };
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref()
+            && c.root == root
+            && c.source == source
+        {
+            return Ok(c.policy.clone());
+        }
+        let policy = Arc::new(match &source {
+            Some(s) => Policy::parse(root, s)?,
+            None => Policy {
+                root: root.into(),
+                ..Default::default()
+            },
+        });
+        *cache = Some(Cached {
+            root: root.into(),
+            source,
+            policy: policy.clone(),
+        });
+        Ok(policy)
+    }
+}

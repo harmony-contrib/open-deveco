@@ -55,6 +55,11 @@ impl LspService for LspManager {
                 result => return result,
             }
         }
+        if route.script()
+            && let Some(options) = self.policy_for(path)?.format(route.kind)?
+        {
+            return oxc_engine::format_with_options(path, route.kind, content, options);
+        }
         if let Some(result) = route.first(
             Method::Format,
             |c| c.format(path, content, 4),
@@ -77,12 +82,28 @@ impl LspService for LspManager {
         }
     }
 
+    fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
+        self.inspect_scripts(root)
+    }
+
+    fn fix_document(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::TextEdit>> {
+        self.script_fixes(path, content)
+    }
+
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>> {
         let route = self.dispatch(path, content);
+        let policy = route.script().then(|| self.policy_for(path)).transpose()?;
         let authoritative = std::cell::Cell::new(false);
         route.merge(
             Method::Diagnostics,
             |adapter, client| {
+                if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
+                    return Ok(Vec::new());
+                }
                 let report = client.document_diagnostics(path);
                 // An empty report from the full typechecker is authoritative.
                 // Separate lint rules still run on top of that report.
@@ -100,12 +121,30 @@ impl LspService for LspManager {
                     self.workspace_root_snapshot().as_deref(),
                     self.sdk_root_snapshot().as_deref(),
                 ),
-                kind if route.script() && !authoritative.get() => {
-                    oxc_engine::lint_arkts_or_ts(path, kind, content)
-                }
-                _ => vec![],
+                kind => policy
+                    .as_ref()
+                    .map(|p| {
+                        oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
+                            .diagnostics
+                    })
+                    .unwrap_or_default(),
             },
-            |d| (d.line, d.column, d.message.clone()),
+            |d| {
+                // Oxk reports this rule with an ESLint namespace and a different
+                // message. Prefer the server diagnostic at the same UTF-16 start.
+                if matches!(
+                    d.code.as_deref(),
+                    Some("eslint(no-debugger)" | "no-debugger")
+                ) && let Some(range) = d.range
+                {
+                    return (
+                        range.start.line + 1,
+                        range.start.column + 1,
+                        "no-debugger".into(),
+                    );
+                }
+                (d.line, d.column, d.message.clone())
+            },
         )
     }
 
@@ -293,18 +332,25 @@ impl LspService for LspManager {
         range: TextRange,
     ) -> CoreResult<Vec<CodeAction>> {
         let route = self.dispatch(path, content);
+        let policy = route.script().then(|| self.policy_for(path)).transpose()?;
         route.merge(
             Method::CodeAction,
-            |_, c| c.code_actions(path, range),
+            |adapter, c| {
+                if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
+                    return Ok(Vec::new());
+                }
+                c.code_actions(path, range)
+            },
             |d| d.code_actions(range),
-            |native| {
-                if !native && route.script() {
-                    oxc_engine::code_actions_local(
+            |_| {
+                if let Some(policy) = policy.as_deref() {
+                    oxc_engine::configured_actions(
                         path,
                         route.kind,
                         content,
                         range,
                         &self.open_docs_snapshot(),
+                        policy,
                     )
                 } else {
                     vec![]

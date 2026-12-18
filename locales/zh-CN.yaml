@@ -477,6 +477,27 @@ settings:
   sdk_not_installed: "未安装"
   sdk_immediate: "在线 SDK 管理操作立即生效并写回本地数据库"
 
+inspection:
+  undone: "已撤销工作区编辑"
+  fix_project: "修复报告中所有文件"
+  undo: "撤销工作区编辑"
+  inspect: "检查工程代码"
+  current: "当前文件"
+  project: "工程"
+  fix: "修复当前文件中的问题"
+  fix_file: "在编辑器中修复此文件"
+  filter: "按规则筛选"
+  clear: "清除筛选"
+  stop: "停止检查"
+  running: "正在检查工程代码…"
+  stopped: "检查已停止"
+  empty: "没有符合筛选条件的问题"
+  export: "导出检查报告"
+  exported: "已导出检查报告"
+  changed: "文件已更改，请重新修复"
+  applied: "修复已应用到编辑器，请检查后保存"
+  no_fixes: "当前文件没有可自动修复的问题"
+
 panels:
   device_name: "设备名称"
   device_status: "状态"

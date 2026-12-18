@@ -34,6 +34,14 @@ pub trait LspService: Send + Sync {
     }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
+    /// Inspect scripts under this root, including open editor snapshots.
+    fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("workspace inspection"))
+    }
+    /// Non-overlapping fixes against exactly this buffer, in UTF-16 source order.
+    fn fix_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::TextEdit>> {
+        Err(crate::CoreError::NotImplemented("document fixes"))
+    }
     fn complete(
         &self,
         _path: &Path,

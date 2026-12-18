@@ -22,9 +22,28 @@ fn arkts_formats_components_and_reports_lint_from_oxk() -> CoreResult<()> {
     );
     let diagnostics = manager.lint_document(&path, source)?;
     assert!(
-        diagnostics.iter().any(|d| d.message.contains("debugger")),
+        diagnostics.iter().any(
+            |d| d.message.contains("debugger") && d.message != "Remove the debugger statement."
+        ),
         "{diagnostics:#?}"
     );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|d| d.message.contains("debugger"))
+            .count(),
+        1,
+        "{diagnostics:#?}"
+    );
+    let config = root.join("code-linter.json5");
+    std::fs::write(&config, "{rules:{'no-debugger':'off'}}").unwrap();
+    assert!(
+        !manager
+            .lint_document(&path, source)?
+            .iter()
+            .any(|d| d.message.contains("debugger"))
+    );
+    std::fs::remove_file(config).unwrap();
     let changed = source.replace("debugger;", "return;");
     manager.change_document(&path, LanguageId::ArkTs, &changed)?;
     let after_edit = manager.lint_document(&path, &changed)?;

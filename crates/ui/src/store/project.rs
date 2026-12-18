@@ -230,6 +230,7 @@ fn open_folders(paths: Vec<PathBuf>) {
     services
         .plugins
         .set_project(&project.root, Some((&project).into()));
+    super::inspection::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let initial_file_idx = pick_initial_file_index(&files);
@@ -652,6 +653,7 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    super::inspection::reset();
     super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
@@ -804,6 +806,7 @@ pub fn poll_workspace_fs_changes() {
     }
     if services.project.take_workspace_changed() {
         refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
+        state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {
         super::git::rescan();
     }
@@ -935,6 +938,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
     super::git::rescan();
     super::tools::invalidate_coverage();
     super::testing::workspace_changed();
+    super::inspection::changed();
     let services = app_services();
     let log_owned = log_msg.to_owned();
     let root = state().with(|s| s.project.root.clone());

@@ -284,6 +284,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 action_if(document, "menu.code_format", store::format_active_file)
                     .shortcut("ctrl+alt+l"),
                 action_if(document, "menu.code_lint", store::trigger_lint),
+                action("inspection.inspect", store::inspection::start),
+                action_if(document, "inspection.fix", store::inspection::fix_current),
                 action_if(
                     document,
                     "modals.code_actions_title",

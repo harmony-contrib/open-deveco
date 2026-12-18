@@ -477,6 +477,27 @@ settings:
   sdk_not_installed: "未安裝"
   sdk_immediate: "線上 SDK 管理操作立即生效並寫回本機資料庫"
 
+inspection:
+  undone: "已復原工作區編輯"
+  fix_project: "修復報告中所有檔案"
+  undo: "復原工作區編輯"
+  inspect: "檢查專案程式碼"
+  current: "目前檔案"
+  project: "專案"
+  fix: "修復目前檔案中的問題"
+  fix_file: "在編輯器中修復此檔案"
+  filter: "依規則篩選"
+  clear: "清除篩選"
+  stop: "停止檢查"
+  running: "正在檢查專案程式碼…"
+  stopped: "檢查已停止"
+  empty: "沒有符合篩選條件的問題"
+  export: "匯出檢查報告"
+  exported: "已匯出檢查報告"
+  changed: "檔案已變更，請重新修復"
+  applied: "修復已套用至編輯器，請檢查後儲存"
+  no_fixes: "目前檔案沒有可自動修復的問題"
+
 panels:
   device_name: "裝置名稱"
   device_status: "狀態"

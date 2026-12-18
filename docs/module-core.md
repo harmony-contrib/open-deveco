@@ -6,6 +6,13 @@
 
 ---
 
+## 工作区代码检查
+
+`LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
+
+- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
+
 ## 工程变体与增量创建
 
 `ProjectInfo.products` 保存 `Vec<ProductInfo>`。通过 `name` 选取产品后，可读 `signing_config`、`bundle_name`、`compile_sdk_version`、`compatible_sdk_version` 与 `runtime_os`。SDK 的数值和字符串统一以字符串表示。`ModuleInfo.targets` 改用 `Vec<ModuleTargetInfo>`，调用 `target.applies_to(product_name)` 判断可用性，空映射适用于全部产品。插件接口继续提供目标名称和首个适用产品的 SDK。
