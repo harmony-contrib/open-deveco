@@ -18,7 +18,7 @@ pub(crate) struct Report {
     pub error: Option<String>,
 }
 pub(crate) fn report() -> Signal<Report> {
-    global::<Report>()
+    crate::projects::local::<Report>()
 }
 
 pub(super) fn reset() {

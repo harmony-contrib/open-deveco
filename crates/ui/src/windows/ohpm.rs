@@ -37,7 +37,7 @@ struct OhpmWindowLocalState {
 }
 
 fn local_state() -> Signal<OhpmWindowLocalState> {
-    global::<OhpmWindowLocalState>()
+    crate::projects::local::<OhpmWindowLocalState>()
 }
 
 fn selected_scope() -> OhpmDepScope {

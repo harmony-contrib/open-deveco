@@ -1,7 +1,10 @@
 //! 模态弹窗模块：轻量文件操作（重命名、新建文件/目录、删除确认）、LSP 交互弹窗与核心向导/对比弹窗。
 
 pub(crate) fn is_open() -> bool {
-    crate::store::dialog_open()
+    crate::projects::asking()
+        || crate::welcome::samples::visible()
+        || crate::welcome::recent::editing()
+        || crate::store::dialog_open()
         || folders::is_open()
         || crate::windows::attach::is_open()
         || crate::windows::breakpoints::is_open()

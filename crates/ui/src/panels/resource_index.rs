@@ -44,10 +44,10 @@ struct Manager {
     generation: u64,
 }
 fn state() -> Signal<Manager> {
-    global::<Manager>()
+    crate::projects::local::<Manager>()
 }
 fn draft() -> Signal<Option<ResourceEdit>> {
-    global::<Option<ResourceEdit>>()
+    crate::projects::local::<Option<ResourceEdit>>()
 }
 fn editing() -> bool {
     draft().with(Option::is_some)

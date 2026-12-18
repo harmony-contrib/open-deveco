@@ -92,17 +92,26 @@ pub(crate) fn recent_templates() -> Signal<std::collections::HashMap<String, Pro
         let project = app_services().project;
         spawn(async move {
             match blocking(move || {
-                paths
+                let missing = paths
+                    .iter()
+                    .filter(|p| !project.project_directory_exists(Path::new(p)))
+                    .map(PathBuf::from)
+                    .collect();
+                let icons = paths
                     .into_iter()
                     .filter_map(|path| {
                         let hint = project.project_template_hint(Path::new(&path))?;
                         Some((path, hint))
                     })
-                    .collect()
+                    .collect();
+                (icons, missing)
             })
             .await
             {
-                Ok(result) => hints.set(result),
+                Ok((result, missing)) => {
+                    hints.set(result);
+                    crate::projects::local::<Missing>().set(Missing(missing));
+                }
                 Err(err) => log::warn!("Failed to load recent project icons: {err}"),
             }
         });
@@ -231,6 +240,10 @@ fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()>
 }
 
 fn open_folders(paths: Vec<PathBuf>) {
+    crate::projects::request(paths)
+}
+
+pub(crate) fn open_here(paths: Vec<PathBuf>) {
     let Some((folder, rest)) = paths.split_first() else {
         return;
     };
@@ -311,6 +324,9 @@ fn open_folders(paths: Vec<PathBuf>) {
         Err(_) => Vec::new(),
     };
 
+    crate::projects::other_windows(|| {
+        state().update(|s| s.recent_projects = recent_projects.clone())
+    });
     let signing = services.build.signing_provider().and_then(|provider| {
         match provider.settings(&project.root) {
             Ok(settings) => Some(settings),
@@ -611,8 +627,21 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
         .or_else(|| (!files.is_empty()).then_some(0))
 }
 
+#[derive(Clone, Default)]
+struct Missing(std::collections::HashSet<PathBuf>);
+pub(crate) fn missing_recent(path: &Path) -> bool {
+    crate::projects::local::<Missing>().with(|s| s.0.contains(path))
+}
 pub fn open_recent_project(path: &str) {
-    import_and_open_project(PathBuf::from(path));
+    let root = PathBuf::from(path);
+    if !app_services().project.project_directory_exists(&root) {
+        crate::projects::local::<Missing>().update(|s| {
+            s.0.insert(root);
+        });
+        welcome_error(nsh_core::t!("projects.missing"));
+        return;
+    }
+    import_and_open_project(root);
 }
 
 pub fn clone_repo_stub() {
@@ -620,11 +649,32 @@ pub fn clone_repo_stub() {
 }
 
 pub fn remove_recent_project(path: &str) {
-    let services = app_services();
-    let _ = services.project.remove_recent_project(Path::new(path));
-    state().update(|s| {
-        s.recent_projects.retain(|p| p.path.as_str() != path);
-    });
+    let path = Path::new(path);
+    if !forget_project(path) {
+        return;
+    }
+    let prefs = crate::projects::settings();
+    if prefs.pinned.contains(path) || prefs.groups.contains_key(path) {
+        crate::projects::edit_settings(|s| {
+            s.pinned.remove(path);
+            s.groups.remove(path);
+        });
+    }
+}
+pub(crate) fn forget_project(path: &Path) -> bool {
+    if let Err(e) = app_services().project.remove_recent_project(path) {
+        welcome_error(e.to_string());
+        return false;
+    }
+    let remove = || {
+        state().update(|s| {
+            s.recent_projects
+                .retain(|p| Path::new(p.path.as_str()) != path)
+        })
+    };
+    remove();
+    crate::projects::other_windows(remove);
+    true
 }
 
 pub fn current_project_root() -> PathBuf {
@@ -1265,6 +1315,13 @@ pub fn commit_delete_entry() {
             });
         }
     }
+}
+
+pub(crate) fn welcome_error(message: String) {
+    state().update(|s| {
+        s.welcome_notice = Some(message.clone().into());
+        s.status_message = StatusText::Custom(message.into());
+    });
 }
 
 #[cfg(test)]

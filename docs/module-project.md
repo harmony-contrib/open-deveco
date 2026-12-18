@@ -135,3 +135,9 @@
 ```
 
 `id` 在清单内唯一，仅含 ASCII 字母、数字、连字符和下划线。`template` 可选 `empty_ability`、`atomic_service`、`native_cpp`、`rust_native`、`cangjie_interop`、`web_ability` 或 `service_widget`。`devices` 至少包含 `phone`、`tablet`、`2in1`、`car`、`wearable`、`tv` 之一。仅空白模板可设置可选的 `greeting`。生成器对该字符串转义。清单不能提供文件路径、脚本或命令。
+
+### 欢迎页与示例库
+
+[示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
+
+克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。

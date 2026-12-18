@@ -184,3 +184,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+### 欢迎页数据
+
+`ProjectService` 通过 `load_welcome` 和 `save_welcome` 读写 `WelcomeSettings` 中的打开方式、外观、置顶和分组状态，通过 `project_directory_exists` 检查最近项目目录。`samples` 返回 `SampleProject` 元数据，`sample_readme` 按需读取说明，`clone_sample` 接收取消标记并返回可打开的工程根路径。

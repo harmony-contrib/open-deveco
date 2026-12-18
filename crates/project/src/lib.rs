@@ -4,6 +4,7 @@ mod catalog;
 mod db;
 mod git;
 mod ohpm;
+mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
@@ -265,6 +266,39 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn project_directory_exists(&self, root: &Path) -> bool {
+        root.is_dir()
+    }
+    fn samples(&self, refresh: bool) -> CoreResult<Vec<open_deveco_core::SampleProject>> {
+        samples::catalog(&self.db, refresh)
+    }
+    fn sample_readme(&self, sample: &open_deveco_core::SampleProject) -> CoreResult<String> {
+        samples::readme(sample)
+    }
+    fn clone_sample(
+        &self,
+        sample: &open_deveco_core::SampleProject,
+        parent: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        self.with_git(|| samples::import(sample, parent, cancel))
+    }
+    fn load_welcome(&self) -> CoreResult<open_deveco_core::WelcomeSettings> {
+        self.db
+            .load_setting_pub("ide.welcome")?
+            .map(|v| serde_json::from_str(&v).map_err(|e| CoreError::InvalidInput(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn save_welcome(&self, value: &open_deveco_core::WelcomeSettings) -> CoreResult<()> {
+        self.db.save_setting_pub(
+            "ide.welcome",
+            Some(
+                &serde_json::to_string(value)
+                    .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
+            ),
+        )
+    }
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()
     }

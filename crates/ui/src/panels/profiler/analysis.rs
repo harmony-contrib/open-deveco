@@ -37,7 +37,7 @@ struct State {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 pub(super) fn profiler_kind() -> Kind {
     state().with(|s| s.kind.unwrap_or(Kind::Cpu))

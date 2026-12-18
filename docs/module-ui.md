@@ -14,7 +14,7 @@
 | :--- | :--- |
 | [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/语法高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | 通过 `SyntaxService` 注册内置和插件语法，在 NSH 后台高亮任务中将语法捕获映射为逐行色块及主题颜色 |
-| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
+| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | 按工程窗口隔离的 `IdeState` 响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
@@ -102,7 +102,7 @@
 
 1. **NSH 响应式规则**：
    - 组件与 `each()` 闭包只执行一次；凡需随语言、主题或状态热更新的文本、颜色、可见性，必须传响应式闭包（如 `tr("key")` 或 `move || ...`），不要传一次性静态 `&str`。
-   - 凡调用 `global::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
+   - 凡调用 `projects::local::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
@@ -239,3 +239,11 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面和组件沿用所选 `ets` 子目录，显示预期文件路径。回车执行当前主操作，Esc 放弃草稿。
 
 [状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService`。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+
+### 工程窗口与欢迎页
+
+[工程窗口](../crates/ui/src/projects.rs)使用 NSH 的窗口列表和响应式上下文，每个 `WorkspaceId` 拥有独立的编辑器、工程树、调试会话、后台任务接收端和子窗口标识。菜单跟随当前工程窗口，切换到已打开的工程会聚焦原窗口。语言、主题、快捷键、设置和最近项目在应用内共享。打开第二个工程时可以选择「当前窗口」或「新窗口」。要恢复询问，请在「自定义」的「打开项目方式」中选择「每次询问」。
+
+[最近项目](../crates/ui/src/welcome/recent.rs)支持按名称和路径检索。使用行尾菜单置顶、移至分组、移出分组或重新定位目录。置顶后项目只显示一次，取消置顶后恢复原分组。自定义页可以切换外观、编辑器字体与字号、快捷键预设。
+
+在「学习」或文件菜单的「导入示例」中[浏览示例](../crates/ui/src/welcome/samples.rs)。按类别和关键词筛选，查看来源及 README，选择父目录后完成克隆。导入会直接打开示例所在的工程目录，不自动安装依赖或执行构建。

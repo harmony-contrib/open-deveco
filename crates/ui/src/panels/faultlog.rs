@@ -64,7 +64,7 @@ fn switch_tab(paste: bool) {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 pub(super) fn busy() -> bool {
     state().with(|s| s.job.is_some())

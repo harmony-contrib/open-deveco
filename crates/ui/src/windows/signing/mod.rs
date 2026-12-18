@@ -109,7 +109,7 @@ impl Session {
 }
 
 fn state() -> Signal<Session> {
-    global::<Session>()
+    crate::projects::local::<Session>()
 }
 pub(crate) fn is_open() -> bool {
     state().with(|s| s.page != Page::Closed)

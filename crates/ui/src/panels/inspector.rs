@@ -83,7 +83,7 @@ impl Default for InspectorPanelState {
 }
 
 fn inspector_state() -> Signal<InspectorPanelState> {
-    global::<InspectorPanelState>()
+    crate::projects::local::<InspectorPanelState>()
 }
 
 fn inspector_filter() -> String {

@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
-use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
@@ -427,10 +427,9 @@ pub(super) struct BuildJobOutcome {
     debug_session: Option<Result<DebugSessionSnapshot, String>>,
 }
 
-static PENDING_BUILD_RX: OnceLock<Mutex<Option<Receiver<BuildJobOutcome>>>> = OnceLock::new();
-
-pub(super) fn build_rx_slot() -> &'static Mutex<Option<Receiver<BuildJobOutcome>>> {
-    PENDING_BUILD_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn build_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>>>()
+        .get_untracked()
 }
 
 pub(super) struct OhpmSearchOutcome {
@@ -444,16 +443,13 @@ pub(super) struct OhpmOpOutcome {
     report: Result<BuildReport, String>,
 }
 
-static PENDING_OHPM_SEARCH_RX: OnceLock<Mutex<Option<Receiver<OhpmSearchOutcome>>>> =
-    OnceLock::new();
-static PENDING_OHPM_OP_RX: OnceLock<Mutex<Option<Receiver<OhpmOpOutcome>>>> = OnceLock::new();
-
-pub(super) fn ohpm_search_rx_slot() -> &'static Mutex<Option<Receiver<OhpmSearchOutcome>>> {
-    PENDING_OHPM_SEARCH_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn ohpm_search_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>>>()
+        .get_untracked()
 }
 
-pub(super) fn ohpm_op_rx_slot() -> &'static Mutex<Option<Receiver<OhpmOpOutcome>>> {
-    PENDING_OHPM_OP_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn ohpm_op_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>>>().get_untracked()
 }
 
 impl Default for IdeState {
@@ -717,7 +713,7 @@ pub(crate) fn dialog_open() -> bool {
 }
 
 pub(super) fn state() -> Signal<IdeState> {
-    global::<IdeState>()
+    crate::projects::local::<IdeState>()
 }
 
 pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
@@ -726,4 +722,33 @@ pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
         let overflow = s.output_logs.len() - 200;
         s.output_logs.drain(0..overflow);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64))) {
+    let mut slots = Vec::new();
+    visit(&mut |id| {
+        slots.push(build_rx_slot());
+        state().update(|s| {
+            s.project.root = PathBuf::from(format!("project-{id}"));
+            s.open_tabs = vec![id as usize];
+            if id == 1 {
+                s.job = Some(execution::Job::new(Activity::Sync));
+            }
+        });
+    });
+    assert_eq!(slots.len(), 2);
+    assert!(!std::rc::Rc::ptr_eq(&slots[0], &slots[1]));
+    visit(&mut |id| {
+        assert_eq!(
+            current_project_root(),
+            PathBuf::from(format!("project-{id}"))
+        );
+        assert_eq!(open_tabs(), vec![id as usize]);
+        assert_eq!(build_busy(), id == 1);
+        state().update(|s| {
+            s.open_tabs.clear();
+            s.job = None;
+        });
+    });
 }

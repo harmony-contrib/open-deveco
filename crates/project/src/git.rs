@@ -110,6 +110,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_cancellable(cwd, args, timeout, limit, input, None)
+}
+
+fn run_cancellable<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     if cfg!(target_env = "ohos") {
         return Err(CoreError::NotImplemented("git CLI"));
     }
@@ -203,9 +218,14 @@ where
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
             Ok(None) => {
-                if started.elapsed() >= timeout {
+                let cancelled =
+                    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+                if cancelled || started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if cancelled {
+                        return Err(CoreError::ProcessFailed("Import cancelled".into()));
+                    }
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
                     return Err(CoreError::ProcessFailed(format!(
@@ -697,6 +717,56 @@ pub fn git_rollback_file(workspace_root: &Path, relative_path: &str) -> CoreResu
             out.err_summary()
         )));
     }
+    Ok(())
+}
+
+pub(super) fn clone_sample(
+    repository: &str,
+    relative: &str,
+    into: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> CoreResult<()> {
+    let execute = |dir: Option<&Path>, args: &[&str]| -> CoreResult<()> {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(CoreError::ProcessFailed("Import cancelled".into()));
+        }
+        let result = run_cancellable(
+            dir,
+            args,
+            GIT_CLONE_TIMEOUT,
+            Some(1024 * 1024),
+            None,
+            Some(cancel),
+        )?;
+        if !result.success() {
+            return Err(CoreError::ProcessFailed(result.err_summary()));
+        }
+        Ok(())
+    };
+    let target = into
+        .to_str()
+        .ok_or_else(|| CoreError::InvalidInput("Non-UTF-8 destination".into()))?;
+    let url = format!("https://github.com/{repository}.git");
+    execute(
+        None,
+        &[
+            "clone",
+            "--no-tags",
+            "--depth=1",
+            "--filter=blob:none",
+            "--no-checkout",
+            "--",
+            &url,
+            target,
+        ],
+    )?;
+    if !relative.is_empty() {
+        execute(
+            Some(into),
+            &["sparse-checkout", "set", "--cone", "--", relative],
+        )?;
+    }
+    execute(Some(into), &["checkout", "--quiet", "HEAD"])?;
     Ok(())
 }
 
