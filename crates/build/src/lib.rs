@@ -8,6 +8,7 @@ mod build_runner;
 mod hot_reload;
 mod ohpm_rs;
 pub mod parser;
+mod reload;
 mod runner;
 mod service;
 pub mod signing;

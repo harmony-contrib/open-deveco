@@ -21,12 +21,19 @@ const START_TIMEOUT: Duration = Duration::from_secs(12);
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
 /// The deadline covers the entire handshake, including all breakpoint groups.
-struct Startup<'a> {
+pub(super) struct Startup<'a> {
     deadline: Instant,
     cancelled: &'a dyn Fn() -> bool,
 }
 
 impl Startup<'_> {
+    pub(super) fn attach() -> Self {
+        Self {
+            deadline: Instant::now() + START_TIMEOUT,
+            cancelled: &|| false,
+        }
+    }
+
     fn interval(&self, phase: &str) -> CoreResult<Duration> {
         if (self.cancelled)() {
             return Err(CoreError::ProcessFailed(format!("DAP {phase} cancelled")));
@@ -59,20 +66,21 @@ impl Startup<'_> {
 
     /// DAP can deliver the launch response either before initialized or only
     /// after configurationDone. Don't block sending configuration on that reply.
-    fn configure(
+    pub(super) fn configure(
         &self,
         client: &DapClient,
         events: &mpsc::Receiver<Value>,
         method: &str,
         params: Value,
         done_supported: bool,
-        initial: &[SourceBreakpoint],
+        config: &DebugSessionConfig,
     ) -> CoreResult<(Vec<Value>, Vec<SourceBreakpoint>)> {
         self.interval(method)?;
         let request = client.begin(method, params)?;
         let mut replied = false;
         let mut buffered = Vec::new();
-        if done_supported || !initial.is_empty() {
+        let initial = &config.initial_breakpoints;
+        if done_supported || !initial.is_empty() || config.exceptions != Default::default() {
             loop {
                 if !replied {
                     match request.response.try_recv() {
@@ -120,13 +128,8 @@ impl Startup<'_> {
         for (path, points) in grouped {
             let requested: Vec<_> = points
                 .iter()
-                .map(|bp| {
-                    let mut point = json!({"line":bp.line});
-                    if let Some(condition) = &bp.condition {
-                        point["condition"] = json!(condition);
-                    }
-                    point
-                })
+                .filter(|bp| bp.enabled)
+                .map(|bp| DapClient::point(bp))
                 .collect();
             let source_name = path.file_name().unwrap_or_default().to_string_lossy();
             let body = self.request(
@@ -138,8 +141,14 @@ impl Startup<'_> {
                     "sourceModified": false
                 }),
             )?;
-            for (i, bp) in points.into_iter().enumerate() {
+            let mut i = 0;
+            for bp in points {
+                if !bp.enabled {
+                    applied.push(bp.clone());
+                    continue;
+                }
                 let confirmed = &body["breakpoints"][i];
+                i += 1;
                 applied.push(SourceBreakpoint {
                     line: confirmed["line"]
                         .as_u64()
@@ -149,6 +158,13 @@ impl Startup<'_> {
                     ..bp.clone()
                 });
             }
+        }
+        if config.exceptions != Default::default() {
+            self.request(
+                client,
+                "setExceptionBreakpoints",
+                client.exception_args(config.exceptions)?,
+            )?;
         }
         if done_supported {
             self.request(client, "configurationDone", json!({}))?;
@@ -205,17 +221,12 @@ impl DapManager {
             "initialize",
             DapClient::initialize_args(adapter_id),
         )?;
+        client.remember_filters(&capabilities);
         let done_supported = capabilities["supportsConfigurationDoneRequest"]
             .as_bool()
             .unwrap_or(false);
-        let (buffered, breakpoints) = startup.configure(
-            &client,
-            &events,
-            method,
-            params,
-            done_supported,
-            &config.initial_breakpoints,
-        )?;
+        let (buffered, breakpoints) =
+            startup.configure(&client, &events, method, params, done_supported, &config)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.publish_dap(
             client,
@@ -224,6 +235,7 @@ impl DapManager {
             DebugSessionSnapshot {
                 session_id: format!("dap-{id}"),
                 backend: DebugBackendKind::Plugin,
+                watches: crate::inspection::pending(&config.watches),
                 status: DebugSessionStatus::Running,
                 breakpoints,
                 console_lines: vec![format!("[dap] {method} via {adapter_id}")],

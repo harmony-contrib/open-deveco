@@ -29,7 +29,7 @@ HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 cle
 
 ### Hot Reload
 
-在调试 HAP 的配置窗口选择 Hot Reload 并启动监听，构建服务会执行带有 `--action hot-reload-build` 的 Arkdown 命令。保存源码时，Arkdown 在模块的 `build/<product>/open-deveco/<target>/patch` 下生成补丁。监听最长持续一小时，可从顶部或构建面板停止。此流程只生成本地补丁，尚未向设备推送。
+在调试 HAP 的配置窗口选择 Hot Reload 并启动监听，构建服务会执行带有 `--action hot-reload-build` 的 Arkdown 命令。保存源码时，Arkdown 在模块的 `build/<product>/open-deveco/<target>/patch` 下生成补丁。监听最长持续一小时，可从顶部或构建面板停止。此监听只生成本地补丁。将改动推送到已运行的应用使用工具栏的「应用更改」。
 
 [hot_reload.rs](../crates/build/src/hot_reload.rs) 优先使用模块已有的 `build/config/buildConfig.json`，其中须包含有效的热重载配置。文件不存在时为本次监听临时创建，退出时仅清理内容仍与创建时一致的临时文件。
 
@@ -56,3 +56,11 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 [密钥与证书](../crates/build/src/signing/certificates.rs) 使用 `hapsigner::cert_tools` 生成 P-256 密钥库和 PKCS#10 CSR，也支持使用现有密钥创建 CSR。新文件拒绝覆盖。OpenHarmony 调试套件使用独立的本地根 CA、应用证书及 Profile 签名证书。仅保留根证书、应用密钥库、证书链与签名后的调试 Profile。设备需信任对应的调试根证书。
 
 宿主可用 `BuildRunner::with_remote_signer` 注入 `RemoteSigner`。提供者管理登录和授权，`provision` 返回带 `agc:<alias>` 别名、证书和 Profile 路径的配置。构建器通过 `hapsigner::ExternalSigner` 获取证书链，并将 DER 编码的认证属性和算法交给提供者签名。分发前重新核对包摘要、签名与发布类型。默认宿主未装配 AGC 账号服务，远端申请和分发按钮会显示接入提示。
+
+## ArkTS 增量补丁
+
+[reload.rs](../crates/build/src/reload.rs) 在 Debug 模式安装并启动 HAP 时通过 Arkdown 的 `hot-reload-compile` 准备符号表。初次部署的 HAP 和符号表使用 `--no-cache` 重新生成，避免将缓存包的时间戳当成这次部署的起点。首轮编译完成后停止监听，仅当符号表是本轮生成且非空时才启用「应用更改」。构建期间临时合并模块的 `build/config/buildConfig.json`，构建结束后恢复原始内容。检测到外部同时修改时会报告冲突并保留外部修改。
+
+`build_patch` 根据模块的 `srcPath`、产品与目标定位已部署的 HAP 和符号表。它收集 `src/main/ets` 下修改时间晚于 HAP 的 `.ets`、`.ts`、`.js` 文件，写入变更清单并执行 Arkdown 的 `package-quickfix`。删除文件、资源和原生代码改动需要重新构建部署。
+
+生成补丁前先确认当前产品的签名证书与部署时的 HAP 一致。仅接受本轮生成的单个未签名 HQF，检查 `patch.json` 与非空的 `ets/modules.abc` 后使用产品签名配置签名，签名成功再递增补丁版本号。若包内有 `ets/sourceMaps.map`，将映射一并返回调试会话。

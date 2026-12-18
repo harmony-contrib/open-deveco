@@ -305,18 +305,31 @@ fn to_editor_completion_kind(kind: CompletionKind) -> EditorCompletionKind {
     }
 }
 
-fn to_editor_decorations(breakpoints: Vec<u32>, paused_line: Option<u32>) -> Vec<EditorDecoration> {
+fn to_editor_decorations(
+    breakpoints: Vec<open_deveco_core::SourceBreakpoint>,
+    paused_line: Option<u32>,
+) -> Vec<EditorDecoration> {
     let mut decos = Vec::new();
-    for line1 in breakpoints {
+    for bp in breakpoints {
+        let line1 = bp.line;
+        let mark = if !bp.enabled {
+            "bg-gray-400"
+        } else if bp.log_message.is_some() {
+            "bg-green-500"
+        } else if bp.condition.is_some() || bp.hit_condition.is_some() {
+            "bg-orange-500"
+        } else {
+            "bg-red-500"
+        };
         let line0 = line1.saturating_sub(1);
         let pos = EditorPosition::new(line0, 0);
         let mut gutter = EditorGutterMark::default();
         gutter.placement = EditorGutterPlacement::Lines;
-        gutter.class = Some("bg-red-500".into());
+        gutter.class = Some(mark.into());
 
         let mut ruler = EditorOverviewRulerMark::default();
         ruler.lane = EditorOverviewRulerLane::Left;
-        ruler.class = Some("bg-red-500".into());
+        ruler.class = Some(mark.into());
 
         let mut dec = EditorDecoration::default();
         dec.range = EditorRange::new(pos, pos);
@@ -344,12 +357,7 @@ fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
-    let debug_marks = computed(|| {
-        (
-            store::active_file_breakpoints(),
-            store::active_debug_paused_line(),
-        )
-    });
+    let debug_marks = computed(|| (store::active_points(), store::active_debug_paused_line()));
     let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
         if let Some((line, col)) = store::take_pending_jump() {
@@ -367,6 +375,29 @@ fn primary_editor_view() -> impl IntoElement {
     let def_ref = editor_ref;
 
     view()
+        // NSH sends text-area context menus to the editor and gutter
+        // menus to the containing view. Respect folding and both scroll axes.
+        .on_context_menu(move |ev: &ContextMenuEvent| {
+            let Some(api) = editor_ref.api::<EditorApi>() else {
+                return;
+            };
+            for bp in store::active_points() {
+                let pos = EditorPosition::new(bp.line.saturating_sub(1), 0);
+                if api
+                    .range_bounds(EditorRange::new(pos, pos))
+                    .iter()
+                    .any(|b| {
+                        let bounds = b.page_bounds;
+                        ev.page_position.y >= bounds.top()
+                            && ev.page_position.y < bounds.bottom()
+                            && ev.page_position.x < bounds.left() + api.scroll_offset().x
+                    })
+                {
+                    crate::windows::breakpoints::edit(bp);
+                    break;
+                }
+            }
+        })
         .on_mouse_leave(|_: &MouseEvent| store::clear_hover_tooltip())
         .relative()
         .flex_1()

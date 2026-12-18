@@ -99,6 +99,7 @@ fn root_content() -> impl IntoElement {
         ))
         .child(modals::new_project_modal())
         .child(modals::clone_repo_modal())
+        .child(windows::breakpoints::window())
         .child(windows::signing::structure())
         .child(windows::signing::wizard())
         .child(windows::signing::upload())

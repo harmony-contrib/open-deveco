@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::cdp_bridge::{CdpClient, apply_cdp_event};
 use crate::dap_client::{DapClient, apply_dap_event};
+use crate::inspection::{Inspector, pending};
 
 pub(super) enum TransportHandle {
     Dap(Arc<DapClient>),
@@ -64,7 +65,7 @@ impl DapManager {
             DebugBackendKind::LldbDap => "lldb",
             _ => "arkts",
         };
-        let _ = client.initialize(adapter_id)?;
+        let caps = client.initialize(adapter_id)?;
 
         let attach_args = if backend == DebugBackendKind::LldbDap {
             let mut commands = Vec::new();
@@ -105,27 +106,26 @@ impl DapManager {
                     .unwrap_or_default(),
             })
         };
-        client.attach(attach_args)?;
-
-        let mut initial_bps = Vec::new();
-        let grouped = group_breakpoints(&config.initial_breakpoints);
-        for (file, lines) in grouped {
-            if let Ok(applied) = client.set_breakpoints(&file, &lines) {
-                initial_bps.extend(applied);
-            }
-        }
-        client.configuration_done()?;
-
+        client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
+        let (buffered, initial_bps) = crate::adapter::Startup::attach().configure(
+            &client,
+            &ev_rx,
+            "attach",
+            attach_args,
+            caps["supportsConfigurationDoneRequest"] == true,
+            config,
+        )?;
         self.publish_dap(
             client,
             ev_rx,
-            Vec::new(),
+            buffered,
             DebugSessionSnapshot {
                 session_id,
                 backend,
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),
                 breakpoints: initial_bps,
+                watches: pending(&config.watches),
                 console_lines: vec![format!(
                     "[dap] Attached via {adapter_id} ({})",
                     config.bundle_name
@@ -206,37 +206,41 @@ impl DapManager {
         config: &DebugSessionConfig,
     ) -> CoreResult<DebugSessionHandle> {
         let (client, ev_rx) = CdpClient::connect(port)?;
-        client.enable()?;
+        client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
 
         let mut initial_bps = Vec::new();
         for (file, lines) in group_breakpoints(&config.initial_breakpoints) {
-            if let Ok(applied) = client.set_breakpoints(&file, &lines) {
-                initial_bps.extend(applied);
-            }
+            initial_bps.extend(client.set_points(&file, &lines)?);
         }
 
+        if config.exceptions != Default::default() {
+            client.exceptions(config.exceptions)?
+        }
+        client.run(1)?;
         let snapshot = Arc::new(Mutex::new(DebugSessionSnapshot {
             session_id: session_id.clone(),
             backend: DebugBackendKind::ArkCdp,
             status: DebugSessionStatus::Running,
             active_thread_id: Some(1),
-            selected_frame_id: None,
-            frames: Vec::new(),
-            scopes: Vec::new(),
-            variables: Vec::new(),
+            threads: client.threads_named()?,
+            watches: pending(&config.watches),
             breakpoints: initial_bps,
             console_lines: vec![format!(
                 "[ark-cdp] Connected to 127.0.0.1:{port} ({})",
                 config.bundle_name
             )],
+            ..Default::default()
         }));
 
-        let ev_client = Arc::clone(&client);
+        let ev_client = Arc::downgrade(&client);
         let ev_snapshot = Arc::clone(&snapshot);
         let ws_root = config.workspace_root.clone();
         thread::spawn(move || {
             while let Ok(ev) = ev_rx.recv() {
-                apply_cdp_event(&ev_client, ws_root.as_deref(), &ev, &ev_snapshot);
+                let Some(client) = ev_client.upgrade() else {
+                    break;
+                };
+                apply_cdp_event(&client, ws_root.as_deref(), &ev, &ev_snapshot);
             }
         });
 
@@ -252,10 +256,12 @@ impl DapManager {
     }
 }
 
-fn group_breakpoints(bps: &[SourceBreakpoint]) -> BTreeMap<PathBuf, Vec<u32>> {
-    let mut map: BTreeMap<PathBuf, Vec<u32>> = BTreeMap::new();
+pub(super) fn group_breakpoints(
+    bps: &[SourceBreakpoint],
+) -> BTreeMap<PathBuf, Vec<SourceBreakpoint>> {
+    let mut map: BTreeMap<PathBuf, Vec<SourceBreakpoint>> = BTreeMap::new();
     for bp in bps {
-        map.entry(bp.file.clone()).or_default().push(bp.line);
+        map.entry(bp.file.clone()).or_default().push(bp.clone());
     }
     map
 }

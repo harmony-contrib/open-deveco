@@ -13,10 +13,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use crate::inspection::{Inspector, clear};
 use open_deveco_core::{
     CoreError, CoreResult, DebugScope, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame,
     DebugVariable, SourceBreakpoint, ToolchainSettings,
 };
+use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub fn write_dap_frame<W: Write>(writer: &mut W, payload: &Value) -> CoreResult<()> {
@@ -144,6 +146,8 @@ struct PendingMap {
 }
 
 pub struct DapClient {
+    pub(super) maps: Mutex<crate::source_map::Maps>,
+    exception_filters: Mutex<Vec<String>>,
     writer: mpsc::SyncSender<Value>,
     terminate_debuggee: bool,
     next_seq: AtomicI64,
@@ -219,6 +223,8 @@ impl DapClient {
         // thread so the launch deadline can still cancel and reap that process.
         let (outgoing, requests) = mpsc::sync_channel::<Value>(64);
         let client = Arc::new(Self {
+            maps: Mutex::default(),
+            exception_filters: Mutex::default(),
             writer: outgoing,
             terminate_debuggee,
             next_seq: AtomicI64::new(1),
@@ -344,7 +350,18 @@ impl DapClient {
     }
 
     pub fn initialize(&self, adapter_id: &str) -> CoreResult<Value> {
-        self.request("initialize", Self::initialize_args(adapter_id))
+        let caps = self.request("initialize", Self::initialize_args(adapter_id))?;
+        self.remember_filters(&caps);
+        Ok(caps)
+    }
+
+    pub(super) fn remember_filters(&self, caps: &Value) {
+        *self.exception_filters.lock().unwrap() = caps["exceptionBreakpointFilters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| f["filter"].as_str().map(str::to_owned))
+            .collect();
     }
 
     pub fn attach(&self, args: Value) -> CoreResult<Value> {
@@ -356,48 +373,85 @@ impl DapClient {
     }
 
     pub fn set_breakpoints(&self, file: &Path, lines: &[u32]) -> CoreResult<Vec<SourceBreakpoint>> {
-        let bps: Vec<Value> = lines.iter().map(|&line| json!({ "line": line })).collect();
-        let body = self.request(
-            "setBreakpoints",
-            json!({
-                "source": {
-                    "name": file.file_name().and_then(|n| n.to_str()).unwrap_or("source.ets"),
-                    "path": file.to_string_lossy(),
-                },
-                "breakpoints": bps,
-                "sourceModified": false,
-            }),
-        )?;
-        let out = body
-            .get("breakpoints")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .enumerate()
-                    .map(|(i, bp)| SourceBreakpoint {
-                        file: file.to_path_buf(),
-                        line: bp
-                            .get("line")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u32)
-                            .unwrap_or_else(|| lines.get(i).copied().unwrap_or(1)),
-                        condition: None,
-                        verified: bp.get("verified").and_then(Value::as_bool).unwrap_or(false),
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                lines
-                    .iter()
-                    .map(|&line| SourceBreakpoint {
-                        file: file.to_path_buf(),
-                        line,
-                        condition: None,
-                        verified: false,
-                    })
-                    .collect()
-            });
-        Ok(out)
+        self.set_points(
+            file,
+            &lines
+                .iter()
+                .map(|line| SourceBreakpoint {
+                    file: file.into(),
+                    line: *line,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    pub(super) fn configure_maps(&self, root: Option<&Path>, product: Option<&str>) {
+        *self.maps.lock().unwrap() = crate::source_map::Maps::load(root, product);
+    }
+
+    pub(super) fn point(bp: &SourceBreakpoint) -> Value {
+        let mut v = json!({"line":bp.line});
+        for (key, value) in [
+            ("condition", &bp.condition),
+            ("hitCondition", &bp.hit_condition),
+            ("logMessage", &bp.log_message),
+        ] {
+            if let Some(value) = value {
+                v[key] = json!(value)
+            }
+        }
+        v
+    }
+
+    pub(super) fn set_points(
+        &self,
+        file: &Path,
+        points: &[SourceBreakpoint],
+    ) -> CoreResult<Vec<SourceBreakpoint>> {
+        let bps: Vec<_> = points
+            .iter()
+            .filter(|bp| bp.enabled)
+            .map(Self::point)
+            .collect();
+        let body=self.request("setBreakpoints",json!({
+            "source":{"name":file.file_name().unwrap_or_default().to_string_lossy(),"path":file.to_string_lossy()},
+            "breakpoints":bps,"sourceModified":false
+        }))?;
+        let mut i = 0;
+        let mut result = points.to_vec();
+        for bp in &mut result {
+            bp.verified = bp.enabled && body["breakpoints"][i]["verified"] == true;
+            if bp.enabled {
+                i += 1
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn exceptions(&self, mode: ExceptionBreakpoints) -> CoreResult<()> {
+        self.request("setExceptionBreakpoints", self.exception_args(mode)?)?;
+        Ok(())
+    }
+
+    pub(super) fn exception_args(&self, mode: ExceptionBreakpoints) -> CoreResult<Value> {
+        let available = self.exception_filters.lock().unwrap();
+        let has = |key: &str| available.iter().any(|f| f == key);
+        let filters = match mode {
+            ExceptionBreakpoints::All if !has("all") && has("caught") && has("uncaught") => {
+                json!(["caught", "uncaught"])
+            }
+            ExceptionBreakpoints::All if !available.is_empty() && !has("all") => {
+                return Err(CoreError::NotImplemented("all exceptions"));
+            }
+            ExceptionBreakpoints::Uncaught if !available.is_empty() && !has("uncaught") => {
+                return Err(CoreError::NotImplemented("uncaught exceptions"));
+            }
+            ExceptionBreakpoints::None => json!([]),
+            ExceptionBreakpoints::All => json!(["all"]),
+            ExceptionBreakpoints::Uncaught => json!(["uncaught"]),
+        };
+        Ok(json!({"filters":filters}))
     }
 
     pub fn continue_thread(&self, thread_id: i64) -> CoreResult<()> {
@@ -426,17 +480,7 @@ impl DapClient {
     }
 
     pub fn threads(&self) -> CoreResult<Vec<i64>> {
-        let body = self.request("threads", json!({}))?;
-        let ids = body
-            .get("threads")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|t| t.get("id").and_then(Value::as_i64))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(ids)
+        Ok(self.threads_named()?.into_iter().map(|t| t.id).collect())
     }
 
     pub fn stack_trace(&self, thread_id: i64) -> CoreResult<Vec<DebugStackFrame>> {
@@ -448,6 +492,7 @@ impl DapClient {
                 "levels": 30
             }),
         )?;
+        let maps = self.maps.lock().unwrap();
         let frames = body
             .get("stackFrames")
             .and_then(Value::as_array)
@@ -468,6 +513,16 @@ impl DapClient {
                             .map(PathBuf::from);
                         let line = f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
                         let column = f.get("column").and_then(Value::as_u64).unwrap_or(1) as u32;
+                        let (file, line, column) = file
+                            .as_ref()
+                            .and_then(|p| {
+                                maps.original(
+                                    p.to_str()?,
+                                    (line.saturating_sub(1), column.saturating_sub(1)),
+                                )
+                            })
+                            .map(|(p, (l, c))| (Some(p), l.saturating_add(1), c.saturating_add(1)))
+                            .unwrap_or((file, line, column));
                         Some(DebugStackFrame {
                             id,
                             name,
@@ -663,38 +718,20 @@ pub fn apply_dap_event(
                 .unwrap_or("breakpoint")
                 .to_owned();
             let thread_id = body.get("threadId").and_then(Value::as_i64).unwrap_or(1);
-            let frames = client.stack_trace(thread_id).unwrap_or_default();
-            let first_frame_id = frames.first().map(|f| f.id);
-            let scopes = first_frame_id
-                .and_then(|fid| client.scopes(fid).ok())
-                .unwrap_or_default();
-            let variables = scopes
-                .first()
-                .and_then(|sc| client.variables(sc.variables_reference).ok())
-                .unwrap_or_default();
-            let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.status = DebugSessionStatus::Paused {
-                thread_id,
-                reason: reason.clone(),
-            };
-            snap.active_thread_id = Some(thread_id);
-            snap.selected_frame_id = first_frame_id;
-            snap.frames = frames;
-            snap.scopes = scopes;
-            snap.variables = variables;
-            snap.console_lines.push(format!(
-                "[dap] Paused (thread={thread_id}, reason={reason})"
-            ));
+            client.pause(snapshot, thread_id, reason);
         }
+        "thread" => match client.threads_named() {
+            Ok(threads) => snapshot.lock().unwrap().threads = threads,
+            Err(e) => snapshot.lock().unwrap().console_lines.push(e.to_string()),
+        },
         "continued" => {
             let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
             snap.status = DebugSessionStatus::Running;
-            snap.frames.clear();
-            snap.scopes.clear();
-            snap.variables.clear();
+            clear(&mut snap);
         }
         "terminated" | "exited" => {
             let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            clear(&mut snap);
             snap.status = DebugSessionStatus::Stopped;
             snap.console_lines.push(format!("[dap] Session {ev_name}"));
         }
@@ -711,5 +748,50 @@ pub fn apply_dap_event(
             }
         }
         _ => {}
+    }
+}
+
+impl Inspector for DapClient {
+    fn threads_named(&self) -> CoreResult<Vec<DebugThread>> {
+        let body = self.request("threads", json!({}))?;
+        Ok(body["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                Some(DebugThread {
+                    id: t["id"].as_i64()?,
+                    name: t["name"].as_str().unwrap_or("Thread").into(),
+                })
+            })
+            .collect())
+    }
+    fn stack(&self, thread: i64) -> CoreResult<Vec<DebugStackFrame>> {
+        self.stack_trace(thread)
+    }
+    fn scopes_for(&self, frame: i64) -> CoreResult<Vec<DebugScope>> {
+        self.scopes(frame)
+    }
+    fn children(&self, parent: i64) -> CoreResult<Vec<DebugVariable>> {
+        self.variables(parent)
+    }
+    fn inspect(&self, frame: i64, expr: &str, context: &str) -> CoreResult<DebugVariable> {
+        let data = self.request(
+            "evaluate",
+            json!({"frameId":frame,"expression":expr,"context":context}),
+        )?;
+        Ok(DebugVariable {
+            name: expr.into(),
+            value: data["result"].as_str().unwrap_or_default().into(),
+            var_type: data["type"].as_str().map(String::from),
+            variables_reference: data["variablesReference"].as_i64().unwrap_or(0),
+        })
+    }
+    fn assign(&self, _frame: i64, parent: i64, name: &str, value: &str) -> CoreResult<()> {
+        self.request(
+            "setVariable",
+            json!({"variablesReference":parent,"name":name,"value":value}),
+        )?;
+        Ok(())
     }
 }

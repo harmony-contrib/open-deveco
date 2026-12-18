@@ -63,6 +63,7 @@
 ### Phase 5：断点调试系统（`crates/dap` — 已完成）
 
 - 双模式调试引擎：标准 DAP（`arkts-dap` / `lldb-dap`）与零外部二进制依赖的纯 Rust WebSocket + ArkJS CDP 桥接器；联动 `hdc aa start -D`、`pidof` 与 `fport` 实现行号槽断点、暂停行高亮、调用栈、作用域变量与表达式求值。
+- [ArkTS 调试](docs/module-dap.md) 支持条件、次数、日志及异常断点，线程与栈帧切换、变量树、运行时写入、悬浮求值和按项目保存的 Watch。按产品读取 Source Map，运行或调试时可为修改的 ArkTS 代码构建签名 HQF 并应用到当前设备。
 
 ---
 

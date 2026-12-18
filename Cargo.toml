@@ -69,6 +69,7 @@ oxc_allocator = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c
 oxc_parser = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 oxc_formatter = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 oxc_span = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+zip = { version = "9.9", default-features = false }
 hapsigner = { git = "https://github.com/harmony-contrib/hapsigner-rs", default-features = false }
 onig = { version = "6.5.3", default-features = false }
 tree-sitter = "0.27.3"

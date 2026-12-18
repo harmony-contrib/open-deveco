@@ -147,9 +147,112 @@ pub fn check_hdc_output_error(stdout: &str, stderr: &str) -> Option<String> {
     None
 }
 
+fn bounded_command(program: &Path, args: &[String]) -> std::io::Result<std::process::Output> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    let mut child = Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null())
+        .spawn()?;
+    let read = |mut stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes)?;
+            Ok::<_, std::io::Error>(bytes)
+        })
+    };
+    let out = read(Box::new(child.stdout.take().unwrap()));
+    let err = read(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "HDC timed out",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out
+            .join()
+            .map_err(|_| std::io::Error::other("hdc stdout"))??,
+        stderr: err
+            .join()
+            .map_err(|_| std::io::Error::other("hdc stderr"))??,
+    })
+}
+
+pub(super) fn apply_patch(
+    toolchain: &ToolchainSettings,
+    device: &str,
+    file: &Path,
+) -> CoreResult<()> {
+    if device.trim().is_empty()
+        || device.starts_with('-')
+        || !file.is_file()
+        || file.extension().is_none_or(|e| e != "hqf")
+    {
+        return Err(CoreError::InvalidInput(
+            "Expected a device and a local HQF".into(),
+        ));
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| CoreError::Internal(e.to_string()))?
+        .as_nanos();
+    let remote = format!("/data/local/tmp/ode-{}-{nonce}.hqf", std::process::id());
+    let run = |args: &[&str]| {
+        let mut command = vec!["-t".to_string(), device.to_string()];
+        command.extend(args.iter().map(|s| s.to_string()));
+        run_hdc(toolchain, &command)
+    };
+    let result = run(&[
+        "file",
+        "send",
+        &file
+            .canonicalize()
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?
+            .to_string_lossy(),
+        &remote,
+    ])
+    .and_then(|_| run(&["shell", "bm", "quickfix", "-a", "-f", &remote]))
+    .and_then(|out| {
+        if out
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| {
+                matches!(
+                    word,
+                    "success" | "successful" | "successfully" | "succeed" | "succeeded"
+                )
+            })
+        {
+            Ok(())
+        } else {
+            Err(CoreError::ProcessFailed(format!("bm quickfix: {out}")))
+        }
+    });
+    if let Err(e) = run(&["shell", "rm", "-f", &remote]) {
+        log::warn!("HQF cleanup: {e}");
+    }
+    result
+}
+
 pub(crate) fn run_hdc(toolchain: &ToolchainSettings, args: &[String]) -> CoreResult<String> {
     let hdc = resolve_hdc(toolchain)?;
-    let output = Command::new(&hdc).args(args).output().map_err(|err| {
+    let output = bounded_command(&hdc, args).map_err(|err| {
         CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
     })?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

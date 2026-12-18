@@ -47,7 +47,7 @@ fn main() -> CoreResult<()> {
                 file: source.clone(),
                 line: 13,
                 condition: Some("counter > 0".into()),
-                verified: false,
+                ..Default::default()
             }],
             ..Default::default()
         };

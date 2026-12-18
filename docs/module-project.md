@@ -68,3 +68,7 @@
 读取工程的 products、buildModeSet、模块 srcPath、targets 和 applyToProducts。共享库模块按 HSP 处理。读取清单时解析 file 依赖路径，供多包部署匹配本地 HSP。
 
 配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。
+
+## 调试监视表达式
+
+`ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。

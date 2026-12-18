@@ -58,6 +58,9 @@ impl DeviceService for DeviceManager {
         hdc::list_devices(&self.current_toolchain())
     }
 
+    fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {
+        hdc::apply_patch(&self.current_toolchain(), device_id, patch)
+    }
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()> {
         self.install_packages(device_id, &[package_path.to_owned()], true, &[])
     }
@@ -237,6 +240,14 @@ mod tests {
         let script = r#"#!/bin/sh
 cmd="$*"
 case "$cmd" in
+  *"-t patch-"*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    case "$cmd" in
+      *"patch-bad shell bm quickfix"*) echo "apply quickfix unsuccessful";;
+      *"shell bm quickfix -a -f "*) echo "apply quickfix success.";;
+    esac
+    exit 0
+    ;;
   *"-t no-device "*)
     echo "[Fail]ExecuteCommand need connect-key"
     exit 0
@@ -289,6 +300,20 @@ esac
             hdc_path: Some(mock_hdc.display().to_string()),
             ..ToolchainSettings::default()
         });
+
+        let patch = dir.join("my patch.hqf");
+        std::fs::write(&patch, b"fixture").unwrap();
+        dm.apply_patch("patch-ok", &patch).unwrap();
+        assert!(dm.apply_patch("patch-bad", &patch).is_err());
+        let calls = std::fs::read_to_string(dir.join("hdc.log")).unwrap();
+        let lines = calls.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 6);
+        for chunk in lines.as_chunks::<3>().0 {
+            let remote = chunk[0].split_whitespace().next_back().unwrap();
+            assert!(chunk[0].contains("file send ") && remote.starts_with("/data/local/tmp/ode-"));
+            assert!(chunk[1].ends_with(&format!("shell bm quickfix -a -f {remote}")));
+            assert!(chunk[2].ends_with(&format!("shell rm -f {remote}")));
+        }
 
         let nodes = dm
             .dump_ui_layout("dev-mock")

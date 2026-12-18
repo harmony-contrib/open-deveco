@@ -259,11 +259,47 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 )
                 .disabled(|| store::build_busy() || store::debug_active())
                 .into_element(),
-                menu_action(tr("panels.debug_pause"), store::debug_pause)
-                    .disabled(|| !store::can_pause())
-                    .into_element(),
-                menu_action(tr("panels.debug_continue"), store::debug_continue)
-                    .disabled(|| !store::can_resume())
+                context_submenu(
+                    None,
+                    tr("debugger.actions"),
+                    [
+                        menu_action(tr("panels.debug_step_over"), store::debug_step_over)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("panels.debug_step_into"), store::debug_step_into)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("panels.debug_step_out"), store::debug_step_out)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("debugger.resume"), store::debug_continue)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("panels.debug_pause"), store::debug_pause)
+                            .disabled(|| !store::can_pause())
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
+                context_submenu(
+                    None,
+                    tr("debugger.toggle_point"),
+                    [
+                        menu_action(tr("debugger.line"), crate::windows::breakpoints::toggle)
+                            .disabled(|| store::active_file_index().is_none())
+                            .into_element(),
+                        menu_action(
+                            tr("debugger.toggle"),
+                            crate::windows::breakpoints::toggle_enabled,
+                        )
+                        .disabled(|| store::active_file_index().is_none())
+                        .into_element(),
+                    ],
+                )
+                .into_element(),
+                menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
+                menu_action(tr("debugger.apply"), store::apply_changes)
+                    .disabled(|| !store::can_reload())
                     .into_element(),
                 menu_action(tr("panels.debug_stop"), store::stop_debugging)
                     .disabled(|| !store::can_stop_debugging())
@@ -360,7 +396,9 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::
         .child(lucide_icon(icon, 17., move || {
             color(match icon {
                 Lucide::Square => theme().destructive,
-                Lucide::Play | Lucide::Bug => crate::icons::Tone::Success.color(),
+                Lucide::Play | Lucide::Bug | Lucide::RotateCw => {
+                    crate::icons::Tone::Success.color()
+                }
                 _ => theme().sidebar_foreground,
             })
         }))
@@ -801,6 +839,11 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
                     job == Some(Activity::Debug)
                 })
             }),
+        )
+        .child(
+            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
+                .disabled(|| !store::can_reload())
+                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
         )
         .child(variant_menu())
         .child(toolbar_action(

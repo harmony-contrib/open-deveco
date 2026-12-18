@@ -226,7 +226,7 @@ impl ProjectDb {
         Ok(())
     }
 
-    fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
+    pub(crate) fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
         let conn = self.open_conn()?;
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
@@ -247,7 +247,7 @@ impl ProjectDb {
         Ok(None)
     }
 
-    fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
+    pub(crate) fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
         let conn = self.open_conn()?;
         match value.map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => {

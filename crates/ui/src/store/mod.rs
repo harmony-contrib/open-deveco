@@ -235,13 +235,14 @@ pub struct LocalHistorySnapshot {
 pub(super) enum StatusText {
     Key(&'static str),
     Custom(SharedString),
+    DebugNotice(SharedString),
 }
 
 impl StatusText {
     fn resolve(&self) -> SharedString {
         match self {
             Self::Key(k) => nsh_core::t!(k).into(),
-            Self::Custom(s) => s.clone(),
+            Self::Custom(s) | Self::DebugNotice(s) => s.clone(),
         }
     }
 }
@@ -314,10 +315,12 @@ pub(super) struct IdeState {
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
     pending_jump: Option<(u32, u32)>,
+    reload: Option<build::ReloadTarget>,
+    watches: Vec<String>,
+    exceptions: open_deveco_core::ExceptionBreakpoints,
     breakpoints: Vec<SourceBreakpoint>,
     debug_snapshot: Option<DebugSessionSnapshot>,
     debug_eval_input: String,
-    debug_eval_result: Option<SharedString>,
     debug_console_logs: Vec<SharedString>,
     last_paused_location: Option<(Option<PathBuf>, u32)>,
     ohpm_modules: Vec<OhpmModuleDeps>,
@@ -369,16 +372,16 @@ pub(super) enum BuildJobKind {
     Sync,
     Build,
     Run {
+        request: open_deveco_core::BuildRequest,
         device_id: String,
         bundle_name: String,
         ability_name: String,
-        module_name: String,
     },
     Debug {
+        request: open_deveco_core::BuildRequest,
         device_id: String,
         bundle_name: String,
         ability_name: String,
-        module_name: String,
     },
 }
 
@@ -573,10 +576,12 @@ impl Default for IdeState {
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
             pending_jump: None,
+            reload: None,
+            watches: Vec::new(),
+            exceptions: Default::default(),
             breakpoints: Vec::new(),
             debug_snapshot: None,
             debug_eval_input: String::new(),
-            debug_eval_result: None,
             debug_console_logs: Vec::new(),
             last_paused_location: None,
             ohpm_modules: Vec::new(),
