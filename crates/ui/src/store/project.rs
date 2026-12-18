@@ -376,6 +376,7 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.show_bottom_panel = false;
         }
         s.maximized_bottom_tab = None;
+        super::ai::reset();
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
@@ -685,6 +686,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
         native::reset(s);
+        super::ai::reset();
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;

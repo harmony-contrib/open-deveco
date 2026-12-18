@@ -6579,6 +6579,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "open-deveco-ai"
+version = "0.1.0"
+dependencies = [
+ "open-deveco-core",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "open-deveco-build"
 version = "0.1.0"
 dependencies = [
@@ -6646,6 +6656,7 @@ dependencies = [
  "log",
  "nsh-core",
  "nsh-platform-gpui",
+ "open-deveco-ai",
  "open-deveco-build",
  "open-deveco-cj",
  "open-deveco-core",

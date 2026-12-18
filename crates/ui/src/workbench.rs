@@ -89,6 +89,7 @@ actions! {
         "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
+        "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);

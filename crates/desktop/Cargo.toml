@@ -13,6 +13,7 @@ log.workspace = true
 nsh-core.workspace = true
 nsh-platform-gpui.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
+open-deveco-ai.workspace = true
 open-deveco-log.workspace = true
 open-deveco-ui.workspace = true
 open-deveco-lsp.workspace = true

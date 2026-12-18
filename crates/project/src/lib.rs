@@ -383,6 +383,16 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn create_project_with_entry(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry(config, Some(source))?;
+        self.db.upsert_project(&info)?;
+        Ok(info)
+    }
+
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",

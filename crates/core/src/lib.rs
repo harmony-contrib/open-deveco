@@ -2,6 +2,8 @@
 //!
 //! 仅定义跨模块共享的领域 DTO、错误类型与服务 Trait，不包含任何具体业务实现。
 
+#[cfg(feature = "ide")]
+pub mod ai;
 pub mod plugin;
 
 #[cfg(feature = "ide")]
