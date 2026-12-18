@@ -22,7 +22,7 @@ pub(super) struct Sidecars {
     backends: HashMap<Adapter, Arc<Backend>>,
     registry: Arc<Registry>,
     oxk: bool,
-    settings: ToolchainSettings,
+    pub(super) settings: ToolchainSettings,
     root: Option<PathBuf>,
 }
 
@@ -49,27 +49,37 @@ impl Sidecars {
         doc: &OpenDoc,
         previous: Option<&str>,
     ) {
-        let Some(root) = self.root.as_ref() else {
-            return;
-        };
-        if !route.enabled(self.oxk) {
-            return;
+        if let Some(server) = self.ensure(manager, route, doc.language) {
+            server.send(path, doc, previous);
         }
-        let server = self.backends.entry(route).or_insert_with(|| {
+    }
+
+    fn ensure(
+        &mut self,
+        manager: &LspManager,
+        route: Adapter,
+        language: LanguageId,
+    ) -> Option<&Arc<Backend>> {
+        let root = self.root.as_ref()?;
+        if !route.enabled(self.oxk) {
+            return None;
+        }
+        Some(self.backends.entry(route).or_insert_with(|| {
             Backend::start(
                 route,
                 root.clone(),
                 self.settings.clone(),
                 manager.arkts_override.clone(),
+                manager.toolchains.get(&language).cloned(),
             )
-        });
-        server.send(path, doc, previous);
+        }))
     }
 }
 
 /// 多语言 LSP 管理器。
 #[derive(Default)]
 pub struct LspManager {
+    pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
     pub(super) workspace_root: RwLock<Option<PathBuf>>,
     pub(super) arkts_override: Option<(PathBuf, Option<PathBuf>)>,
     pub(super) system_oxk: bool,
@@ -90,6 +100,61 @@ impl std::fmt::Debug for LspManager {
 impl LspManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_toolchains(
+        mut self,
+        tools: impl IntoIterator<Item = Arc<dyn open_deveco_core::LanguageToolchainService>>,
+    ) -> Self {
+        self.toolchains = tools
+            .into_iter()
+            .map(|tool| (tool.language(), tool))
+            .collect();
+        self
+    }
+
+    pub(super) fn prepare_backends(&self, root: &Path, languages: &[LanguageId], reload_cpp: bool) {
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        if servers.root.as_deref() != Some(root) {
+            return;
+        }
+        let retired = if reload_cpp {
+            servers.backends.remove(&Adapter::Clangd)
+        } else {
+            None
+        };
+        for &(language, route, target) in &[
+            (LanguageId::Rust, Adapter::Rust, "rust"),
+            (LanguageId::Cangjie, Adapter::Cangjie, "cangjie"),
+            (LanguageId::Cpp, Adapter::Clangd, "cpp"),
+        ] {
+            let replay = route == Adapter::Clangd && retired.is_some();
+            if !replay && !languages.contains(&language) {
+                continue;
+            }
+            if !servers
+                .registry
+                .adapters
+                .get(target)
+                .is_some_and(|set| set.contains(&route))
+            {
+                continue;
+            }
+            let Some(server) = servers.ensure(self, route, language) else {
+                continue;
+            };
+            if replay {
+                for (path, doc) in self.docs.read().unwrap_or_else(|e| e.into_inner()).iter() {
+                    if doc.language == language {
+                        server.send(path, doc, None);
+                    }
+                }
+            }
+        }
+        drop(servers);
+        if let Some(old) = retired {
+            old.stop();
+        }
     }
 
     pub(super) fn infer_language(&self, path: &Path) -> LanguageId {
@@ -140,7 +205,9 @@ impl LspManager {
             path.join("openharmony"),
         ]
         .into_iter()
-        .find(|candidate| candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets"))
+        .find(|candidate| {
+            candidate.join("ets").is_dir() || candidate.file_name().is_some_and(|n| n == "ets")
+        })
         .unwrap_or(path);
         let mut dirs = Vec::new();
         for root in [Some(sdk.clone()), sdk.parent().map(|p| p.join("hms"))]

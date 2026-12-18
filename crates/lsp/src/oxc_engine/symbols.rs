@@ -82,26 +82,25 @@ pub(super) fn collect_workspace_symbols(docs: &[(PathBuf, String)]) -> Vec<DocSy
                 .or_else(|| trimmed.strip_prefix("@Link "))
                 .or_else(|| trimmed.strip_prefix("@Provide "))
                 .or_else(|| trimmed.strip_prefix("@Consume "))
+                && let Some(ident) = take_ident(rest)
             {
-                if let Some(ident) = take_ident(rest) {
-                    let col = raw.find(ident).unwrap_or(0) as u32;
-                    out.push(DocSymbol {
-                        name: ident.to_owned(),
-                        kind: CompletionKind::Property,
-                        signature: trimmed.to_owned(),
-                        file: path.clone(),
-                        range: TextRange {
-                            start: TextPosition {
-                                line: idx as u32,
-                                column: col,
-                            },
-                            end: TextPosition {
-                                line: idx as u32,
-                                column: col + ident.len() as u32,
-                            },
+                let col = raw.find(ident).unwrap_or(0) as u32;
+                out.push(DocSymbol {
+                    name: ident.to_owned(),
+                    kind: CompletionKind::Property,
+                    signature: trimmed.to_owned(),
+                    file: path.clone(),
+                    range: TextRange {
+                        start: TextPosition {
+                            line: idx as u32,
+                            column: col,
                         },
-                    });
-                }
+                        end: TextPosition {
+                            line: idx as u32,
+                            column: col + ident.len() as u32,
+                        },
+                    },
+                });
             }
         }
     }

@@ -238,11 +238,7 @@ pub fn build_launch_args(config: &LaunchConfig) -> Vec<String> {
         args.push("-t".to_owned());
         args.push(config.device_id.trim().to_owned());
     }
-    args.extend([
-        "shell".to_owned(),
-        "aa".to_owned(),
-        "start".to_owned(),
-    ]);
+    args.extend(["shell".to_owned(), "aa".to_owned(), "start".to_owned()]);
     if config.debug_mode {
         args.push("-D".to_owned());
     }
@@ -252,7 +248,11 @@ pub fn build_launch_args(config: &LaunchConfig) -> Vec<String> {
         "-b".to_owned(),
         config.bundle_name.clone(),
     ]);
-    if let Some(module) = config.module_name.as_deref().filter(|m| !m.trim().is_empty()) {
+    if let Some(module) = config
+        .module_name
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+    {
         args.push("-m".to_owned());
         args.push(module.to_owned());
     }
@@ -290,7 +290,11 @@ pub fn resolve_pid(
         args.push("-t".to_owned());
         args.push(device_id.trim().to_owned());
     }
-    args.extend(["shell".to_owned(), "pidof".to_owned(), bundle_name.trim().to_owned()]);
+    args.extend([
+        "shell".to_owned(),
+        "pidof".to_owned(),
+        bundle_name.trim().to_owned(),
+    ]);
     match run_hdc(toolchain, &args) {
         Ok(out) => Ok(parse_pidof_output(&out)),
         Err(err) => {
@@ -342,7 +346,11 @@ pub(crate) fn exec_hdc_shell(
 
     let trimmed_stdout = stdout.trim_start();
     if trimmed_stdout.to_ascii_lowercase().starts_with("[fail]") {
-        let first_line = trimmed_stdout.lines().next().unwrap_or(trimmed_stdout).trim();
+        let first_line = trimmed_stdout
+            .lines()
+            .next()
+            .unwrap_or(trimmed_stdout)
+            .trim();
         return Err(CoreError::ProcessFailed(format!(
             "hdc {} reported failure: {first_line}",
             args.join(" ")

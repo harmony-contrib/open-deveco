@@ -63,19 +63,28 @@ pub fn complete_json5(path: &Path, content: &str, pos: TextPosition) -> Vec<Comp
 
     let keys: &[(&str, &str)] = match file_name.as_str() {
         "app.json5" => &[
-            ("bundleName", "Unique application bundle identifier (e.g. com.example.app)"),
+            (
+                "bundleName",
+                "Unique application bundle identifier (e.g. com.example.app)",
+            ),
             ("vendor", "Application vendor name"),
             ("versionCode", "Integer application version code"),
             ("versionName", "Semantic display version string"),
             ("icon", "Resource reference to app icon ($media:app_icon)"),
-            ("label", "Resource reference to app label ($string:app_name)"),
+            (
+                "label",
+                "Resource reference to app label ($string:app_name)",
+            ),
         ],
         "module.json5" => &[
             ("name", "Module identifier name"),
             ("type", "Module type: entry | feature | har | hsp | shared"),
             ("description", "Module description resource"),
             ("mainElement", "Default entry ability name"),
-            ("deviceTypes", "Supported device types (phone, tablet, 2in1, wearable)"),
+            (
+                "deviceTypes",
+                "Supported device types (phone, tablet, 2in1, wearable)",
+            ),
             ("pages", "Page profile resource ($profile:main_pages)"),
             ("abilities", "List of UIAbility / ExtensionAbility entries"),
             ("requestPermissions", "Required system permissions"),
@@ -83,7 +92,10 @@ pub fn complete_json5(path: &Path, content: &str, pos: TextPosition) -> Vec<Comp
         "build-profile.json5" => &[
             ("app", "Project-level signingConfigs and products"),
             ("products", "Build product variants"),
-            ("signingConfigs", "Local or AGC signing material configurations"),
+            (
+                "signingConfigs",
+                "Local or AGC signing material configurations",
+            ),
             ("modules", "Registered Hvigor modules and targets"),
             ("buildOption", "ArkTS / native compiler build options"),
         ],
@@ -179,20 +191,20 @@ fn validate_module_json5(path: &Path, val: &Value, out: &mut Vec<Diagnostic>) {
             });
         }
     }
-    if let Some(mtype) = module.get("type").and_then(Value::as_str) {
-        if !matches!(mtype, "entry" | "feature" | "har" | "hsp" | "shared") {
-            out.push(Diagnostic {
-                file: path.to_path_buf(),
-                line: 1,
-                column: 1,
-                severity: DiagnosticSeverity::Error,
-                code: Some("ohos-module-type".to_owned()),
-                message: format!(
-                    "Unsupported module.type '{mtype}' (expected entry, feature, har, hsp, or shared)."
-                ),
-                range: None,
-            });
-        }
+    if let Some(mtype) = module.get("type").and_then(Value::as_str)
+        && !matches!(mtype, "entry" | "feature" | "har" | "hsp" | "shared")
+    {
+        out.push(Diagnostic {
+            file: path.to_path_buf(),
+            line: 1,
+            column: 1,
+            severity: DiagnosticSeverity::Error,
+            code: Some("ohos-module-type".to_owned()),
+            message: format!(
+                "Unsupported module.type '{mtype}' (expected entry, feature, har, hsp, or shared)."
+            ),
+            range: None,
+        });
     }
 }
 

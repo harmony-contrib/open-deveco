@@ -9,37 +9,47 @@ pub(crate) const DEVECO_THEME_JSON: &str = r##"{
       "radius": "6px"
     },
     "light": {
+      "project-badge": "#798c46",
+      "icon-code": "#007077",
+      "icon-data": "#7744ab",
+      "icon-success": "#127248",
+      "icon-warning": "#8b5500",
       "background": "#ffffff",
-      "foreground": "#202837",
-      "card": "#f8f9fc",
-      "card-foreground": "#202837",
+      "foreground": "#353631",
+      "card": "#f7f6f2",
+      "card-foreground": "#353631",
       "popover": "#ffffff",
-      "popover-foreground": "#202837",
+      "popover-foreground": "#353631",
       "primary": "#275ecc",
       "primary-foreground": "#ffffff",
       "secondary": "#ffffff",
       "secondary-foreground": "#2a3548",
-      "muted": "#edf0f6",
-      "muted-foreground": "#576479",
-      "accent": "#e6ebf3",
-      "accent-foreground": "#202837",
+      "muted": "#ecebe5",
+      "muted-foreground": "#606371",
+      "accent": "#e9e8e1",
+      "accent-foreground": "#353631",
       "destructive": "#b4233a",
-      "border": "#dce2eb",
+      "border": "#e3e2db",
       "input": "#bdc8d8",
       "ring": "#2862cf",
-      "sidebar": "#f2f5fa",
-      "sidebar-foreground": "#354057",
-      "sidebar-primary": "#dce9ff",
-      "sidebar-primary-foreground": "#194da9",
-      "sidebar-accent": "#e6ebf3",
-      "sidebar-accent-foreground": "#202837",
-      "sidebar-border": "#dce2eb",
+      "sidebar": "#f2f1eb",
+      "sidebar-foreground": "#393a35",
+      "sidebar-primary": "#e6e5dd",
+      "sidebar-primary-foreground": "#33352f",
+      "sidebar-accent": "#e9e8e1",
+      "sidebar-accent-foreground": "#353631",
+      "sidebar-border": "#e3e2db",
       "sidebar-ring": "#2862cf"
     },
     "dark": {
-      "background": "#191c23",
+      "project-badge": "#687c3f",
+      "icon-code": "#68cfdb",
+      "icon-data": "#c6a5fc",
+      "icon-success": "#68d6a4",
+      "icon-warning": "#f9c46b",
+      "background": "#1e1f22",
       "foreground": "#e5eaf3",
-      "card": "#20242d",
+      "card": "#25262a",
       "card-foreground": "#e5eaf3",
       "popover": "#262b36",
       "popover-foreground": "#e5eaf3",
@@ -47,22 +57,22 @@ pub(crate) const DEVECO_THEME_JSON: &str = r##"{
       "primary-foreground": "#ffffff",
       "secondary": "#303746",
       "secondary-foreground": "#e2e8f2",
-      "muted": "#272c37",
+      "muted": "#303236",
       "muted-foreground": "#a4afc2",
-      "accent": "#343c4b",
+      "accent": "#393b40",
       "accent-foreground": "#f1f5fc",
       "destructive": "#ff8993",
-      "border": "#343b49",
+      "border": "#393b40",
       "input": "#485367",
-      "ring": "#80acff",
-      "sidebar": "#232833",
+      "ring": "#78a9ff",
+      "sidebar": "#2b2d30",
       "sidebar-foreground": "#d1daea",
-      "sidebar-primary": "#273f67",
-      "sidebar-primary-foreground": "#afcfff",
-      "sidebar-accent": "#343c4b",
+      "sidebar-primary": "#2e4366",
+      "sidebar-primary-foreground": "#d2e4ff",
+      "sidebar-accent": "#393b40",
       "sidebar-accent-foreground": "#f1f5fc",
-      "sidebar-border": "#343b49",
-      "sidebar-ring": "#80acff"
+      "sidebar-border": "#393b40",
+      "sidebar-ring": "#78a9ff"
     }
   }
 }"##;
@@ -104,6 +114,32 @@ pub(crate) fn apply_plugin_theme(catalog: &open_deveco_core::plugin::Catalog) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_roles_stay_visible_on_selected_and_idle_rows() {
+        let colors = theme_overrides(DEVECO_THEME_JSON).unwrap();
+        for role in [
+            "icon-code",
+            "icon-data",
+            "icon-warning",
+            "icon-success",
+            "ring",
+            "muted-foreground",
+        ] {
+            let ink = colors.color(role).unwrap();
+            for surface in ["background", "sidebar", "sidebar-primary"] {
+                let bg = colors.color(surface).unwrap();
+                assert!(
+                    ink.light.contrast_ratio(bg.light) >= 3.,
+                    "light {role} on {surface}"
+                );
+                assert!(
+                    ink.dark.contrast_ratio(bg.dark) >= 3.,
+                    "dark {role} on {surface}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn text_and_selection_remain_readable_in_both_color_schemes() {

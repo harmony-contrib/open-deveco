@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 全部 Workspace Crate（16 个产品模块和 1 个插件示例） | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成** |
-| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` 真实终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 2** | 工程深度模型与内置终端 | Hvigor/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` + `nsh-ghostty` 多会话终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 3** | 构建、签名与设备日志闭环 | `ohpm`/`ohpm-rs`、`hvigorw`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
@@ -21,10 +21,11 @@
 
 ## 1. 已完成基线（Phase 0 ~ Phase 6）
 
-以下核心能力已按模块化原则落地并验证通过（详见 [docs/README.md](./docs/README.md)）：
+各模块已实现的核心能力见 [文档索引](./docs/README.md)。
 
 - **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义原有 12 个后端服务（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
-- **UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
+- **NSH 0.10.0 UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
+  - [#42](https://github.com/harmony-contrib/open-deveco/issues/42) [工作区布局与图标](docs/module-ui.md)采用单行自适应工具栏和底部路径，文件树与标签页共用图标映射，工具面板统一标题与加载动画。欢迎页在后台识别五类内置工程模板。macOS 系统菜单接入已有命令，新建向导、克隆仓库、设置和设备管理等窗口统一布局与交互。
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
   - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。
 - **工程、构建、语言与调试主干（`project` / `build` / `device` / `lsp` / `dap` / `log` / `cj` / `rs` / `cpp`）**：
@@ -41,7 +42,7 @@
 ### Phase 2：工程深度模型、工具链配置与内置终端（已完成）
 
 - `crates/project`：完成多模块/Target 与 SDK 版本解析、文件树增删改与 `notify` 监听、`resources/` `$r()` 索引、ArkTS/TS/JSON5/C++/Cangjie 大纲提取以及 SQLite 工具链配置持久化与自动探测。
-- `crates/device` + `crates/ui`：完成 `portable-pty` 后端与 `nsh_base::terminal()` 前后端桥接、左/底/右三栏真实交互及 `TitleBarStyle::Hidden` 跨平台集成标题栏。
+- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持 Shell 选择、多标签、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
 
 ---
 
@@ -76,7 +77,7 @@
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - **全文检索**：`scanner::search_workspace_text` + 左侧 `Search` 面板（大小写敏感、后台线程检索、点击定位）。
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
-   - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动状态栏分支指示、单文件历史/Diff/回滚弹窗与欢迎页「克隆仓库」弹窗。
+   - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：
    - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）与欢迎页「新建项目」/最近项目清理。
    - OHPM 独立桌面窗口支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
@@ -111,8 +112,10 @@
    - 基于 `hapsigner::ExternalSigner` 接入 AGC 自动签名与多 Target App Pack 打包；
    - 基于 `harmony-contrib/ohos-qemu` 实现本地 OpenHarmony 模拟器镜像下载、创建、启停管理与设备文件浏览器（Device File Explorer）。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
-   - 将 `crates/cj`、`crates/rs`、`crates/cpp` 从工具链探测骨架推进至完整 LSP、构建任务与 ArkTS ↔ Native/Cangjie 跨语言混合调试；
-   - 建立 GitHub Actions CI 自动在 Windows / macOS / Linux 运行无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）并打包安装包；
+   - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
+   - [ ] 实现 ArkTS 与 Native、仓颉跨语言混合调试。
+   - [GitHub Actions](.github/workflows/ci.yml) 已为 PR 和 `main` 推送启用全仓格式检查及 Windows / macOS / Linux 三端 Clippy 检查。
+   - [#21](https://github.com/harmony-contrib/open-deveco/issues/21) 继续跟踪三端无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）和安装包发布。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
 
 ---

@@ -51,27 +51,43 @@ pub(crate) fn toolchain_env_and_paths(
     let mut env_pairs = Vec::new();
     let mut path_dirs = Vec::new();
 
-    if let Some(sdk) = toolchain.sdk_path.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(sdk) = toolchain
+        .sdk_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         env_pairs.push(("DEVECO_SDK_HOME".to_owned(), sdk.to_owned()));
         env_pairs.push(("OHOS_SDK_HOME".to_owned(), sdk.to_owned()));
         let sdk_path = Path::new(sdk);
         path_dirs.push(sdk_path.join("toolchains"));
-        path_dirs.push(sdk_path.join("default").join("openharmony").join("toolchains"));
+        path_dirs.push(
+            sdk_path
+                .join("default")
+                .join("openharmony")
+                .join("toolchains"),
+        );
         path_dirs.push(sdk_path.join("default").join("hms").join("toolchains"));
     }
 
-    if let Some(java) = toolchain.java_home.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(java) = toolchain
+        .java_home
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
         env_pairs.push(("JAVA_HOME".to_owned(), java.to_owned()));
         path_dirs.push(Path::new(java).join("bin"));
     }
 
-    for tool_opt in [&toolchain.node_path, &toolchain.ohpm_path, &toolchain.hvigorw_path] {
-        if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty()) {
-            if let Some(parent) = Path::new(tool).parent() {
-                if !parent.as_os_str().is_empty() {
-                    path_dirs.push(parent.to_path_buf());
-                }
-            }
+    for tool_opt in [
+        &toolchain.node_path,
+        &toolchain.ohpm_path,
+        &toolchain.hvigorw_path,
+    ] {
+        if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty())
+            && let Some(parent) = Path::new(tool).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            path_dirs.push(parent.to_path_buf());
         }
     }
     if let Some(cargo_home) = env::var_os("CARGO_HOME")
@@ -146,10 +162,7 @@ pub(crate) fn run_streaming_command(
     push_stream_line(stream_buf, header);
 
     let mut child = cmd.spawn().map_err(|err| {
-        CoreError::ProcessFailed(format!(
-            "failed to spawn {}: {err}",
-            spec.program.display()
-        ))
+        CoreError::ProcessFailed(format!("failed to spawn {}: {err}", spec.program.display()))
     })?;
 
     let collected = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -196,7 +209,10 @@ pub(crate) fn run_streaming_command(
             let _ = child.wait();
             push_stream_line(
                 stream_buf,
-                format!("[build] Process timed out after {}s", spec.timeout.as_secs()),
+                format!(
+                    "[build] Process timed out after {}s",
+                    spec.timeout.as_secs()
+                ),
             );
             break;
         }

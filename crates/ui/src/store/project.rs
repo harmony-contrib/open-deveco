@@ -11,6 +11,10 @@ pub fn current_screen() -> AppScreen {
     state().with(|s| s.screen)
 }
 
+pub fn project_name() -> SharedString {
+    state().with(|s| s.project.name.clone().into())
+}
+
 pub fn window_title() -> String {
     state().with(|s| match s.screen {
         AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
@@ -41,6 +45,51 @@ pub fn set_search_query(query: String) {
     state().update(|s| s.search_query = query);
 }
 
+/// A single worker per welcome list, independent of filtering and row lifetime.
+pub(crate) fn recent_templates() -> Signal<std::collections::HashMap<String, ProjectTemplateKind>> {
+    let hints = signal(std::collections::HashMap::new());
+    let paths = state().with_untracked(|s| {
+        s.recent_projects
+            .iter()
+            .map(|p| p.path.to_string())
+            .collect::<Vec<_>>()
+    });
+    if !paths.is_empty() {
+        let project = app_services().project;
+        spawn(async move {
+            match blocking(move || {
+                paths
+                    .into_iter()
+                    .filter_map(|path| {
+                        let hint = project.project_template_hint(Path::new(&path))?;
+                        Some((path, hint))
+                    })
+                    .collect()
+            })
+            .await
+            {
+                Ok(result) => hints.set(result),
+                Err(err) => log::warn!("Failed to load recent project icons: {err}"),
+            }
+        });
+    }
+    hints
+}
+
+/// The project switcher and the system menu are independent of welcome search.
+pub(crate) fn other_recent_projects() -> Vec<RecentProject> {
+    state().with(|s| {
+        s.recent_projects
+            .iter()
+            .filter(|p| {
+                s.screen == AppScreen::Welcome || Path::new(p.path.as_str()) != s.project.root
+            })
+            .take(10)
+            .cloned()
+            .collect()
+    })
+}
+
 pub fn filtered_recent_projects() -> Vec<RecentProject> {
     state().with(|s| {
         let q = s.search_query.trim().to_lowercase();
@@ -67,16 +116,14 @@ pub fn open_project_dialog() {
     spawn(async move {
         let picked = pick_paths(
             OpenDialog::folders()
-                .title("打开或导入鸿蒙项目")
-                .button_label("打开"),
+                .multiple(true)
+                .title(nsh_core::t!("menu.open_project")),
         )
         .await;
 
         match picked {
             Ok(Some(paths)) => {
-                if let Some(folder) = paths.into_iter().next() {
-                    import_and_open_project(folder);
-                }
+                open_folders(paths);
             }
             Ok(None) => {}
             Err(err) => {
@@ -96,8 +143,61 @@ pub fn create_project_stub() {
 
 /// 识别并持久化项目到 SQLite，同时从磁盘扫描该路径下的真实文件树。
 pub fn import_and_open_project(folder: PathBuf) {
+    open_folders(vec![folder]);
+}
+
+pub(crate) fn workspace_folders() -> Vec<PathBuf> {
+    state().with(|s| {
+        if s.folders.is_empty() {
+            vec![s.project.root.clone()]
+        } else {
+            s.folders.clone()
+        }
+    })
+}
+
+pub(crate) fn attach_folders() {
+    let mut folders = workspace_folders();
+    spawn(async move {
+        match pick_paths(
+            OpenDialog::folders()
+                .multiple(true)
+                .title(nsh_core::t!("vcs.attach")),
+        )
+        .await
+        {
+            Ok(Some(paths)) if folders == workspace_folders() => {
+                if let Err(e) = extend_roots(&mut folders, paths)
+                    .and_then(|_| app_services().project.watch_folders(&folders))
+                {
+                    set_status_custom(e.to_string());
+                    return;
+                }
+                state().update(|s| s.folders = folders);
+                refresh_workspace_tree();
+            }
+            Err(e) => set_status_custom(e.to_string()),
+            _ => {}
+        }
+    });
+}
+
+fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()> {
+    for path in paths {
+        let next = app_services().project.detect_project(&path)?.root;
+        if !roots.iter().any(|r| next.starts_with(r)) {
+            roots.push(next);
+        }
+    }
+    Ok(())
+}
+
+fn open_folders(paths: Vec<PathBuf>) {
+    let Some((folder, rest)) = paths.split_first() else {
+        return;
+    };
     let services = app_services();
-    let project = match services.project.detect_project(&folder) {
+    let project = match services.project.detect_project(folder) {
         Ok(info) => info,
         Err(err) => {
             state().update(|s| {
@@ -109,10 +209,11 @@ pub fn import_and_open_project(folder: PathBuf) {
     };
 
     let db_err = services.project.save_recent_project(&project).err();
-    let scanned = services.project.list_project_files(&project.root);
+    let mut folders = vec![project.root.clone()];
+    let scanned = extend_roots(&mut folders, rest.to_vec()).and_then(|_| scan_folders(&folders));
 
-    let items = match scanned {
-        Ok(items) => items,
+    let (tree_nodes, mut files, collapsed_dirs) = match scanned {
+        Ok(tree) => tree,
         Err(err) => {
             state().update(|s| {
                 s.welcome_notice =
@@ -124,13 +225,13 @@ pub fn import_and_open_project(folder: PathBuf) {
 
     let toolchain = state().with(|s| s.toolchain.clone());
     release_workspace_documents(&services);
+    crate::plugins::vcs::reset_workspace();
     services.plugins.set_workspace(Some(&project.root));
     services
         .plugins
         .set_project(&project.root, Some((&project).into()));
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
-    let (tree_nodes, mut files, collapsed_dirs) = build_tree_and_files(&project.root, items);
     let initial_file_idx = pick_initial_file_index(&files);
     let mut open_tabs = Vec::new();
     let mut active_file_index = None;
@@ -140,20 +241,20 @@ pub fn import_and_open_project(folder: PathBuf) {
         tree_nodes.len()
     );
 
-    if let Some(idx) = initial_file_idx {
-        if let Some(entry) = files.get_mut(idx) {
-            match services.project.read_project_file(&entry.full_path) {
-                Ok(text) => {
-                    let _ = services
-                        .lsp
-                        .open_document(&entry.full_path, entry.language, &text);
-                    entry.content = Some(text.into());
-                    open_tabs.push(idx);
-                    active_file_index = Some(idx);
-                }
-                Err(err) => {
-                    initial_log = format!("[project] Failed to read {}: {err}", entry.path);
-                }
+    if let Some(idx) = initial_file_idx
+        && let Some(entry) = files.get_mut(idx)
+    {
+        match services.project.read_project_file(&entry.full_path) {
+            Ok(text) => {
+                let _ = services
+                    .lsp
+                    .open_document(&entry.full_path, entry.language, &text);
+                entry.content = Some(text.into());
+                open_tabs.push(idx);
+                active_file_index = Some(idx);
+            }
+            Err(err) => {
+                initial_log = format!("[project] Failed to read {}: {err}", entry.path);
             }
         }
     }
@@ -178,12 +279,15 @@ pub fn import_and_open_project(folder: PathBuf) {
         .index_resources(&project.root)
         .unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
-    let watch_err = services.project.watch_workspace(&project.root).err();
+    let watch_err = services.project.watch_folders(&folders).err();
     let ohpm_modules = services
         .project
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
-    let git_branch = services.project.git_branch(&project.root).ok().flatten();
+    super::git::reset();
+    if current_project_root() != project.root {
+        terminal::reset();
+    }
 
     let root_display = project.root.display().to_string();
 
@@ -191,12 +295,21 @@ pub fn import_and_open_project(folder: PathBuf) {
         if !recent_projects.is_empty() {
             s.recent_projects = recent_projects;
         }
+        if s.screen == AppScreen::Welcome || s.project.root != project.root {
+            s.show_left_sidebar = true;
+            s.active_left_tab = LeftToolTab::Project;
+            s.show_right_panel = false;
+            s.show_bottom_panel = false;
+        }
+        s.maximized_bottom_tab = None;
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
+        s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
         s.active_file_index = active_file_index;
+        reveal_active_ancestors(s);
         s.split_mode = None;
         s.split_file_index = None;
         s.rename_target = None;
@@ -209,13 +322,19 @@ pub fn import_and_open_project(folder: PathBuf) {
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
         s.ohpm_auto_loaded_root = None;
-        s.git_branch = git_branch;
+        s.folders = folders;
+        s.git_branch = None;
+        if s.active_left_tab == LeftToolTab::Git {
+            s.active_left_tab = LeftToolTab::Project;
+        }
+        if s.active_bottom_tab == BottomTab::Git {
+            s.active_bottom_tab = BottomTab::BuildOutput;
+        }
         s.editor_cursor_line = 1;
         s.editor_cursor_col = 1;
         s.show_new_project_modal = false;
         s.show_clone_repo_modal = false;
         s.local_history_modal = None;
-        s.git_modal = None;
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
@@ -241,8 +360,89 @@ pub fn import_and_open_project(folder: PathBuf) {
             push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
         }
     });
+    native::prepare(false);
     super::lsp::update_plugin_inventory();
     super::sdk::refresh_sdk_installed();
+}
+
+type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);
+
+/// Tree IDs are namespaced independently of disk paths. Identical folder
+/// names and files in sibling repositories must not alias one another.
+fn scan_folders(roots: &[PathBuf]) -> CoreResult<FolderTree> {
+    let project = app_services().project;
+    assemble_tree(roots, |root| project.list_project_files(root))
+}
+
+fn assemble_tree(
+    roots: &[PathBuf],
+    list: impl Fn(&Path) -> CoreResult<Vec<ProjectTreeItem>>,
+) -> CoreResult<FolderTree> {
+    let mut tree = Vec::new();
+    let mut files = Vec::new();
+    let mut collapsed = HashSet::new();
+    for (slot, root) in roots.iter().enumerate() {
+        let mut items = list(root)?;
+        items.retain(|item| {
+            !roots[..slot]
+                .iter()
+                .any(|prior| root.join(&item.relative_path).starts_with(prior))
+        });
+        let (nodes, mut entries, hidden) = build_tree_and_files(root, items);
+        // An empty relative path names the single project root. In a
+        // multi-root workspace each root keeps its numeric namespace.
+        let id = if roots.len() == 1 {
+            SharedString::default()
+        } else {
+            slot.to_string().into()
+        };
+        let scoped = |path: SharedString| -> SharedString {
+            if id.is_empty() {
+                path
+            } else {
+                format!("{id}/{path}").into()
+            }
+        };
+        let label = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        tree.push(ProjectTreeNode {
+            root_path: Some(root.display().to_string().into()),
+            id: id.clone(),
+            name: label.into(),
+            parent_id: None,
+            depth: 0,
+            is_dir: true,
+            file_index: None,
+            language: None,
+        });
+        for mut node in nodes {
+            node.id = scoped(node.id);
+            node.parent_id = Some(node.parent_id.map_or_else(|| id.clone(), scoped));
+            node.depth += 1;
+            node.file_index = node.file_index.map(|i| i + files.len());
+            tree.push(node);
+        }
+        if slot != 0 {
+            for file in &mut entries {
+                file.path = file.full_path.to_string_lossy().replace('\\', "/").into();
+            }
+        }
+        files.extend(entries);
+        collapsed.extend(hidden.into_iter().map(scoped));
+    }
+    Ok((tree, files, collapsed))
+}
+
+fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+    let roots = workspace_folders();
+    if roots.len() == 1 {
+        return Some((roots[0].clone(), id.into()));
+    }
+    let (slot, path) = id.split_once('/')?;
+    Some((roots.get(slot.parse::<usize>().ok()?)?.clone(), path.into()))
 }
 
 pub(super) fn build_tree_and_files(
@@ -257,11 +457,10 @@ pub(super) fn build_tree_and_files(
     for item in items {
         let node_id: SharedString = item.relative_path.clone().into();
         if item.is_dir {
-            // 默认展开最上两层目录，深层目录折叠以保持工程树清晰
-            if item.depth >= 2 {
-                collapsed_dirs.push(node_id.clone());
-            }
+            // Only expand the path to the initial document.
+            collapsed_dirs.push(node_id.clone());
             tree_nodes.push(ProjectTreeNode {
+                root_path: None,
                 id: node_id,
                 name: item.name.into(),
                 parent_id: item.parent_relative_path.map(Into::into),
@@ -284,6 +483,7 @@ pub(super) fn build_tree_and_files(
                 pinned: false,
             });
             tree_nodes.push(ProjectTreeNode {
+                root_path: None,
                 id: node_id,
                 name: item.name.into(),
                 parent_id: item.parent_relative_path.map(Into::into),
@@ -348,12 +548,6 @@ pub fn git_branch() -> Option<String> {
     state().with(|s| s.git_branch.clone())
 }
 
-pub fn refresh_git_branch() {
-    let root = current_project_root();
-    let branch = app_services().project.git_branch(&root).ok().flatten();
-    state().update(|s| s.git_branch = branch);
-}
-
 pub fn show_new_project_modal() -> bool {
     state().with(|s| s.show_new_project_modal)
 }
@@ -400,6 +594,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.workspace_symbol_results.clear();
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
+        native::reset(s);
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;
@@ -438,44 +633,38 @@ pub fn backend_diagnostics() -> Vec<(&'static str, SharedString)> {
 
 pub fn visible_tree_nodes() -> Vec<ProjectTreeNode> {
     state().with(|s| {
+        // The scanner emits each directory before its contiguous subtree.
+        // Skip hidden descendants without re-walking parents for every row.
+        let mut hidden_below = None;
         s.tree_nodes
             .iter()
-            .filter(|node| is_node_visible(node, &s.collapsed_dirs, &s.tree_nodes))
+            .filter(|node| {
+                if hidden_below.is_some_and(|depth| node.depth > depth) {
+                    return false;
+                }
+                hidden_below =
+                    (node.is_dir && s.collapsed_dirs.contains(&node.id)).then_some(node.depth);
+                true
+            })
             .cloned()
             .collect()
     })
 }
 
-pub(super) fn is_node_visible(
-    node: &ProjectTreeNode,
-    collapsed: &[SharedString],
-    all: &[ProjectTreeNode],
-) -> bool {
-    let mut current_parent = node.parent_id.as_ref();
-    while let Some(pid) = current_parent {
-        if collapsed.iter().any(|c| c == pid) {
-            return false;
-        }
-        current_parent = all
-            .iter()
-            .find(|n| &n.id == pid)
-            .and_then(|n| n.parent_id.as_ref());
-    }
-    true
-}
-
 pub fn is_dir_collapsed(dir_id: &SharedString) -> bool {
-    state().with(|s| s.collapsed_dirs.iter().any(|d| d == dir_id))
+    state().with(|s| s.collapsed_dirs.contains(dir_id))
 }
 
 pub fn toggle_dir(dir_id: SharedString) {
     state().update(|s| {
-        if let Some(pos) = s.collapsed_dirs.iter().position(|d| d == &dir_id) {
-            s.collapsed_dirs.remove(pos);
-        } else {
-            s.collapsed_dirs.push(dir_id);
+        if !s.collapsed_dirs.remove(&dir_id) {
+            s.collapsed_dirs.insert(dir_id);
         }
     });
+}
+
+pub fn expand_all_dirs() {
+    state().update(|s| s.collapsed_dirs.clear());
 }
 
 pub fn collapse_all_dirs() {
@@ -490,25 +679,33 @@ pub fn collapse_all_dirs() {
     });
 }
 
+pub(super) fn reveal_active_ancestors(s: &mut IdeState) {
+    let Some(idx) = s.active_file_index else {
+        return;
+    };
+    let mut parent = s
+        .tree_nodes
+        .iter()
+        .find(|n| n.file_index == Some(idx))
+        .and_then(|node| node.parent_id.as_ref());
+    while let Some(id) = parent {
+        s.collapsed_dirs.remove(id);
+        parent = s
+            .tree_nodes
+            .iter()
+            .find(|n| &n.id == id)
+            .and_then(|node| node.parent_id.as_ref());
+    }
+}
+
 pub fn locate_active_file() {
     state().update(|s| {
         s.show_left_sidebar = true;
         s.active_left_tab = LeftToolTab::Project;
+        reveal_active_ancestors(s);
         let Some(idx) = s.active_file_index else {
             return;
         };
-        let Some(node_idx) = s.tree_nodes.iter().position(|n| n.file_index == Some(idx)) else {
-            return;
-        };
-        let mut parent = s.tree_nodes[node_idx].parent_id.clone();
-        while let Some(pid) = parent {
-            s.collapsed_dirs.retain(|d| d != &pid);
-            parent = s
-                .tree_nodes
-                .iter()
-                .find(|n| n.id == pid)
-                .and_then(|n| n.parent_id.clone());
-        }
         if let Some(file) = s.files.get(idx) {
             s.status_message = StatusText::Custom(
                 format!("{}{}", nsh_core::t!("status.located_file"), file.path).into(),
@@ -545,15 +742,6 @@ pub fn select_module_choice(label: SharedString) {
     });
 }
 
-pub fn edit_run_configuration_stub() {
-    state().update(|s| {
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = StatusText::Key("status.edit_config_stub");
-        push_log(s, "[run] Edit configurations is reserved for a future release");
-    });
-}
-
 pub fn project_modules_summary() -> SharedString {
     state().with(|s| {
         if s.project.modules.is_empty() {
@@ -587,12 +775,11 @@ pub fn open_resource_entry(entry: ResourceEntry) {
     let services = app_services();
     state().update(|s| {
         if let Some(idx) = s.files.iter().position(|f| f.full_path == entry.file_path) {
-            if let Some(file) = s.files.get_mut(idx) {
-                if file.content.is_none() {
-                    if let Ok(text) = services.project.read_project_file(&file.full_path) {
-                        file.content = Some(text.into());
-                    }
-                }
+            if let Some(file) = s.files.get_mut(idx)
+                && file.content.is_none()
+                && let Ok(text) = services.project.read_project_file(&file.full_path)
+            {
+                file.content = Some(text.into());
             }
             if !s.open_tabs.contains(&idx) {
                 s.open_tabs.push(idx);
@@ -614,10 +801,12 @@ pub fn open_resource_entry(entry: ResourceEntry) {
 
 pub fn poll_workspace_fs_changes() {
     let services = app_services();
-    if !services.project.take_workspace_changed() {
-        return;
+    let git_changed = services.project.take_git_changed();
+    if services.project.take_workspace_changed() {
+        refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
+    } else if git_changed {
+        super::git::rescan();
     }
-    refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
 }
 
 pub fn refresh_workspace_tree() {
@@ -631,19 +820,21 @@ pub(crate) fn refresh_after_branch_switch() {
     let services = app_services();
     let project = services.project.clone();
     let root = current_project_root();
-    let source = root.clone();
+    let git_root = super::git::root();
     let previous = state().with(|s| {
         s.open_tabs
             .iter()
             .filter_map(|i| s.files.get(*i))
-            .filter(|f| !f.dirty)
+            .filter(|f| {
+                !f.dirty
+                    && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
+            })
             .map(|f| (f.full_path.clone(), f.content.clone()))
             .collect::<std::collections::HashMap<_, _>>()
     });
     let paths = previous.keys().cloned().collect::<Vec<_>>();
     crate::plugins::background_task(
         move |_| {
-            let branch = project.git_branch(&source).map_err(|e| e.to_string())?;
             let mut loaded = Vec::new();
             for path in paths {
                 match project.read_project_file(&path) {
@@ -651,13 +842,13 @@ pub(crate) fn refresh_after_branch_switch() {
                     Err(err) => log::warn!("Failed to reload {}: {err}", path.display()),
                 }
             }
-            Ok((branch, loaded))
+            Ok(loaded)
         },
         move |result| {
             if root != current_project_root() || current_screen() != AppScreen::Workspace {
                 return;
             }
-            let (branch, loaded) = match result {
+            let loaded = match result {
                 Ok(value) => value,
                 Err(err) => {
                     set_status_custom(err);
@@ -665,7 +856,6 @@ pub(crate) fn refresh_after_branch_switch() {
                 }
             };
             state().update(|s| {
-                s.git_branch = branch;
                 for (path, text) in loaded {
                     if let Some((idx, file)) = s
                         .files
@@ -690,16 +880,20 @@ pub(crate) fn refresh_after_branch_switch() {
 }
 
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
+    super::git::rescan();
     super::tools::invalidate_coverage();
     let services = app_services();
     let log_owned = log_msg.to_owned();
     let root = state().with(|s| s.project.root.clone());
-    let Ok(items) = services.project.list_project_files(&root) else {
-        return;
+    let (tree_nodes, mut new_files, _) = match scan_folders(&workspace_folders()) {
+        Ok(tree) => tree,
+        Err(e) => {
+            set_status_custom(e.to_string());
+            return;
+        }
     };
     let resources = services.project.index_resources(&root).unwrap_or_default();
     services.lsp.update_resource_index(resources.clone());
-    let (tree_nodes, mut new_files, _) = build_tree_and_files(&root, items);
 
     state().update(|s| {
         // 保留已打开文件的脏缓冲、固定状态与标签顺序
@@ -738,6 +932,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
         s.tree_nodes = tree_nodes;
+        s.native_projects = native::index(&new_files);
         s.files = new_files;
         if s.plugin_undo
             .as_mut()
@@ -758,6 +953,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         s.reference_results.clear();
         push_log(s, log_owned);
     });
+    native::prepare(false);
     super::lsp::update_plugin_inventory();
 }
 
@@ -833,7 +1029,14 @@ pub fn commit_new_entry() {
     } else {
         format!("{parent}/{name}")
     };
-    let rel_path = PathBuf::from(&rel_str);
+    let (root, rel_path) = if parent.is_empty() {
+        (root, PathBuf::from(&rel_str))
+    } else {
+        let Some(target) = tree_target(&rel_str) else {
+            return;
+        };
+        target
+    };
     if let Err(err) = services
         .project
         .create_project_entry(&root, &rel_path, is_dir)
@@ -848,14 +1051,16 @@ pub fn commit_new_entry() {
         s.show_new_entry_modal = false;
         s.new_entry_draft.clear();
         s.new_entry_error = None;
-        if !parent.is_empty() {
-            let p_id: SharedString = parent.into();
-            s.collapsed_dirs.retain(|d| d != &p_id);
-        }
+        let p_id: SharedString = parent.into();
+        s.collapsed_dirs.remove(&p_id);
     });
     refresh_workspace_tree_inner("[fs] Created entry");
     if !is_dir {
-        let idx = state().with(|s| s.files.iter().position(|f| f.path.as_str() == rel_str));
+        let idx = state().with(|s| {
+            s.files
+                .iter()
+                .position(|f| f.full_path == root.join(&rel_path))
+        });
         if let Some(i) = idx {
             select_file(i);
         }
@@ -878,14 +1083,14 @@ pub fn cancel_delete_entry() {
 
 pub fn commit_delete_entry() {
     let services = app_services();
-    let (root, target) = state().with(|s| (s.project.root.clone(), s.delete_target_rel.clone()));
+    let target = state().with(|s| s.delete_target_rel.clone());
     let Some(rel) = target else {
         return;
     };
-    match services
-        .project
-        .delete_project_entry(&root, Path::new(&rel))
-    {
+    let Some((root, path)) = tree_target(&rel) else {
+        return;
+    };
+    match services.project.delete_project_entry(&root, &path) {
         Ok(()) => {
             state().update(|s| {
                 s.delete_target_rel = None;
@@ -904,5 +1109,157 @@ pub fn commit_delete_entry() {
                 push_log(s, format!("[fs] Delete failed {rel}: {err}"));
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    #[component]
+    fn OpenProject() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        let root = PathBuf::from("/samples/Atlas");
+        let (tree, mut files, collapsed) = assemble_tree(std::slice::from_ref(&root), |_| {
+            Ok([
+                ("entry", true),
+                ("entry/src", true),
+                ("entry/src/Index.ets", false),
+                ("tools", true),
+                ("tools/run.rs", false),
+                ("README.md", false),
+            ]
+            .into_iter()
+            .map(|(path, is_dir)| ProjectTreeItem {
+                relative_path: path.into(),
+                name: path.rsplit('/').next().unwrap().into(),
+                parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+                depth: path.matches('/').count(),
+                is_dir,
+                language: None,
+            })
+            .collect())
+        })
+        .unwrap();
+        for file in &mut files {
+            file.content = Some("sample".into());
+        }
+        state().update(|s| {
+            s.screen = AppScreen::Workspace;
+            s.project.name = "Atlas with a long project name".into();
+            s.git_branch = Some("feature/verify-toolbar-layout".into());
+            s.project.root = root;
+            s.files = files;
+            s.tree_nodes = tree;
+            s.collapsed_dirs = collapsed;
+            s.active_file_index = pick_initial_file_index(&s.files);
+            s.open_tabs = vec![s.active_file_index.unwrap()];
+            reveal_active_ancestors(s);
+            s.devices = ["workstation", "phone"]
+                .map(|id| DeviceInfo {
+                    id: id.to_owned(),
+                    name: if id == "workstation" {
+                        "A very long device model and operating system version".into()
+                    } else {
+                        "Test Phone".into()
+                    },
+                    state: DeviceState::Online,
+                    is_emulator: false,
+                })
+                .into();
+            s.selected_device_id = Some("workstation".into());
+        });
+        crate::workspace::workspace_shell()
+    }
+
+    #[test]
+    fn open_workspace_tracks_selection_across_tree_tabs_and_shortcuts() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let index = "id:project-node:entry/src/Index.ets";
+        let readme = "id:project-node:README.md";
+        let root = "id:project-node:";
+        let timeout = Duration::from_secs(1);
+        ui.wait_for(index)?;
+        ui.wait_for("全部展开")?;
+        let root_row = ui.screen().layout(root)?.unwrap().bounds;
+        assert!(
+            (px(440.)..=px(462.)).contains(&root_row.size.width),
+            "{root_row:?}"
+        );
+        assert!(ui.screen().selected(index)?);
+        assert_eq!(
+            ui.screen().layout(root)?.unwrap().bounds.size.height,
+            px(20.)
+        );
+        assert_eq!(
+            ui.screen()
+                .layout("id:editor-tab-0")?
+                .unwrap()
+                .bounds
+                .origin
+                .y,
+            px(40.)
+        );
+        ui.wait_for_gone("run.rs", timeout)?;
+        ui.press("全部展开")?;
+        ui.wait_for("run.rs")?;
+        ui.press(readme)?;
+        ui.wait_for("id:editor-tab-2")?;
+        assert!(ui.screen().selected("id:editor-tab-2")?);
+        ui.press_key("x")?;
+        ui.wait_for("xsample")?;
+        ui.press("全部折叠")?;
+        ui.wait_for_gone(index, timeout)?;
+        ui.press("id:editor-tab-0")?;
+        ui.wait_for(index)?;
+        assert!(ui.screen().selected(index)?);
+        ui.press(root)?;
+        ui.wait_for_gone(index, timeout)?;
+        ui.press("定位当前文件")?;
+        ui.wait_for(index)?;
+        ui.press("id:close-tab-0")?;
+        ui.wait_for_gone("id:editor-tab-0", timeout)?;
+        assert!(ui.screen().selected(readme)?);
+        ui.press_key("mod+1")?;
+        ui.wait_for_gone(root, timeout)?;
+        ui.press_key("mod+1")?;
+        ui.wait_for(root)?;
+        ui.press("id:toolbar.project")?;
+        ui.wait_for("返回欢迎页")?;
+        ui.press_key("escape")?;
+        ui.wait_for_gone("返回欢迎页", timeout)?;
+        ui.set_viewport(Size::new(px(840.), px(560.)))?;
+        ui.wait_for("id:toolbar.run")?;
+        for item in [
+            "toolbar.project",
+            "toolbar.build",
+            "toolbar.run",
+            "toolbar.lint",
+        ] {
+            assert!(
+                !ui.screen().layout(&format!("id:{item}"))?.unwrap().clipped,
+                "{item}"
+            );
+        }
+        let device = "A very long device model and operating system version [workstation]";
+        let label = ui.screen().layout(device)?.unwrap().bounds;
+        let run = ui.screen().layout("id:toolbar.run")?.unwrap().bounds;
+        assert!(
+            label.origin.x + label.size.width + px(18.) <= run.origin.x,
+            "device label must leave room for its disclosure icon: {label:?} {run:?}"
+        );
+        ui.press(device)?;
+        ui.wait_for("Test Phone [phone]")?;
+        ui.press("Test Phone [phone]")?;
+        ui.wait_for_gone("刷新设备", timeout)?;
+        ui.wait_for("Test Phone [phone]")
     }
 }

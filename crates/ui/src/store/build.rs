@@ -11,6 +11,24 @@ pub fn selected_module_label() -> SharedString {
     state().with(|s| s.selected_module.clone())
 }
 
+pub(crate) fn run_action_label(key: &'static str) -> SharedString {
+    let selected = selected_module_label();
+    let target = active_module_name(&selected);
+    format!("{} ‘{target}’", nsh_core::t!(key)).into()
+}
+
+fn target_name(target: BuildTarget) -> &'static str {
+    match target {
+        BuildTarget::Hap => "HAP",
+        BuildTarget::Hsp => "HSP",
+        BuildTarget::App => "APP",
+    }
+}
+
+pub fn build_target_label() -> &'static str {
+    state().with(|s| target_name(s.selected_target))
+}
+
 pub fn cycle_build_target() {
     state().update(|s| {
         s.selected_target = match s.selected_target {
@@ -18,7 +36,12 @@ pub fn cycle_build_target() {
             _ => BuildTarget::Hap,
         };
         s.status_message = StatusText::Custom(
-            format!("{}{:?}", nsh_core::t!("status.target_switched"), s.selected_target).into(),
+            format!(
+                "{}{}",
+                nsh_core::t!("status.target_switched"),
+                target_name(s.selected_target)
+            )
+            .into(),
         );
     });
 }
@@ -32,7 +55,9 @@ pub fn clear_output_logs() {
 }
 
 pub fn cancel_active_build() {
-    let _ = app_services().build.cancel_active();
+    if !native::cancel() {
+        let _ = app_services().build.cancel_active();
+    }
     state().update(|s| {
         s.status_message = StatusText::Key("status.build_cancelling");
     });
@@ -40,11 +65,11 @@ pub fn cancel_active_build() {
 
 pub fn device_summary() -> SharedString {
     state().with(|s| {
-        if s.devices.is_empty() {
-            nsh_core::t!("status.no_device").into()
-        } else {
-            s.device_summary.clone()
-        }
+        s.devices
+            .iter()
+            .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())
+            .map(|dev| device_label(&dev.name, &dev.id))
+            .unwrap_or_else(|| nsh_core::t!("status.no_device").into())
     })
 }
 
@@ -57,7 +82,13 @@ pub fn output_logs() -> Vec<SharedString> {
 }
 
 pub fn diagnostics() -> Vec<Diagnostic> {
-    state().with(|s| s.diagnostics.clone())
+    state().with(|s| {
+        s.native_diagnostics
+            .iter()
+            .chain(&s.diagnostics)
+            .cloned()
+            .collect()
+    })
 }
 
 pub fn preview_state_label() -> SharedString {
@@ -70,9 +101,8 @@ pub fn preview_state_label() -> SharedString {
 
 pub fn trigger_sync() {
     let services = app_services();
-    let (busy, root, toolchain) = state().with(|s| {
-        (s.build_busy, s.project.root.clone(), s.toolchain.clone())
-    });
+    let (busy, root, toolchain) =
+        state().with(|s| (s.build_busy, s.project.root.clone(), s.toolchain.clone()));
     if busy {
         return;
     }
@@ -82,7 +112,10 @@ pub fn trigger_sync() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Key("status.syncing");
-        push_log(s, format!("[sync] Starting project sync at {}", root.display()));
+        push_log(
+            s,
+            format!("[sync] Starting project sync at {}", root.display()),
+        );
     });
 
     crate::plugins::build_started("sync");
@@ -134,9 +167,16 @@ pub fn trigger_build() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Custom(
-            format!("{}{module_name} ({target:?})...", nsh_core::t!("status.building")).into(),
+            format!(
+                "{}{module_name} ({target:?})...",
+                nsh_core::t!("status.building")
+            )
+            .into(),
         );
-        push_log(s, format!("[build] Starting {target:?} build for module '{module_name}'"));
+        push_log(
+            s,
+            format!("[build] Starting {target:?} build for module '{module_name}'"),
+        );
     });
 
     crate::plugins::build_started("build");
@@ -199,11 +239,17 @@ pub fn trigger_run() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Custom(
-            format!("{}{selected_module}...", nsh_core::t!("status.running_deploy")).into(),
+            format!(
+                "{}{selected_module}...",
+                nsh_core::t!("status.running_deploy")
+            )
+            .into(),
         );
         push_log(
             s,
-            format!("[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"),
+            format!(
+                "[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"
+            ),
         );
     });
 
@@ -224,43 +270,41 @@ pub fn trigger_run() {
         let mut deploy_note = None;
         let mut started_hilog = false;
 
-        if let Ok(ref rep) = report {
-            if rep.success {
-                if let Some(ref artifact) = rep.artifact {
-                    let install_res = services
-                        .device
-                        .install_package(&device_id, &artifact.output_path);
-                    match install_res {
-                        Ok(()) => {
-                            let launch_res = services.device.launch_ability(&LaunchConfig {
-                                device_id: device_id.clone(),
-                                bundle_name: bundle_name.clone(),
-                                ability_name: ability_name.clone(),
-                                module_name: Some(selected_module.clone()),
-                                debug_mode: false,
-                            });
-                            match launch_res {
-                                Ok(_) => {
-                                    started_hilog = services
-                                        .device
-                                        .start_hilog(&device_id, None)
-                                        .is_ok();
-                                    deploy_note = Some(Ok(format!(
-                                        "Installed & launched {bundle_name}/{ability_name}"
-                                    )));
-                                }
-                                Err(err) => {
-                                    deploy_note = Some(Err(format!("Launch failed: {err}")));
-                                }
+        if let Ok(ref rep) = report
+            && rep.success
+        {
+            if let Some(ref artifact) = rep.artifact {
+                let install_res = services
+                    .device
+                    .install_package(&device_id, &artifact.output_path);
+                match install_res {
+                    Ok(()) => {
+                        let launch_res = services.device.launch_ability(&LaunchConfig {
+                            device_id: device_id.clone(),
+                            bundle_name: bundle_name.clone(),
+                            ability_name: ability_name.clone(),
+                            module_name: Some(selected_module.clone()),
+                            debug_mode: false,
+                        });
+                        match launch_res {
+                            Ok(_) => {
+                                started_hilog =
+                                    services.device.start_hilog(&device_id, None).is_ok();
+                                deploy_note = Some(Ok(format!(
+                                    "Installed & launched {bundle_name}/{ability_name}"
+                                )));
+                            }
+                            Err(err) => {
+                                deploy_note = Some(Err(format!("Launch failed: {err}")));
                             }
                         }
-                        Err(err) => {
-                            deploy_note = Some(Err(format!("Install failed: {err}")));
-                        }
                     }
-                } else {
-                    deploy_note = Some(Err("No artifact found to install".to_owned()));
+                    Err(err) => {
+                        deploy_note = Some(Err(format!("Install failed: {err}")));
+                    }
                 }
+            } else {
+                deploy_note = Some(Err("No artifact found to install".to_owned()));
             }
         }
 
@@ -289,6 +333,7 @@ pub(super) fn allocate_free_local_port() -> u16 {
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
+    native::poll();
     let services = app_services();
     let streamed = services.build.drain_output();
     let hilogs = services.device.drain_hilog();
@@ -321,9 +366,14 @@ pub fn poll_runtime_streams() {
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
         crate::plugins::build_finished(success, failed);
+        if outcome.report.is_ok() {
+            native::prepare(true);
+        }
     }
     let ohpm_search_done = {
-        let mut guard = ohpm_search_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = ohpm_search_rx_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -484,7 +534,10 @@ pub fn poll_runtime_streams() {
                     );
                     s.ohpm_notice = Some(format!("{msg} ({err})").into());
                     s.status_message = StatusText::Custom(msg.into());
-                    push_log(s, format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name));
+                    push_log(
+                        s,
+                        format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name),
+                    );
                 }
             }
         }
@@ -506,10 +559,7 @@ pub fn poll_runtime_streams() {
                                     )
                                     .into(),
                                 );
-                                push_log(
-                                    s,
-                                    format!("[sync] Completed in {} ms", rep.elapsed_ms),
-                                );
+                                push_log(s, format!("[sync] Completed in {} ms", rep.elapsed_ms));
                             } else {
                                 s.status_message = StatusText::Key("status.sync_failed");
                                 if !s.diagnostics.is_empty() {
@@ -686,8 +736,12 @@ pub fn trigger_preview() {
             }
             Err(err) => {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.preview_prefix"), format_err_detail(&err))
-                        .into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.preview_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
                 );
                 push_log(s, format!("[preview] Placeholder: {err}"));
             }
@@ -700,18 +754,22 @@ pub fn trigger_profiler() {
     state().update(|s| {
         s.show_right_panel = true;
         s.active_right_tab = RightPanelTab::Profiler;
-        match services
-            .profiler
-            .start_capture(s.device_summary.as_str(), ProfileSampleKind::Cpu)
-        {
+        match services.profiler.start_capture(
+            s.selected_device_id.as_deref().unwrap_or_default(),
+            ProfileSampleKind::Cpu,
+        ) {
             Ok(()) => {
                 s.status_message = StatusText::Key("status.profiler_capturing");
                 push_log(s, "[profiler] CPU capture started");
             }
             Err(err) => {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {}", nsh_core::t!("status.profiler_prefix"), format_err_detail(&err))
-                        .into(),
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.profiler_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
                 );
                 push_log(s, format!("[profiler] Placeholder: {err}"));
             }
@@ -753,4 +811,3 @@ pub fn preview_revision() -> u64 {
 pub fn bump_preview_revision() {
     state().update(|s| s.preview_revision = s.preview_revision.wrapping_add(1));
 }
-

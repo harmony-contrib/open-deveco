@@ -13,7 +13,7 @@ use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, LanguageId, TextPosition, TextRange};
+use open_deveco_core::{CompletionKind, DiagnosticSeverity, TextPosition, TextRange};
 
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
@@ -32,39 +32,45 @@ fn unsaved_indicator() -> impl IntoElement {
 }
 
 pub fn editor_pane() -> impl IntoElement {
+    // Switching buffers can reuse the editor without firing its hover-end event.
+    let active = computed(store::active_file_index);
+    effect(move || {
+        let _ = active.get();
+        store::clear_hover_tooltip();
+    });
     let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
         view().flex_row().items_center().child(each(
             store::open_tabs,
             |idx| *idx,
             |item, _| {
                 let idx = item.get_untracked();
-                let selected = move || store::active_file_index() == Some(idx);
-                let fallback = match store::tab_language(idx) {
-                    Some(LanguageId::Json5) => Lucide::Braces,
-                    _ => Lucide::FileCode,
-                };
+                let active = computed(move || store::active_file_index() == Some(idx));
+                let selected = move || active.get();
+                let anchor = element_ref();
+                effect(move || {
+                    if selected() {
+                        anchor.reveal(Default::default());
+                    }
+                });
                 let file_icon = plugins::file_icon(
                     move || store::tab_label(idx),
-                    fallback,
+                    store::tab_language(idx),
                     None,
-                    |tint| color(tint.unwrap_or_else(|| theme().ring)),
                 );
-                let tab_pill = view()
+                let tab_item = view()
+                    .element_ref(&anchor)
                     .relative()
-                    .h(px(36.0))
+                    .h(px(40.0))
                     .flex_row()
                     .items_center()
-                    .gap_1p5()
-                    .px_2p5()
+                    .pr_1p5()
                     .bg(move || {
                         if selected() {
                             theme().background
                         } else {
-                            theme().card
+                            theme().sidebar
                         }
                     })
-                    .border_r_1()
-                    .border_color(move || theme().border)
                     .hover(|s| {
                         s.bg(move || {
                             if selected() {
@@ -74,16 +80,21 @@ pub fn editor_pane() -> impl IntoElement {
                             }
                         })
                     })
-                    .child(when(
-                        move || store::is_tab_pinned(idx),
-                        || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
-                    ))
-                    .child(file_icon)
                     .child(
                         nsh_base::button()
+                            .test_id(&format!("editor-tab-{idx}"))
                             .selected(selected)
-                            .on_press(move || store::select_file(idx))
+                            .on_press(move || super::activate_file(idx))
                             .h_full()
+                            .flex_row()
+                            .gap_1p5()
+                            .pl_2p5()
+                            .pr_1p5()
+                            .child(when(
+                                move || store::is_tab_pinned(idx),
+                                || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
+                            ))
+                            .child(file_icon)
                             .focus_visible(|s| {
                                 s.outline(px(2.0)).outline_color(move || theme().ring)
                             })
@@ -91,7 +102,9 @@ pub fn editor_pane() -> impl IntoElement {
                             .justify_center()
                             .child(
                                 text(move || store::tab_label(idx))
-                                    .text_size(px(12.5))
+                                    .max_w(px(200.))
+                                    .truncate()
+                                    .text_size(px(13.5))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || {
                                         if selected() {
@@ -105,6 +118,7 @@ pub fn editor_pane() -> impl IntoElement {
                     .child(when(move || store::is_tab_dirty(idx), unsaved_indicator))
                     .child(
                         nsh_base::button()
+                            .test_id(&format!("close-tab-{idx}"))
                             .accessibility_label(tr("editor.close_tab"))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
@@ -126,13 +140,13 @@ pub fn editor_pane() -> impl IntoElement {
                             .left_0()
                             .right_0()
                             .bottom_0()
-                            .h(px(2.0))
+                            .h(px(3.0))
                             .bg(move || theme().ring)
                     }));
 
                 let mut items = tab_context_menu_items(idx);
                 items.push(plugins::menu_items("editorTab.context", Target::Tab(idx)));
-                with_context_menu(tab_pill, items)
+                with_context_menu(tab_item, items)
             },
         )),
     );
@@ -145,13 +159,13 @@ pub fn editor_pane() -> impl IntoElement {
         .flex_col()
         .child(
             view()
-                .h(px(36.0))
+                .h(px(40.0))
                 .w_full()
                 .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .bg(move || theme().card)
+                .bg(move || theme().sidebar)
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(tab_bar)
@@ -353,6 +367,7 @@ fn primary_editor_view() -> impl IntoElement {
     let def_ref = editor_ref;
 
     view()
+        .on_mouse_leave(|_: &MouseEvent| store::clear_hover_tooltip())
         .relative()
         .flex_1()
         .w_full()
@@ -377,6 +392,7 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(to_editor_decorations(breakpoints, paused_line));
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
+                    decorations.extend(store::git::decorations(false));
                     decorations
                 })
                 .blocks(plugins::annotations::blocks)
@@ -498,7 +514,7 @@ fn primary_editor_view() -> impl IntoElement {
                         ev.page_position.y.0,
                     );
                 })
-                .on_hover_end(move || store::clear_hover_tooltip())
+                .on_hover_end(store::clear_hover_tooltip)
                 .on_line_number_press(move |line0: &u32| {
                     store::toggle_breakpoint_at_line(*line0);
                 }),
@@ -601,7 +617,7 @@ fn split_editor_view() -> impl IntoElement {
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(
-                    text(move || store::split_file_title())
+                    text(store::split_file_title)
                         .flex_1()
                         .min_w(px(0.0))
                         .truncate()
@@ -630,6 +646,7 @@ fn split_editor_view() -> impl IntoElement {
                 .component_ref(&editor_ref)
                 .decorations(move || {
                     let mut decorations = coverage.get();
+                    decorations.extend(store::git::decorations(true));
                     decorations.extend(syntax.get());
                     decorations
                 })

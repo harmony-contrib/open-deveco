@@ -1,4 +1,4 @@
-//! 第二层标准 LSP JSON-RPC 2.0 Stdio 客户端与 Sidecar 管理（`arkts-lsp` & `clangd`）。
+//! 第二层标准 LSP JSON-RPC 2.0 Stdio 客户端与 Sidecar 管理。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -44,10 +44,10 @@ pub fn read_lsp_frame(reader: &mut impl BufRead) -> CoreResult<Option<Value>> {
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("Content-Length") {
-                content_length = v.trim().parse::<usize>().ok();
-            }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("Content-Length")
+        {
+            content_length = v.trim().parse::<usize>().ok();
         }
     }
 
@@ -75,8 +75,8 @@ struct Diagnostics {
     published: Option<Vec<Diagnostic>>,
 }
 
-pub(crate) use discovery::start_arkts;
 pub use discovery::{find_arkts_sidecar_binary, find_clangd_binary};
+pub(crate) use discovery::{start_arkts, start_native};
 pub use protocol::{path_to_uri, uri_to_path};
 
 /// 单个正在运行的 LSP Sidecar 子进程客户端。
@@ -97,7 +97,9 @@ pub struct LspClient {
 
 impl std::fmt::Debug for LspClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LspClient").field("name", &self.name).finish()
+        f.debug_struct("LspClient")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -126,8 +128,23 @@ impl LspClient {
         options: Value,
         startup_cancelled: Option<&AtomicBool>,
     ) -> CoreResult<Self> {
-        let mut child = Command::new(program)
-            .args(args)
+        Self::start_command(
+            name,
+            Command::new(program).args(args),
+            workspace_root,
+            options,
+            startup_cancelled,
+        )
+    }
+
+    fn start_command(
+        name: String,
+        command: &mut Command,
+        workspace_root: &Path,
+        options: Value,
+        startup_cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Self> {
+        let mut child = command
             .current_dir(workspace_root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -136,7 +153,7 @@ impl LspClient {
             .map_err(|err| {
                 CoreError::ProcessFailed(format!(
                     "failed to spawn LSP sidecar '{name}' ({}): {err}",
-                    program.display()
+                    command.get_program().to_string_lossy()
                 ))
             })?;
 
@@ -312,6 +329,56 @@ impl LspClient {
         timeout: Duration,
         cancelled: Option<&AtomicBool>,
     ) -> CoreResult<Value> {
+        // rust-analyzer invalidates in-flight reads while loading Cargo metadata.
+        // Repeat only ContentModified reads against the same open revision,
+        // within the original deadline. Never replay an edit or a command.
+        let revision = || {
+            let path = uri_to_path(params.get("textDocument")?.get("uri")?.as_str()?);
+            self.published_diagnostics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&path)
+                .map(|doc| doc.version)
+        };
+        let read = self.name == "rust-analyzer"
+            && matches!(
+                method,
+                "textDocument/hover"
+                    | "textDocument/definition"
+                    | "textDocument/completion"
+                    | "textDocument/diagnostic"
+            );
+        let original = if read { revision() } else { None };
+        let started = std::time::Instant::now();
+        let mut remaining = timeout;
+        let mut replays = 0;
+        loop {
+            let response = self.exchange(method, &params, remaining, cancelled)?;
+            let Some(error) = response.get("error") else {
+                return Ok(response.get("result").cloned().unwrap_or(Value::Null));
+            };
+            if replays == 3
+                || error["code"] != -32801
+                || original.is_none()
+                || revision() != original
+                || started.elapsed() >= timeout
+            {
+                return Err(CoreError::ProcessFailed(format!(
+                    "LSP '{method}' error: {error}"
+                )));
+            }
+            replays += 1;
+            remaining = timeout.saturating_sub(started.elapsed());
+        }
+    }
+
+    fn exchange(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        cancelled: Option<&AtomicBool>,
+    ) -> CoreResult<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -321,7 +388,7 @@ impl LspClient {
 
         let mut payload = json!({"jsonrpc":"2.0", "id":id, "method":method});
         if !params.is_null() {
-            payload["params"] = params;
+            payload["params"] = params.clone();
         }
         if let Err(error) = self.writer.send(payload) {
             self.pending
@@ -350,15 +417,7 @@ impl LspClient {
             rx.recv_timeout(timeout)
         };
         match reply {
-            Ok(resp) => {
-                if let Some(err) = resp.get("error") {
-                    Err(CoreError::ProcessFailed(format!(
-                        "LSP '{method}' error: {err}"
-                    )))
-                } else {
-                    Ok(resp.get("result").cloned().unwrap_or(Value::Null))
-                }
-            }
+            Ok(resp) => Ok(resp),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(CoreError::ProcessFailed(format!(
                 "LSP '{method}' disconnected"
             ))),
@@ -880,7 +939,10 @@ pub(super) fn parse_hover_response(res: &Value) -> Option<HoverInfo> {
             .iter()
             .filter_map(|v| match v {
                 Value::String(s) => Some(s.to_owned()),
-                Value::Object(o) => o.get("value").and_then(Value::as_str).map(ToOwned::to_owned),
+                Value::Object(o) => o
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1152,10 +1214,7 @@ pub(super) fn parse_folding_ranges_response(res: &Value) -> Vec<FoldingRange> {
         .filter_map(|r| {
             let start_line = r.get("startLine")?.as_u64()? as u32;
             let end_line = r.get("endLine")?.as_u64()? as u32;
-            let kind = r
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
+            let kind = r.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
             Some(FoldingRange {
                 start_line,
                 end_line,
@@ -1185,8 +1244,9 @@ fn parse_workspace_symbols_response(res: &Value) -> Vec<WorkspaceSymbol> {
     arr.iter()
         .filter_map(|s| {
             let name = s.get("name")?.as_str()?.to_owned();
-            let kind =
-                completion_kind_from_symbol_kind(s.get("kind").and_then(Value::as_u64).unwrap_or(0));
+            let kind = completion_kind_from_symbol_kind(
+                s.get("kind").and_then(Value::as_u64).unwrap_or(0),
+            );
             let container = s
                 .get("containerName")
                 .and_then(Value::as_str)
@@ -1343,5 +1403,4 @@ mod tests {
         assert_eq!(range.start.column, 20);
         assert_eq!(range.end.column, 31);
     }
-
 }

@@ -1,5 +1,6 @@
 //! NSH 响应式应用状态仓库（按领域拆分子模块）。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, OnceLock};
@@ -20,13 +21,16 @@ mod build;
 mod debug;
 mod device;
 mod editor;
+pub(crate) mod git;
 mod lsp;
+pub(crate) mod native;
 mod ohpm;
 mod plugin;
 mod project;
 mod requests;
 mod sdk;
 mod settings;
+pub(crate) mod terminal;
 mod tools;
 
 pub use build::*;
@@ -91,6 +95,7 @@ pub enum LeftToolTab {
     Resource,
     Structure,
     Search,
+    Git,
 }
 
 impl LeftToolTab {
@@ -100,6 +105,7 @@ impl LeftToolTab {
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
+            Self::Git => "vcs.commit_tab",
         }
     }
 
@@ -116,17 +122,19 @@ pub enum BottomTab {
     Debug,
     Terminal,
     References,
+    Git,
     Reports,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::BuildOutput,
         Self::Problems,
         Self::HiLog,
         Self::Debug,
         Self::Terminal,
         Self::References,
+        Self::Git,
         Self::Reports,
     ];
 
@@ -138,6 +146,7 @@ impl BottomTab {
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
+            Self::Git => "vcs.git",
             Self::Reports => "plugin_tools.results",
         }
     }
@@ -170,6 +179,7 @@ impl RightPanelTab {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectTreeNode {
+    pub root_path: Option<SharedString>,
     pub id: SharedString,
     pub name: SharedString,
     pub parent_id: Option<SharedString>,
@@ -254,7 +264,7 @@ pub(super) struct IdeState {
     welcome_notice: Option<SharedString>,
     project: ProjectInfo,
     tree_nodes: Vec<ProjectTreeNode>,
-    collapsed_dirs: Vec<SharedString>,
+    collapsed_dirs: HashSet<SharedString>,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
     active_file_index: Option<usize>,
@@ -277,20 +287,18 @@ pub(super) struct IdeState {
     new_entry_draft: String,
     new_entry_error: Option<SharedString>,
     delete_target_rel: Option<String>,
-    terminal_session_id: Option<u64>,
-    terminal_status: StatusText,
-    pending_terminal_cd: Option<String>,
     active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
     show_left_sidebar: bool,
     show_right_panel: bool,
     show_bottom_panel: bool,
+    maximized_bottom_tab: Option<BottomTab>,
     selected_module: SharedString,
     selected_target: BuildTarget,
     devices: Vec<DeviceInfo>,
+    devices_refreshing: bool,
     selected_device_id: Option<String>,
-    device_summary: SharedString,
     hilog_entries: Vec<HiLogEntry>,
     hilog_running: bool,
     hilog_min_level: HiLogLevel,
@@ -298,6 +306,9 @@ pub(super) struct IdeState {
     build_busy: bool,
     status_message: StatusText,
     output_logs: Vec<SharedString>,
+    native_projects: Vec<native::NativeProject>,
+    native_job: Option<native::Job>,
+    native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
     pending_jump: Option<(u32, u32)>,
     breakpoints: Vec<SourceBreakpoint>,
@@ -341,13 +352,13 @@ pub(super) struct IdeState {
     plugin_undo: Option<lsp::history::History>,
     plugin_preview: Option<lsp::PluginPreview>,
     ohpm_auto_loaded_root: Option<PathBuf>,
+    folders: Vec<PathBuf>,
     git_branch: Option<String>,
     editor_cursor_line: u32,
     editor_cursor_col: u32,
     show_new_project_modal: bool,
     show_clone_repo_modal: bool,
     local_history_modal: Option<(usize, String)>,
-    git_modal: Option<(usize, String)>,
     preview_revision: u64,
     sdk_packages: Vec<SdkPackageInfo>,
     sdk_installed: Vec<SdkInstalledVersion>,
@@ -432,57 +443,38 @@ impl Default for IdeState {
             }
         };
 
-        let mut toolchain = match services.project.load_toolchain_settings() {
-            Ok(saved) => saved,
-            Err(_) => ToolchainSettings::default(),
-        };
-        if toolchain.sdk_path.is_none()
+        let mut toolchain = services
+            .project
+            .load_toolchain_settings()
+            .unwrap_or_default();
+        if (toolchain.sdk_path.is_none()
             || toolchain.ohpm_path.is_none()
             || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
             || toolchain.node_path.is_none()
-            || toolchain.java_home.is_none()
+            || toolchain.java_home.is_none())
+            && let Ok(detected) = services.project.detect_toolchain_settings()
         {
-            if let Ok(detected) = services.project.detect_toolchain_settings() {
-                if toolchain.sdk_path.is_none() {
-                    toolchain.sdk_path = detected.sdk_path;
-                }
-                if toolchain.ohpm_path.is_none() {
-                    toolchain.ohpm_path = detected.ohpm_path;
-                }
-                if toolchain.hvigorw_path.is_none() {
-                    toolchain.hvigorw_path = detected.hvigorw_path;
-                }
-                if toolchain.hdc_path.is_none() {
-                    toolchain.hdc_path = detected.hdc_path;
-                }
-                if toolchain.node_path.is_none() {
-                    toolchain.node_path = detected.node_path;
-                }
-                if toolchain.java_home.is_none() {
-                    toolchain.java_home = detected.java_home;
-                }
+            if toolchain.sdk_path.is_none() {
+                toolchain.sdk_path = detected.sdk_path;
+            }
+            if toolchain.ohpm_path.is_none() {
+                toolchain.ohpm_path = detected.ohpm_path;
+            }
+            if toolchain.hvigorw_path.is_none() {
+                toolchain.hvigorw_path = detected.hvigorw_path;
+            }
+            if toolchain.hdc_path.is_none() {
+                toolchain.hdc_path = detected.hdc_path;
+            }
+            if toolchain.node_path.is_none() {
+                toolchain.node_path = detected.node_path;
+            }
+            if toolchain.java_home.is_none() {
+                toolchain.java_home = detected.java_home;
             }
         }
         services.device.configure_toolchain(&toolchain);
-
-        let (devices, selected_device_id, device_summary): (
-            Vec<DeviceInfo>,
-            Option<String>,
-            SharedString,
-        ) = match services.device.list_devices() {
-            Ok(list) if !list.is_empty() => {
-                let first_online = list
-                    .iter()
-                    .find(|d| d.state == DeviceState::Online)
-                    .or_else(|| list.first())
-                    .map(|d| d.id.clone());
-                let summary = format_device_summary(&list, first_online.as_deref());
-                (list, first_online, summary)
-            }
-            Ok(_) => (Vec::new(), None, "No Device".into()),
-            Err(err) => (Vec::new(), None, format!("Device Err: {err}").into()),
-        };
 
         let ui_language = services
             .project
@@ -530,7 +522,7 @@ impl Default for IdeState {
             welcome_notice: notice,
             project,
             tree_nodes: Vec::new(),
-            collapsed_dirs: Vec::new(),
+            collapsed_dirs: HashSet::new(),
             files: Vec::new(),
             open_tabs: Vec::new(),
             active_file_index: None,
@@ -553,20 +545,18 @@ impl Default for IdeState {
             new_entry_draft: String::new(),
             new_entry_error: None,
             delete_target_rel: None,
-            terminal_session_id: None,
-            terminal_status: StatusText::Key("status.terminal_idle"),
-            pending_terminal_cd: None,
             active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
             show_left_sidebar: true,
-            show_right_panel: true,
-            show_bottom_panel: true,
+            show_right_panel: false,
+            show_bottom_panel: false,
+            maximized_bottom_tab: None,
             selected_module: "entry | default".into(),
             selected_target: BuildTarget::Hap,
-            devices,
-            selected_device_id,
-            device_summary,
+            devices: Vec::new(),
+            devices_refreshing: false,
+            selected_device_id: None,
             hilog_entries: Vec::new(),
             hilog_running: false,
             hilog_min_level: HiLogLevel::Debug,
@@ -574,6 +564,9 @@ impl Default for IdeState {
             build_busy: false,
             status_message: StatusText::Key("status.ready"),
             output_logs,
+            native_projects: Vec::new(),
+            native_job: None,
+            native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
             pending_jump: None,
             breakpoints: Vec::new(),
@@ -617,13 +610,13 @@ impl Default for IdeState {
             refactoring: None,
             plugin_preview: None,
             ohpm_auto_loaded_root: None,
+            folders: Vec::new(),
             git_branch: None,
             editor_cursor_line: 1,
             editor_cursor_col: 1,
             show_new_project_modal: false,
             show_clone_repo_modal: false,
             local_history_modal: None,
-            git_modal: None,
             preview_revision: 0,
             sdk_packages: Vec::new(),
             sdk_installed: Vec::new(),
@@ -637,26 +630,27 @@ impl Default for IdeState {
     }
 }
 
-pub(super) fn format_device_summary(
-    devices: &[DeviceInfo],
-    selected_id: Option<&str>,
-) -> SharedString {
-    if devices.is_empty() {
-        return nsh_core::t!("status.no_device").into();
-    }
-    if let Some(id) = selected_id {
-        if let Some(dev) = devices.iter().find(|d| d.id == id) {
-            return format!("{} ({})", dev.id, devices.len()).into();
-        }
-    }
-    format!("{} ({})", devices.len(), devices.len()).into()
-}
-
 pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
     RecentProject {
         name: rec.name.into(),
         path: rec.root.display().to_string().into(),
     }
+}
+
+pub(crate) fn dialog_open() -> bool {
+    state().with(|s| {
+        s.show_settings_modal
+            || s.show_new_project_modal
+            || s.show_clone_repo_modal
+            || s.show_new_entry_modal
+            || s.rename_target.is_some()
+            || s.delete_target_rel.is_some()
+            || s.show_rename_symbol_modal
+            || s.show_code_actions_modal
+            || s.show_workspace_symbol_modal
+            || s.local_history_modal.is_some()
+            || s.refactoring.is_some()
+    })
 }
 
 pub(super) fn state() -> Signal<IdeState> {

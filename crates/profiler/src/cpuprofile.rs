@@ -269,10 +269,7 @@ fn parse_cpu_node(val: &Value) -> Option<CpuNode> {
         .unwrap_or("");
     let module_name = normalize_module_name(raw_url, &symbol);
 
-    let hit_count = val
-        .get("hitCount")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    let hit_count = val.get("hitCount").and_then(|v| v.as_u64()).unwrap_or(0);
 
     let children = val
         .get("children")

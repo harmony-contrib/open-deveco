@@ -75,8 +75,5 @@ pub fn set_global_level(level: LogLevel) {
 
 /// 读取当前全局日志记录模式（未初始化时返回默认 `LogLevel::Error`）。
 pub fn global_level() -> LogLevel {
-    GLOBAL_LOGGER
-        .get()
-        .map(|l| l.level())
-        .unwrap_or_default()
+    GLOBAL_LOGGER.get().map(|l| l.level()).unwrap_or_default()
 }

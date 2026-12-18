@@ -5,7 +5,7 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::HiLogLevel;
 
-use crate::controls::{icon_button, scope_chip, secondary_button, text_field};
+use crate::controls::{icon_button, scope_chip, secondary_icon_button, text_field};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store;
@@ -48,6 +48,7 @@ pub fn hilog_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
+                .child(super::panel_title(crate::store::BottomTab::HiLog))
                 .child(
                     view()
                         .min_w(px(0.0))
@@ -56,7 +57,14 @@ pub fn hilog_panel() -> impl IntoElement {
                         .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(secondary_button(
+                        .child(secondary_icon_button(
+                            || {
+                                if store::hilog_running() {
+                                    Lucide::Square
+                                } else {
+                                    Lucide::Play
+                                }
+                            },
                             move || -> SharedString {
                                 if store::hilog_running() {
                                     nsh_core::t!("panels.hilog_stop").into()
@@ -67,11 +75,13 @@ pub fn hilog_panel() -> impl IntoElement {
                             store::toggle_hilog,
                         ))
                         .child(level_buttons)
-                        .child(secondary_button(
+                        .child(secondary_icon_button(
+                            Lucide::Eraser,
                             tr("panels.hilog_clear"),
                             store::clear_hilog,
                         )),
                 )
+                .child(view().flex_1())
                 .child(
                     text_field()
                         .flex_1()
@@ -80,7 +90,8 @@ pub fn hilog_panel() -> impl IntoElement {
                         .value(store::hilog_filter)
                         .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
                         .placeholder(tr_string("panels.hilog_filter_placeholder")),
-                ),
+                )
+                .child(super::hide_tool()),
         )
         .child(
             scroll().flex_1().w_full().min_h(px(0.0)).child(

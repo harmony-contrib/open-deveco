@@ -21,10 +21,7 @@ pub(super) fn extract_import_specifier_at(content: &str, pos: TextPosition) -> O
     }
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let target_col = pos.column as usize;
-    let target_byte = chars
-        .get(target_col)
-        .map(|(b, _)| *b)
-        .unwrap_or(line.len());
+    let target_byte = chars.get(target_col).map(|(b, _)| *b).unwrap_or(line.len());
 
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -120,21 +117,27 @@ pub(super) fn find_imported_specifier_for_symbol(content: &str, symbol: &str) ->
         if let (Some(open), Some(close)) = (clause.find('{'), clause.rfind('}')) {
             let inside = &clause[open + 1..close];
             for part in inside.split(',') {
-                let p = part.trim().strip_prefix("type ").unwrap_or(part.trim()).trim();
+                let p = part
+                    .trim()
+                    .strip_prefix("type ")
+                    .unwrap_or(part.trim())
+                    .trim();
                 if p == symbol {
                     return Some(spec.to_owned());
                 }
-                if let Some((orig, alias)) = p.split_once(" as ") {
-                    if orig.trim() == symbol || alias.trim() == symbol {
-                        return Some(spec.to_owned());
-                    }
+                if let Some((orig, alias)) = p.split_once(" as ")
+                    && (orig.trim() == symbol || alias.trim() == symbol)
+                {
+                    return Some(spec.to_owned());
                 }
             }
         }
-        if let Some(ns) = clause.strip_prefix('*').and_then(|s| s.trim().strip_prefix("as ")) {
-            if ns.trim() == symbol {
-                return Some(spec.to_owned());
-            }
+        if let Some(ns) = clause
+            .strip_prefix('*')
+            .and_then(|s| s.trim().strip_prefix("as "))
+            && ns.trim() == symbol
+        {
+            return Some(spec.to_owned());
         }
         let default_ident = clause.split(',').next().unwrap_or("").trim();
         if default_ident == symbol {
@@ -197,9 +200,8 @@ fn find_ohpm_pkg_dir(ancestor: &Path, spec: &str) -> Option<PathBuf> {
 }
 
 fn probe_arkts_entry_file(candidate: &Path, open_docs: &[(PathBuf, String)]) -> Option<PathBuf> {
-    let exists_or_open = |p: &Path| -> bool {
-        open_docs.iter().any(|(d, _)| d == p) || p.is_file()
-    };
+    let exists_or_open =
+        |p: &Path| -> bool { open_docs.iter().any(|(d, _)| d == p) || p.is_file() };
 
     if exists_or_open(candidate) {
         return Some(candidate.to_path_buf());
@@ -210,7 +212,13 @@ fn probe_arkts_entry_file(candidate: &Path, open_docs: &[(PathBuf, String)]) -> 
             return Some(with_ext);
         }
     }
-    for idx_name in ["Index.ets", "index.ets", "index.d.ets", "index.d.ts", "index.ts"] {
+    for idx_name in [
+        "Index.ets",
+        "index.ets",
+        "index.d.ets",
+        "index.d.ts",
+        "index.ts",
+    ] {
         let child = candidate.join(idx_name);
         if exists_or_open(&child) {
             return Some(child);
@@ -221,14 +229,14 @@ fn probe_arkts_entry_file(candidate: &Path, open_docs: &[(PathBuf, String)]) -> 
 
 fn resolve_ohpm_package_entry(pkg_dir: &Path, open_docs: &[(PathBuf, String)]) -> Option<PathBuf> {
     let manifest_path = pkg_dir.join("oh-package.json5");
-    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-        if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-            for field in ["types", "main"] {
-                if let Some(rel) = val.get(field).and_then(|v| v.as_str()) {
-                    let candidate = pkg_dir.join(rel.trim_start_matches("./"));
-                    if let Some(found) = probe_arkts_entry_file(&candidate, open_docs) {
-                        return Some(found);
-                    }
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path)
+        && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+    {
+        for field in ["types", "main"] {
+            if let Some(rel) = val.get(field).and_then(|v| v.as_str()) {
+                let candidate = pkg_dir.join(rel.trim_start_matches("./"));
+                if let Some(found) = probe_arkts_entry_file(&candidate, open_docs) {
+                    return Some(found);
                 }
             }
         }
@@ -241,44 +249,51 @@ pub(super) fn read_ohpm_package_summary(current_path: &Path, spec: &str) -> Opti
     while let Some(cur) = dir {
         if let Some(pkg_dir) = find_ohpm_pkg_dir(cur, spec) {
             let mod_manifest = pkg_dir.join("oh-package.json5");
-            if let Ok(raw) = std::fs::read_to_string(&mod_manifest) {
-                if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-                    let ver = val.get("version").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    let desc = val
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("OHPM package");
-                    return Some(format!("{spec}@{ver} — {desc}"));
-                }
+            if let Ok(raw) = std::fs::read_to_string(&mod_manifest)
+                && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+            {
+                let ver = val
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let desc = val
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("OHPM package");
+                return Some(format!("{spec}@{ver} — {desc}"));
             }
         }
         let manifest = cur.join("oh-package.json5");
-        if let Ok(raw) = std::fs::read_to_string(&manifest) {
-            if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-                for section in ["dependencies", "devDependencies", "dynamicDependencies", "overrides"] {
-                    if let Some(ver) = val
-                        .get(section)
-                        .and_then(|d| d.get(spec))
-                        .and_then(|v| v.as_str())
-                    {
-                        return Some(format!(
-                            "{spec} ({ver}) declared in {}",
-                            manifest.display()
-                        ));
-                    }
+        if let Ok(raw) = std::fs::read_to_string(&manifest)
+            && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+        {
+            for section in [
+                "dependencies",
+                "devDependencies",
+                "dynamicDependencies",
+                "overrides",
+            ] {
+                if let Some(ver) = val
+                    .get(section)
+                    .and_then(|d| d.get(spec))
+                    .and_then(|v| v.as_str())
+                {
+                    return Some(format!("{spec} ({ver}) declared in {}", manifest.display()));
                 }
             }
         }
         let lock_path = cur.join("oh-package-lock.json5");
-        if let Ok(raw) = std::fs::read_to_string(&lock_path) {
-            if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-                if let Some(pkgs) = val.get("packages").and_then(|p| p.as_object()) {
-                    for (key, entry) in pkgs {
-                        if lock_key_pkg_name(key) == Some(spec) {
-                            let ver = entry.get("version").and_then(|v| v.as_str()).unwrap_or("locked");
-                            return Some(format!("{spec}@{ver} (oh-package-lock.json5)"));
-                        }
-                    }
+        if let Ok(raw) = std::fs::read_to_string(&lock_path)
+            && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+            && let Some(pkgs) = val.get("packages").and_then(|p| p.as_object())
+        {
+            for (key, entry) in pkgs {
+                if lock_key_pkg_name(key) == Some(spec) {
+                    let ver = entry
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("locked");
+                    return Some(format!("{spec}@{ver} (oh-package-lock.json5)"));
                 }
             }
         }
@@ -296,7 +311,11 @@ fn lock_key_pkg_name(key: &str) -> Option<&str> {
     }
 }
 
-fn scan_oh_modules_dir(oh_modules: &Path, seen: &mut std::collections::HashSet<String>, out: &mut Vec<(String, String)>) {
+fn scan_oh_modules_dir(
+    oh_modules: &Path,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<(String, String)>,
+) {
     let Ok(entries) = std::fs::read_dir(oh_modules) else {
         return;
     };
@@ -326,36 +345,40 @@ fn collect_ohpm_package_names(current_path: &Path) -> Vec<(String, String)> {
     let mut dir = current_path.parent();
     while let Some(cur) = dir {
         let manifest = cur.join("oh-package.json5");
-        if let Ok(raw) = std::fs::read_to_string(&manifest) {
-            if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-                for section in ["dependencies", "devDependencies", "dynamicDependencies", "overrides"] {
-                    if let Some(obj) = val.get(section).and_then(|d| d.as_object()) {
-                        for (name, ver) in obj {
-                            if seen.insert(name.clone()) {
-                                let v = ver.as_str().unwrap_or("*").to_owned();
-                                out.push((name.clone(), v));
-                            }
+        if let Ok(raw) = std::fs::read_to_string(&manifest)
+            && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+        {
+            for section in [
+                "dependencies",
+                "devDependencies",
+                "dynamicDependencies",
+                "overrides",
+            ] {
+                if let Some(obj) = val.get(section).and_then(|d| d.as_object()) {
+                    for (name, ver) in obj {
+                        if seen.insert(name.clone()) {
+                            let v = ver.as_str().unwrap_or("*").to_owned();
+                            out.push((name.clone(), v));
                         }
                     }
                 }
             }
         }
         let lock_path = cur.join("oh-package-lock.json5");
-        if let Ok(raw) = std::fs::read_to_string(&lock_path) {
-            if let Ok(val) = json5::from_str::<serde_json::Value>(&raw) {
-                if let Some(pkgs) = val.get("packages").and_then(|p| p.as_object()) {
-                    for (key, entry) in pkgs {
-                        if let Some(name) = lock_key_pkg_name(key) {
-                            if seen.insert(name.to_owned()) {
-                                let v = entry
-                                    .get("version")
-                                    .and_then(|x| x.as_str())
-                                    .unwrap_or("locked")
-                                    .to_owned();
-                                out.push((name.to_owned(), v));
-                            }
-                        }
-                    }
+        if let Ok(raw) = std::fs::read_to_string(&lock_path)
+            && let Ok(val) = json5::from_str::<serde_json::Value>(&raw)
+            && let Some(pkgs) = val.get("packages").and_then(|p| p.as_object())
+        {
+            for (key, entry) in pkgs {
+                if let Some(name) = lock_key_pkg_name(key)
+                    && seen.insert(name.to_owned())
+                {
+                    let v = entry
+                        .get("version")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("locked")
+                        .to_owned();
+                    out.push((name.to_owned(), v));
                 }
             }
         }
@@ -390,7 +413,9 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                         continue;
                     }
                     if path.is_dir() {
-                        if file_prefix.is_empty() || name.to_ascii_lowercase().starts_with(&file_prefix) {
+                        if file_prefix.is_empty()
+                            || name.to_ascii_lowercase().starts_with(&file_prefix)
+                        {
                             let label = format!("{rel_dir}/{name}");
                             items.push(CompletionItem {
                                 label,
@@ -408,20 +433,20 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                         .or_else(|| name.strip_suffix(".ets"))
                         .or_else(|| name.strip_suffix(".d.ts"))
                         .or_else(|| name.strip_suffix(".ts"))
+                        && (file_prefix.is_empty()
+                            || stem.to_ascii_lowercase().starts_with(&file_prefix))
                     {
-                        if file_prefix.is_empty() || stem.to_ascii_lowercase().starts_with(&file_prefix) {
-                            let label = format!("{rel_dir}/{stem}");
-                            items.push(CompletionItem {
-                                label,
-                                kind: CompletionKind::Interface,
-                                detail: Some(format!("Module ({name})")),
-                                documentation: None,
-                                insert_text: None,
-                                range: None,
-                                filter_text: None,
-                                sort_text: None,
-                            });
-                        }
+                        let label = format!("{rel_dir}/{stem}");
+                        items.push(CompletionItem {
+                            label,
+                            kind: CompletionKind::Interface,
+                            detail: Some(format!("Module ({name})")),
+                            documentation: None,
+                            insert_text: None,
+                            range: None,
+                            filter_text: None,
+                            sort_text: None,
+                        });
                     }
                 }
             }
@@ -436,7 +461,9 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
                 label: pkg,
                 kind: CompletionKind::Interface,
                 detail: Some(format!("OHPM Package ({ver})")),
-                documentation: Some("Dependency declared in oh-package.json5 or oh_modules.".to_owned()),
+                documentation: Some(
+                    "Dependency declared in oh-package.json5 or oh_modules.".to_owned(),
+                ),
                 insert_text: None,
                 range: None,
                 filter_text: None,
@@ -445,7 +472,10 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
         }
     }
 
-    for (name, detail, doc) in HARMONY_KIT_MODULES.iter().chain(HARMONY_OHOS_MODULES.iter()) {
+    for (name, detail, doc) in HARMONY_KIT_MODULES
+        .iter()
+        .chain(HARMONY_OHOS_MODULES.iter())
+    {
         if q.is_empty() || name.to_ascii_lowercase().contains(&q) {
             items.push(CompletionItem {
                 label: (*name).to_owned(),
@@ -463,7 +493,6 @@ pub(super) fn complete_import_specifiers(current_path: &Path, prefix: &str) -> V
     items.truncate(40);
     items
 }
-
 
 fn utf16_col_to_byte(line: &str, column: u32) -> usize {
     let target = column as usize;
@@ -560,15 +589,11 @@ pub(super) fn import_completion_context(
     let spans = quoted_spans(line);
     let spec_span = spans.iter().rev().find(|span| {
         let before = &line[..span.open];
-        keyword_boundary_before(before, "from")
-            || keyword_boundary_before(before, "import")
+        keyword_boundary_before(before, "from") || keyword_boundary_before(before, "import")
     })?;
     let inner_start = spec_span.open + 1;
     let inner_end = spec_span.close.unwrap_or(line.len());
-    let spec_text = line
-        .get(inner_start..inner_end)
-        .unwrap_or("")
-        .to_owned();
+    let spec_text = line.get(inner_start..inner_end).unwrap_or("").to_owned();
     if cursor >= inner_start && cursor <= inner_end {
         let prefix = line
             .get(inner_start..cursor.min(inner_end))
@@ -727,13 +752,12 @@ fn collect_module_exports(text: &str) -> Vec<(String, CompletionKind)> {
             Some(CompletionKind::Interface)
         } else if rest.starts_with("enum ") {
             Some(CompletionKind::Class)
-        } else if rest.starts_with("type ") {
+        } else if rest.starts_with("type ")
+            || rest.starts_with("namespace ")
+            || rest.starts_with("module ")
+        {
             Some(CompletionKind::Interface)
-        } else if rest.starts_with("namespace ") || rest.starts_with("module ") {
-            Some(CompletionKind::Interface)
-        } else if rest.starts_with("const ")
-            || rest.starts_with("let ")
-            || rest.starts_with("var ")
+        } else if rest.starts_with("const ") || rest.starts_with("let ") || rest.starts_with("var ")
         {
             Some(CompletionKind::Variable)
         } else {

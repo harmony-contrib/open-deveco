@@ -69,12 +69,19 @@ fn assemble_services() -> AppServices {
     }
 
     let dap = Arc::new(DapManager::new());
+    let cj = Arc::new(CangjieManager::new());
+    let rs = Arc::new(RustOhosManager::new());
+    let cpp = Arc::new(CppNdkManager::new());
     let plugins::Services {
         plugins,
         lsp,
         syntax,
         plugin_tools,
-    } = plugins::assemble(dap.clone(), project.clone());
+    } = plugins::assemble(
+        dap.clone(),
+        project.clone(),
+        [cj.clone(), rs.clone(), cpp.clone()],
+    );
     let sdk: Arc<dyn SdkService> = project.clone();
     AppServices {
         plugins,
@@ -90,9 +97,9 @@ fn assemble_services() -> AppServices {
         profiler: Arc::new(ArkProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
-        cj: Arc::new(CangjieManager::new()),
-        rs: Arc::new(RustOhosManager::new()),
-        cpp: Arc::new(CppNdkManager::new()),
+        cj,
+        rs,
+        cpp,
     }
 }
 
@@ -125,7 +132,7 @@ fn main() -> ExitCode {
                     catalog.plugins.len()
                 );
                 println!(
-                    "  syntax   : {} Tree-sitter languages",
+                    "  syntax   : {} built-in highlighting modes",
                     services.syntax.languages().len()
                 );
                 println!("  lsp      : {}", state.lsp_backend);
@@ -155,10 +162,12 @@ fn main() -> ExitCode {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
         platform::AppOptions {
-            title: "欢迎访问 Open-DevEco".to_owned(),
+            // NSH uses the host title in native About, Hide and Quit labels.
+            // The visible window sets its own localized title.
+            title: "Open-DevEco".to_owned(),
             app_id: APP_ID.to_owned(),
             size: (1160, 740),
-            appearance: Appearance::Dark,
+            appearance: Appearance::System,
             ..Default::default()
         },
     )
@@ -183,7 +192,7 @@ mod tests {
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");
-        assert_eq!(state.rs_backend, "rs-manager(ohrs+cargo+rust-analyzer)");
+        assert_eq!(state.rs_backend, "rs-manager(ohpm-rs+cargo+rust-analyzer)");
         assert_eq!(state.cpp_backend, "cpp-manager(cmake+clangd+lldb)");
         assert_eq!(state.preview_backend, "preview-service(arkui-ast+rich)");
         assert_eq!(
@@ -197,7 +206,7 @@ mod tests {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let manifest = include_str!("../nsh.json");
         assert!(manifest.contains("\"id\": \"com.opendeveco.desktop\""));
-        assert!(manifest.contains("\"appearance\": \"dark\""));
+        assert!(manifest.contains("\"appearance\": \"system\""));
 
         let mut icon_paths = BTreeSet::new();
         for segment in manifest.split('"') {

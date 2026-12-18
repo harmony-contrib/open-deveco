@@ -83,7 +83,7 @@ fn reviews_exact_paths_and_rejects_stale_worktree_and_index() {
     let Response::Preview(plan) = repo.read(stage.clone()) else {
         panic!()
     };
-    assert!(plan.detail.contains("+one"));
+    assert!(plan.patch.as_deref().unwrap().contains("+one"));
     assert!(
         matches!(repo.read(Operation::Status),Response::Status{changes,..} if changes[0].status==ChangeKind::Untracked)
     );
@@ -98,7 +98,7 @@ fn reviews_exact_paths_and_rejects_stale_worktree_and_index() {
     let Response::Preview(preview) = repo.read(commit.clone()) else {
         panic!()
     };
-    assert!(preview.detail.contains("+two"));
+    assert!(preview.patch.as_deref().unwrap().contains("+two"));
     std::fs::write(&file, "three\n").unwrap();
     assert!(
         matches!(repo.read(Operation::Status),Response::Status{changes,..} if changes.len()==2)
@@ -202,7 +202,10 @@ fn fast_forward_is_bound_to_both_heads_and_never_creates_a_commit() {
     let Response::Preview(review) = repo.read(merge.clone()) else {
         panic!()
     };
-    assert!(review.detail.contains("change line 2") && review.detail.contains("+changed"));
+    assert!(
+        review.detail.contains("change line 2")
+            && review.patch.as_deref().unwrap().contains("+changed")
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\nsecond\n");
     let mut stale = request(merge.clone());
     stale.confirmation = Some(review);
@@ -247,4 +250,423 @@ fn fast_forward_is_bound_to_both_heads_and_never_creates_a_commit() {
     assert!(
         matches!(repo.read(Operation::Status),Response::Status{changes,..} if changes.is_empty())
     );
+}
+
+#[test]
+fn hunks_round_trip_independently_and_bind_to_the_rendered_diff() {
+    let repo = Repo::new("hunks");
+    let path = "two changes.txt".to_owned();
+    let file = repo.0.join(&path);
+    let original = "a\n1\n2\n3\n4\n5\n6\n7\n8\n9\nz\n";
+    std::fs::write(&file, original).unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    let modified = original.replace('a', "first").replace('z', "last");
+    std::fs::write(&file, &modified).unwrap();
+    let hunk = |action, index| {
+        let Response::Patch { patch, hunks } = repo.read(Operation::Inspect {
+            path: path.clone(),
+            staged: action == HunkAction::Unstage,
+        }) else {
+            panic!()
+        };
+        assert!(hunks.len() > index);
+        Operation::Hunk {
+            path: path.clone(),
+            action,
+            index,
+            snapshot: patch,
+        }
+    };
+    let stage = hunk(HunkAction::Stage, 1);
+    let stale = hunk(HunkAction::Discard, 0);
+    repo.apply(stage);
+    assert!(execute(&repo.0, &request(stale)).is_err());
+    let staged = Repository(&repo.0)
+        .git(&["show", ":two changes.txt"])
+        .unwrap();
+    assert_eq!(staged, original.replace('z', "last"));
+    repo.apply(hunk(HunkAction::Discard, 0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), staged);
+    repo.apply(hunk(HunkAction::Unstage, 0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), staged);
+    repo.apply(Operation::Discard { path: path.clone() });
+    assert!(Repository(&repo.0).status().unwrap().is_empty());
+    std::fs::write(repo.0.join("scratch"), "keep").unwrap();
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::Discard {
+                path: "scratch".into()
+            })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn editor_tracks_unsaved_add_modify_delete_and_blame() {
+    let repo = Repo::new("editor");
+    let path = "original.rs";
+    let original = "abc\nb\nc\nd\ne\nf\ng\n";
+    std::fs::write(repo.0.join(path), original).unwrap();
+    let initial = editor_info(&repo.0, path, original, true).unwrap();
+    assert_eq!(initial.changes[0].added, 7);
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "initial"]);
+    let info = editor_info(&repo.0, path, "abc\nB\nc\nd\nf\ng\nextra\n", true).unwrap();
+    assert_eq!(
+        info.changes
+            .iter()
+            .map(|c| (c.start, c.removed, c.added))
+            .collect::<Vec<_>>(),
+        [(1, 1, 1), (4, 1, 0), (6, 0, 1)]
+    );
+    assert_eq!(info.annotations[0].summary, "initial");
+    assert!(info.annotations[1].commit.chars().all(|c| c == '0'));
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(path)).unwrap(),
+        original
+    );
+    assert!(editor_info(&repo.0, "../escape", original, false).is_err());
+}
+
+#[test]
+fn rename_amend_graph_and_safe_delete() {
+    let repo = Repo::new("log");
+    std::fs::write(repo.0.join("from"), "base\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "initial"]);
+    repo.apply(Operation::Amend {
+        message: "amended".into(),
+    });
+    let Response::Graph { rows, .. } = repo.read(Operation::Graph) else {
+        panic!()
+    };
+    let first = &rows[0].commit;
+    assert_eq!(first.message, "amended");
+    assert!(
+        matches!(repo.read(Operation::CommitDiff{id:first.id.clone(),path:Some("from".into())}),Response::Diff{patch} if patch.contains("+base"))
+    );
+    repo.apply(Operation::CreateBranch {
+        name: "archive".into(),
+    });
+    repo.apply(Operation::DeleteBranch {
+        name: "archive".into(),
+    });
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::DeleteBranch {
+                name: "main".into()
+            })
+        )
+        .is_err()
+    );
+    repo.git(&["mv", "from", "to"]);
+    let changes = Repository(&repo.0).status().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].status, ChangeKind::Renamed);
+    assert_eq!(changes[0].previous.as_deref(), Some("from"));
+    repo.apply(Operation::Unstage { path: "to".into() });
+    assert!(
+        Repository(&repo.0)
+            .status()
+            .unwrap()
+            .iter()
+            .all(|c| !c.staged)
+    );
+}
+
+#[test]
+fn local_remote_sync_rechecks_tip_and_uses_upstream_branch() {
+    let remote = Repo::new("remote");
+    remote.git(&["config", "core.bare", "true"]);
+    let repo = Repo::new("client");
+    assert!(execute(&repo.0, &request(Operation::Fetch)).is_err());
+    let url = remote.0.join(".git");
+    repo.git(&["remote", "add", "origin", url.to_str().unwrap()]);
+    std::fs::write(repo.0.join("note"), "1").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "first"]);
+    repo.apply(Operation::Push);
+    repo.apply(Operation::Fetch);
+    repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+    let other = Repo::new("peer");
+    other.git(&["remote", "add", "origin", url.to_str().unwrap()]);
+    other.git(&["pull", "origin", "main"]);
+    let Response::Preview(preview) = repo.read(Operation::Pull) else {
+        panic!()
+    };
+    std::fs::write(other.0.join("note"), "2").unwrap();
+    other.git(&["commit", "-am", "second"]);
+    other.git(&["push", "origin", "main"]);
+    let mut stale = request(Operation::Pull);
+    stale.confirmation = Some(preview);
+    assert!(execute(&repo.0, &stale).is_err());
+    assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "1");
+    repo.apply(Operation::Pull);
+    assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "2");
+}
+
+#[test]
+fn file_commit_preserves_unrelated_staged_changes_and_compares_revisions() {
+    let repo = Repo::new("only");
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(repo.0.join(path), "one\n").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    let git = Repository(&repo.0);
+    let from = git.head().unwrap();
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(repo.0.join(path), "two\n").unwrap();
+    }
+    repo.git(&["add", "b.txt"]);
+    repo.apply(Operation::CommitFile {
+        path: "a.txt".into(),
+        message: "only a".into(),
+    });
+    let to = git.head().unwrap();
+    let changes = git.status().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].staged && changes[0].path == "b.txt");
+    for base in [None, Some(from.clone())] {
+        let Response::CommitFiles { files } = repo.read(Operation::CommitFiles {
+            id: to.clone(),
+            from: base,
+        }) else {
+            panic!()
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "a.txt");
+    }
+    assert!(
+        matches!(repo.read(Operation::CompareCommits{from,to,path:None}),Response::Diff{patch} if patch.contains("+two") && !patch.contains("b.txt"))
+    );
+}
+
+#[test]
+fn divergent_merge_abort_resolve_and_graph_parents() {
+    let repo = Repo::new("editor-merge");
+    let path = "note.txt".to_owned();
+    let file = repo.0.join(&path);
+    std::fs::write(&file, "base\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "base"]);
+    repo.git(&["branch", "other"]);
+    std::fs::write(&file, "mine\n").unwrap();
+    repo.git(&["commit", "-am", "ours"]);
+    repo.git(&["checkout", "other"]);
+    std::fs::write(&file, "theirs\n").unwrap();
+    repo.git(&["commit", "-am", "theirs"]);
+    repo.git(&["checkout", "main"]);
+    let merge = Operation::Merge {
+        name: "other".into(),
+    };
+    repo.apply(merge.clone());
+    assert!(matches!(
+        repo.read(Operation::MergeState),
+        Response::MergeState { active: true }
+    ));
+    repo.apply(Operation::AbortMerge);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    repo.apply(merge);
+    let Response::MergeEditor(original) = repo.read(Operation::MergeEditor { path: path.clone() })
+    else {
+        panic!()
+    };
+    assert_eq!(original.regions.len(), 1);
+    assert_eq!(original.regions[0].ours, "mine\n");
+    assert_eq!(original.regions[0].base.as_deref(), Some("base\n"));
+    assert_eq!(original.current, "main");
+    assert_eq!(original.incoming, "other");
+    let resolve = |result| Operation::SaveResolution {
+        path: path.clone(),
+        original: original.clone(),
+        result: Some(result),
+    };
+    assert!(
+        execute(
+            &repo.0,
+            &request(resolve(original.working.clone().unwrap()))
+        )
+        .is_err()
+    );
+    let action = resolve("mine\ntheirs\n".into());
+    let Response::Preview(preview) = repo.read(action.clone()) else {
+        panic!()
+    };
+    std::fs::write(&file, "external edit\n").unwrap();
+    let mut stale = request(action.clone());
+    stale.confirmation = Some(preview);
+    assert!(execute(&repo.0, &stale).is_err());
+    std::fs::write(&file, original.working.as_ref().unwrap()).unwrap();
+    repo.apply(action);
+    repo.apply(Operation::Commit {
+        message: "merge both".into(),
+    });
+    let Response::Graph { rows, .. } = repo.read(Operation::Graph) else {
+        panic!()
+    };
+    assert_eq!(rows[0].parents.len(), 2);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\ntheirs\n");
+    assert!(matches!(
+        repo.read(Operation::MergeState),
+        Response::MergeState { active: false }
+    ));
+}
+
+#[test]
+fn file_graph_connects_visible_revisions_across_unrelated_commits() {
+    let repo = Repo::new("path-graph");
+    for (path, content) in [("a", "base"), ("b", "other"), ("a", "tip")] {
+        std::fs::write(repo.0.join(path), content).unwrap();
+        repo.git(&["add", path]);
+        repo.git(&["commit", "-m", content]);
+    }
+    let Response::Graph { rows, .. } = repo.read(Operation::GraphPage {
+        filter: Default::default(),
+        skip: 0,
+        path: Some("a".into()),
+        branch: None,
+    }) else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].parents, [rows[1].commit.id.clone()]);
+    assert!(rows[1].parents.is_empty());
+}
+
+#[test]
+fn nested_refs_filter_the_log_and_checkout_a_tracking_branch() {
+    use open_deveco_core::plugin::vcs::{GitRef, RefKind};
+    let repo = Repo::new("refs");
+    repo.git(&["commit", "--allow-empty", "-m", "base"]);
+    repo.git(&["branch", "feature/ui/tabs"]);
+    repo.git(&["tag", "release/one"]);
+    repo.git(&["remote", "add", "origin", "."]);
+    repo.git(&[
+        "update-ref",
+        "refs/remotes/origin/feature/ui/sidebar",
+        "HEAD",
+    ]);
+    repo.git(&["commit", "--allow-empty", "-m", "tip"]);
+    let Response::References { items } = repo.read(Operation::References) else {
+        panic!()
+    };
+    assert_eq!(items.len(), 4);
+    for reference in items.iter().filter(|r| r.name != "main") {
+        let Response::Graph { rows, .. } = repo.read(Operation::GraphPage {
+            filter: Default::default(),
+            skip: 0,
+            path: None,
+            branch: Some(reference.clone()),
+        }) else {
+            panic!()
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].commit.message, "base");
+    }
+    assert!(
+        execute(
+            &repo.0,
+            &request(Operation::GraphPage {
+                filter: Default::default(),
+                skip: 0,
+                path: None,
+                branch: Some(GitRef {
+                    kind: RefKind::Local,
+                    name: "../../HEAD".into()
+                })
+            })
+        )
+        .is_err()
+    );
+    repo.apply(Operation::Track {
+        name: "origin/feature/ui/sidebar".into(),
+    });
+    assert_eq!(Repository(&repo.0).branch().unwrap(), "feature/ui/sidebar");
+    assert_eq!(
+        Repository(&repo.0)
+            .git(&["config", "branch.feature/ui/sidebar.remote"])
+            .unwrap()
+            .trim(),
+        "origin"
+    );
+}
+
+#[test]
+fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
+    use open_deveco_core::plugin::vcs::{AuthorFilter, LogFilter};
+    let repo = Repo::new("log-filters");
+    std::fs::create_dir(repo.0.join("src")).unwrap();
+    repo.git(&["commit", "--allow-empty", "-m", "base"]);
+    repo.git(&["switch", "-c", "topic"]);
+    for (path, author, message) in [
+        ("src/a", "Ada [dev]", "first"),
+        ("b", "Ada [dev]", "outside"),
+        ("src/a", "Bob", "other"),
+        ("src/a", "Ada [dev]", "second"),
+    ] {
+        std::fs::write(repo.0.join(path), message).unwrap();
+        repo.git(&["add", path]);
+        repo.git(&[
+            "commit",
+            "--author",
+            &format!("{author} <a@example.invalid>"),
+            "-m",
+            message,
+        ]);
+    }
+    repo.git(&["switch", "main"]);
+    repo.git(&["merge", "--no-ff", "topic", "-m", "merged"]);
+    let log = |skip, path: Option<&str>, author: &str, merges| {
+        let Response::Graph { rows, .. } = repo.read(Operation::GraphPage {
+            filter: LogFilter {
+                author: if author.is_empty() {
+                    AuthorFilter::All
+                } else {
+                    AuthorFilter::Text(author.into())
+                },
+                days: Some(7),
+                merges,
+            },
+            skip,
+            path: path.map(str::to_owned),
+            branch: None,
+        }) else {
+            panic!("Expected graph rows")
+        };
+        rows.into_iter()
+            .map(|r| r.commit.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(log(0, None, "", Some(true)), ["merged"]);
+    assert_eq!(
+        log(0, Some("src"), "ADA [dev]", Some(false)),
+        ["second", "first"]
+    );
+    assert_eq!(log(1, Some("src"), "ADA [dev]", Some(false)), ["first"]);
+    assert!(log(0, None, ".*", None).is_empty());
+    let me = || {
+        let Response::Graph { rows, .. } = repo.read(Operation::GraphPage {
+            branch: None,
+            path: None,
+            skip: 0,
+            filter: LogFilter {
+                author: AuthorFilter::Me,
+                ..Default::default()
+            },
+        }) else {
+            panic!("Expected my commits")
+        };
+        rows.into_iter()
+            .map(|r| r.commit.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(me(), ["merged", "base"]);
+    repo.git(&["config", "user.email", "a@example.invalid"]);
+    assert_eq!(me(), ["second", "other", "outside", "first"]);
 }

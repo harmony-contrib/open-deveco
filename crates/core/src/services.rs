@@ -5,19 +5,24 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
     DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic,
-    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint, LanguageId,
+    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
+    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
-    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, SignatureHelp, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
-    UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SdkDownloadProgress,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp, SourceBreakpoint,
+    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
+    WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
     fn name(&self) -> &'static str;
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
+    /// Warm enabled native servers for detected project manifests. After a
+    /// CMake/Hvigor build, reload the compilation database and live buffers.
+    fn prepare_native(&self, _root: &Path, _languages: &[LanguageId], _reload_cpp: bool) {}
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()>;
     fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
         self.open_document(path, language, content)
@@ -141,6 +146,10 @@ pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>>;
+    /// Best-effort badge for a recent project, without opening or indexing it.
+    fn project_template_hint(&self, _root: &Path) -> Option<ProjectTemplateKind> {
+        None
+    }
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
@@ -163,7 +172,30 @@ pub trait ProjectService: Send + Sync {
     fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        match folders {
+            [root] => self.watch_workspace(root),
+            _ => Err(crate::CoreError::NotImplemented("watch multiple folders")),
+        }
+    }
+    /// Native Git only. Extra folders never expand plugin workspace grants.
+    fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
+        let mut roots = Vec::new();
+        for root in folders {
+            if self.git_branch(root)?.is_some() {
+                roots.push(root.clone());
+            }
+        }
+        Ok(roots)
+    }
+    fn git_init(&self, _folder: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("git init"))
+    }
     fn take_workspace_changed(&self) -> bool;
+    /// Index and ref events do not require re-scanning the entire project.
+    fn take_git_changed(&self) -> bool {
+        false
+    }
     fn resolve_resource(
         &self,
         workspace_root: &Path,
@@ -242,6 +274,16 @@ pub trait ProjectService: Send + Sync {
         _request: &crate::plugin::vcs::Request,
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
+    }
+    /// Compare an editor snapshot (including unsaved edits) to HEAD.
+    fn git_line_changes(
+        &self,
+        _workspace_root: &Path,
+        _relative_path: &str,
+        _buffer: &str,
+        _annotate: bool,
+    ) -> CoreResult<crate::plugin::vcs::GitEditorInfo> {
+        Ok(Default::default())
     }
     fn git_branch(&self, _workspace_root: &Path) -> CoreResult<Option<String>> {
         Ok(None)
@@ -445,10 +487,22 @@ pub trait ProfilerService: Send + Sync {
 /// 交互式伪终端会话抽象接口（由 `crates/device` 实现）。
 pub trait TerminalService: Send + Sync {
     fn name(&self) -> &'static str;
-    fn open_session(&self, cwd: &Path, cols: u16, rows: u16) -> CoreResult<u64>;
+    /// Installed interactive shells available to the predefined-session menu.
+    fn shells(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// An absent shell selects the platform default.
+    fn open_session(
+        &self,
+        cwd: &Path,
+        shell: Option<&Path>,
+        cols: u16,
+        rows: u16,
+    ) -> CoreResult<u64>;
     fn write_input(&self, session_id: u64, data: &[u8]) -> CoreResult<()>;
     fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> CoreResult<()>;
-    fn drain_output(&self, session_id: u64) -> CoreResult<Vec<u8>>;
+    /// Some(empty) means idle. None signals EOF only after all buffered bytes were read.
+    fn drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>;
     fn close_session(&self, session_id: u64) -> CoreResult<()>;
 }
 
@@ -477,6 +531,39 @@ pub trait LanguageToolchainService: Send + Sync {
         workspace_root: &Path,
         toolchain: &ToolchainSettings,
     ) -> CoreResult<Vec<String>>;
+
+    /// Called on a worker. Nonzero exits still return the compiler's diagnostics.
+    fn run(
+        &self,
+        _action: LanguageBuildAction,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("native build"))
+    }
+    fn run_build(&self, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+        self.run(LanguageBuildAction::Build, job)
+    }
+    fn run_clean(&self, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+        self.run(LanguageBuildAction::Clean, job)
+    }
+    fn detect_bindings(&self, _root: &Path) -> CoreResult<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+    fn generate_bindings(
+        &self,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("binding generation"))
+    }
+    /// Format the unsaved buffer. Never rewrite the source file.
+    fn format_file(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _settings: &ToolchainSettings,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("native formatter"))
+    }
 }
 
 

@@ -4,11 +4,11 @@ use std::sync::{Arc, RwLock};
 use open_deveco_core::{
     AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
     DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-    LogRecordLevel, LogService, LspService, OutlineSymbol, PreviewService, PreviewState,
-    ProfileSampleKind, ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, SdkService, TerminalService, ToolchainSettings, LanguageToolchainReport,
-    LanguageToolchainService,
+    LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
+    OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService, ProjectInfo,
+    ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SdkDownloadProgress,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SdkService, TerminalService,
+    ToolchainSettings,
 };
 
 static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
@@ -271,7 +271,7 @@ impl TerminalService for FallbackStub {
     fn name(&self) -> &'static str {
         "fallback-terminal"
     }
-    fn open_session(&self, _: &Path, _: u16, _: u16) -> CoreResult<u64> {
+    fn open_session(&self, _: &Path, _: Option<&Path>, _: u16, _: u16) -> CoreResult<u64> {
         Err(CoreError::NotImplemented("terminal"))
     }
     fn write_input(&self, _: u64, _: &[u8]) -> CoreResult<()> {
@@ -280,8 +280,8 @@ impl TerminalService for FallbackStub {
     fn resize_session(&self, _: u64, _: u16, _: u16) -> CoreResult<()> {
         Ok(())
     }
-    fn drain_output(&self, _: u64) -> CoreResult<Vec<u8>> {
-        Ok(Vec::new())
+    fn drain_output(&self, _: u64) -> CoreResult<Option<Vec<u8>>> {
+        Ok(None)
     }
     fn close_session(&self, _: u64) -> CoreResult<()> {
         Ok(())
@@ -321,11 +321,7 @@ impl LanguageToolchainService for FallbackLangStub {
         self.0
     }
 
-    fn detect_toolchain(
-        &self,
-        _: Option<&Path>,
-        _: &ToolchainSettings,
-    ) -> LanguageToolchainReport {
+    fn detect_toolchain(&self, _: Option<&Path>, _: &ToolchainSettings) -> LanguageToolchainReport {
         LanguageToolchainReport {
             language: self.0,
             backend_name: self.1.to_owned(),

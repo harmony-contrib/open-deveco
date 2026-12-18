@@ -22,7 +22,53 @@ impl PluginService for Host {
     }
 }
 
+struct Native(LanguageId, std::path::PathBuf);
+impl open_deveco_core::LanguageToolchainService for Native {
+    fn name(&self) -> &'static str {
+        "test"
+    }
+    fn language(&self) -> LanguageId {
+        self.0
+    }
+    fn detect_toolchain(
+        &self,
+        root: Option<&Path>,
+        _: &ToolchainSettings,
+    ) -> open_deveco_core::LanguageToolchainReport {
+        let root = root.unwrap();
+        let manifest = match self.0 {
+            LanguageId::Rust => "rust/Cargo.toml",
+            LanguageId::Cangjie => "cj/cjpm.toml",
+            _ => "cpp dir/compile_commands.json",
+        };
+        open_deveco_core::LanguageToolchainReport {
+            language: self.0,
+            backend_name: "test".into(),
+            available: true,
+            sdk_or_root: Some(root.join("sdk/cangjie")),
+            compiler_path: None,
+            package_manager_path: None,
+            lsp_server_path: Some(self.1.clone()),
+            project_files: vec![root.join(manifest)],
+            notes: String::new(),
+        }
+    }
+    fn build_command_preview(&self, _: &Path, _: &ToolchainSettings) -> CoreResult<Vec<String>> {
+        unreachable!()
+    }
+    fn format_file(&self, _: &Path, content: &str, _: &ToolchainSettings) -> CoreResult<String> {
+        Ok(content.to_uppercase())
+    }
+}
+
 fn main() -> CoreResult<()> {
+    if let Some("rust-analyzer" | "LSPServer") = std::env::current_exe()
+        .unwrap()
+        .file_stem()
+        .and_then(|s| s.to_str())
+    {
+        return server(false);
+    }
     match std::env::args().nth(1).as_deref() {
         Some("--stdio") => return server(true),
         Some("--background-index=false") => return server(false),
@@ -43,8 +89,69 @@ fn main() -> CoreResult<()> {
         ..Default::default()
     };
     let host = Arc::new(Host::default());
-    let manager = LspManager::with_plugins(host.clone()).with_arkts_lsp(program, None);
+    let mut tools: Vec<Arc<dyn open_deveco_core::LanguageToolchainService>> = Vec::new();
+    for (id, name, dir) in [
+        (LanguageId::Cangjie, "LSPServer", "cj"),
+        (LanguageId::Rust, "rust-analyzer", "rust"),
+        (LanguageId::Cpp, "clangd", "cpp dir"),
+    ] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        let bin = binaries.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if bin != clangd {
+            std::fs::copy(&program, &bin).unwrap();
+        }
+        tools.push(Arc::new(Native(id, bin)));
+    }
+    let manager = LspManager::with_plugins(host.clone())
+        .with_arkts_lsp(program, None)
+        .with_toolchains(tools);
     manager.configure_workspace(&root, &settings);
+    manager.prepare_native(
+        &root,
+        &[LanguageId::Rust, LanguageId::Cangjie, LanguageId::Cpp],
+        false,
+    );
+    for (id, file, wire) in [
+        (LanguageId::Rust, "rust/demo.rs", "rust"),
+        (LanguageId::Cangjie, "cj/main.cj", "cangjie"),
+    ] {
+        let path = root.join(file);
+        manager.open_document(&path, id, "draft")?;
+        let first = inspect(&manager, &path, "draft")?;
+        assert_eq!(first["id"], wire);
+        if id == LanguageId::Rust {
+            assert_eq!(
+                first["settings"]["cargo"]["target"],
+                "aarch64-unknown-linux-ohos"
+            );
+            assert_eq!(
+                first["settings"]["linkedProjects"],
+                json!([root.join("rust/Cargo.toml")])
+            );
+        } else {
+            assert!(first["cwd"].as_str().unwrap().ends_with("cj"));
+            assert_eq!(first["cj_home"], json!(root.join("sdk/cangjie")));
+        }
+        manager.change_document(&path, id, "edited")?;
+        let next = inspect(&manager, &path, "edited")?;
+        assert_eq!(first["pid"], next["pid"]);
+        assert_eq!(next["change"]["text"], "edited");
+        assert_eq!(
+            manager.complete(&path, "edited", TextPosition::default())?[0].label,
+            "native_symbol"
+        );
+        assert!(
+            manager
+                .goto_definition(&path, "edited", TextPosition::default())?
+                .is_some()
+        );
+        assert_eq!(
+            manager.lint_document(&path, "edited")?[0].message,
+            "current"
+        );
+        assert_eq!(manager.format_document(&path, "edited")?, "EDITED");
+        manager.close_document(&path)?;
+    }
     let ets = root.join("entry #测试.ets");
     let text = "let s = '🌷'; let a = 1";
     manager.open_document(&ets, LanguageId::ArkTs, text)?;
@@ -103,6 +210,10 @@ fn main() -> CoreResult<()> {
     let cpp = inspect(&manager, &c, text)?;
     assert_ne!(&cpp["pid"], pid);
     assert_eq!(cpp["id"], "c");
+    assert_eq!(
+        cpp["args"][1],
+        format!("--compile-commands-dir={}", root.join("cpp dir").display())
+    );
     manager.change_document(&c, LanguageId::Cpp, &edited)?;
     assert_eq!(
         inspect(&manager, &c, &edited)?["change"],
@@ -111,6 +222,10 @@ fn main() -> CoreResult<()> {
     let snapshot = manager.lint_document(&c, &edited)?;
     assert_eq!(snapshot.len(), 1);
     assert_eq!(snapshot[0].message, "current");
+    manager.prepare_native(&root, &[LanguageId::Cpp], true);
+    let reloaded = inspect(&manager, &c, &edited)?;
+    assert_ne!(cpp["pid"], reloaded["pid"]);
+    assert_eq!(reloaded["text"], edited);
     manager.close_document(&tsx)?;
     settings.sdk_path = Some(sdk.to_string_lossy().into());
     manager.configure_workspace(&root, &settings);
@@ -177,6 +292,7 @@ fn server(arkts: bool) -> CoreResult<()> {
     let mut settings = Value::Null;
     let mut docs = HashMap::<String, Value>::new();
     let mut opens = 0;
+    let mut modified = false;
     while let Some(message) = read_lsp_frame(&mut input)? {
         let params = &message["params"];
         let doc = &params["textDocument"];
@@ -200,12 +316,15 @@ fn server(arkts: bool) -> CoreResult<()> {
                     settings = reply["result"][0].clone();
                     assert_eq!(settings, params["initializationOptions"]["ets"]);
                 }
+                if !arkts {
+                    settings = params["initializationOptions"].clone();
+                }
                 let sync = if arkts {
                     json!({"openClose":true,"change":2})
                 } else {
                     json!(1)
                 };
-                let mut capabilities = json!({"textDocumentSync":sync, "hoverProvider":true});
+                let mut capabilities = json!({"textDocumentSync":sync, "hoverProvider":true,"completionProvider":{},"definitionProvider":true});
                 if arkts {
                     capabilities["diagnosticProvider"] = json!({});
                 }
@@ -214,7 +333,8 @@ fn server(arkts: bool) -> CoreResult<()> {
             "textDocument/didOpen" => {
                 opens += 1;
                 let previous=docs.insert(uri.to_owned(),json!({
-                    "pid":std::process::id(),"id":doc["languageId"],"text":doc["text"],
+                    "pid":std::process::id(),"args":std::env::args().skip(1).collect::<Vec<_>>(),"cwd":std::env::current_dir().unwrap(),
+                    "cj_home":std::env::var("CANGJIE_HOME").ok(),"id":doc["languageId"],"text":doc["text"],
                     "uri":uri,"settings":settings,"version":doc["version"],"opens":opens,"edits":0
                 }));
                 assert!(previous.is_none());
@@ -247,6 +367,20 @@ fn server(arkts: bool) -> CoreResult<()> {
             }
             "textDocument/didClose" => {
                 docs.remove(uri);
+                continue;
+            }
+            "textDocument/completion" => json!([{"label":"native_symbol"}]),
+            "textDocument/definition" => {
+                json!({"uri":uri,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}})
+            }
+            "textDocument/hover" if uri.ends_with(".rs") && !modified => {
+                // A Cargo metadata reload may invalidate a read even while the
+                // buffer revision stays unchanged.
+                modified = true;
+                write_lsp_frame(
+                    &mut output,
+                    &json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32801,"message":"content modified"}}),
+                )?;
                 continue;
             }
             "textDocument/hover" => json!({"contents":docs[uri].to_string()}),

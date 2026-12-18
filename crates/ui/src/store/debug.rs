@@ -51,7 +51,9 @@ pub fn trigger_debug() {
         return;
     }
     if let Some(old_sid) = existing_sid {
-        let _ = services.dap.stop_session(&DebugSessionHandle { session_id: old_sid });
+        let _ = services.dap.stop_session(&DebugSessionHandle {
+            session_id: old_sid,
+        });
     }
 
     if device_id.is_empty() {
@@ -75,11 +77,18 @@ pub fn trigger_debug() {
         s.last_paused_location = None;
         s.debug_console_logs.clear();
         s.debug_console_logs.push(
-            format!("[dap] Starting debug pipeline ({bundle_name}/{ability_name}, bps={})...", breakpoints.len())
-                .into(),
+            format!(
+                "[dap] Starting debug pipeline ({bundle_name}/{ability_name}, bps={})...",
+                breakpoints.len()
+            )
+            .into(),
         );
         s.status_message = StatusText::Custom(
-            format!("{}{selected_module}...", nsh_core::t!("status.running_deploy")).into(),
+            format!(
+                "{}{selected_module}...",
+                nsh_core::t!("status.running_deploy")
+            )
+            .into(),
         );
     });
 
@@ -101,87 +110,87 @@ pub fn trigger_debug() {
         let mut started_hilog = false;
         let mut debug_session = None;
 
-        if let Ok(ref rep) = report {
-            if rep.success {
-                if let Some(ref artifact) = rep.artifact {
-                    match services
-                        .device
-                        .install_package(&device_id, &artifact.output_path)
-                    {
-                        Ok(()) => {
-                            let launch_res = services.device.launch_ability(&LaunchConfig {
-                                device_id: device_id.clone(),
-                                bundle_name: bundle_name.clone(),
-                                ability_name: ability_name.clone(),
-                                module_name: Some(selected_module.clone()),
-                                debug_mode: true,
-                            });
-                            match launch_res {
-                                Ok(_) => {
-                                    let mut pid = None;
-                                    for _ in 0..5 {
-                                        if let Ok(Some(found)) =
-                                            services.device.resolve_pid(&device_id, &bundle_name)
-                                        {
-                                            pid = Some(found);
-                                            break;
-                                        }
-                                        std::thread::sleep(std::time::Duration::from_millis(350));
+        if let Ok(ref rep) = report
+            && rep.success
+        {
+            if let Some(ref artifact) = rep.artifact {
+                match services
+                    .device
+                    .install_package(&device_id, &artifact.output_path)
+                {
+                    Ok(()) => {
+                        let launch_res = services.device.launch_ability(&LaunchConfig {
+                            device_id: device_id.clone(),
+                            bundle_name: bundle_name.clone(),
+                            ability_name: ability_name.clone(),
+                            module_name: Some(selected_module.clone()),
+                            debug_mode: true,
+                        });
+                        match launch_res {
+                            Ok(_) => {
+                                let mut pid = None;
+                                for _ in 0..5 {
+                                    if let Ok(Some(found)) =
+                                        services.device.resolve_pid(&device_id, &bundle_name)
+                                    {
+                                        pid = Some(found);
+                                        break;
                                     }
-                                    let pid_str = pid.map(|p| p.to_string());
-                                    started_hilog = services
-                                        .device
-                                        .start_hilog(&device_id, pid_str.as_deref())
-                                        .is_ok();
-
-                                    let local_port = if let Some(p) = pid {
-                                        let port = allocate_free_local_port();
-                                        let _ = services.device.port_forward(
-                                            &device_id,
-                                            &format!("tcp:{port}"),
-                                            &format!("ark:{p}@Debugger"),
-                                        );
-                                        Some(port)
-                                    } else {
-                                        None
-                                    };
-
-                                    let cfg = DebugSessionConfig {
-                                        device_id: device_id.clone(),
-                                        bundle_name: bundle_name.clone(),
-                                        ability_name: Some(ability_name.clone()),
-                                        enable_native_lldb: false,
-                                        workspace_root: Some(root),
-                                        pid,
-                                        local_debug_port: local_port,
-                                        toolchain: Some(toolchain),
-                                        initial_breakpoints: breakpoints,
-                                    };
-                                    debug_session = Some(match services.dap.start_session(cfg) {
-                                        Ok(handle) => Ok(services
-                                            .dap
-                                            .snapshot(&handle.session_id)
-                                            .unwrap_or_else(|| DebugSessionSnapshot {
-                                                session_id: handle.session_id,
-                                                backend: DebugBackendKind::ArktsDap,
-                                                status: DebugSessionStatus::Running,
-                                                ..DebugSessionSnapshot::default()
-                                            })),
-                                        Err(err) => Err(err.to_string()),
-                                    });
+                                    std::thread::sleep(std::time::Duration::from_millis(350));
                                 }
-                                Err(err) => {
-                                    deploy_note = Some(Err(format!("Debug launch failed: {err}")));
-                                }
+                                let pid_str = pid.map(|p| p.to_string());
+                                started_hilog = services
+                                    .device
+                                    .start_hilog(&device_id, pid_str.as_deref())
+                                    .is_ok();
+
+                                let local_port = if let Some(p) = pid {
+                                    let port = allocate_free_local_port();
+                                    let _ = services.device.port_forward(
+                                        &device_id,
+                                        &format!("tcp:{port}"),
+                                        &format!("ark:{p}@Debugger"),
+                                    );
+                                    Some(port)
+                                } else {
+                                    None
+                                };
+
+                                let cfg = DebugSessionConfig {
+                                    device_id: device_id.clone(),
+                                    bundle_name: bundle_name.clone(),
+                                    ability_name: Some(ability_name.clone()),
+                                    enable_native_lldb: false,
+                                    workspace_root: Some(root),
+                                    pid,
+                                    local_debug_port: local_port,
+                                    toolchain: Some(toolchain),
+                                    initial_breakpoints: breakpoints,
+                                };
+                                debug_session = Some(match services.dap.start_session(cfg) {
+                                    Ok(handle) => Ok(services
+                                        .dap
+                                        .snapshot(&handle.session_id)
+                                        .unwrap_or_else(|| DebugSessionSnapshot {
+                                            session_id: handle.session_id,
+                                            backend: DebugBackendKind::ArktsDap,
+                                            status: DebugSessionStatus::Running,
+                                            ..DebugSessionSnapshot::default()
+                                        })),
+                                    Err(err) => Err(err.to_string()),
+                                });
+                            }
+                            Err(err) => {
+                                deploy_note = Some(Err(format!("Debug launch failed: {err}")));
                             }
                         }
-                        Err(err) => {
-                            deploy_note = Some(Err(format!("Install failed: {err}")));
-                        }
                     }
-                } else {
-                    deploy_note = Some(Err("No artifact found to install".to_owned()));
+                    Err(err) => {
+                        deploy_note = Some(Err(format!("Install failed: {err}")));
+                    }
                 }
+            } else {
+                deploy_note = Some(Err("No artifact found to install".to_owned()));
             }
         }
 
@@ -234,17 +243,27 @@ pub fn toggle_breakpoint_at_line(line0: u32) {
             .map(|bp| bp.line)
             .collect();
 
-        if let Some(ref sid) = s.debug_session_id {
-            if let Ok(applied) = services.dap.set_breakpoints(sid, &file.full_path, &file_lines) {
-                s.breakpoints.retain(|bp| bp.file != file.full_path);
-                s.breakpoints.extend(applied);
-            }
+        if let Some(ref sid) = s.debug_session_id
+            && let Ok(applied) = services
+                .dap
+                .set_breakpoints(sid, &file.full_path, &file_lines)
+        {
+            s.breakpoints.retain(|bp| bp.file != file.full_path);
+            s.breakpoints.extend(applied);
         }
 
         let msg = if removed {
-            format!("{} {}:{line1}", nsh_core::t!("status.bp_removed"), file.display_name)
+            format!(
+                "{} {}:{line1}",
+                nsh_core::t!("status.bp_removed"),
+                file.display_name
+            )
         } else {
-            format!("{} {}:{line1}", nsh_core::t!("status.bp_added"), file.display_name)
+            format!(
+                "{} {}:{line1}",
+                nsh_core::t!("status.bp_added"),
+                file.display_name
+            )
         };
         s.status_message = StatusText::Custom(msg.into());
     });
@@ -384,7 +403,9 @@ pub fn debug_step_out() {
 pub fn debug_stop() {
     let services = app_services();
     if let Some(sid) = state().with(|s| s.debug_session_id.clone()) {
-        let _ = services.dap.stop_session(&DebugSessionHandle { session_id: sid });
+        let _ = services
+            .dap
+            .stop_session(&DebugSessionHandle { session_id: sid });
     }
     state().update(|s| {
         s.debug_session_id = None;
@@ -446,4 +467,3 @@ pub fn debug_evaluate_expr() {
         }
     }
 }
-

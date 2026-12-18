@@ -3,14 +3,26 @@
 use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
-use open_deveco_core::DiagnosticSeverity;
 
-use crate::controls::lucide_icon;
+use crate::controls::semantic_icon;
 use crate::i18n::tr;
-use crate::icons::Lucide;
+use crate::icons::diagnostic_icon;
 use crate::store;
 
 pub fn problems_panel() -> impl IntoElement {
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            super::panel_toolbar()
+                .child(super::panel_title(crate::store::BottomTab::Problems))
+                .child(super::hide_tool()),
+        )
+        .child(diagnostics_list())
+}
+
+fn diagnostics_list() -> impl IntoElement {
     scroll().flex_1().w_full().min_h(px(0.0)).child(
         view()
             .w_full()
@@ -33,23 +45,20 @@ pub fn problems_panel() -> impl IntoElement {
                         .enumerate()
                         .collect::<Vec<_>>()
                 },
-                |(idx, d)| format!("{}:{}:{}:{}", idx, d.file.display(), d.line, d.column),
+                |(idx, d)| {
+                    (
+                        *idx,
+                        d.file.clone(),
+                        d.line,
+                        d.column,
+                        d.severity as u8,
+                        d.message.clone(),
+                    )
+                },
                 |item, _| {
                     let (_, diag) = item.get_untracked();
-                    let (icon, sev_key) = match diag.severity {
-                        DiagnosticSeverity::Error => (Lucide::CircleX, "panels.sev_err"),
-                        DiagnosticSeverity::Warning => {
-                            (Lucide::TriangleExclamationPoint, "panels.sev_warn")
-                        }
-                        DiagnosticSeverity::Information => (Lucide::Info, "panels.sev_info"),
-                        DiagnosticSeverity::Hint => (Lucide::Lightbulb, "panels.sev_hint"),
-                    };
-                    let loc_text = format!(
-                        "{}:{}:{}",
-                        diag.file.display(),
-                        diag.line,
-                        diag.column
-                    );
+                    let (icon, sev_key) = diagnostic_icon(diag.severity);
+                    let loc_text = format!("{}:{}:{}", diag.file.display(), diag.line, diag.column);
                     let msg_text = diag.message.clone();
                     let file_jump = diag.file.clone();
                     let line_jump = diag.line;
@@ -57,11 +66,7 @@ pub fn problems_panel() -> impl IntoElement {
 
                     nsh_base::button()
                         .on_press(move || {
-                            store::open_diagnostic_location(
-                                file_jump.clone(),
-                                line_jump,
-                                col_jump,
-                            )
+                            store::open_diagnostic_location(file_jump.clone(), line_jump, col_jump)
                         })
                         .w_full()
                         .min_w(px(0.0))
@@ -77,13 +82,7 @@ pub fn problems_panel() -> impl IntoElement {
                                 .accessible(true)
                                 .label(tr(sev_key))
                                 .tooltip(nsh_base::tooltip().child(text(tr(sev_key))))
-                                .child(lucide_icon(icon, 14.0, move || {
-                                    color(match diag.severity {
-                                        DiagnosticSeverity::Error => theme().destructive,
-                                        DiagnosticSeverity::Warning => crate::theme::WARNING,
-                                        _ => theme().ring,
-                                    })
-                                })),
+                                .child(semantic_icon(icon, 14.)),
                         )
                         .child(
                             text(msg_text)

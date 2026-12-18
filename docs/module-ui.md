@@ -1,8 +1,8 @@
 # 模块文档：`open-deveco-ui`（`crates/ui`）
 
 - **路径**：[../crates/ui/](../crates/ui/)
-- **定位**：基于 **NSH（`nsh-core` + `nsh-base` 0.9.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
-- **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
+- **定位**：基于 **NSH（`nsh-core` + `nsh-base` + `nsh-ghostty` 0.10.0）** 的平台无关 IDE 界面层，严禁直接启动子进程、解析底层 AST 或绑定特定 OS 渲染后端。
+- **关键依赖**：`open-deveco-core`、`nsh-core`、`nsh-base`、`nsh-ghostty`、`serde-saphyr`、`serde_json`、`log`（开发测试依赖 `nsh-engine`、`nsh-testing`）。
 
 ---
 
@@ -12,27 +12,54 @@
 | :--- | :--- |
 | [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/语法高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | 通过 `SyntaxService` 注册内置和插件语法，在 NSH 后台高亮任务中将语法捕获映射为逐行色块及主题颜色 |
-| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
+| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
-| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区骨架装配（菜单标题栏、配置条、左/右工具条、底栏容器、状态栏 Git 分支/光标/诊断计数及弹窗挂载） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
-| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复、Git 历史差异与回滚） |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
-| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
+| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 明暗主题 Token（`apply_ide_theme`） |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
+| [icons/semantic.rs](../crates/ui/src/icons/semantic.rs) | 工具窗口、项目模板、文件、目录、资源、符号和诊断的图标与颜色映射 |
 | [../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) | 多语言 YAML 加载器（[../locales/](../locales/) 下 `zh-CN.yaml` / `zh-TW.yaml` / `en.yaml` / `ru.yaml`）与响应式 `tr` / `tr_string` |
 
 ---
 
-[设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → SDK 与工具链设置…」/「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链、SDK 管理和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
+### 工程窗口与工具栏
 
-**SDK Manager 页签**：`SDK 管理` 页由 [store/sdk.rs](../crates/ui/src/store/sdk.rs) 驱动，提供 SDK 根目录选择、镜像源根地址（留空默认华为云 OpenHarmony 镜像目录，也可填 JSON 清单地址）、可选 HTTP 代理、已安装 API 版本与组件/磁盘占用列表（支持卸载）、在线整包/组件包勾选列表（默认安装全部缺失项）、实时下载/校验/解压进度条与取消按钮；安装完成后自动回填 SDK/HDC 等工具链并同步 `DeviceService` / `LspService`。打开工程时会扫描本地已安装版本，若 `build-profile.json5` 的 `compileSdkVersion` 对应版本缺失，在状态栏显示提示并点击直达 SDK Manager。
+40 px 标题栏从左到右显示项目切换、Git 分支、同步与构建、模块和设备、运行、调试及检查。点击项目名可查看当前路径、切换最近项目、打开、新建或附加工程，也可返回欢迎页。设备下拉列出当前目标，支持切换、刷新和打开设备管理器。空间足够时右侧显示符号搜索与设置。macOS 在系统菜单栏列出常用命令，运行区右侧的「⋮」保留窗口内菜单及插件入口。Windows 和 Linux 在可用宽度达到 1200 px（俄语 1420 px）时直接显示七组菜单，窄窗口用左侧按钮展开相同命令及插件入口。
+
+项目树和编辑器标签栏的标题区均高 40 px，左右工具条各宽 40 px。项目树以 20 px 行高显示可折叠的根节点、工程名和路径。首次打开只展开当前文件的上级目录，点击标签会在项目树中显示对应文件。窄面板将全部展开与折叠移至「项目视图选项」。使用 `⌘1`（Windows 和 Linux 为 `Ctrl+1`）切换项目树。32 px 状态栏左侧的路径支持悬停查看全文。
+
+文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。主题可通过 `project-badge`、`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
+
+### 系统菜单和二级窗口
+
+[macOS 系统菜单](../crates/ui/src/app_menu.rs) 在欢迎页提供文件、编辑、工具、窗口和帮助。进入工程后增加视图、导航、代码、重构、构建、运行和 Git。菜单随语言、活动文档、构建状态和插件能力更新。模态窗口打开时，工作区命令暂停响应，撤销、剪切、复制、粘贴等原生编辑操作仍指向当前输入框。
+
+[新建项目和克隆仓库](../crates/ui/src/modals/dialogs.rs) 使用独立对话框。新建项目先按应用或元服务筛选和搜索模板，再填写项目名称、包名和保存位置。返回上一步保留草稿，重新打开从模板页开始。克隆窗口在提交前显示本地路径。按 Esc 可取消向导或关闭设置。
+
+[设置窗口](../crates/ui/src/windows/settings.rs) 可从 macOS 应用菜单、窗口内文件菜单、齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链、SDK 管理和日志，右侧面板独立滚动。工具链页的「应用」保留当前窗口，取消只放弃未应用的修改。语言和主题即时生效，插件设置在保存或重置后生效。
+
+**SDK Manager 页签**：`SDK 管理` 页由 [store/sdk.rs](../crates/ui/src/store/sdk.rs) 驱动，提供 SDK 根目录选择、镜像源根地址（留空默认华为云 OpenHarmony 镜像目录，也可填 JSON 清单地址）、可选 HTTP 代理、已安装 API 版本与组件/磁盘占用列表（支持卸载）、在线整包/组件包勾选列表（默认安装全部缺失项）、实时下载/校验/解压进度条与取消按钮；安装完成后自动回填 SDK/HDC 等工具链并同步 `DeviceService` / `LspService`。打开工程时会扫描本地已安装版本，若 `build-profile.json5` 的 `compileSdkVersion` 对应版本缺失，在状态栏显示提示并点击直达 SDK Manager。文件菜单的「SDK 管理…」与 macOS 应用菜单的「SDK 管理…」直达该页；工具菜单的「SDK 与工具链设置…」打开工具链路径页。
+
+[工具窗口](../crates/ui/src/windows/mod.rs) 共用 30 px 居中标题栏。设备管理用单行列表显示连接状态和当前目标。OHPM 在顶部切换模块和依赖作用域，左右两栏分别用于检索与管理依赖。学习与诊断在独立窗口中展示，保留当前工程和编辑器。
 
 [plugins/](../crates/ui/src/plugins/) 管理安装、工作区授权、主题选择、命令面板和右键交互。以 App 为异步任务所有者，按注册表代号、文档和选区验证延迟返回的编辑。通过 [PluginService](module-core.md#4-插件协议) 读取贡献和调度命令。
+
+### 工具窗口与终端
+
+打开工程时预览器默认收起。点击右侧的预览器图标或使用「工具」菜单可打开预览器。收起后暂停视图的快照更新。
+
+左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。深浅两种选中底色区分获得焦点和仍保持展开的工具窗口。
+
+- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮选择 Shell。右键终端内容可复制、粘贴、全选或查找。关闭最后一个会话会收起面板。
+- 在终端中按 `⌘F`（macOS）或 `Ctrl+Shift+F`（其他桌面系统）查找，按 `Esc` 回到输入。会话标签的右键菜单提供新建、重启和关闭操作。
+- [会话状态](../crates/ui/src/store/terminal.rs) 按标签 ID 和重启次数区分实例。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭标签或切换工程才释放对应的会话。
 
 ## 2. 协作者开发指南
 
@@ -74,7 +101,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ### 插件测试和变更面板
 
-[结果面板](../crates/ui/src/store/tools/results.rs)按测试组或暂存状态展示结果。运行单个用例只更新原组内的同名行。用户开启保存时发现后，已授权的 Wasm 订阅在保存事件处理完毕时刷新当前报告。后台刷新不会选中面板。本机调试绑定使用用户指定的名称。版本控制结果只能跳转到工程文件列表中的路径，文件比较沿用现有 Git 弹窗。操作字段和例子见[本机工具](module-plugin.md#发现运行和调试单个测试)。
+[结果面板](../crates/ui/src/store/tools/results.rs)按测试组或暂存状态展示结果。运行单个用例只更新原组内的同名行。用户开启保存时发现后，已授权的 Wasm 订阅在保存事件处理完毕时刷新当前报告。后台刷新不会选中面板。本机调试绑定使用用户指定的名称。版本控制结果只能跳转到工程文件列表中的路径，文件比较打开中间编辑区的 Git 差异视图。操作字段和例子见[本机工具](module-plugin.md#发现运行和调试单个测试)。
 
 ## 4. 语法高亮
 
@@ -100,4 +127,26 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## 插件 API 1.6
 
-通过代码菜单或主编辑器右键菜单选择适用的重构。申请预览时保留原始文档和授权代次，参数变化使旧结果失效。确认后按事务更新缓冲区，保留最多 20 批撤销记录及 16 MiB 历史预算。用户编辑相关文件会使旧历史失效。测试报告可筛选未完全覆盖的文件、导航或重跑。工具菜单中的版本控制窗口可选择提供方，写操作分预览和确认两步。
+通过代码菜单或主编辑器右键菜单选择适用的重构。申请预览时保留原始文档和授权代次，参数变化使旧结果失效。确认后按事务更新缓冲区，保留最多 20 批撤销记录及 16 MiB 历史预算。用户编辑相关文件会使旧历史失效。测试报告可筛选未完全覆盖的文件、导航或重跑。左侧提交面板可选择提供方，写操作分预览和确认两步。
+
+## Git 双入口
+
+| 入口 | 行为 |
+| --- | --- |
+| 左侧「提交」或 `⌘K` / `Ctrl+K` | 和项目树共用侧栏。按冲突、已暂存、工作区更改、未跟踪分组，目录可折叠。勾选文件进入暂存或取消暂存预览。提交消息支持多行，可选修改上次提交。 |
+| 左侧工具条下方的 Git 或 `⌘9` / `Ctrl+9` | 全宽工具窗口。左列按本地、远程、标签划分，按 `/` 逐级折叠。点击叶子筛选历史。中列绘制父子连线与合并节点。右列展示所选提交的文件。 |
+| 项目树和编辑器标签的 Git 子菜单 | 单文件提交、暂存、取消暂存、历史、工作区比较、逐行追溯及撤销。 |
+| 中间编辑区 | 文件名打开差异，可切换并排和统一视图。多块差异默认展示完整补丁，可进入逐块审阅。 |
+| 解决冲突 | 冲突列表可接受当前或传入版本，也可进入独立的[三栏窗口](../crates/ui/src/plugins/vcs/merge.rs)。左右只读，中间是可编辑结果。未解决块会禁用应用，取消时提示丢弃手动编辑。 |
+| 无仓库或多仓库 | 底部「版本控制」提供初始化及刷新。打开或追加多个文件夹后共享仓库选择，按最深工作树匹配文件，提交草稿分仓库保存。 |
+| 状态栏分支 | 快速切换、创建分支、同步和当前行作者开关。主编辑器和分屏支持绿色新增、蓝色修改、红色删除标记。 |
+
+[提交控制器](../crates/ui/src/plugins/vcs.rs)通过 `ProjectService` 访问内置 Git，仅插件提供方走插件服务。确认按钮留在侧栏，关闭差异或返回列表不会执行变更。独立的[提交图](../crates/ui/src/plugins/vcs/graph.rs)保留选中提交，图钉固定比较基准，随后选择另一个提交查看两者间的变更。[筛选栏](../crates/ui/src/plugins/vcs/graph/filters.rs)提供分支、用户、日期、路径和合并类型。多仓库在路径下勾选范围，具体分支属于活动仓库。文本搜索支持区分大小写和正则表达式，在已加载的提交中匹配作者、提交说明、哈希与引用。搜索结果用独立图标标明提交和合并，避免把不相邻的命中项错误连线。单文件历史沿文件的可见修订连线，通过路径菜单可解除过滤。
+
+[后台任务](../crates/ui/src/store/git.rs)合并连续磁盘事件，分别对主编辑器和分屏做 180 ms 防抖。光标移动只需查询已缓存的行作者。切换工程后废弃过期响应，并清空上个工程的草稿、筛选和冲突结果。
+
+[Git 工作流对照](git-deveco-alignment.md)列出分支、提交、历史和冲突处理的功能差异。
+
+## 原生子工程
+
+[原生构建状态](../crates/ui/src/store/native.rs) 从项目文件列表识别三类清单。构建菜单和工具栏模块下拉菜单按相对路径列出子工程。后台任务通过独立通道发送日志和结果，复用构建面板、停止按钮及插件事件。离开工作区时取消任务并丢弃通道。编译错误与当前编辑器分析分开保存，Problems 点击后按文件和行列定位。

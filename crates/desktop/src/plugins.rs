@@ -70,6 +70,7 @@ fn open_host(profile: PathBuf) -> Result<PluginHost, String> {
 pub(super) fn assemble(
     dap: Arc<DapManager>,
     project: Arc<dyn open_deveco_core::ProjectService>,
+    tools: [Arc<dyn open_deveco_core::LanguageToolchainService>; 3],
 ) -> Services {
     let opened = dirs::data_local_dir()
         .ok_or_else(|| "No user data directory".to_owned())
@@ -78,6 +79,8 @@ pub(super) fn assemble(
             host.with_builtin_languages(&[
                 include_str!("../../../plugins/arkts/extension.toml"),
                 include_str!("../../../plugins/cpp/extension.toml"),
+                include_str!("../../../plugins/cangjie/extension.toml"),
+                include_str!("../../../plugins/rust/extension.toml"),
             ])
         });
     let host = match opened {
@@ -86,7 +89,7 @@ pub(super) fn assemble(
             log::error!("Plugin registry unavailable: {error}");
             return Services {
                 plugins: Arc::new(NoPlugins),
-                lsp: Arc::new(LspManager::new().with_system_oxk()),
+                lsp: Arc::new(LspManager::new().with_toolchains(tools).with_system_oxk()),
                 syntax: Arc::new(SyntaxManager::default()),
                 plugin_tools: Arc::new(NoTools),
             };
@@ -114,6 +117,7 @@ pub(super) fn assemble(
     .expect("fresh host has no syntax reader");
     let lsp = Arc::new(
         LspManager::with_plugins(host.clone())
+            .with_toolchains(tools)
             .with_system_oxk()
             .with_syntax(syntax.clone()),
     );

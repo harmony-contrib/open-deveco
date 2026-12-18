@@ -49,9 +49,15 @@
    | --- | --- | --- |
    | ArkTS、TypeScript、JavaScript | `arkts-lsp --stdio`（OXC + tsrs） | 类型诊断、补全、悬浮、定义、引用、重命名、符号、代码动作、签名、折叠与内联提示 |
    | `module.json5`、`app.json5` 及对应 JSON 文件 | 同一 `arkts-lsp` | 资源补全、缺失资源诊断、资源定义跳转、权限名提示；配置结构校验与大纲保留本地实现 |
+   | Rust | `rust-analyzer` | `cargo.target` 设为 `aarch64-unknown-linux-ohos`，`linkedProjects` 列出 Cargo 清单 |
+   | 仓颉 | `LSPServer` | 在首个仓颉清单所在目录启动，按 `cangjie` 同步文档 |
    | C、C++ | SDK 或 `PATH` 中的 `clangd` | 原生代码语义请求、格式化、工程符号 |
    | ArkTS、TypeScript、JavaScript、JSON 和 JSON5 | `oxk format --lsp` | 格式化 |
    | ArkTS | `oxk lint --lsp` | 诊断与代码动作 |
+
+   桌面端扫描到清单后调用 `prepare_native` 预启动已启用的服务。clangd 使用最新编译数据库所在目录作为 `--compile-commands-dir`。重载时重放 C/C++ 未保存的文档。Rust、仓颉和 C/C++ 优先对缓冲区运行外部标准格式化器，缺少程序时委托启用的语言服务。格式化错误直接返回编辑器。
+
+   rust-analyzer 加载工作区时可能对未编辑的文档返回 `ContentModified`。客户端仅在版本未变时于原请求期限内重发悬浮、定义、补全及诊断查询，最多三次。
 
    通过 [构建脚本](../scripts/build-arkts-lsp.sh) 可将独立的 `arkts-lsp` 放到 IDE 可执行文件旁。`LspManager::with_arkts_lsp(self, executable: PathBuf, hms_path: Option<PathBuf>) -> Self` 接受绝对路径，显式路径无效时回退本地能力。未指定时，[探测器](../crates/lsp/src/jsonrpc/discovery.rs) 依次检查 `ARKTS_LSP_PATH`、IDE 同目录、`PATH` 中的可执行文件。仅在无原生服务且设置了 `OPEN_DEVECO_ARKTS_LS` 绝对脚本路径时，才使用旧版 Node 服务。打开项目不会自动执行其 `node_modules` 下的脚本。
 
@@ -67,7 +73,7 @@
 
 ### 语言服务的注册、组合和替换
 
-[注册表](../crates/lsp/src/registry.rs) 为每个插件目录版本生成一份按语言和方法分组的有序索引。内置的 [ArkTS 与 Oxk](../plugins/arkts/extension.toml) 和 [C/C++](../plugins/cpp/extension.toml) 从随应用发布的清单注册。原生 `adapter` 同时核对内置插件 ID 和适配器 ID，普通扩展无法指定宿主命令。独立使用 `LspManager::new()` 时读取同一份内嵌清单。通过 `LspManager::with_plugins` 接入设置了 `Catalog.builtin_languages` 的宿主后，只使用已启用的目录条目。停用内置插件会释放相关服务并关闭对应的本地解析回退，重新启用后会同步仍打开的缓冲区。
+[注册表](../crates/lsp/src/registry.rs) 为每个插件目录版本生成一份按语言和方法分组的有序索引。内置的 [ArkTS 与 Oxk](../plugins/arkts/extension.toml)、[C/C++](../plugins/cpp/extension.toml)、[Rust](../plugins/rust/extension.toml) 和[仓颉](../plugins/cangjie/extension.toml) 从随应用发布的清单注册。原生 `adapter` 同时核对内置插件 ID 和适配器 ID，普通扩展无法指定宿主命令。独立使用 `LspManager::new()` 时读取同一份内嵌清单。通过 `LspManager::with_plugins` 接入设置了 `Catalog.builtin_languages` 的宿主后，只使用已启用的目录条目。停用内置插件会释放相关服务并关闭对应的本地解析回退，重新启用后会同步仍打开的缓冲区。
 
 [语言适配器](../crates/lsp/src/plugin.rs) 通过 `extensions`、`filenames` 声明新语言，内置文件类型保持原有标识。给已有语言扩展能力时，使用独立的提供方 ID 和 `targets`，无需再次声明扩展名。例如，下面的条目为 ArkTS、JSX 和插件语言 demo 提供补全及悬浮信息。
 
@@ -139,7 +145,7 @@ cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 
 ```bash
 ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-lsp --test clangd -j 1 -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -j 1 -- --ignored --test-threads=1
 OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
 ```
 

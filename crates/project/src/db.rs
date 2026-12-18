@@ -33,11 +33,17 @@ impl ProjectDb {
     fn open_conn(&self) -> CoreResult<Connection> {
         if let Some(parent) = self.db_path.parent() {
             fs::create_dir_all(parent).map_err(|err| {
-                CoreError::Internal(format!("failed to create db dir {}: {err}", parent.display()))
+                CoreError::Internal(format!(
+                    "failed to create db dir {}: {err}",
+                    parent.display()
+                ))
             })?;
         }
         let conn = Connection::open(&self.db_path).map_err(|err| {
-            CoreError::Internal(format!("failed to open sqlite {}: {err}", self.db_path.display()))
+            CoreError::Internal(format!(
+                "failed to open sqlite {}: {err}",
+                self.db_path.display()
+            ))
         })?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS recent_projects (
@@ -105,7 +111,9 @@ impl ProjectDb {
                     last_opened_ms,
                 })
             })
-            .map_err(|err| CoreError::Internal(format!("failed to query recent projects: {err}")))?;
+            .map_err(|err| {
+                CoreError::Internal(format!("failed to query recent projects: {err}"))
+            })?;
 
         let mut out = Vec::new();
         for row in rows {
@@ -139,7 +147,9 @@ impl ProjectDb {
         let conn = self.open_conn()?;
         let mut stmt = conn
             .prepare("SELECT key, value FROM settings WHERE key LIKE 'toolchain.%'")
-            .map_err(|err| CoreError::Internal(format!("failed to prepare settings query: {err}")))?;
+            .map_err(|err| {
+                CoreError::Internal(format!("failed to prepare settings query: {err}"))
+            })?;
 
         let rows = stmt
             .query_map([], |row| {
@@ -290,9 +300,9 @@ impl ProjectDb {
         let now_ms = current_epoch_ms();
 
         let mut conn = self.open_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|err| CoreError::Internal(format!("failed to begin local history tx: {err}")))?;
+        let tx = conn.transaction().map_err(|err| {
+            CoreError::Internal(format!("failed to begin local history tx: {err}"))
+        })?;
         tx.execute(
             "INSERT INTO local_history (workspace_root, file_path, timestamp_ms, label, content)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -338,7 +348,9 @@ impl ProjectDb {
                  WHERE workspace_root = ?1 AND file_path = ?2
                  ORDER BY timestamp_ms DESC, id DESC",
             )
-            .map_err(|err| CoreError::Internal(format!("failed to prepare local history query: {err}")))?;
+            .map_err(|err| {
+                CoreError::Internal(format!("failed to prepare local history query: {err}"))
+            })?;
 
         let rows = stmt
             .query_map(params![ws_key, file_key], |row| {
@@ -361,9 +373,9 @@ impl ProjectDb {
 
         let mut out = Vec::new();
         for row in rows {
-            out.push(
-                row.map_err(|err| CoreError::Internal(format!("sqlite local history decode: {err}")))?,
-            );
+            out.push(row.map_err(|err| {
+                CoreError::Internal(format!("sqlite local history decode: {err}"))
+            })?);
         }
         Ok(out)
     }
@@ -406,7 +418,9 @@ fn normalize_history_rel_path(relative_path: &str) -> CoreResult<String> {
         }
     }
     if parts.is_empty() {
-        return Err(CoreError::InvalidInput("file path cannot be empty".to_owned()));
+        return Err(CoreError::InvalidInput(
+            "file path cannot be empty".to_owned(),
+        ));
     }
     Ok(parts.join("/"))
 }

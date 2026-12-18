@@ -5,6 +5,7 @@ members = [
     "crates/ui",
     "crates/lsp",
     "crates/syntax",
+    "crates/toolchain",
     "crates/cj",
     "crates/rs",
     "crates/cpp",
@@ -34,6 +35,7 @@ open-deveco-log = { path = "crates/log" }
 open-deveco-ui = { path = "crates/ui" }
 open-deveco-lsp = { path = "crates/lsp" }
 open-deveco-syntax = { path = "crates/syntax" }
+open-deveco-toolchain = { path = "crates/toolchain" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }
@@ -81,11 +83,12 @@ tree-sitter-yaml = "0.7.2"
 tree-sitter-arkts = { git = "https://github.com/harmony-contrib/tree-sitter-arkts" }
 
 # NSH (Native Shell, https://nsh.dev/docs/) 跨平台 UI 运行时与组件库（桌面端统一基于 GPUI 渲染后端）
-nsh-core = { version = "0.9.0", features = ["svg"] }
-nsh-base = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "term"] }
-nsh-engine = { version = "0.9.0", default-features = false }
-nsh-testing = { version = "0.9.0", default-features = false }
-nsh-platform-gpui = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "term", "svg"] }
+nsh-core = { version = "0.10.0", features = ["svg"] }
+nsh-base = { version = "0.10.0", default-features = false, features = ["editor", "highlight"] }
+nsh-ghostty = { version = "0.10.0", default-features = false }
+nsh-engine = { version = "0.10.0", default-features = false }
+nsh-testing = { version = "0.10.0", default-features = false }
+nsh-platform-gpui = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg"] }
 
 # UI 构建时将 Lucide 图标编译为 NSH 可直接使用的 SVG 数据 URI。
 lucide-static-svg = "=1.92.0"
@@ -99,4 +102,6 @@ toml = "1.2"
 semver = "1"
 sha2 = "0.10"
 tempfile = "3"
+regex = "1"
+imara-diff = { version = "0.2", default-features = false }
 wat = "1"

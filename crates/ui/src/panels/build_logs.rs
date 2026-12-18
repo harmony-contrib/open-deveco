@@ -4,11 +4,20 @@ use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
-use crate::controls::secondary_button;
+use crate::controls::{secondary_icon_button, spinner_icon};
 use crate::i18n::tr;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn logs_panel() -> impl IntoElement {
+    let log = element_ref();
+    let following = signal(true);
+    let busy = computed(store::build_busy);
+    effect(move || {
+        if busy.get() {
+            following.set(true)
+        }
+    });
     view()
         .flex_1()
         .w_full()
@@ -17,32 +26,64 @@ pub fn logs_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
-                .justify_end()
+                .child(super::panel_title(crate::store::BottomTab::BuildOutput))
+                .child(view().flex_1())
                 .child(when(store::build_busy, || {
-                    secondary_button(tr("panels.build_cancel"), store::cancel_active_build)
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(spinner_icon(15., || color(theme().ring)))
+                        .child(secondary_icon_button(
+                            Lucide::Square,
+                            tr("panels.build_cancel"),
+                            store::cancel_active_build,
+                        ))
                 }))
-                .child(secondary_button(
+                .child(secondary_icon_button(
+                    Lucide::Eraser,
                     tr("panels.build_clear"),
                     store::clear_output_logs,
-                )),
+                ))
+                .child(super::hide_tool()),
         )
         .child(
-            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                view().w_full().p_3().flex_col().gap_1().child(each(
-                    move || {
-                        store::output_logs()
-                            .into_iter()
-                            .enumerate()
-                            .collect::<Vec<_>>()
-                    },
-                    |(idx, _)| *idx,
-                    |item, _| {
-                        text(move || item.get().1)
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground)
-                    },
-                )),
-            ),
+            scroll()
+                .element_ref(&log)
+                .on_scroll(move |event: &nsh_core::element::ScrollEvent| {
+                    following.set(
+                        event.offset.y + event.size.height + px(4.0) >= event.content_size.height,
+                    );
+                })
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .on_layout(move |_: &Bounds<Points>| {
+                            if following.get_untracked() {
+                                log.scroll_to_end(false);
+                            }
+                        })
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .gap_1()
+                        .child(each(
+                            move || {
+                                store::output_logs()
+                                    .into_iter()
+                                    .enumerate()
+                                    .collect::<Vec<_>>()
+                            },
+                            |(idx, _)| *idx,
+                            |item, _| {
+                                text(move || item.get().1)
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground)
+                            },
+                        )),
+                ),
         )
 }

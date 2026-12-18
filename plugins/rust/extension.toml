@@ -1,0 +1,17 @@
+id = "open-deveco.rust"
+name = "Rust Language Services"
+description = "Code intelligence and formatting for Rust."
+names = { zh-CN = "Rust 语言服务", zh-TW = "Rust 語言服務", ru = "Языковые службы Rust" }
+descriptions = { zh-CN = "Rust 代码补全、导航和格式化。", zh-TW = "Rust 程式碼補全、導覽和格式化。", ru = "Дополнение кода, навигация и форматирование для Rust." }
+version = "1.0.0"
+schema_version = 1
+api_version = "^1.5"
+permissions = []
+
+[[languages]]
+id = "open-deveco.rust.native"
+name = "rust-analyzer"
+targets = ["rust"]
+priority = 0
+adapter = "rust-analyzer"
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]

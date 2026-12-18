@@ -1,0 +1,13 @@
+{
+  "patterns": [
+    {"name":"comment.line","match":"//.*"},
+    {"name":"comment.block","begin":"/\\*","end":"\\*/"},
+    {"name":"string","begin":"\"\"\"","end":"\"\"\""},
+    {"name":"string","match":"\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'"},
+    {"name":"attribute","match":"@[a-zA-Z_]\\w*"},
+    {"name":"keyword","match":"\\b(abstract|as|break|case|catch|class|const|continue|do|else|enum|extend|finally|for|foreign|from|func|if|import|in|init|interface|internal|is|let|macro|main|match|mut|open|operator|override|package|private|prop|protected|public|redef|return|sealed|spawn|static|struct|super|synchronized|this|throw|try|type|unsafe|var|where|while)\\b"},
+    {"name":"constant.builtin","match":"\\b(true|false|None)\\b"},
+    {"name":"number","match":"\\b(0[xX][0-9a-fA-F_]+|[0-9][0-9_]*(\\.[0-9]+)?)\\b"},
+    {"name":"type","match":"\\b[A-Z]\\w*"}
+  ]
+}

@@ -8,17 +8,20 @@ use serde_json::{Value, json};
 use super::LspClient;
 
 fn executable(path: &Path) -> bool {
-    if !path.is_absolute() || !path.is_file() {
+    if !path.is_absolute() {
         return false;
     }
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
     }
-    #[cfg(not(unix))]
-    true
+    metadata.is_file()
 }
 
 fn resolve(name: &str, directories: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -144,4 +147,75 @@ pub fn find_clangd_binary(toolchain: &ToolchainSettings) -> Option<(PathBuf, Vec
     }
     let clangd = resolve("clangd", directories)?;
     Some((clangd, vec!["--background-index=false".into()]))
+}
+
+pub(crate) fn start_native(
+    route: crate::registry::Adapter,
+    root: &Path,
+    settings: &ToolchainSettings,
+    report: Option<open_deveco_core::LanguageToolchainReport>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<CoreResult<LspClient>> {
+    use crate::registry::Adapter;
+    let (program, files, home) = report
+        .map(|r| (r.lsp_server_path, r.project_files, r.sdk_or_root))
+        .unwrap_or_default();
+    let mut options = Value::Null;
+    let mut args = Vec::new();
+    let mut cwd = root;
+    let (name, bin) = match route {
+        Adapter::Clangd => {
+            args.push("--background-index=false".to_owned());
+            if let Some(dir) = files
+                .iter()
+                .filter(|p| p.ends_with("compile_commands.json"))
+                .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+                .and_then(|p| p.parent())
+            {
+                args.push(format!("--compile-commands-dir={}", dir.display()));
+            }
+            (
+                "clangd",
+                program.or_else(|| find_clangd_binary(settings).map(|p| p.0))?,
+            )
+        }
+        Adapter::Rust => {
+            options = json!({"cargo":{"target":"aarch64-unknown-linux-ohos"}});
+            if !files.is_empty() {
+                options["linkedProjects"] = json!(files);
+            }
+            (
+                "rust-analyzer",
+                program.or_else(|| resolve("rust-analyzer", []))?,
+            )
+        }
+        Adapter::Cangjie => {
+            if let Some(dir) = files.first().and_then(|p| p.parent()) {
+                cwd = dir;
+            }
+            let dirs = env::var_os("CANGJIE_HOME").into_iter().flat_map(|home| {
+                let home = PathBuf::from(home);
+                [home.join("tools/bin"), home.join("bin")]
+            });
+            ("LSPServer", program.or_else(|| resolve("LSPServer", dirs))?)
+        }
+        _ => return None,
+    };
+    if !executable(&bin) || cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let mut command = std::process::Command::new(bin);
+    command.args(args);
+    if route == Adapter::Cangjie
+        && let Some(home) = home
+    {
+        command.env("CANGJIE_HOME", home);
+    }
+    Some(LspClient::start_command(
+        name.to_owned(),
+        &mut command,
+        cwd,
+        options,
+        Some(cancelled),
+    ))
 }

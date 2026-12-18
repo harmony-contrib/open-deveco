@@ -77,6 +77,10 @@ open-deveco/
   - 禁止用无依据的重试、吞掉错误或盲目防御性判断掩盖真实故障；保留边界与不变量清晰的有效校验。
   - 仅在确实必要时使用 `unsafe`，并附带 `// SAFETY:` 说明满足的前提条件；库内日志统一使用 `log` crate（由 `open-deveco-log` 接管输出）。
 - **分阶段与分模块同步沉淀文档（`docs/`）**：每完成一个阶段（Phase）或新增/重构一个独立模块（Crate），必须在 [docs/README.md](./docs/README.md) 索引下按「一阶段一个 `.md` 文件（`phase-<N>-*.md`）、一模块一个 `.md` 文件（`module-<name>.md`）」的原则新增或更新对应文档，并同步维护 [PLAN.md](./PLAN.md)。
+- **仓库文档只保留可长期复用的内容**。可记录功能、架构、配置、使用方法和通用测试入口。禁止在 `docs/`、根目录文档或仓库其他位置提交以下材料，也不得在文档中引用这些材料：
+  - 单次本地验证的环境、机器路径、操作记录、日志、通过数量、耗时、结果和未覆盖项。
+  - 仅供某次 PR 评审使用的截图、录屏、前后对比、说明草稿、检查清单和报告。
+- **PR 材料存放在仓库外的临时目录**。验证结果和评审说明写入 PR 正文，图片和录屏通过 GitHub 附件提供。无法上传时在 PR 中说明缺口，禁止通过提交文件来获取链接。
 - **构建与测试并发限制**：在本地执行 `cargo build`、`cargo check`、`cargo test`、`cargo clippy` 等命令时，默认附加 `-j 1` 以避免并发编译导致内存溢出；磁盘空间紧张时推荐搭配 `CARGO_PROFILE_DEV_DEBUG=0`。
 
 ---
@@ -94,8 +98,9 @@ cargo check --workspace --tests -j 1
 # 全工作区单元测试（含 NSH 无头 UI 测试，串行执行避免单机资源争抢）
 cargo test --workspace -j 1 -- --test-threads=1
 
-# 静态 lint 检查
-cargo clippy --workspace --all-targets -j 1
+# 与 CI 一致的格式和静态检查
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
 
 # 桌面宿主构建与无头 12 服务装配自检
 cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
@@ -121,11 +126,13 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 
 - **所有变更必须通过主题分支（topic branch）与 Pull Request 合入 `main`**（包括功能开发、缺陷修复、文档更新、版本发布与 CI 修复）。
 - **禁止**直接向 `main` 强推或跳过必要的 CI / Review 检查。
-- **一个 PR 只解决一个问题**（包含为修正根因所必需的重构）；PR 通过 **Squash Merge** 合入 `main`。
+- **一个 PR 只解决一个问题**，可包含为修正根因所必需的重构。
+- **合入 `main` 必须使用 Squash and merge**。每个 PR 在 `main` 只产生一个 squash commit。禁止使用 **Create a merge commit**、**Rebase and merge** 或绕过 PR 直接合并。若仓库不允许 squash，停止合并并说明原因。
+- 使用 GitHub CLI 合并时必须指定 `gh pr merge <编号> --squash --subject "<PR 标题> (#<编号>)"`，并用 `--body` 或 `--body-file` 显式指定经核对的提交正文。无正文时使用 `--body ""`。禁止使用 `--merge`、`--rebase` 或 `--admin`。
 
 ### 5.2 Commit 标题与 PR 标题格式
 
-Commit 主题行与 PR 标题统一采用以下格式：
+分支上的每一条 commit 主题行与 PR 标题都必须使用以下格式：
 
 ```text
 <area>: <What the change does>
@@ -137,13 +144,13 @@ Commit 主题行与 PR 标题统一采用以下格式：
    - Open-DevEco 推荐 `<area>` 取值如下：
      - **Workspace Crate（去掉 `open-deveco-` 前缀）**：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来包含 `harmonyos`）
      - **UI 细分子域（改动聚焦单一视图/机制时使用，对应具体能力而非泛称）**：`editor`、`terminal`、`welcome`、`ohpm`、`settings`、`theme`
-     - **横切领域**：`locales`、`docs`、`ci`、`assets`
+     - **横切领域**：`locales`、`docs`、`ci`、`assets`、`workspace`
 2. **`<What the change does>` 规则**：
-   - 英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 总长度控制在约 **72 个字符**以内。
+   - 英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 总长度**不得超过 72 个字符**。仅合并时追加的 PR 编号不计入此限制。
    - 描述对 IDE 用户或开发者带来的行为/能力变化，而非简单罗列改动的文件名。
 3. **正文（Body）规则**：
    - 较小的改动可省略正文；需要说明背景与设计取舍时，正文每行按 72 列换行，说明**为什么改、采用的方案与权衡代价**。
-   - 涉及性能热路径（如编辑器高亮、LSP 解析、工作区检索、预览 AST、Profiler 聚合）的改动，需附带改动前后的测量对比数据。
+   - 涉及性能热路径（如编辑器高亮、LSP 解析、工作区检索、预览 AST、Profiler 聚合）的改动，将测量方法和前后对比数据写入 PR 的 `## Performance`，提交正文只说明设计取舍。
 
 **正确示例**：
 
@@ -163,6 +170,20 @@ feat(lsp): add folding ranges              # 错误：使用了 feat(...) 前缀
 core, project: update models and scanner   # 错误：多个 area 逗号拼接且未描述用户行为
 ui: Update workspace.rs.                   # 错误：只说改了文件名且末尾有句号
 ```
+
+#### 5.2.1 提交消息与合并前检查（强制）
+
+- **提交前**用 `git diff --cached --check` 和 `git diff --cached --stat` 检查暂存内容，确保提交消息准确概括本次变更。禁止使用 `WIP`、`fixup!`、`squash!`、分支名或文件列表代替正式主题行。
+- 对照暂存文件清单和文档差异，确认没有新增本地验证记录、PR 专用材料或相关引用。
+- **创建或更新 PR 前**用 `git log --format='%s' <base>..HEAD` 逐条检查本分支的主题行。PR 标题须概括完整改动。使用 `gh pr create` 时显式传入 `--title` 和 `--body` 或 `--body-file`，禁止用 `--fill` 自动拼接提交记录。
+- **合并前**核对最终的 PR 标题、编号、目标分支、CI 与评审结果。squash commit 的主题行必须是最终 PR 标题加一个空格和 `(#<编号>)`，编号只出现一次。正文只保留必要的动机、取舍、迁移说明和署名，不得照搬分支提交列表、PR 模板或检查清单。
+- **消息或合并方式不合规时不得继续**。先修正对应内容，再执行提交、创建 PR 或合并。不得擅自改写已发布的分支历史。
+
+| 阶段 | 合规主题行示例 |
+| --- | --- |
+| 分支提交 | `project: Add a three-way Git merge editor` |
+| PR 标题 | `project: Add a multi-repository Git workbench` |
+| 最终 squash commit | `project: Add a multi-repository Git workbench (#123)` |
 
 ### 5.3 PR 描述结构与评审要求
 

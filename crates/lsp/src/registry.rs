@@ -18,6 +18,8 @@ use crate::manager::LspManager;
 pub(crate) enum Adapter {
     Arkts,
     Clangd,
+    Rust,
+    Cangjie,
     Formatter,
     Linter,
 }
@@ -31,6 +33,8 @@ impl Adapter {
             ("open-deveco.arkts", "oxk-format") => Some(Self::Formatter),
             ("open-deveco.arkts", "oxk-lint") => Some(Self::Linter),
             ("open-deveco.cpp", "clangd") => Some(Self::Clangd),
+            ("open-deveco.rust", "rust-analyzer") => Some(Self::Rust),
+            ("open-deveco.cangjie", "LSPServer") => Some(Self::Cangjie),
             _ => None,
         }
     }
@@ -89,6 +93,8 @@ static SHIPPED: LazyLock<Vec<Language>> = LazyLock::new(|| {
     [
         include_str!("../../../plugins/arkts/extension.toml"),
         include_str!("../../../plugins/cpp/extension.toml"),
+        include_str!("../../../plugins/cangjie/extension.toml"),
+        include_str!("../../../plugins/rust/extension.toml"),
     ]
     .into_iter()
     .flat_map(|source| {

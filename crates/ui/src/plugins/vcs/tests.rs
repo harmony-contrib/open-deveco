@@ -35,6 +35,7 @@ impl ToolService for Tools {
                     generation: request.generation,
                     operation: request.operation,
                     detail: "Review note.txt".into(),
+                    patch: None,
                     revision: "private git index".into(),
                     target_revision: None,
                 };
@@ -67,16 +68,21 @@ fn Harness() -> impl IntoElement {
     crate::plugins::initialize();
     view()
         .size_full()
+        .flex_col()
         .child(
             nsh_base::button()
-                .on_press(open)
+                .on_press(|| {
+                    let mut provider = Provider::git();
+                    provider.id = "test-provider".into();
+                    begin(provider, Operation::Status);
+                })
                 .child(text("Review changes")),
         )
-        .child(dialog())
+        .child(sidebar())
 }
 
 #[test]
-fn the_review_dialog_cannot_stage_before_explicit_confirmation() -> Result<(), String> {
+fn the_git_sidebar_cannot_stage_before_explicit_confirmation() -> Result<(), String> {
     let original = app_services();
     let _restore = Restore(original.clone());
     let tools = Arc::new(Tools::default());
@@ -88,19 +94,150 @@ fn the_review_dialog_cannot_stage_before_explicit_confirmation() -> Result<(), S
         viewport: nsh_engine::Size::new(px(1080.), px(720.)),
         ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>())
     })
-    .expect("VCS dialog");
+    .expect("Commit sidebar");
     app.wait_for("Review changes")?;
     app.press("Review changes")?;
     app.wait_for("note.txt")?;
     app.press("Stage")?;
     app.wait_for("Review note.txt")?;
     app.press("Back to changes")?;
-    app.wait_for("Stage")?;
+    app.wait_for("note.txt")?;
     assert_eq!(tools.0.load(Ordering::Relaxed), 0);
     app.press("Stage")?;
     app.wait_for("Confirm operation")?;
     app.press("Confirm operation")?;
     app.wait_for("Unstage")?;
     assert_eq!(tools.0.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[component]
+fn GitLogHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    global::<store::git::Roots>().set(store::git::Roots {
+        selected: "/work/plain".into(),
+        repos: vec!["/work/alpha".into(), "/work/library".into()],
+        plain: vec!["/work/plain".into()],
+        ready: true,
+        error: None,
+    });
+    view()
+        .size_full()
+        .flex_col()
+        .child(when(commit_available, || text("Commit available")))
+        .child(graph::panel())
+}
+
+#[test]
+fn plain_folder_confirmation_and_log_filters_follow_repository_selection() -> Result<(), String> {
+    let mut app = Headless::start(nsh_engine::EngineConfig {
+        viewport: nsh_engine::Size::new(px(1130.), px(610.)),
+        ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<GitLogHarness>())
+    })
+    .expect("Repository picker");
+    app.wait_for("Version control is not enabled")?;
+    app.press("Create Git Repository")?;
+    app.wait_for("Initialize main here and keep existing files.")?;
+    app.press("Cancel")?;
+    app.wait_for("Create Git Repository")?;
+    app.press("plain")?;
+    app.press("/work/alpha")?;
+    app.wait_for("Commit available")?;
+    app.wait_for("Active Repository")?;
+    for menu in ["Branch", "User", "Date", "Paths", "Graph"] {
+        app.wait_for(menu)?;
+    }
+    app.press("Date")?;
+    app.press("Last 7 days")?;
+    app.wait_for("Last 7 days")?;
+    app.press("Paths")?;
+    app.press("/work/alpha")?;
+    app.wait_for("Paths 1/2")?;
+    app.press("alpha")?;
+    app.press("/work/library")?;
+    app.wait_for("library")?;
+    app.wait_for("Date")?;
+    app.wait_for("Paths")?;
+    Ok(())
+}
+
+#[component]
+fn MergeHarness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    let root = PathBuf::from("/work/merge");
+    global::<store::git::Roots>().set(store::git::Roots {
+        selected: root.clone(),
+        repos: vec![root.clone()],
+        ready: true,
+        ..Default::default()
+    });
+    nsh_core::element::desktop::window()
+        .id("main")
+        .content(move || {
+            let root = root.clone();
+            view()
+                .size_full()
+                .child(
+                    nsh_base::button()
+                        .on_press(move || {
+                            let doc = Arc::new(vcs::MergeDocument {
+                                current: "main".into(),
+                                incoming: "feature/docs".into(),
+                                ours: Some("ours\n".into()),
+                                theirs: Some("theirs\n".into()),
+                                base: Some("base\n".into()),
+                                working: Some("conflict\n".into()),
+                                regions: vec![vcs::ConflictRegion {
+                                    range: 0..9,
+                                    ours: "ours\n".into(),
+                                    theirs: "theirs\n".into(),
+                                    base: Some("base\n".into()),
+                                }],
+                            });
+                            merge::load(&doc);
+                            global::<Window>().set(Window {
+                                root: Some(root.clone()),
+                                provider: Some(Provider::git()),
+                                generation: catalog().generation,
+                                operation: Some(Operation::MergeEditor {
+                                    path: "readme.txt".into(),
+                                }),
+                                result: Some(Arc::new(Response::MergeEditor(doc))),
+                                ..Default::default()
+                            });
+                        })
+                        .child(text("Open merge")),
+                )
+                .child(merge::window())
+        })
+}
+
+#[test]
+fn merge_dialog_keeps_edits_until_discard_and_closes_only_the_child() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_engine::Root::of::<MergeHarness>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    let mut app = Headless::start(config).expect("Merge dialog");
+    app.wait_for("Open merge")?;
+    app.press("Open merge")?;
+    app.wait_for("Merge Revisions")?;
+    assert_eq!(app.window_ids()?, ["main", "git-merge"]);
+    app.wait_for("0 / 1 resolved")?;
+    app.press("Accept both")?;
+    app.wait_for("1 / 1 resolved")?;
+    app.press("Cancel")?;
+    app.wait_for("Continue Merge")?;
+    app.press("Continue Merge")?;
+    app.wait_for("1 / 1 resolved")?;
+    app.press_window_close("git-merge")?;
+    app.wait_for("Discard Result")?;
+    app.press("Continue Merge")?;
+    app.press_key("escape")?;
+    app.wait_for("Discard Result")?;
+    app.press("Discard Result")?;
+    assert_eq!(app.window_ids()?, ["main"]);
     Ok(())
 }

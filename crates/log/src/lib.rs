@@ -54,7 +54,11 @@ mod tests {
         logger.set_level(LogLevel::Warning);
         assert_eq!(logger.level(), LogLevel::Warning);
         assert!(!logger.info("project", "indexed 120 files").unwrap());
-        assert!(logger.warning("project", "missing optional app.json5 field").unwrap());
+        assert!(
+            logger
+                .warning("project", "missing optional app.json5 field")
+                .unwrap()
+        );
         assert!(logger.error("dap", "debug socket disconnected").unwrap());
 
         // 切换到 Info 模式：Info / Warning / Error 全部记录
@@ -96,12 +100,18 @@ mod tests {
 
         for idx in 0..8 {
             logger
-                .info("rotation", &format!("log entry number {idx} with enough padding bytes"))
+                .info(
+                    "rotation",
+                    &format!("log entry number {idx} with enough padding bytes"),
+                )
                 .unwrap();
         }
 
         let files = logger.list_log_files().unwrap();
-        assert!(files.len() >= 2, "expected rotated log files, got {files:?}");
+        assert!(
+            files.len() >= 2,
+            "expected rotated log files, got {files:?}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -130,9 +140,21 @@ mod tests {
         log::info!("recorded info");
 
         let lines = logger.read_recent_lines(20).unwrap();
-        assert!(lines.iter().any(|l| l.contains("[ERROR]") && l.contains("recorded error")));
-        assert!(lines.iter().any(|l| l.contains("[WARN]") && l.contains("recorded warning")));
-        assert!(lines.iter().any(|l| l.contains("[INFO]") && l.contains("recorded info")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[ERROR]") && l.contains("recorded error"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[WARN]") && l.contains("recorded warning"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("[INFO]") && l.contains("recorded info"))
+        );
         assert!(!lines.iter().any(|l| l.contains("ignored")));
 
         let _ = fs::remove_dir_all(&dir);

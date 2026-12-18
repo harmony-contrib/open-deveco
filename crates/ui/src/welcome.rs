@@ -1,18 +1,17 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
-use std::hash::{DefaultHasher, Hash, Hasher};
-
 use nsh_base::{button, theme, title_bar};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
-    app_icon, badge_pill, field_frame, inline_input, item_background, lucide_icon,
-    language_choices, log_choices, primary_icon_button, secondary_icon_button, section_header, version_badge,
+    app_icon, badge_pill, field_frame, inline_input, item_background, language_choices,
+    log_choices, lucide_icon, primary_icon_button, secondary_icon_button, section_header,
+    version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
-use crate::icons::Lucide;
+use crate::icons::{IconSpec, Lucide, project_icon};
 use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
 
@@ -311,6 +310,7 @@ fn projects_top_bar() -> impl IntoElement {
 }
 
 fn projects_body() -> impl IntoElement {
+    let templates = store::recent_templates();
     let list = scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0));
     list.child(
         view()
@@ -353,13 +353,19 @@ fn projects_body() -> impl IntoElement {
             .child(each(
                 store::filtered_recent_projects,
                 |item| item.path.clone(),
-                |item, _| {
+                move |item, _| {
                     let path = item.get_untracked().path;
+                    let badge_path = path.clone();
                     let open_path = path.clone();
                     let remove_path = path.clone();
                     recent_project_row(
                         move || item.get().name,
                         path,
+                        move || {
+                            project_icon(
+                                templates.with(|map| map.get(badge_path.as_str()).copied()),
+                            )
+                        },
                         move || store::open_recent_project(open_path.as_str()),
                         move || store::remove_recent_project(remove_path.as_str()),
                     )
@@ -368,27 +374,14 @@ fn projects_body() -> impl IntoElement {
     )
 }
 
-// 按列表的路径键分配颜色，搜索或重排后同一项目仍使用相同的标记。
-fn project_badge_color(path: &str) -> AdaptiveColor {
-    const COLORS: [AdaptiveColor; 5] = [
-        AdaptiveColor::rgb(0x295bb5, 0x96bdff),
-        AdaptiveColor::rgb(0x087365, 0x75d6c2),
-        AdaptiveColor::rgb(0x7042ad, 0xc7a8ff),
-        AdaptiveColor::rgb(0x9b531b, 0xf2b77e),
-        AdaptiveColor::rgb(0xa23e6b, 0xf3a3c7),
-    ];
-    let mut hash = DefaultHasher::new();
-    path.hash(&mut hash);
-    COLORS[hash.finish() as usize % COLORS.len()]
-}
-
 fn recent_project_row(
     name: impl IntoReactive<SharedString>,
     path: SharedString,
+    badge: impl Fn() -> IconSpec + 'static,
     on_open: impl Fn() + 'static,
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let badge_color = project_badge_color(path.as_str());
+    let badge = computed(badge);
     view()
         .group()
         .w_full()
@@ -417,12 +410,14 @@ fn recent_project_row(
                         .h(px(36.0))
                         .flex_shrink_0()
                         .rounded(px(9.0))
-                        .bg(badge_color.opacity(0.13))
+                        .bg(move || badge.get().tone.color().opacity(0.13))
                         .items_center()
                         .justify_center()
-                        .child(lucide_icon(Lucide::FolderCode, 20.0, move || {
-                            color(badge_color)
-                        })),
+                        .child(lucide_icon(
+                            move || badge.get().glyph,
+                            20.0,
+                            move || color(badge.get().tone.color()),
+                        )),
                 )
                 .child(
                     view()
@@ -479,156 +474,161 @@ fn recent_project_row(
 }
 
 fn customize_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_3()
-            .child(
-                text(tr("welcome.customize"))
-                    .text_size(px(16.0))
-                    .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().foreground),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_4()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                text(tr("welcome.language_title"))
-                                    .text_size(px(14.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(tr("welcome.language_desc"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(language_choices()),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_4()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        view()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                text(tr("welcome.log_level_title"))
-                                    .text_size(px(14.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(tr("welcome.log_level_desc"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                text(store::log_dir_summary)
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(log_choices()),
-            )
-            .child(
-                button()
-                    .w_full()
-                    .on_press(store::open_preferences)
-                    .child(info_card(
-                        tr("welcome.appearance_title"),
-                        tr("welcome.appearance_desc"),
-                    )),
-            )
-            .child(
-                button()
-                    .w_full()
-                    .on_press(store::open_toolchain_settings)
-                    .child(
-                        view()
-                            .w_full()
-                            .p_4()
-                            .rounded(move || theme().radius)
-                            .bg(move || theme().card)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        text(tr("welcome.toolchain_title"))
-                                            .text_size(px(14.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(
-                                        text(store::toolchain_summary)
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                text(tr("welcome.configure_action"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().ring),
-                            ),
-                    ),
-            ),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(tr("welcome.customize"))
+                        .text_size(px(16.0))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    text(tr("welcome.language_title"))
+                                        .text_size(px(14.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(tr("welcome.language_desc"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(language_choices()),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_4()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    text(tr("welcome.log_level_title"))
+                                        .text_size(px(14.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(tr("welcome.log_level_desc"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(
+                                    text(store::log_dir_summary)
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(log_choices()),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .on_press(store::open_preferences)
+                        .child(info_card(
+                            tr("welcome.appearance_title"),
+                            tr("welcome.appearance_desc"),
+                        )),
+                )
+                .child(
+                    button()
+                        .w_full()
+                        .on_press(store::open_toolchain_settings)
+                        .child(
+                            view()
+                                .w_full()
+                                .p_4()
+                                .rounded(move || theme().radius)
+                                .bg(move || theme().card)
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            text(tr("welcome.toolchain_title"))
+                                                .text_size(px(14.0))
+                                                .line_height(LineHeight::Normal)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || theme().foreground),
+                                        )
+                                        .child(
+                                            text(store::toolchain_summary)
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .line_height(LineHeight::Normal)
+                                                .text_color(move || theme().muted_foreground),
+                                        ),
+                                )
+                                .child(
+                                    text(tr("welcome.configure_action"))
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().ring),
+                                ),
+                        ),
+                ),
+        )
 }
 
 fn diag_icon_for_key(key: &str) -> Lucide {
     match key {
         "diag.lsp" => Lucide::CodeXml,
-        "diag.project" => Lucide::FolderTree,
+        "diag.project" => store::LeftToolTab::Project.icon(),
         "diag.build" => Lucide::Hammer,
         "diag.device" => Lucide::Smartphone,
         "diag.dap" => Lucide::Bug,
-        "diag.preview" => Lucide::ScanEye,
-        "diag.profiler" => Lucide::Activity,
-        "diag.terminal" => Lucide::Terminal,
+        "diag.preview" => store::RightPanelTab::Previewer.icon(),
+        "diag.profiler" => store::RightPanelTab::Profiler.icon(),
+        "diag.terminal" => Lucide::SquareTerminal,
         _ => Lucide::Server,
     }
 }
@@ -813,72 +813,77 @@ fn diagnose_panel() -> impl IntoElement {
         ));
     }
 
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_4()
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                text(tr("welcome.diagnose"))
-                                    .text_size(px(16.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(version_badge(format!("{total_ready} / {total_modules}"))),
-                    )
-                    .child(secondary_icon_button(
-                        Lucide::Wrench,
-                        tr("welcome.configure_action"),
-                        store::open_toolchain_settings,
-                    )),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .gap_2()
-                    .child(section_header(
-                        diag_core_section_title,
-                        Some(
-                            version_badge(format!("{core_ready_count}/{core_total_count}"))
-                                .into_element(),
-                        ),
-                    ))
-                    .child(core_list),
-            )
-            .child(
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex_col()
-                    .gap_2()
-                    .child(section_header(
-                        diag_toolchain_section_title,
-                        Some(
-                            version_badge(format!("{lang_ready_count}/{lang_total_count}"))
-                                .into_element(),
-                        ),
-                    ))
-                    .child(lang_list),
-            ),
-    )
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_4()
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text(tr("welcome.diagnose"))
+                                        .text_size(px(16.0))
+                                        .line_height(LineHeight::Normal)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(version_badge(format!("{total_ready} / {total_modules}"))),
+                        )
+                        .child(secondary_icon_button(
+                            Lucide::Wrench,
+                            tr("welcome.configure_action"),
+                            store::open_toolchain_settings,
+                        )),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_2()
+                        .child(section_header(
+                            diag_core_section_title,
+                            Some(
+                                version_badge(format!("{core_ready_count}/{core_total_count}"))
+                                    .into_element(),
+                            ),
+                        ))
+                        .child(core_list),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_2()
+                        .child(section_header(
+                            diag_toolchain_section_title,
+                            Some(
+                                version_badge(format!("{lang_ready_count}/{lang_total_count}"))
+                                    .into_element(),
+                            ),
+                        ))
+                        .child(lang_list),
+                ),
+        )
 }
 
 fn diag_card(
@@ -958,30 +963,86 @@ fn diag_card(
         .child(view().flex_shrink_0().child(status_badge))
 }
 
-fn learn_panel() -> impl IntoElement {
-    scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0)).child(
-        view()
-            .w_full()
-            .min_w(px(0.0))
-            .p_6()
-            .flex_col()
-            .gap_3()
-            .child(
-                text(tr("welcome.learn"))
-                    .text_size(px(16.0))
-                    .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().foreground),
-            )
-            .child(info_card(
-                tr("welcome.learn_arch_title"),
-                tr("welcome.learn_arch_desc"),
-            ))
-            .child(info_card(
-                tr("welcome.learn_roadmap_title"),
-                tr("welcome.learn_roadmap_desc"),
-            )),
+#[derive(Clone, Copy, Default, PartialEq)]
+enum HelpPage {
+    #[default]
+    Closed,
+    Learn,
+    Diagnose,
+}
+
+pub(crate) fn show_learn() {
+    global::<HelpPage>().set(HelpPage::Learn);
+}
+
+pub(crate) fn show_diagnostics() {
+    global::<HelpPage>().set(HelpPage::Diagnose);
+}
+
+/// Keep the project's buffers open when help is invoked from the workspace.
+pub(crate) fn help_window() -> impl IntoElement {
+    let page = global::<HelpPage>();
+    crate::windows::tool_window(
+        "open-deveco-help",
+        nsh_core::desktop::WindowKind::Normal,
+        (760., 560.),
+        crate::i18n::tr_string("menu.help"),
+        move || page.get() != HelpPage::Closed,
+        move |open| {
+            if !open {
+                page.set(HelpPage::Closed)
+            }
+        },
+        move || {
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .bg(|| theme().background)
+                .child(crate::windows::window_title_bar(
+                    Lucide::BookOpen,
+                    tr("menu.help"),
+                    None,
+                ))
+                .child(when(move || page.get() == HelpPage::Learn, learn_panel))
+                .child(when(
+                    move || page.get() == HelpPage::Diagnose,
+                    diagnose_panel,
+                ))
+        },
     )
+}
+
+fn learn_panel() -> impl IntoElement {
+    scroll()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .p_6()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(tr("welcome.learn"))
+                        .text_size(px(16.0))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(info_card(
+                    tr("welcome.learn_arch_title"),
+                    tr("welcome.learn_arch_desc"),
+                ))
+                .child(info_card(
+                    tr("welcome.learn_roadmap_title"),
+                    tr("welcome.learn_roadmap_desc"),
+                )),
+        )
 }
 
 fn info_card(
@@ -1043,6 +1104,7 @@ mod tests {
             .child(recent_project_row(
                 "HarmonyDemo",
                 PROJECT_PATH.into(),
+                || project_icon(None),
                 move || opened.set(true),
                 move || removed.set(true),
             ))

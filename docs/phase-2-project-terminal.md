@@ -33,4 +33,5 @@
 ## 3. 交互式伪终端（`crates/device/src/terminal.rs`）
 
 - 基于 `portable-pty` 实现 `PtyTerminalManager`（实现 `TerminalService` Trait）。
-- 驱动底部 `Terminal` 面板内的 `nsh_base::terminal()` 控件，支持多端默认 Shell 启动、窗口大小联动 `resize_session`、右键「在内置终端中定位」以及会话重启。
+- [终端面板](../crates/ui/src/panels/terminal.rs) 为每个标签挂载一个 `nsh_ghostty::ghostty_terminal()`，首次测量网格时启动 Shell，后续通过 `resize_session` 同步行列数。切换工具窗口或收起面板时保留会话及滚动历史。
+- 在编辑器标签的右键菜单选择「在新终端中打开所在目录」会创建独立会话，直接传递工作目录。切换工程时关闭旧工程的会话。

@@ -3,6 +3,7 @@
 - **路径**：[../crates/desktop/](../crates/desktop/)
 - **定位**：**Windows / Linux / macOS** 统一桌面宿主入口，负责实例化所有独立功能 Crate 并通过 `nsh-platform-gpui` 启动桌面窗口。
 - **关键依赖**：`nsh-core`、`nsh-platform-gpui`、`log` 以及全部 `open-deveco-*` 业务 Crate。
+- **渲染后端**：NSH 0.10.0 通过 `nsh-platform-gpui` 引入 `gpui-fast` 和 `gpui-fast-platform`，具体版本由工作区 `Cargo.lock` 锁定。
 
 ---
 
@@ -11,7 +12,7 @@
 | 文件 | 职责 |
 | :--- | :--- |
 | [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、处理 `--headless` 检测并启动 `platform::run_app` |
-| [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`appearance: "dark"` 及按平台声明的 `icon` 资源映射） |
+| [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`appearance: "system"` 跟随系统明暗偏好，按平台声明 `icon` 资源映射） |
 
 ---
 
@@ -29,7 +30,7 @@
 
 ---
 
-[plugins.rs](../crates/desktop/src/plugins.rs) 从用户应用数据目录加载[本地插件宿主](module-plugin.md)，同时嵌入 [ArkTS](../plugins/arkts/extension.toml) 和 [C/C++](../plugins/cpp/extension.toml) 清单。两项均可在设置中独立停用，用户包不能注册内置适配器。宿主通过弱引用连接只读语法树回调，启动有界事件队列，并将同一注册表注入 LSP 与 UI。原生语言服务器由宿主读取用户单独指定的绝对路径与参数。插件清单不能提供可执行路径。
+[plugins.rs](../crates/desktop/src/plugins.rs) 从用户应用数据目录加载[本地插件宿主](module-plugin.md)，同时嵌入 [ArkTS](../plugins/arkts/extension.toml)、[C/C++](../plugins/cpp/extension.toml)、[Rust](../plugins/rust/extension.toml) 和[仓颉](../plugins/cangjie/extension.toml) 清单。四项均可在设置中独立停用，用户包不能注册内置适配器。宿主通过弱引用连接只读语法树回调，启动有界事件队列，并将同一注册表注入 LSP 与 UI。宿主通过 `LspManager::with_toolchains` 复用注入 UI 的三种工具链实例。第三方语言服务器使用用户单独指定的绝对路径与参数。插件清单不能提供可执行路径。
 
 [tools.rs](../crates/desktop/src/tools.rs) 实现 `core::plugin::ToolService`，将已授权的本地任务与 MCP 操作交给插件宿主，调试器交给 `DapManager`。桌面端在启动时读取用户配置目录下的 `open-deveco/plugin-tools.toml` 和 `open-deveco/plugin-sources.toml`。配置示例见[宿主文档](module-plugin.md)。注册表代号变化时重新校验调试会话并刷新语言服务。
 

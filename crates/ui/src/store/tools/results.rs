@@ -152,7 +152,7 @@ pub(super) fn navigate(action: &ToolAction, file: &str, line: u32, diff: bool) {
     });
     if let Some((idx, path)) = item {
         if diff {
-            store::open_git_stub(idx, "git_compare");
+            crate::plugins::vcs::compare(idx);
         } else {
             store::open_diagnostic_location(path, line, 1);
         }
@@ -361,18 +361,11 @@ pub(crate) fn report_panel() -> impl IntoElement {
             return coverage::panel(action, files).into_element();
         }
         let replay = action.clone();
-        let mut header = view()
-            .px_3()
-            .py_1()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                text(SharedString::from(action.title.clone()))
-                    .truncate()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+        let mut header = crate::panels::panel_toolbar()
+            .child(crate::controls::tool_title(
+                store::BottomTab::Reports.icon(),
+                SharedString::from(action.title.clone()),
+            ))
             .child(view().flex_1());
         if let ToolReport::Changes { changes } = report {
             header = header.child(crate::plugins::vcs::report_actions(action, changes));
@@ -415,6 +408,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
             })
             .disabled(tool_running),
         );
+        header = header.child(crate::panels::hide_tool());
         let mut body = view().p_2().w_full().flex_col().gap_1();
         let debuggers = app_services()
             .plugin_tools

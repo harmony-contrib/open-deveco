@@ -6,7 +6,7 @@ use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 use open_deveco_core::DeviceState;
 
-use crate::controls::secondary_icon_button;
+use crate::controls::{item_background, lucide_icon, secondary_icon_button};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::store;
@@ -17,7 +17,7 @@ pub fn device_window() -> impl IntoElement {
     tool_window(
         "open-deveco-device-manager",
         WindowKind::Normal,
-        (740.0, 500.0),
+        (820.0, 520.0),
         tr_string_title(),
         store::show_device_window,
         store::set_device_window_open,
@@ -39,21 +39,28 @@ fn device_window_content() -> impl IntoElement {
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(window_title_bar(Lucide::Cpu, tr("panels.device_title"), None))
+        .child(window_title_bar(
+            Lucide::Smartphone,
+            tr("panels.device_title"),
+            None,
+        ))
         .child(
             view()
                 .w_full()
                 .px_3()
-                .py_2p5()
+                .py_2()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .bg(move || theme().card)
+                .bg(move || theme().sidebar)
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(
                     text(store::device_summary)
+                        .min_w(px(0.))
+                        .tooltip(nsh_base::tooltip().child(text(store::device_summary)))
                         .flex_1()
                         .truncate()
                         .text_size(px(12.5))
@@ -65,13 +72,28 @@ fn device_window_content() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1p5()
+                        .child(
+                            secondary_icon_button(
+                                || {
+                                    if store::devices_refreshing() {
+                                        Lucide::LoaderCircle
+                                    } else {
+                                        Lucide::RefreshCw
+                                    }
+                                },
+                                tr("panels.refresh_devices"),
+                                store::refresh_devices,
+                            )
+                            .disabled(store::devices_refreshing),
+                        )
                         .child(secondary_icon_button(
-                            Lucide::RefreshCw,
-                            tr("panels.refresh_devices"),
-                            store::refresh_devices,
-                        ))
-                        .child(secondary_icon_button(
-                            Lucide::Activity,
+                            || {
+                                if store::hilog_running() {
+                                    Lucide::Square
+                                } else {
+                                    Lucide::Play
+                                }
+                            },
                             move || -> SharedString {
                                 if store::hilog_running() {
                                     nsh_core::t!("panels.hilog_stop").into()
@@ -82,133 +104,129 @@ fn device_window_content() -> impl IntoElement {
                             store::toggle_hilog,
                         ))
                         .child(secondary_icon_button(
-                            Lucide::ListTree,
+                            store::BottomTab::HiLog.icon(),
                             tr("panels.open_hilog"),
                             store::focus_hilog_panel,
                         )),
                 ),
         )
         .child(
-            scroll()
-                .flex_1()
+            view()
                 .w_full()
-                .min_h(px(0.0))
+                .h(px(32.))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .px_4()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
                 .child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .gap_2()
-                        .child(when(
-                            move || store::devices().is_empty(),
-                            || {
-                                text(tr("panels.device_none"))
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground)
-                            },
-                        ))
-                        .child(each(
-                            store::devices,
-                            |d| d.id.clone(),
-                            |item, _| {
-                                let dev = item.get_untracked();
-                                let id_match = dev.id.clone();
-                                let id_press = dev.id.clone();
-                                let state_key = match dev.state {
-                                    DeviceState::Online => "panels.device_online",
-                                    DeviceState::Offline => "panels.device_offline",
-                                    DeviceState::Unauthorized => "panels.device_unauthorized",
-                                };
-                                let dev_id_display = dev.id.clone();
-                                let selected = computed(move || {
-                                    store::selected_device_id().as_deref() == Some(id_match.as_str())
-                                });
-                                nsh_base::button()
-                                    .selected(move || selected.get())
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.0)).outline_color(move || theme().ring)
-                                    })
-                                    .on_press(move || store::select_device(id_press.clone()))
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .p_3()
-                                    .rounded(move || theme().radius)
-                                    .bg(move || {
-                                        if selected.get() {
-                                            theme().sidebar_primary
-                                        } else {
-                                            theme().card
-                                        }
-                                    })
-                                    .border_1()
-                                    .border_color(move || {
-                                        if selected.get() { theme().ring } else { theme().border }
-                                    })
-                                    .hover(|s| {
-                                        s.bg(move || {
-                                            if selected.get() {
-                                                theme().sidebar_primary
-                                            } else {
-                                                theme().accent
-                                            }
-                                        })
-                                    })
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                text(dev.name.clone())
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(13.0))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || {
-                                                        if selected.get() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().foreground
-                                                        }
-                                                    }),
-                                            )
-                                            .child(
-                                                text(dev_id_display)
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .text_color(move || {
-                                                        if selected.get() {
-                                                            theme().sidebar_primary_foreground
-                                                        } else {
-                                                            theme().muted_foreground
-                                                        }
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        text(tr(state_key))
-                                            .text_size(px(11.5))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || {
-                                                if selected.get() {
-                                                    theme().sidebar_primary_foreground
-                                                } else {
-                                                    theme().foreground
-                                                }
-                                            }),
-                                    )
-                            },
-                        )),
+                    text(tr("panels.device_name"))
+                        .flex_1()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(tr("panels.device_status"))
+                        .w(px(140.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().muted_foreground),
                 ),
+        )
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.)).child(
+                view()
+                    .w_full()
+                    .flex_col()
+                    .child(when(
+                        || store::devices().is_empty(),
+                        || {
+                            text(tr("panels.device_none"))
+                                .p_4()
+                                .text_size(px(13.))
+                                .text_color(|| theme().muted_foreground)
+                        },
+                    ))
+                    .child(each(
+                        store::devices,
+                        |d| d.id.clone(),
+                        |item, _| {
+                            let id = item.get_untracked().id;
+                            let selected = move || {
+                                store::selected_device_id().as_deref()
+                                    == Some(item.get().id.as_str())
+                            };
+                            let label =
+                                move || item.with(|dev| store::device_label(&dev.name, &dev.id));
+                            let status = move || {
+                                item.with(|dev| match dev.state {
+                                    DeviceState::Online => {
+                                        ("panels.device_online", crate::icons::Tone::Success)
+                                    }
+                                    DeviceState::Offline => {
+                                        ("panels.device_offline", crate::icons::Tone::Neutral)
+                                    }
+                                    DeviceState::Unauthorized => {
+                                        ("panels.device_unauthorized", crate::icons::Tone::Warning)
+                                    }
+                                })
+                            };
+                            nsh_base::button()
+                                .selected(selected)
+                                .on_press(move || store::select_device(id.clone()))
+                                .w_full()
+                                .h(px(40.))
+                                .px_4()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .border_b_1()
+                                .border_color(|| theme().border)
+                                .bg(move || item_background(selected(), false))
+                                .hover(|s| s.bg(move || item_background(selected(), true)))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                                .child(lucide_icon(Lucide::Smartphone, 16., || {
+                                    color(theme().muted_foreground)
+                                }))
+                                .child(
+                                    text(label)
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().foreground)
+                                        .tooltip(nsh_base::tooltip().child(text(label))),
+                                )
+                                .child(
+                                    view()
+                                        .w(px(140.))
+                                        .flex_row()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            view()
+                                                .w(px(7.))
+                                                .h(px(7.))
+                                                .rounded_full()
+                                                .bg(move || status().1.color()),
+                                        )
+                                        .child(
+                                            text(move || tr(status().0)())
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .text_color(|| theme().foreground),
+                                        )
+                                        .child(when(selected, || {
+                                            lucide_icon(Lucide::Check, 15., || color(theme().ring))
+                                        })),
+                                )
+                        },
+                    )),
+            ),
         )
 }

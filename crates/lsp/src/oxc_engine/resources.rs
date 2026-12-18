@@ -1,6 +1,5 @@
 use open_deveco_core::{
-    CompletionItem, CompletionKind, HoverInfo, LocationLink, ResourceEntry, TextPosition,
-    TextRange,
+    CompletionItem, CompletionKind, HoverInfo, LocationLink, ResourceEntry, TextPosition, TextRange,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,10 +25,9 @@ pub(super) fn entry_inner(entry: &ResourceEntry) -> Option<(ResourceKind, String
     let expr = entry.resource_expr.trim();
     let (kind, rest) = if let Some(rest) = expr.strip_prefix("$r(") {
         (ResourceKind::R, rest)
-    } else if let Some(rest) = expr.strip_prefix("$rawfile(") {
-        (ResourceKind::Rawfile, rest)
     } else {
-        return None;
+        let rest = expr.strip_prefix("$rawfile(")?;
+        (ResourceKind::Rawfile, rest)
     };
     let rest = rest.strip_suffix(')').unwrap_or(rest).trim();
     let inner = rest.trim_matches(|c| c == '\'' || c == '"' || c == '`');
@@ -69,7 +67,7 @@ fn resource_completion_context(
         .filter_map(|(kind, found)| found.map(|(_, after)| (kind, after)))
         .max_by_key(|(_, after)| *after)?;
 
-    if chars[after_open..caret].iter().any(|c| *c == ')') {
+    if chars[after_open..caret].contains(&')') {
         return None;
     }
     let mut i = after_open;
@@ -88,7 +86,7 @@ fn resource_completion_context(
         return None;
     }
     let inner_chars = &chars[i + 1..caret];
-    if inner_chars.iter().any(|c| *c == quote) {
+    if inner_chars.contains(&quote) {
         return None;
     }
     Some(ResourceCompletionContext {
@@ -193,7 +191,10 @@ pub(super) fn complete_resources(
         if !typed.is_empty() && !inner.starts_with(typed) && !inner.contains(typed) {
             continue;
         }
-        if let Some(existing) = matched.iter_mut().find(|(_, candidate, _)| *candidate == inner) {
+        if let Some(existing) = matched
+            .iter_mut()
+            .find(|(_, candidate, _)| *candidate == inner)
+        {
             existing.2.push(entry);
         } else {
             matched.push((entry.resource_expr.as_str(), inner, vec![entry]));
@@ -235,9 +236,7 @@ pub(super) fn complete_resources(
                 kind: CompletionKind::Property,
                 detail: Some(format!(
                     "{} · {} ({})",
-                    preferred.kind,
-                    preferred.value,
-                    preferred.module_name
+                    preferred.kind, preferred.value, preferred.module_name
                 )),
                 documentation: Some(doc_lines.join("\n")),
                 insert_text: Some(insert_text),
@@ -258,9 +257,7 @@ pub(super) fn hover_resource(
     let (kind, inner, range) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| {
-            entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner)
-        })
+        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     if entries.is_empty() {
         return Some(HoverInfo {
@@ -269,7 +266,10 @@ pub(super) fn hover_resource(
         });
     }
     let head = if kind == ResourceKind::Rawfile {
-        format!("`$rawfile('{inner}')` ({} qualifier entries)", entries.len())
+        format!(
+            "`$rawfile('{inner}')` ({} qualifier entries)",
+            entries.len()
+        )
     } else {
         format!("`$r('{inner}')` ({} qualifier entries)", entries.len())
     };
@@ -297,9 +297,7 @@ pub(super) fn goto_resource(
     let (kind, inner, _) = find_resource_call_at(content, pos)?;
     let entries: Vec<&ResourceEntry> = resources
         .iter()
-        .filter(|entry| {
-            entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner)
-        })
+        .filter(|entry| entry_inner(entry).is_some_and(|(k, s)| k == kind && s == inner))
         .collect();
     let chosen = entries
         .iter()

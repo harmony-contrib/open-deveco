@@ -274,7 +274,21 @@ pub fn toggle_right_panel() {
 }
 
 pub fn toggle_bottom_panel() {
-    state().update(|s| s.show_bottom_panel = !s.show_bottom_panel);
+    state().update(|s| {
+        s.show_bottom_panel = !s.show_bottom_panel;
+        s.maximized_bottom_tab = None;
+    });
+}
+
+pub(crate) fn bottom_panel_maximized() -> bool {
+    state().with(|s| s.show_bottom_panel && s.maximized_bottom_tab == Some(s.active_bottom_tab))
+}
+
+pub(crate) fn toggle_bottom_maximize() {
+    state().update(|s| {
+        s.maximized_bottom_tab =
+            (s.maximized_bottom_tab != Some(s.active_bottom_tab)).then_some(s.active_bottom_tab);
+    });
 }
 
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
@@ -301,12 +315,9 @@ pub fn select_right_stripe_tab(tab: RightPanelTab) {
 
 pub fn select_bottom_stripe_tab(tab: BottomTab) {
     state().update(|s| {
-        if s.show_bottom_panel && s.active_bottom_tab == tab {
-            s.show_bottom_panel = false;
-        } else {
-            s.active_bottom_tab = tab;
-            s.show_bottom_panel = true;
-        }
+        s.show_bottom_panel = !s.show_bottom_panel || s.active_bottom_tab != tab;
+        s.active_bottom_tab = tab;
+        s.maximized_bottom_tab = None;
     });
 }
 
@@ -354,6 +365,7 @@ pub fn select_file(index: usize) {
             s.editor_cursor_col = 1;
         }
         s.active_file_index = Some(index);
+        super::project::reveal_active_ancestors(s);
         let _ = services
             .lsp
             .open_document(&full_path, language, loaded_text.as_str());
@@ -364,25 +376,26 @@ pub fn select_file(index: usize) {
 }
 
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
-    if let Some(active) = s.active_file_index {
-        if !s.open_tabs.contains(&active) {
-            s.active_file_index = if s.open_tabs.is_empty() {
-                None
-            } else {
-                let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
-                Some(s.open_tabs[pos])
-            };
-        }
+    if let Some(active) = s.active_file_index
+        && !s.open_tabs.contains(&active)
+    {
+        s.active_file_index = if s.open_tabs.is_empty() {
+            None
+        } else {
+            let pos = preferred_pos.unwrap_or(0).min(s.open_tabs.len() - 1);
+            Some(s.open_tabs[pos])
+        };
     }
-    if let Some(split_idx) = s.split_file_index {
-        if !s.open_tabs.contains(&split_idx) {
-            s.split_file_index = s.active_file_index;
-            if s.split_file_index.is_none() {
-                s.split_mode = None;
-            }
+    if let Some(split_idx) = s.split_file_index
+        && !s.open_tabs.contains(&split_idx)
+    {
+        s.split_file_index = s.active_file_index;
+        if s.split_file_index.is_none() {
+            s.split_mode = None;
         }
     }
     if previous != s.active_file_index {
+        super::project::reveal_active_ancestors(s);
         s.outline.clear();
         s.diagnostics.clear();
         s.folding_ranges.clear();
@@ -533,7 +546,7 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
                 nsh_core::t!("status.copy_name"),
             ),
         };
-        let _ = set_clipboard_text(value.clone());
+        drop(set_clipboard_text(value.clone()));
         s.status_message = StatusText::Custom(
             format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
         );
@@ -601,7 +614,7 @@ pub fn open_in_file_manager(index: usize) {
         let Some(file) = s.files.get(index) else {
             return;
         };
-        let _ = nsh_core::element::reveal_path(&file.full_path);
+        drop(nsh_core::element::reveal_path(&file.full_path));
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.revealed_in_fm"), file.path).into(),
         );
@@ -614,7 +627,7 @@ pub fn open_in_system_app(index: usize) {
         let Some(file) = s.files.get(index) else {
             return;
         };
-        let _ = nsh_core::element::open_path(&file.full_path);
+        drop(nsh_core::element::open_path(&file.full_path));
         s.status_message = StatusText::Custom(
             format!(
                 "{}{}",
@@ -628,42 +641,27 @@ pub fn open_in_system_app(index: usize) {
 }
 
 pub fn open_in_terminal(index: usize) {
-    let services = app_services();
-    state().update(|s| {
-        let Some(file) = s.files.get(index) else {
-            return;
-        };
-        let parent = file
-            .full_path
-            .parent()
-            .unwrap_or(&s.project.root)
-            .display()
-            .to_string();
-        let escaped = parent.replace('\'', "'\\''");
-        let cmd = format!("cd '{escaped}'\r");
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::Terminal;
-        if let Some(sid) = s.terminal_session_id {
-            let _ = services.terminal.write_input(sid, cmd.as_bytes());
-        } else {
-            s.pending_terminal_cd = Some(cmd);
-        }
-        s.status_message = StatusText::Custom(
-            format!("{}{parent}", nsh_core::t!("status.located_in_terminal")).into(),
-        );
-        push_log(s, format!("[terminal] cd {parent}"));
+    let dir = state().with(|s| {
+        let file = s.files.get(index)?;
+        Some(
+            file.full_path
+                .parent()
+                .unwrap_or(&s.project.root)
+                .to_owned(),
+        )
     });
+    if let Some(dir) = dir {
+        terminal::open(dir);
+        state().update(|s| {
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Terminal;
+        });
+    }
 }
 
 pub fn open_local_history_stub(index: usize, action: &'static str) {
     state().update(|s| {
         s.local_history_modal = Some((index, action.to_owned()));
-    });
-}
-
-pub fn open_git_stub(index: usize, action: &'static str) {
-    state().update(|s| {
-        s.git_modal = Some((index, action.to_owned()));
     });
 }
 
@@ -753,7 +751,10 @@ pub fn commit_rename_tab() {
         }
         for node in &mut s.tree_nodes {
             if node.file_index == Some(idx) {
-                node.id = new_rel.clone();
+                node.id = node.id.rsplit_once('/').map_or_else(
+                    || new_name.clone().into(),
+                    |(prefix, _)| format!("{prefix}/{new_name}").into(),
+                );
                 node.name = new_name.clone().into();
                 node.language = (new_lang != LanguageId::PlainText).then_some(new_lang);
             }
@@ -919,36 +920,36 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     }
     let services = app_services();
     state().update(|s| {
-        if file.is_file() {
-            if let Ok(text) = services.project.read_project_file(&file) {
-                let rel = file
-                    .strip_prefix(&s.project.root)
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| file.to_string_lossy().to_string());
-                let name = file
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-                    .to_owned();
-                let language = LanguageId::from_path(&file, &services.plugins.catalog());
-                let idx = s.files.len();
-                s.files.push(FileEntry {
-                    full_path: file.clone(),
-                    path: rel.into(),
-                    display_name: name.into(),
-                    language,
-                    content: Some(text.clone().into()),
-                    dirty: false,
-                    pinned: false,
-                });
-                s.open_tabs.push(idx);
-                s.active_file_index = Some(idx);
-                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
-                let _ = services.lsp.open_document(&file, language, &text);
-                refresh_active_lsp_analysis(&services, s);
-                s.status_message =
-                    StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
-            }
+        if file.is_file()
+            && let Ok(text) = services.project.read_project_file(&file)
+        {
+            let rel = file
+                .strip_prefix(&s.project.root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| file.to_string_lossy().to_string());
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let language = LanguageId::from_path(&file, &services.plugins.catalog());
+            let idx = s.files.len();
+            s.files.push(FileEntry {
+                full_path: file.clone(),
+                path: rel.into(),
+                display_name: name.into(),
+                language,
+                content: Some(text.clone().into()),
+                dirty: false,
+                pinned: false,
+            });
+            s.open_tabs.push(idx);
+            s.active_file_index = Some(idx);
+            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            let _ = services.lsp.open_document(&file, language, &text);
+            refresh_active_lsp_analysis(&services, s);
+            s.status_message =
+                StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
         }
     });
 }
@@ -962,8 +963,9 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
         let Some(file) = s.files.get(idx) else {
             return Vec::new();
         };
-        s.diagnostics
+        s.native_diagnostics
             .iter()
+            .chain(&s.diagnostics)
             .filter(|d| d.file == file.full_path || d.file.ends_with(file.path.as_str()))
             .cloned()
             .collect()
@@ -972,9 +974,8 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
 
 /// 读取并消费待跳转的光标行列位置（0-based）。
 pub fn take_pending_jump() -> Option<(u32, u32)> {
-    state().with(|s| s.pending_jump).and_then(|pos| {
+    state().with(|s| s.pending_jump).inspect(|_| {
         state().update(|s| s.pending_jump = None);
-        Some(pos)
     })
 }
 
@@ -1084,14 +1085,6 @@ pub fn local_history_modal() -> Option<(usize, String)> {
 
 pub fn close_local_history_modal() {
     state().update(|s| s.local_history_modal = None);
-}
-
-pub fn git_modal() -> Option<(usize, String)> {
-    state().with(|s| s.git_modal.clone())
-}
-
-pub fn close_git_modal() {
-    state().update(|s| s.git_modal = None);
 }
 
 #[cfg(test)]

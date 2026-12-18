@@ -1,0 +1,355 @@
+//! macOS system menu. Windows/Linux expose commands in the custom title bar.
+//! Use NSH roles for editing and window commands so they follow keyboard focus.
+use nsh_core::{
+    desktop::MenuRole as Role,
+    element::desktop::{MenuItem as Item, set_application_menu},
+    platform::Os,
+    prelude::*,
+};
+
+use crate::{
+    i18n::tr_string,
+    plugins,
+    store::{self, AppScreen, BottomTab, LeftToolTab, RightPanelTab, SplitDirection},
+};
+
+// AppKit may still dispatch a disabled menu item through accessibility.
+// Omit the callback as well as dimming the native item.
+fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
+    let item = Item::new(label);
+    if enabled && !crate::modals::is_open() {
+        item.on_select(run)
+    } else {
+        item.disabled(true)
+    }
+}
+
+fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item {
+    command(tr_string(key)(), enabled, run)
+}
+
+fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
+    action_if(true, key, run)
+}
+
+fn menu(key: &'static str, items: impl IntoIterator<Item = Item>) -> Item {
+    Item::submenu(tr_string(key)(), items)
+}
+
+fn application() -> Item {
+    Item::submenu(
+        "Open-DevEco",
+        [
+            Item::role(Role::About),
+            Item::separator(),
+            action("menu.settings", store::open_preferences).shortcut("mod+,"),
+            Item::separator(),
+            Item::role(Role::Hide),
+            Item::role(Role::HideOthers),
+            Item::role(Role::ShowAll),
+            Item::separator(),
+            Item::role(Role::Quit),
+        ],
+    )
+}
+
+fn file(workspace: bool, document: bool) -> Item {
+    let mut new = vec![
+        action("menu.new_project", store::open_new_project_modal),
+        action("welcome.clone_repo", store::open_clone_repo_modal),
+    ];
+    if workspace {
+        new.extend([
+            Item::separator(),
+            action("explorer.new_file", || {
+                store::begin_new_entry(String::new(), false)
+            }),
+            action("explorer.new_folder", || {
+                store::begin_new_entry(String::new(), true)
+            }),
+        ]);
+    }
+    let mut items = vec![
+        menu("menu.new", new),
+        action("menu.open_project", store::open_project_dialog).shortcut("mod+o"),
+    ];
+    let recent = store::other_recent_projects();
+    if !recent.is_empty() {
+        items.push(menu(
+            "menu.recent",
+            recent.into_iter().map(|project| {
+                command(project.path.to_string(), true, move || {
+                    store::open_recent_project(&project.path)
+                })
+            }),
+        ));
+    }
+    if workspace {
+        items.extend([
+            action("vcs.attach", store::attach_folders),
+            Item::separator(),
+            action_if(document, "menu.save_file", store::save_active_file).shortcut("mod+s"),
+            action_if(document, "editor.close_tab", store::close_active_tab).shortcut("ctrl+f4"),
+            action("menu.back_welcome", store::back_to_welcome),
+        ]);
+    }
+    menu("menu.file", items)
+}
+
+fn edit(workspace: bool) -> Item {
+    let mut items = vec![
+        Item::role(Role::Undo),
+        Item::role(Role::Redo),
+        Item::separator(),
+        Item::role(Role::Cut),
+        Item::role(Role::Copy),
+        Item::role(Role::Paste),
+        Item::separator(),
+        Item::role(Role::SelectAll),
+    ];
+    if workspace {
+        items.extend([
+            Item::separator(),
+            action("menu.find_in_files", crate::workspace::find_in_files).shortcut("mod+shift+f"),
+        ]);
+    }
+    menu("menu.edit", items)
+}
+
+fn view_menu() -> Item {
+    let mut items = vec![
+        action("tabs.project", || {
+            store::select_left_stripe_tab(LeftToolTab::Project)
+        })
+        .shortcut("mod+1"),
+    ];
+    for tab in [
+        LeftToolTab::Structure,
+        LeftToolTab::Resource,
+        LeftToolTab::Search,
+    ] {
+        items.push(action(tab.i18n_key(), move || {
+            store::select_left_stripe_tab(tab)
+        }));
+    }
+    items.push(Item::separator());
+    for tab in [
+        BottomTab::BuildOutput,
+        BottomTab::Debug,
+        BottomTab::HiLog,
+        BottomTab::Problems,
+        BottomTab::References,
+    ] {
+        items.push(action(tab.i18n_key(), move || {
+            store::select_bottom_stripe_tab(tab)
+        }));
+    }
+    items.push(
+        action("tabs.terminal", || {
+            store::select_bottom_stripe_tab(BottomTab::Terminal)
+        })
+        .shortcut("alt+f12"),
+    );
+    items.push(Item::separator());
+    for tab in [
+        RightPanelTab::Previewer,
+        RightPanelTab::Inspector,
+        RightPanelTab::Profiler,
+    ] {
+        items.push(action(tab.i18n_key(), move || {
+            store::select_right_stripe_tab(tab)
+        }));
+    }
+    menu(
+        "menu.view",
+        [
+            menu("menu.tool_windows", items),
+            action("explorer.refresh", store::refresh_workspace_tree),
+            action("menu.toggle_bottom_panel", store::toggle_bottom_panel),
+            action("menu.toggle_right_panel", store::toggle_right_panel),
+        ],
+    )
+}
+
+fn build_menu(busy: bool) -> Item {
+    let mut items = vec![
+        action_if(!busy, "menu.build_target", store::trigger_build),
+        action_if(!busy, "menu.sync_project", store::trigger_sync),
+        action_if(!busy, "menu.cycle_target", store::cycle_build_target),
+        action_if(busy, "panels.build_cancel", store::cancel_active_build),
+    ];
+    let projects = store::native::projects();
+    if !projects.is_empty() {
+        items.push(Item::separator());
+    }
+    for project in projects {
+        let entries = project.actions().map(|(action, key)| {
+            let target = project.clone();
+            action_if(!busy, key, move || store::native::start(&target, action))
+        });
+        items.push(Item::submenu(project.label.to_string(), entries));
+    }
+    menu("menu.build", items)
+}
+
+fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
+    let mut refactorings = vec![
+        action_if(
+            document,
+            "modals.rename_symbol_title",
+            store::begin_rename_symbol_at_cursor,
+        )
+        .shortcut("f2"),
+        action_if(document, "tab_menu.rename_file", || {
+            if let Some(idx) = store::active_file_index() {
+                store::begin_rename_tab(idx);
+            }
+        }),
+    ];
+    if refactor {
+        refactorings.push(action("refactor.open", store::refactor::open));
+    }
+    let run_item = |key, run: fn()| command(store::run_action_label(key).to_string(), !busy, run);
+    [
+        view_menu(),
+        menu(
+            "menu.navigate",
+            [
+                action(
+                    "modals.workspace_symbol_title",
+                    store::open_workspace_symbol_modal,
+                )
+                .shortcut("ctrl+shift+o"),
+                action_if(document, "explorer.locate_file", store::locate_active_file),
+                action_if(
+                    document,
+                    "menu.references",
+                    store::find_references_at_cursor,
+                )
+                .shortcut("shift+f12"),
+            ],
+        ),
+        menu(
+            "menu.code",
+            [
+                action_if(document, "menu.code_format", store::format_active_file)
+                    .shortcut("ctrl+alt+l"),
+                action_if(document, "menu.code_lint", store::trigger_lint),
+                action_if(
+                    document,
+                    "modals.code_actions_title",
+                    store::request_code_actions_at_cursor,
+                ),
+            ],
+        ),
+        menu("menu.refactor", refactorings),
+        build_menu(busy),
+        menu(
+            "menu.run",
+            [
+                run_item("toolbar.run", store::trigger_run),
+                run_item("toolbar.debug", store::trigger_debug),
+            ],
+        ),
+    ]
+}
+
+fn window_menu(workspace: bool, document: bool, split: bool) -> Item {
+    let mut items = vec![
+        Item::role(Role::Minimize),
+        Item::role(Role::Zoom),
+        Item::role(Role::ToggleFullScreen),
+    ];
+    if workspace {
+        items.push(Item::separator());
+        for (key, direction) in [
+            ("editor.split_right", SplitDirection::Right),
+            ("editor.split_down", SplitDirection::Down),
+        ] {
+            items.push(action_if(document, key, move || {
+                if let Some(idx) = store::active_file_index() {
+                    store::split_tab(idx, direction);
+                }
+            }));
+        }
+        items.push(action_if(split, "editor.close_split", store::close_split));
+    }
+    items.extend([Item::separator(), Item::role(Role::Close)]);
+    menu("menu.window", items)
+}
+
+pub(crate) fn install() {
+    if nsh_core::element::os() != Os::MacOs {
+        return;
+    }
+    // Do not rebuild native menus for every cursor move, log line or keypress.
+    let context = computed(|| {
+        let workspace = store::current_screen() == AppScreen::Workspace;
+        (
+            // NSH applies a locale change after the settings event. Track
+            // the language used by t! so menu titles update in that frame.
+            nsh_core::element::locale(),
+            workspace,
+            workspace && store::active_file_index().is_some(),
+            store::build_busy(),
+            store::split_mode().is_some(),
+            store::selected_module_label(),
+            store::native::projects(),
+            workspace && store::refactor::available(),
+            workspace && plugins::vcs::commit_available(),
+            store::other_recent_projects(),
+            crate::modals::is_open(),
+        )
+    });
+    effect(move || {
+        let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
+        untracked(|| {
+            // Keep menu titles in place as dialogs open. Edit and native
+            // window actions continue to target the focused child.
+            let mut bar = vec![
+                application(),
+                file(workspace, document).disabled(blocked),
+                edit(workspace && !blocked),
+            ];
+            if workspace {
+                bar.extend(
+                    workspace_menus(document, busy, refactor).map(|item| item.disabled(blocked)),
+                );
+            }
+            let mut tools = vec![
+                action("menu.sdk_manager", store::open_sdk_settings),
+                action("menu.sdk_settings", store::open_toolchain_settings),
+                action("plugins.title", plugins::open_manager),
+                action("menu.open_device_manager", store::open_device_window),
+                action("menu.refresh_devices", store::refresh_devices),
+            ];
+            if workspace {
+                tools.extend([
+                    action("menu.open_ohpm", store::open_ohpm_window),
+                    action("plugins.commands", plugins::open_palette).shortcut("mod+shift+p"),
+                ]);
+            }
+            bar.push(menu("menu.tools", tools).disabled(blocked));
+            if workspace {
+                let mut items =
+                    vec![action("vcs.open", plugins::vcs::graph::toggle).shortcut("mod+9")];
+                if git {
+                    items.push(action("vcs.commit_tab", plugins::vcs::open).shortcut("mod+k"));
+                }
+                bar.push(menu("vcs.git", items).disabled(blocked));
+            }
+            bar.push(window_menu(workspace && !blocked, document, split));
+            bar.push(
+                menu(
+                    "menu.help",
+                    [
+                        action("welcome.learn", crate::welcome::show_learn),
+                        action("welcome.diagnose", crate::welcome::show_diagnostics),
+                    ],
+                )
+                .disabled(blocked),
+            );
+            set_application_menu(bar);
+        });
+    });
+}

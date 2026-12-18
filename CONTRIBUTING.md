@@ -68,8 +68,8 @@ Open-DevEco 欢迎使用 AI 编程助手参与开发，包括完全由 AI 辅助
 - **`<area>`**：单个小写领域名，**禁止逗号拼接**多个领域（跨模块改动按主体归属择一命名），**禁止使用 `feat:`、`fix:`、`chore:`、`docs(x):` 等 Conventional Commits 前缀**：
   - Crate 名（去掉 `open-deveco-` 前缀）：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来含 `harmonyos`）
   - 单一 UI 子模块：`editor`、`terminal`、`welcome`、`ohpm`、`settings`、`theme`
-  - 横切领域：`locales`、`docs`、`ci`、`assets`
-- **`<What the change does>`**：英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 控制在约 **72 个字符**以内；描述为使用者或开发者带来了什么变化，而不是罗列修改了哪些文件。
+  - 横切领域：`locales`、`docs`、`ci`、`assets`、`workspace`
+- **`<What the change does>`**：英文祈使句，**首字母大写**，**末尾不加句号**，连同 `<area>: ` 不得超过 **72 个字符**。概括对使用者或开发者的影响。
 - **Body（可选）**：72 列换行，阐述问题背景、实现思路与权衡代价；若涉及性能热路径优化，请附带前后测试数据对比。
 
 **示例**：
@@ -82,7 +82,7 @@ editor: Keep active diagnostic visible on jump
 docs: Align README, AGENTS.md, and PR format with NSH
 ```
 
-> Pull Request 采用 Squash Merge 合入后，GitHub 会自动追加 PR 编号，例如：`lsp: Add folding ranges powered by tree-sitter-arkts (#39)`。
+每个 PR 必须通过 **Squash and merge** 合入 `main`，仅生成一个提交。合并前按 [AGENTS.md 第 5.2.1 节](./AGENTS.md#521-提交消息与合并前检查强制) 核对最终提交消息。主题行使用 PR 标题并在末尾保留一次编号，如 `lsp: Add folding ranges powered by tree-sitter-arkts (#39)`。编号不计入 72 字符限制。
 
 ---
 
@@ -90,19 +90,22 @@ docs: Align README, AGENTS.md, and PR format with NSH
 
 ### 5.1 本地必跑检查
 
-由于全工作区并发编译内存开销较大，本地所有 `cargo` 命令请默认附加 `-j 1`：
+[GitHub Actions](./.github/workflows/ci.yml) 在每个 PR 和推送到 `main` 时检查全仓格式，并在 Linux、macOS 和 Windows 上运行 Clippy。任何格式差异或 Clippy 警告都会使对应检查失败。若本地工具链与 CI 不同，可在 `cargo` 后加上工作流中的工具链版本（如 `cargo +1.100.0 fmt --all -- --check`）复现检查。
+
+全工作区编译内存开销较大，本地编译、测试及 Clippy 默认使用 `-j 1`。
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
 cargo check --workspace --tests -j 1
 cargo test --workspace -j 1 -- --test-threads=1
-cargo clippy --workspace --all-targets -j 1
 cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 ```
 
 ### 5.2 UI 与多语言改动要求
 
 - **四语言同步**：改动界面可见文案时，同步更新 `locales/zh-CN.yaml`、`locales/en.yaml`、`locales/zh-TW.yaml` 与 `locales/ru.yaml`。
-- **界面截图**：凡改变可见 UI 或交互状态的 PR，必须在 [PR 模板](./.github/pull_request_template.md) 的 `## Screenshot` 中提供 `macOS` / `Windows` / `Linux`（至少实际验证的平台）Before / After 截图或录屏。
+- **评审材料**：本地验证记录和本次改动的评审说明只写入 PR。界面或交互变更需在 [PR 模板](./.github/pull_request_template.md) 的 `## Screenshot` 中以 GitHub 附件提供实际验证平台的 Before / After 截图或录屏。材料存放在仓库外，禁止提交或写入项目文档。附件上传受限时在 PR 中注明。
 - **独立模块回归与文档**：后端改动可先运行 `cargo test -p <crate-name> -j 1`；如改变模块职责、架构或依赖，须同步更新 [docs/README.md](./docs/README.md) 下的对应文档、[PLAN.md](./PLAN.md) 与 [DEPENDENCIES.md](./DEPENDENCIES.md)。
 
 ### 5.3 PR 评审顺序

@@ -23,7 +23,12 @@ pub fn log_level() -> LogRecordLevel {
 
 pub fn log_dir_summary() -> SharedString {
     let dir = app_services().log.log_dir();
-    format!("{}{}", nsh_core::t!("welcome.log_dir_prefix"), dir.display()).into()
+    format!(
+        "{}{}",
+        nsh_core::t!("welcome.log_dir_prefix"),
+        dir.display()
+    )
+    .into()
 }
 
 pub fn set_log_level(level: LogRecordLevel) {
@@ -170,6 +175,14 @@ pub fn detect_toolchain_draft() {
 }
 
 pub fn save_toolchain_modal() {
+    persist_toolchain(true);
+}
+
+pub(crate) fn apply_toolchain_draft() {
+    persist_toolchain(false);
+}
+
+fn persist_toolchain(close: bool) {
     let services = app_services();
     let draft = state().with(|s| s.toolchain_draft.clone());
     match services.project.save_toolchain_settings(&draft) {
@@ -177,9 +190,10 @@ pub fn save_toolchain_modal() {
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
+            native::prepare(false);
             state().update(|s| {
                 s.toolchain = draft;
-                s.show_settings_modal = false;
+                s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
@@ -195,75 +209,4 @@ pub fn save_toolchain_modal() {
             });
         }
     }
-}
-
-pub fn ensure_terminal_session(cols: u16, rows: u16) -> Option<u64> {
-    if let Some(existing) = state().with(|s| s.terminal_session_id) {
-        return Some(existing);
-    }
-    let services = app_services();
-    let (cwd, pending_cd) = state().with(|s| (s.project.root.clone(), s.pending_terminal_cd.clone()));
-    match services.terminal.open_session(&cwd, cols, rows) {
-        Ok(sid) => {
-            if let Some(cmd) = pending_cd {
-                let _ = services.terminal.write_input(sid, cmd.as_bytes());
-            }
-            state().update(|s| {
-                s.terminal_session_id = Some(sid);
-                s.pending_terminal_cd = None;
-                s.terminal_status =
-                    StatusText::Custom(format!("PTY #{sid} ({})", cwd.display()).into());
-            });
-            Some(sid)
-        }
-        Err(err) => {
-            log::error!("Failed to initialize embedded PTY terminal: {err}");
-            state().update(|s| {
-                s.terminal_status = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("status.pty_unavailable")).into(),
-                );
-            });
-            None
-        }
-    }
-}
-
-pub fn write_terminal_input(data: &[u8]) {
-    let Some(sid) = ensure_terminal_session(80, 24) else {
-        return;
-    };
-    let _ = app_services().terminal.write_input(sid, data);
-}
-
-pub fn resize_terminal(cols: u16, rows: u16) {
-    if let Some(sid) = state().with(|s| s.terminal_session_id) {
-        let _ = app_services().terminal.resize_session(sid, cols, rows);
-    }
-}
-
-pub fn drain_terminal_output() -> Vec<u8> {
-    let Some(sid) = state().with(|s| s.terminal_session_id) else {
-        return Vec::new();
-    };
-    app_services()
-        .terminal
-        .drain_output(sid)
-        .unwrap_or_default()
-}
-
-pub fn restart_terminal_session() {
-    let services = app_services();
-    let old = state().with(|s| s.terminal_session_id);
-    if let Some(sid) = old {
-        let _ = services.terminal.close_session(sid);
-    }
-    state().update(|s| {
-        s.terminal_session_id = None;
-        s.terminal_status = StatusText::Key("status.terminal_restarting");
-    });
-    let _ = ensure_terminal_session(80, 24);
-}
-
-pub fn terminal_status() -> SharedString {
-    state().with(|s| s.terminal_status.resolve())
 }

@@ -381,16 +381,12 @@ pub fn previewer_body() -> impl IntoElement {
         .child(when(
             move || preview_snapshot().is_some_and(|s| !s.notes.is_empty()),
             || {
-                text(move || {
-                    preview_snapshot()
-                        .map(|s| s.notes)
-                        .unwrap_or_default()
-                })
-                .w_full()
-                .min_w(px(0.0))
-                .text_size(px(11.0))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground)
+                text(move || preview_snapshot().map(|s| s.notes).unwrap_or_default())
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_size(px(11.0))
+                    .line_height(LineHeight::Normal)
+                    .text_color(move || theme().muted_foreground)
             },
         ))
 }
@@ -605,7 +601,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             } else {
                 node.label
             };
-            let size_pt = font_size.map(|s| (s * 0.68).clamp(10.0, 21.0)).unwrap_or(12.5);
+            let size_pt = font_size
+                .map(|s| (s * 0.68).clamp(10.0, 21.0))
+                .unwrap_or(12.5);
             let fg = font_color.unwrap_or_else(|| match bg_color {
                 Some(bg) if bg.luminance() < 0.35 => white(),
                 _ => hsla(0.58, 0.34, 0.14, 1.0),
@@ -659,7 +657,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             if children.is_empty() {
                 btn = btn.child(
                     text(label)
-                        .text_size(px(font_size.map(|s| (s * 0.72).clamp(10.5, 16.0)).unwrap_or(12.0)))
+                        .text_size(px(font_size
+                            .map(|s| (s * 0.72).clamp(10.5, 16.0))
+                            .unwrap_or(12.0)))
                         .line_height(LineHeight::Normal)
                         .font_weight(font_weight.unwrap_or(FontWeight::MEDIUM))
                         .text_color(fg),
@@ -722,8 +722,12 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             .bg(bg_color.unwrap_or_else(|| hsla(0.58, 0.14, 0.82, 1.0)))
             .into_element(),
         "Progress" | "LoadingProgress" => {
-            let pct = extract_progress_percent(&node.label)
-                .unwrap_or(if kind == "LoadingProgress" { 38.0 } else { 55.0 });
+            let pct =
+                extract_progress_percent(&node.label).unwrap_or(if kind == "LoadingProgress" {
+                    38.0
+                } else {
+                    55.0
+                });
             let bar_fg = bg_color.unwrap_or_else(|| hsla(0.61, 0.92, 0.50, 1.0));
             view()
                 .w_full()
@@ -923,18 +927,14 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .flex_col()
                 .gap_1()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            text(tag_text)
-                                .truncate()
-                                .text_size(px(9.5))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(hsla(0.60, 0.34, 0.42, 1.0)),
-                        ),
+                    view().flex_row().items_center().gap_1().child(
+                        text(tag_text)
+                            .truncate()
+                            .text_size(px(9.5))
+                            .line_height(LineHeight::Normal)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(hsla(0.60, 0.34, 0.42, 1.0)),
+                    ),
                 )
                 .child(body)
                 .into_element()
@@ -1011,10 +1011,10 @@ fn prop_font_weight(props: &[(String, String)]) -> Option<FontWeight> {
 
 fn prop_color(props: &[(String, String)], names: &[&str]) -> Option<Hsla> {
     for name in names {
-        if let Some(raw) = prop_val(props, name) {
-            if let Some(c) = parse_arkui_color(raw) {
-                return Some(c);
-            }
+        if let Some(raw) = prop_val(props, name)
+            && let Some(c) = parse_arkui_color(raw)
+        {
+            return Some(c);
         }
     }
     None
@@ -1039,25 +1039,25 @@ fn parse_arkui_color(raw: &str) -> Option<Hsla> {
         _ => {}
     }
     // ArkUI `#AARRGGBB` 8-digit hex
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if let (Ok(a), Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&hex[0..2], 16),
-                u8::from_str_radix(&hex[2..4], 16),
-                u8::from_str_radix(&hex[4..6], 16),
-                u8::from_str_radix(&hex[6..8], 16),
-            ) {
-                return Some(
-                    Rgba {
-                        r: r as f32 / 255.0,
-                        g: g as f32 / 255.0,
-                        b: b as f32 / 255.0,
-                        a: a as f32 / 255.0,
-                    }
-                    .to_hsla(),
-                );
+    if let Some(hex) = trimmed.strip_prefix('#')
+        && hex.len() == 8
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && let (Ok(a), Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[0..2], 16),
+            u8::from_str_radix(&hex[2..4], 16),
+            u8::from_str_radix(&hex[4..6], 16),
+            u8::from_str_radix(&hex[6..8], 16),
+        )
+    {
+        return Some(
+            Rgba {
+                r: r as f32 / 255.0,
+                g: g as f32 / 255.0,
+                b: b as f32 / 255.0,
+                a: a as f32 / 255.0,
             }
-        }
+            .to_hsla(),
+        );
     }
     trimmed.parse::<Hsla>().ok()
 }
@@ -1066,14 +1066,16 @@ fn extract_object_prop(label: &str, key: &str) -> Option<String> {
     let idx = label.find(key)?;
     let after = &label[idx + key.len()..];
     let after_colon = after.trim_start().strip_prefix(':')?.trim_start();
-    if let Some(q) = after_colon.chars().next().filter(|c| *c == '\'' || *c == '"') {
+    if let Some(q) = after_colon
+        .chars()
+        .next()
+        .filter(|c| *c == '\'' || *c == '"')
+    {
         let rest = &after_colon[q.len_utf8()..];
         let end = rest.find(q)?;
         return Some(rest[..end].to_owned());
     }
-    let end = after_colon
-        .find(|c: char| c == ',' || c == '}')
-        .unwrap_or(after_colon.len());
+    let end = after_colon.find([',', '}']).unwrap_or(after_colon.len());
     let val = after_colon[..end].trim();
     (!val.is_empty()).then(|| val.to_owned())
 }

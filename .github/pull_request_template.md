@@ -1,5 +1,7 @@
 Closes #[issue number]
 
+<!-- Keep run-specific results and review materials in this PR. Upload screenshots and recordings as GitHub attachments. Do not commit these files or add the review record to project documentation. -->
+
 ## Description
 
 Describe in English the changes made in this pull request and the problem it solves.
@@ -37,9 +39,10 @@ For changes to a hot path (editor rendering/highlighting, LSP parse/lint, worksp
 Describe the checks and reproduction steps you ran to verify your changes:
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
 cargo check --workspace --tests -j 1
 cargo test --workspace -j 1 -- --test-threads=1
-cargo clippy --workspace --all-targets -j 1
 cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 ```
 
@@ -48,6 +51,7 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 - [ ] I have read [CONTRIBUTING](../CONTRIBUTING.md) and [AGENTS](../AGENTS.md) and followed all architecture boundaries (`open-deveco-core` isolation, no CLI/LSP protocol logic in `crates/ui`, GPL-3.0 compatibility).
 - [ ] PR title follows `<area>: <What the change does>` (single lowercase area, imperative English sentence, no `feat:`/`fix:`/`chore:` prefix, no trailing period).
 - [ ] Reviewed all changes in this PR and verified any AI-generated code is accurate, root-cause focused, and free of unrelated cleanup.
+- [ ] Passed the workspace formatting and Clippy checks above with no warnings.
 - [ ] Passed `cargo check --workspace --tests -j 1`, `cargo test --workspace -j 1 -- --test-threads=1`, and `./target/debug/open-deveco --headless`.
 - [ ] Synchronized all four locale files (`locales/{zh-CN,en,zh-TW,ru}.yaml`) if user-facing UI strings changed.
 - [ ] Updated `docs/` (`module-*.md` / `phase-*.md`), `PLAN.md`, or `DEPENDENCIES.md` if module interfaces, phases, or dependencies changed.

@@ -16,15 +16,16 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
             for (idx, raw_line) in content.lines().enumerate() {
                 let indent = raw_line.chars().take_while(|c| *c == ' ').count();
                 let trimmed = raw_line.trim();
-                if indent <= 4 && trimmed.starts_with('"') {
-                    if let Some((key, _)) = trimmed[1..].split_once('"') {
-                        symbols.push(OutlineSymbol {
-                            name: key.to_owned(),
-                            kind: "key".to_owned(),
-                            line: (idx + 1) as u32,
-                            depth: usize::from(indent >= 2),
-                        });
-                    }
+                if indent <= 4
+                    && trimmed.starts_with('"')
+                    && let Some((key, _)) = trimmed[1..].split_once('"')
+                {
+                    symbols.push(OutlineSymbol {
+                        name: key.to_owned(),
+                        kind: "key".to_owned(),
+                        line: (idx + 1) as u32,
+                        depth: usize::from(indent >= 2),
+                    });
                 }
             }
         }
@@ -57,7 +58,10 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
                     continue;
                 }
 
-                let decl = trimmed.strip_prefix("export default ").or_else(|| trimmed.strip_prefix("export ")).unwrap_or(trimmed);
+                let decl = trimmed
+                    .strip_prefix("export default ")
+                    .or_else(|| trimmed.strip_prefix("export "))
+                    .unwrap_or(trimmed);
                 if let Some((kw, name)) = parse_type_decl(decl) {
                     let kind = if pending_decorators.is_empty() {
                         kw.to_owned()
@@ -74,7 +78,11 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
                     pending_decorators.clear();
                 } else if let Some(fn_name) = parse_fn_decl(decl) {
                     let kind = if pending_decorators.is_empty() {
-                        if in_type_scope { "method".to_owned() } else { "function".to_owned() }
+                        if in_type_scope {
+                            "method".to_owned()
+                        } else {
+                            "function".to_owned()
+                        }
                     } else {
                         format!("{} method", pending_decorators.join(" "))
                     };
@@ -97,17 +105,17 @@ pub fn extract_outline(file_path: &Path, content: &str) -> CoreResult<Vec<Outlin
 
 fn parse_type_decl(line: &str) -> Option<(&'static str, String)> {
     for kw in ["struct", "class", "interface", "enum"] {
-        if let Some(rest) = line.strip_prefix(kw) {
-            if rest.starts_with(char::is_whitespace) {
-                let ident = rest
-                    .trim_start()
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .next()
-                    .unwrap_or("")
-                    .to_owned();
-                if !ident.is_empty() {
-                    return Some((kw, ident));
-                }
+        if let Some(rest) = line.strip_prefix(kw)
+            && rest.starts_with(char::is_whitespace)
+        {
+            let ident = rest
+                .trim_start()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            if !ident.is_empty() {
+                return Some((kw, ident));
             }
         }
     }
@@ -145,12 +153,7 @@ fn parse_fn_decl(line: &str) -> Option<String> {
             .strip_prefix("private ")
             .or_else(|| line.strip_prefix("public "))
             .unwrap_or(line);
-        let ident = stripped
-            .split('(')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+        let ident = stripped.split('(').next().unwrap_or("").trim().to_owned();
         if !ident.is_empty() && ident.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return Some(ident);
         }

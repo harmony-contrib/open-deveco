@@ -28,6 +28,11 @@ fn every_bundled_parser_loads_without_a_language_server() {
         ("main.js", "const count = 42;"),
         ("main.c", "int main() { return 0; }"),
         ("main.cpp", "class Test {};"),
+        (
+            "hello.cj",
+            "@Interop[ArkTS] public func greet(): String { return \"世界\" }",
+        ),
+        ("CMakeLists.txt", "project(demo)"),
         ("lib.rs", "fn main() {}"),
         ("one.json", r#"{"count":1}"#),
         ("two.json5", "{ // comment\n title: 'Hello', }"),

@@ -11,6 +11,7 @@
 | `arkts` | `.ets`，使用 tree-sitter-arkts 和 [oxk-zed 177d6cc 的高亮规则](../crates/syntax/queries/arkts/highlights.scm)（[MIT](../crates/syntax/queries/arkts/LICENSE)） |
 | `typescript`、`tsx`、`javascript`、`jsx` | `.ts`、`.mts`、`.cts`、`.tsx`、`.js`、`.mjs`、`.cjs`、`.jsx` |
 | `c`、`cpp`、`rust`、`go`、`java`、`python` | `.c`、`.h`、`.cpp`、`.rs`、`.go`、`.java`、`.py` 等 |
+| `cangjie`、`cmake` | [仓颉](../crates/syntax/queries/cangjie/grammar.json) 与 [CMake](../crates/syntax/queries/cmake/grammar.json) 使用内置 TextMate 词法规则，覆盖 `.cj`、`CMakeLists.txt` 和 `.cmake` |
 | `json`、`json5`、`yaml` | JSON 使用专门的解析器。JSON5 和 JSONC 用 JavaScript 对象语法着色，由语言服务校验配置 |
 | `html`、`css`、`bash` | `.html`、`.css`、`.sh` 和 `.bash`。HTML 内的 script 和 style 使用独立查询 |
 

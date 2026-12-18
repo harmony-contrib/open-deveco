@@ -31,24 +31,24 @@ pub fn goto_definition_local(
     }
 
     let word = extract_word_at(content, pos)?;
-    if let Some(spec) = find_imported_specifier_for_symbol(content, &word) {
-        if let Some(target_file) = resolve_import_file(current_path, &spec, open_docs) {
-            if let Some(target_text) = load_doc_text(&target_file, open_docs) {
-                let target_docs = [(target_file.clone(), target_text)];
-                for sym in collect_workspace_symbols(&target_docs) {
-                    if sym.name == word {
-                        return Some(LocationLink {
-                            file: sym.file,
-                            range: sym.range,
-                        });
-                    }
+    if let Some(spec) = find_imported_specifier_for_symbol(content, &word)
+        && let Some(target_file) = resolve_import_file(current_path, &spec, open_docs)
+    {
+        if let Some(target_text) = load_doc_text(&target_file, open_docs) {
+            let target_docs = [(target_file.clone(), target_text)];
+            for sym in collect_workspace_symbols(&target_docs) {
+                if sym.name == word {
+                    return Some(LocationLink {
+                        file: sym.file,
+                        range: sym.range,
+                    });
                 }
             }
-            return Some(LocationLink {
-                file: target_file,
-                range: TextRange::default(),
-            });
         }
+        return Some(LocationLink {
+            file: target_file,
+            range: TextRange::default(),
+        });
     }
 
     let mut docs = vec![(current_path.to_path_buf(), content.to_owned())];

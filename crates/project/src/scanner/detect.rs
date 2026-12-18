@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use open_deveco_core::{CoreError, CoreResult, ModuleInfo, ModuleKind, ProjectInfo};
+use open_deveco_core::{
+    CoreError, CoreResult, ModuleInfo, ModuleKind, ProjectInfo, ProjectTemplateKind,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -17,6 +19,7 @@ struct AppScopeJson5 {
 #[serde(rename_all = "camelCase")]
 struct AppScopeInner {
     bundle_name: Option<String>,
+    bundle_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +83,31 @@ struct ModuleAbility {
     name: String,
 }
 
+/// Only inspect the markers used by the bundled templates. A missing or
+/// unrecognized directory keeps the generic folder badge.
+pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> {
+    use ProjectTemplateKind::*;
+    if parse_json5::<AppScopeJson5>(&root.join("AppScope/app.json5"))
+        .and_then(|scope| scope.app?.bundle_type)
+        .as_deref()
+        == Some("atomicService")
+    {
+        return Some(AtomicService);
+    }
+    for (path, kind) in [
+        ("native/Cargo.toml", RustNative),
+        ("entry/src/main/cangjie/cjpm.toml", CangjieInterop),
+        ("entry/src/main/cpp/CMakeLists.txt", NativeCpp),
+    ] {
+        if root.join(path).is_file() {
+            return Some(kind);
+        }
+    }
+    root.join("entry/src/main/ets")
+        .is_dir()
+        .then_some(EmptyAbility)
+}
+
 /// 识别并解析本地鸿蒙 / OpenHarmony 工程配置。
 pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if !workspace_root.exists() || !workspace_root.is_dir() {
@@ -125,7 +153,9 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
         .and_then(|products| products.into_iter().next())
         .map(|p| {
             (
-                p.compile_sdk_version.as_ref().and_then(json_value_as_string),
+                p.compile_sdk_version
+                    .as_ref()
+                    .and_then(json_value_as_string),
                 p.compatible_sdk_version
                     .as_ref()
                     .and_then(json_value_as_string),
@@ -139,9 +169,7 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
 
     mods.into_iter()
         .map(|m| {
-            let rel = m
-                .src_path
-                .unwrap_or_else(|| format!("./{}", m.name));
+            let rel = m.src_path.unwrap_or_else(|| format!("./{}", m.name));
             let module_root = root.join(rel.trim_start_matches("./"));
             let mut targets: Vec<String> = m
                 .targets
@@ -168,8 +196,9 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
 }
 
 fn parse_module_metadata(module_root: &Path) -> (ModuleKind, Vec<String>, Vec<String>) {
-    let inner = parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
-        .and_then(|m| m.module);
+    let inner =
+        parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
+            .and_then(|m| m.module);
     let Some(inner) = inner else {
         return (ModuleKind::Entry, Vec::new(), Vec::new());
     };

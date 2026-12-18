@@ -2,12 +2,15 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use nsh_core::{element::ImageSrc, prelude::*};
-use open_deveco_core::plugin::{Catalog, Extension};
+use open_deveco_core::{
+    LanguageId,
+    plugin::{Catalog, Extension},
+};
 use serde_json::Value;
 
 use crate::{
     controls::menu_action,
-    icons::{Lucide, PathIcon},
+    icons::{Lucide, PathIcon, Tone, dir_icon_for_name, file_icon_for_path},
 };
 
 use super::controller::{Page, show, workbench};
@@ -71,14 +74,16 @@ impl Rule {
         Some(Self { glyph, tint })
     }
 
-    fn image(&self) -> (ImageSrc, Option<AdaptiveColor>) {
+    fn image(&self) -> (ImageSrc, Tone) {
         let source = match &self.glyph {
             Glyph::Named(name) => name.source(),
             Glyph::Custom(icon) => icon.source(),
         };
-        let tint = self.tint.or_else(|| {
-            matches!(self.glyph, Glyph::Named(Lucide::Braces)).then_some(crate::theme::WARNING)
-        });
+        let tint = match self.tint {
+            Some(value) => Tone::Custom(value),
+            None if matches!(self.glyph, Glyph::Named(Lucide::Braces)) => Tone::Data,
+            None => Tone::Neutral,
+        };
         (source, tint)
     }
 }
@@ -146,59 +151,50 @@ impl FileIcons {
     fn resolve(
         &self,
         name: &str,
-        fallback: Lucide,
+        language: Option<LanguageId>,
         expanded: Option<bool>,
-    ) -> (ImageSrc, Option<AdaptiveColor>) {
-        let (rule, default) = if let Some(open) = expanded {
-            let pair = self.folders.get(name).or_else(|| self.folders.get("*"));
-            (
-                pair.map(|states| &states[usize::from(open)]),
-                if open {
-                    Lucide::FolderOpen
-                } else {
-                    Lucide::Folder
-                },
-            )
-        } else {
-            (self.lookup(name), fallback)
-        };
-        rule.map(Rule::image).unwrap_or_else(|| {
-            Rule {
-                glyph: Glyph::Named(default),
-                tint: None,
+    ) -> (ImageSrc, Tone) {
+        let fallback = if let Some(open) = expanded {
+            if let Some(pair) = self.folders.get(name).or_else(|| self.folders.get("*")) {
+                return pair[usize::from(open)].image();
             }
-            .image()
-        })
+            dir_icon_for_name(name, !open)
+        } else {
+            if let Some(rule) = self.lookup(name) {
+                return rule.image();
+            }
+            file_icon_for_path(name, language)
+        };
+        (fallback.glyph.source(), fallback.tone)
     }
 }
 
-/// Both editor tabs and the tree subscribe to the same generation-scoped
-/// index. No file content is read and custom SVG is generated only on a hit.
+/// One reactive binding for tabs, Git changes and the tree. Plugin rules
+/// take precedence over built-in filename, extension and language mappings.
 pub(crate) fn file_icon(
     name: impl Fn() -> SharedString + 'static,
-    fallback: Lucide,
+    language: Option<LanguageId>,
     expanded: Option<Memo<bool>>,
-    tint: impl Fn(Option<AdaptiveColor>) -> Hsla + 'static,
 ) -> impl IntoElement {
-    let image = icon_binding(workbench, name, fallback, expanded);
+    let image = icon_binding(workbench, name, language, expanded);
     svg(move || image.get().0)
-        .w(px(13.5))
-        .h(px(13.5))
+        .w(px(15.))
+        .h(px(15.))
         .flex_shrink_0()
-        .text_color(move || tint(image.with(|(_, tint)| *tint)))
+        .text_color(move || color(image.with(|(_, tint)| tint.color())))
 }
 
 fn icon_binding(
     index: impl Fn() -> Arc<Workbench> + 'static,
     name: impl Fn() -> SharedString + 'static,
-    fallback: Lucide,
+    language: Option<LanguageId>,
     expanded: Option<Memo<bool>>,
-) -> Memo<(ImageSrc, Option<AdaptiveColor>)> {
+) -> Memo<(ImageSrc, Tone)> {
     let name = computed(name);
     computed(move || {
         index()
             .icons
-            .resolve(&name.get(), fallback, expanded.map(|open| open.get()))
+            .resolve(&name.get(), language, expanded.map(|open| open.get()))
     })
 }
 
@@ -375,18 +371,24 @@ mod tests {
         };
         assert!(Arc::ptr_eq(file, named));
         assert_eq!(
-            icons.resolve("src", Lucide::FileCode, None).0,
-            Lucide::FileCode.source()
+            icons.resolve("src", Some(LanguageId::ArkTs), None).0,
+            Lucide::FileCodeCorner.source()
         );
         assert_eq!(
-            icons.resolve("other.ets", Lucide::FileCode, Some(true)).0,
+            icons.resolve("other.ets", None, Some(true)).0,
             Lucide::FolderOpen.source()
         );
-        let folded = icons.resolve("src", Lucide::FileCode, Some(false));
-        let expanded = icons.resolve("src", Lucide::FileCode, Some(true));
+        let folded = icons.resolve("src", None, Some(false));
+        let expanded = icons.resolve("src", None, Some(true));
         assert_ne!(folded.0, expanded.0);
-        assert_eq!(folded.1, Some(AdaptiveColor::rgb(0x118877, 0x118877)));
-        assert_eq!(expanded.1, Some(AdaptiveColor::rgb(0x2244aa, 0x2244aa)));
+        assert_eq!(
+            folded.1,
+            Tone::Custom(AdaptiveColor::rgb(0x118877, 0x118877))
+        );
+        assert_eq!(
+            expanded.1,
+            Tone::Custom(AdaptiveColor::rgb(0x2244aa, 0x2244aa))
+        );
     }
 
     #[component]
@@ -402,11 +404,11 @@ mod tests {
                 empty.clone()
             }
         };
-        let file = icon_binding(index.clone(), || "main.ets".into(), Lucide::FileCode, None);
+        let file = icon_binding(index.clone(), || "main.ets".into(), None, None);
         let folder = icon_binding(
             index,
             || "src".into(),
-            Lucide::Folder,
+            None,
             Some(computed(move || opened.get())),
         );
         view()
@@ -425,10 +427,11 @@ mod tests {
             .child(svg(move || folder.get().0).w(px(16.0)).h(px(16.0)))
             .child(text(move || {
                 let (glyph, tint) = folder.get();
-                if file.get().0 == Lucide::FileCode.source() && glyph == Lucide::FolderOpen.source()
+                if file.get().0 == Lucide::FileCodeCorner.source()
+                    && glyph == Lucide::FolderOpen.source()
                 {
                     "Built-in icons"
-                } else if tint == Some(AdaptiveColor::rgb(0x2244aa, 0x2244aa)) {
+                } else if tint == Tone::Custom(AdaptiveColor::rgb(0x2244aa, 0x2244aa)) {
                     "Custom expanded"
                 } else {
                     "Custom folded"

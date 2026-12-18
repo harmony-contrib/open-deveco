@@ -264,7 +264,10 @@ fn rotate_log_files(base_path: &Path, max_rotated: usize) -> CoreResult<()> {
     if max_rotated == 0 {
         if base_path.exists() {
             fs::remove_file(base_path).map_err(|err| {
-                CoreError::Internal(format!("failed to reset log file {}: {err}", base_path.display()))
+                CoreError::Internal(format!(
+                    "failed to reset log file {}: {err}",
+                    base_path.display()
+                ))
             })?;
         }
         return Ok(());
@@ -324,10 +327,9 @@ fn write_line_to_file(inner: &mut LoggerInner, date: &str, line: &str) -> CoreRe
     }
 
     if inner.config.max_file_bytes > 0 {
-        let should_rotate = inner
-            .active
-            .as_ref()
-            .is_some_and(|a| a.written_bytes > 0 && a.written_bytes + incoming_bytes > inner.config.max_file_bytes);
+        let should_rotate = inner.active.as_ref().is_some_and(|a| {
+            a.written_bytes > 0 && a.written_bytes + incoming_bytes > inner.config.max_file_bytes
+        });
         if should_rotate {
             if let Some(mut old) = inner.active.take() {
                 let _ = old.writer.flush();
@@ -348,10 +350,16 @@ fn write_line_to_file(inner: &mut LoggerInner, date: &str, line: &str) -> CoreRe
         .as_mut()
         .ok_or_else(|| CoreError::Internal("missing active log writer".to_owned()))?;
     writeln!(active.writer, "{line}").map_err(|err| {
-        CoreError::Internal(format!("failed to write to log file {}: {err}", active.path.display()))
+        CoreError::Internal(format!(
+            "failed to write to log file {}: {err}",
+            active.path.display()
+        ))
     })?;
     active.writer.flush().map_err(|err| {
-        CoreError::Internal(format!("failed to flush log file {}: {err}", active.path.display()))
+        CoreError::Internal(format!(
+            "failed to flush log file {}: {err}",
+            active.path.display()
+        ))
     })?;
     active.written_bytes += incoming_bytes;
     Ok(())

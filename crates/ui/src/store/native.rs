@@ -1,0 +1,283 @@
+//! Native builds share the workspace output bar and stop button with Hvigor.
+//! Each run owns a channel. Dropping it on workspace close invalidates late events.
+use super::*;
+use open_deveco_core::{
+    CoreResult, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NativeProject {
+    pub language: LanguageId,
+    pub label: SharedString,
+    root: PathBuf,
+}
+
+impl NativeProject {
+    pub(crate) fn actions(&self) -> impl Iterator<Item = (LanguageBuildAction, &'static str)> {
+        use LanguageBuildAction::{Build, Clean, Test};
+        [
+            (Build, "menu.native_build"),
+            (Test, "menu.native_test"),
+            (Clean, "menu.native_clean"),
+        ]
+        .into_iter()
+        .filter(|(action, _)| *action != Test || self.language == LanguageId::Cangjie)
+    }
+}
+
+fn project(entry: &FileEntry) -> Option<NativeProject> {
+    let language = match entry.full_path.file_name()?.to_str()? {
+        "cjpm.toml" => LanguageId::Cangjie,
+        "Cargo.toml" => LanguageId::Rust,
+        "CMakeLists.txt" => LanguageId::Cpp,
+        _ => return None,
+    };
+    Some(NativeProject {
+        language,
+        label: entry.path.clone(),
+        root: entry.full_path.parent()?.to_owned(),
+    })
+}
+
+pub(super) fn index(files: &[FileEntry]) -> Vec<NativeProject> {
+    files.iter().filter_map(project).collect()
+}
+
+pub(crate) fn projects() -> Vec<NativeProject> {
+    state().with(|s| s.native_projects.clone())
+}
+
+pub(super) fn prepare(reload_cpp: bool) {
+    let (root, languages) = state().with(|s| {
+        (
+            s.project.root.clone(),
+            s.native_projects
+                .iter()
+                .map(|p| p.language)
+                .collect::<Vec<_>>(),
+        )
+    });
+    app_services()
+        .lsp
+        .prepare_native(&root, &languages, reload_cpp);
+}
+
+enum Event {
+    Line(String),
+    Done(CoreResult<LanguageBuildReport>),
+}
+
+#[derive(Clone)]
+pub(super) struct Job {
+    cancel: Arc<AtomicBool>,
+    events: Arc<Mutex<Receiver<Event>>>,
+    language: LanguageId,
+}
+
+pub(super) fn cancel() -> bool {
+    state().with(|s| {
+        s.native_job.as_ref().is_some_and(|job| {
+            job.cancel.store(true, Ordering::Release);
+            true
+        })
+    })
+}
+
+pub(super) fn reset(s: &mut IdeState) {
+    if let Some(job) = s.native_job.take() {
+        job.cancel.store(true, Ordering::Release);
+        s.build_busy = false;
+    }
+    s.native_projects.clear();
+    s.native_diagnostics.clear();
+}
+
+pub(crate) fn start(project: &NativeProject, action: LanguageBuildAction) {
+    let services = app_services();
+    let tool = match project.language {
+        LanguageId::Cangjie => services.cj.clone(),
+        LanguageId::Cpp => services.cpp.clone(),
+        LanguageId::Rust => services.rs.clone(),
+        _ => return,
+    };
+    let Some(settings) = state().with(|s| {
+        (!s.build_busy && s.native_projects.contains(project)).then(|| s.toolchain.clone())
+    }) else {
+        return;
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(512);
+    let root = project.root.clone();
+    state().update(|s| {
+        s.build_busy = true;
+        s.native_job = Some(Job {
+            cancel: cancel.clone(),
+            events: Arc::new(Mutex::new(rx)),
+            language: project.language,
+        });
+        s.native_diagnostics.clear();
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Custom(
+            format!("{}{}", nsh_core::t!("status.building"), project.label).into(),
+        );
+        push_log(s, format!("[{action:?}] {}", root.display()));
+    });
+    crate::plugins::build_started("build");
+    std::thread::spawn(move || {
+        let mut job = LanguageBuildRequest {
+            root: &root,
+            toolchain: &settings,
+            cancel: &cancel,
+            output: &mut |line| {
+                let _ = tx.send(Event::Line(line));
+            },
+        };
+        let result = tool.run(action, &mut job);
+        let _ = tx.send(Event::Done(result));
+    });
+}
+
+pub(super) fn poll() {
+    let Some(job) = state().with(|s| s.native_job.clone()) else {
+        return;
+    };
+    let mut lines = Vec::new();
+    let mut finished = None;
+    let rx = job.events.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..256 {
+        match rx.try_recv() {
+            Ok(Event::Line(line)) => lines.push(line),
+            Ok(Event::Done(result)) => {
+                finished = Some(result);
+                break;
+            }
+            Err(mpsc::TryRecvError::Empty) => break,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                finished = Some(Err(open_deveco_core::CoreError::Internal(
+                    "native build worker stopped".into(),
+                )));
+                break;
+            }
+        }
+    }
+    drop(rx);
+    if lines.is_empty() && finished.is_none() {
+        return;
+    }
+    if let Some(result) = &finished {
+        crate::plugins::build_finished(result.as_ref().is_ok_and(|r| r.success), false);
+        if job.language == LanguageId::Cpp && result.is_ok() {
+            prepare(true);
+        }
+    }
+    state().update(|s| {
+        for line in lines {
+            push_log(s, line);
+        }
+        let Some(result) = finished else { return };
+        s.native_job = None;
+        s.build_busy = false;
+        let success = result.as_ref().is_ok_and(|r| r.success);
+        s.status_message = StatusText::Key(if job.cancel.load(Ordering::Acquire) {
+            "status.build_cancelled"
+        } else if success {
+            "status.build_finished"
+        } else {
+            "status.build_failed"
+        });
+        match result {
+            Ok(report) => {
+                for file in report.artifacts {
+                    push_log(
+                        s,
+                        format!(
+                            "{}{}",
+                            nsh_core::t!("status.built_artifact"),
+                            file.display()
+                        ),
+                    );
+                }
+                s.native_diagnostics = report.diagnostics;
+                if !success && !s.native_diagnostics.is_empty() {
+                    s.active_bottom_tab = BottomTab::Problems;
+                }
+            }
+            Err(err) => push_log(s, format!("[build] {err}")),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn NativeScreen() -> impl IntoElement {
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor();
+        let (tx, rx) = mpsc::channel();
+        state().update(|s| {
+            s.screen = AppScreen::Workspace;
+            s.build_busy = true;
+            s.native_job = Some(Job {
+                cancel: Default::default(),
+                events: Arc::new(Mutex::new(rx)),
+                language: LanguageId::Rust,
+            });
+        });
+        view()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(move || {
+                        tx.send(Event::Line("Compiling demo".into())).unwrap();
+                        poll();
+                        assert!(build_busy());
+                        assert_eq!(output_logs().last().unwrap().as_str(), "Compiling demo");
+                        let d = Diagnostic {
+                            file: "active.ets".into(),
+                            line: 2,
+                            column: 5,
+                            code: None,
+                            severity: DiagnosticSeverity::Error,
+                            message: "invalid symbol".into(),
+                            range: None,
+                        };
+                        tx.send(Event::Done(Ok(LanguageBuildReport {
+                            diagnostics: vec![d],
+                            ..Default::default()
+                        })))
+                        .unwrap();
+                        poll();
+                        assert!(!build_busy());
+                        assert_eq!(active_bottom_tab(), BottomTab::Problems);
+                        state().update(|s| s.diagnostics.clear());
+                    })
+                    .child(text("Finish build")),
+            )
+            .child(text(|| {
+                diagnostics()
+                    .first()
+                    .map(|d| d.message.clone())
+                    .unwrap_or_default()
+            }))
+    }
+
+    #[test]
+    fn live_output_precedes_persistent_build_problems() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            NativeScreen,
+        >()))
+        .expect("native build");
+        ui.wait_for("Finish build")?;
+        ui.press("Finish build")?;
+        ui.wait_for("invalid symbol")
+    }
+}

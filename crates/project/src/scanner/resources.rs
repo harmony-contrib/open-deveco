@@ -21,7 +21,11 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
 
     let modules = parse_modules(&root);
     if modules.is_empty() {
-        let fallback_entry = root.join("entry").join("src").join("main").join("resources");
+        let fallback_entry = root
+            .join("entry")
+            .join("src")
+            .join("main")
+            .join("resources");
         if fallback_entry.is_dir() {
             resource_roots.push(("entry".to_owned(), fallback_entry));
         }
@@ -51,35 +55,53 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
             }
             let qualifier = q_entry.file_name().to_string_lossy().to_string();
             if qualifier == "rawfile" {
-                collect_asset_dir(&module_name, "rawfile", &qualifier, &q_path, &q_path, &mut out);
+                collect_asset_dir(
+                    &module_name,
+                    "rawfile",
+                    &qualifier,
+                    &q_path,
+                    &q_path,
+                    &mut out,
+                );
                 continue;
             }
 
             let element_dir = q_path.join("element");
-            if element_dir.is_dir() {
-                if let Ok(files) = fs::read_dir(&element_dir) {
-                    for f in files.flatten() {
-                        let path = f.path();
-                        if path.is_file()
-                            && matches!(
-                                path.extension().and_then(|e| e.to_str()),
-                                Some("json" | "json5")
-                            )
-                        {
-                            collect_element_json(&module_name, &qualifier, &path, &mut out);
-                        }
+            if element_dir.is_dir()
+                && let Ok(files) = fs::read_dir(&element_dir)
+            {
+                for f in files.flatten() {
+                    let path = f.path();
+                    if path.is_file()
+                        && matches!(
+                            path.extension().and_then(|e| e.to_str()),
+                            Some("json" | "json5")
+                        )
+                    {
+                        collect_element_json(&module_name, &qualifier, &path, &mut out);
                     }
                 }
             }
 
             let media_dir = q_path.join("media");
             if media_dir.is_dir() {
-                collect_asset_dir(&module_name, "media", &qualifier, &media_dir, &media_dir, &mut out);
+                collect_asset_dir(
+                    &module_name,
+                    "media",
+                    &qualifier,
+                    &media_dir,
+                    &media_dir,
+                    &mut out,
+                );
             }
         }
     }
 
-    out.sort_by(|a, b| a.resource_expr.cmp(&b.resource_expr).then(a.qualifier.cmp(&b.qualifier)));
+    out.sort_by(|a, b| {
+        a.resource_expr
+            .cmp(&b.resource_expr)
+            .then(a.qualifier.cmp(&b.qualifier))
+    });
     Ok(out)
 }
 

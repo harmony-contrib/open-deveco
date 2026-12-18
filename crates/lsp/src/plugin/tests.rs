@@ -375,7 +375,7 @@ fn disk_symbols_and_refactoring_require_grants_and_revalidate_the_file_set() {
     std::fs::create_dir_all(&root).unwrap();
     let main = root.join("main.demo");
     let peer = root.join("peer.demo");
-    let mut files = vec![
+    let files = vec![
         main.clone(),
         peer.clone(),
         base.join("outside.demo"),
@@ -387,11 +387,13 @@ fn disk_symbols_and_refactoring_require_grants_and_revalidate_the_file_set() {
     }
     std::fs::write(&peer, "x = 1").unwrap();
     #[cfg(unix)]
-    {
+    let files = {
         let link = root.join("alias.demo");
         std::os::unix::fs::symlink(&peer, &link).unwrap();
+        let mut files = files;
         files.push(link);
-    }
+        files
+    };
     let unprivileged = LspManager::with_plugins(Arc::new(WorkspaceHost::default()));
     unprivileged.configure_workspace(&root, &ToolchainSettings::default());
     unprivileged.set_workspace_files(&root, files.clone());

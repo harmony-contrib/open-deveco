@@ -212,13 +212,7 @@ pub fn request_completions_async(
     );
 }
 
-pub fn request_hover(
-    line: u32,
-    column: u32,
-    diagnostics: &[String],
-    page_x: f32,
-    page_y: f32,
-) {
+pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32, page_y: f32) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
@@ -274,7 +268,10 @@ pub fn hover_tooltip() -> Option<HoverTooltip> {
 }
 
 pub fn clear_hover_tooltip() {
-    state().update(|s| s.hover_tooltip = None);
+    Query::Hover.cancel();
+    if state().with_untracked(|s| s.hover_tooltip.is_some()) {
+        state().update(|s| s.hover_tooltip = None);
+    }
 }
 
 pub fn lookup_definition_async(
@@ -1344,15 +1341,13 @@ pub fn apply_workspace_edit(
                 previous_content: original.clone(),
                 reason: reason.into(),
             });
-            if *open {
-                if let Some(entry) = s.files.iter_mut().find(|f| f.full_path == *file) {
-                    entry.content = Some(updated.clone().into());
-                    entry.dirty = true;
-                    let language = entry.language;
-                    let _ = services
-                        .lsp
-                        .change_document(file, language, updated.as_str());
-                }
+            if *open && let Some(entry) = s.files.iter_mut().find(|f| f.full_path == *file) {
+                entry.content = Some(updated.clone().into());
+                entry.dirty = true;
+                let language = entry.language;
+                let _ = services
+                    .lsp
+                    .change_document(file, language, updated.as_str());
             }
         }
         if s.local_history.len() > 200 {

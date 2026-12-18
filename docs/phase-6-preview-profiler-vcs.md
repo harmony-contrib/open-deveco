@@ -21,8 +21,8 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
 
 左侧检索 & 版本控制 & 工程管理 (crates/project + crates/ui)
    ├─► ProjectService::search_workspace_text ──► 左侧 Search 面板（大小写切换 + 后台检索 + 点击跳转）
-   ├─► ProjectService::git_{branch,clone,file_history,diff_file,show_file_at_commit,rollback_file}
-   │      └──► 状态栏分支展示 + 标签右键 Git 历史/Diff/回滚弹窗 + 欢迎页克隆仓库弹窗
+   ├─► ProjectService::git_{branch,clone,vcs,line_changes}
+   │      └──► 状态栏分支菜单 + 左侧提交树 + 底部 Git 图与分支树 + 编辑区 Diff + 独立合并窗口 + 欢迎页克隆
    ├─► ProjectService::create_project (5 套工程模板) ──► 欢迎页 / 菜单新建项目弹窗
    ├─► ProjectService::update_ohpm_dependency_scoped + ohpm.custom_host ──► 独立 OHPM 工具窗口
    └─► 工具链独立设置窗口 ──► 原生 OpenDialog 目录/文件选择 + 实时路径状态校验徽章
@@ -50,7 +50,7 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
    - `git.rs` 以独立 CLI 封装实现带超时控制、防参数注入与工作区边界校验的分支查询、克隆、单文件历史、Diff、提交内容查看与回滚。
 6. **模块化 UI 装配、独立工具窗口与桌面入口（[../crates/ui/](../crates/ui/) & [../crates/desktop/](../crates/desktop/)）**：
    - `crates/desktop/src/main.rs` 切换装配 `ArkPreviewService` 与 `ArkProfilerService`（`--headless` 验证全部 12 个后端服务）。
-   - `crates/ui` 将 Previewer / Inspector / Profiler / Search 落地到 `panels/`，在 `windows/ohpm.rs` 合并分作用域管理与手动添加/过滤/分页能力，在 `windows/settings.rs` 集成原生路径选择与实时校验，并在 `modals/` 挂载新建项目、克隆仓库、本地历史对比与 Git 弹窗，同时在状态栏接入 Git 分支、光标位置与诊断计数并同步 4 国语言 YAML 词条。
+   - `crates/ui` 将 Previewer / Inspector / Profiler / Search 落地到 `panels/`，在 `windows/ohpm.rs` 合并分作用域管理与手动添加/过滤/分页能力，在 `windows/settings.rs` 集成原生路径选择与实时校验，并在 `modals/` 挂载新建项目、克隆仓库、本地历史对比。Git 见[工作流](module-project.md#git-工作流)，同时在状态栏接入 Git 分支、光标位置与诊断计数并同步 4 国语言 YAML 词条。
 
 ---
 

@@ -3,11 +3,11 @@
 //! 统一封装 `ohpm`、`hvigorw`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
 //! 支持流式输出采集、结构化诊断解析、取消与超时控制。
 
+mod build_runner;
 pub mod parser;
 mod runner;
-pub mod signing;
-mod build_runner;
 mod service;
+pub mod signing;
 
 pub use build_runner::BuildRunner;
 
@@ -89,7 +89,10 @@ mod tests {
         assert_eq!(cfgs.len(), 1);
         assert_eq!(cfgs[0].name, "default");
         assert_eq!(cfgs[0].key_alias.as_deref(), Some("debugKey"));
-        assert_eq!(cfgs[0].store_file.as_ref().unwrap(), &root.join("sign/app.p12"));
+        assert_eq!(
+            cfgs[0].store_file.as_ref().unwrap(),
+            &root.join("sign/app.p12")
+        );
 
         let out_dir = root.join("entry/build/default/outputs/default");
         fs::create_dir_all(&out_dir).unwrap();

@@ -469,18 +469,16 @@ fn extract_state_vars(struct_body: &str) -> Vec<(String, String)> {
             }
 
             sc.skip_inline_ws_and_comments();
-            let init_val = if sc.peek_byte() == Some(b'=')
-                && !sc.starts_with("=>")
-                && !sc.starts_with("==")
-            {
-                sc.pos += 1;
-                read_initializer_expr(&mut sc)
-            } else {
-                if sc.peek_byte() == Some(b';') {
+            let init_val =
+                if sc.peek_byte() == Some(b'=') && !sc.starts_with("=>") && !sc.starts_with("==") {
                     sc.pos += 1;
-                }
-                String::new()
-            };
+                    read_initializer_expr(&mut sc)
+                } else {
+                    if sc.peek_byte() == Some(b';') {
+                        sc.pos += 1;
+                    }
+                    String::new()
+                };
 
             vars.push((ident, init_val));
             continue;
@@ -823,7 +821,12 @@ fn parse_build_block(
             if matches!(ident.as_str(), "ForEach" | "LazyForEach") {
                 sc.skip_ws_and_comments();
                 if let Some((as_start, as_end)) = sc.read_balanced_range(b'(', b')') {
-                    extract_foreach_children(&block[as_start..as_end], depth, state_vars, &mut nodes);
+                    extract_foreach_children(
+                        &block[as_start..as_end],
+                        depth,
+                        state_vars,
+                        &mut nodes,
+                    );
                 }
                 prev_keyword.clear();
                 continue;
@@ -859,8 +862,7 @@ fn parse_build_block(
                     if sc.peek_byte() == Some(b'{')
                         && let Some((cs, ce)) = sc.read_balanced_range(b'{', b'}')
                     {
-                        let children =
-                            parse_build_block(&block[cs..ce], depth + 1, state_vars);
+                        let children = parse_build_block(&block[cs..ce], depth + 1, state_vars);
                         nodes.extend(children);
                     }
 

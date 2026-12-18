@@ -19,7 +19,7 @@
       "background": "../../assets/app-icon-background.png"
     }
   },
-  "appearance": "dark",
+  "appearance": "system",
   "rust": ".",
   "root": "App",
   "window": {

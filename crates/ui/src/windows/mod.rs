@@ -1,4 +1,4 @@
-//! 独立工具窗口宿主层（Step 1：将 OHPM、设备管理、设置拆出主工作区窄栏）。
+//! 独立工具窗口和工程向导共享的宿主与标题栏。
 //!
 //! - 桌面端通过 `nsh_core::element::desktop::window()` 渲染独立 OS 窗口（可同时开启、独立调尺寸与拖动）；
 //! - 非桌面端 / 终端由 NSH 自动回退内联渲染，保持 `crates/ui` 不绑定具体平台后端。
@@ -18,7 +18,7 @@ use nsh_core::element::desktop::{current_window, window};
 use nsh_core::geometry::{Points, Size};
 use nsh_core::prelude::*;
 
-use crate::controls::lucide_icon;
+use crate::controls::tool_title;
 use crate::icons::Lucide;
 
 /// 创建统一样式的独立工具窗口（带隐藏系统标题栏与默认尺寸记忆）。
@@ -30,17 +30,24 @@ pub fn tool_window<F, E>(
     open: impl IntoReactive<bool>,
     on_open_change: impl Fn(bool) + 'static,
     content: F,
-) -> impl IntoElement
+) -> nsh_core::element::desktop::Window
 where
     F: Fn() -> E + 'static,
     E: IntoElements,
 {
     let mut title_bar_opts = TitleBarOptions::default();
     title_bar_opts.style = TitleBarStyle::Hidden;
-    title_bar_opts.height = Some(Points(34.0));
+    title_bar_opts.height = Some(Points(30.0));
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar_opts);
+    attrs.min_size = Some(Some(Size::new(
+        px((default_size.0 * 0.8).min(760.)),
+        px((default_size.1 * 0.72).min(460.)),
+    )));
+    if kind == WindowKind::Dialog {
+        attrs.close_on_escape = Some(true);
+    }
 
     // NSH's application root is a hidden host. An unowned dialog falls
     // back to it and macOS orders that empty host on screen as its parent.
@@ -69,47 +76,37 @@ pub fn window_title_bar(
     title: impl IntoReactive<SharedString>,
     subtitle: Option<Box<dyn Fn() -> SharedString>>,
 ) -> impl IntoElement {
+    let area = computed(nsh_core::element::desktop::title_bar);
     title_bar()
-        .h(px(34.0))
+        .h(px(30.0))
         .w_full()
         .min_w(px(0.0))
         .items_center()
-        .justify_between()
+        .justify_center()
         .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         .child(
+            // NSH reserves space for the traffic lights on one side. Mirror
+            // that inset so the title stays centred in the window.
             view()
-                .px_3()
+                .flex_1()
+                .pl(move || area.get().right)
+                .pr(move || area.get().left)
+                .justify_center()
+                .overflow_hidden()
                 .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(lucide_icon(icon, 14.0, move || color(theme().ring)))
-                .child(
-                    text(title)
-                        .text_size(px(12.5))
+                .child(tool_title(icon, title))
+                .child(subtitle.map(|text_value| {
+                    text(text_value)
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
-                )
-                .child(when(
-                    {
-                        let has_sub = subtitle.is_some();
-                        move || has_sub
-                    },
-                    move || {
-                        let sub = subtitle
-                            .as_ref()
-                            .map(|f| f())
-                            .unwrap_or_default();
-                        text(sub)
-                            .min_w(px(0.0))
-                            .truncate()
-                            .text_size(px(11.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground)
-                    },
-                )),
+                        .text_color(|| theme().muted_foreground)
+                })),
         )
 }

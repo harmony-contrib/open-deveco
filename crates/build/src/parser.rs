@@ -101,7 +101,11 @@ fn parse_tsc_paren_line(workspace_root: &Path, line: &str) -> Option<Diagnostic>
 
 /// 解析形式：`/path/Index.ets:12:5 - error TS1005: ';' expected`
 fn parse_colon_diagnostic_line(workspace_root: &Path, line: &str) -> Option<Diagnostic> {
-    if !line.contains("error") && !line.contains("ERROR") && !line.contains("warning") && !line.contains("WARN") {
+    if !line.contains("error")
+        && !line.contains("ERROR")
+        && !line.contains("warning")
+        && !line.contains("WARN")
+    {
         return None;
     }
     let (path_str, line_num, col_num, rest) = split_path_line_col_msg(line)?;
@@ -141,16 +145,13 @@ fn split_path_line_col_msg(input: &str) -> Option<(String, u32, u32, String)> {
     let line_num: u32 = after1[..colon2].trim().parse().ok()?;
 
     let after2 = &after1[colon2 + 1..];
-    let col_digits_len = after2
-        .bytes()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
+    let col_digits_len = after2.bytes().take_while(|b| b.is_ascii_digit()).count();
     if col_digits_len == 0 {
         return None;
     }
     let col_num: u32 = after2[..col_digits_len].parse().ok()?;
     let msg = after2[col_digits_len..]
-        .trim_start_matches(|c: char| c == ' ' || c == '-' || c == ':')
+        .trim_start_matches([' ', '-', ':'])
         .trim()
         .to_owned();
 
@@ -171,10 +172,10 @@ fn parse_severity_and_message(rest: &str) -> (DiagnosticSeverity, Option<String>
         let prefix = rest[..colon].trim();
         let after = rest[colon + 1..].trim();
         let tokens: Vec<&str> = prefix.split_whitespace().collect();
-        if let Some(last) = tokens.last() {
-            if last.starts_with("TS") || last.chars().all(|c| c.is_ascii_digit()) {
-                code = Some((*last).to_owned());
-            }
+        if let Some(last) = tokens.last()
+            && (last.starts_with("TS") || last.chars().all(|c| c.is_ascii_digit()))
+        {
+            code = Some((*last).to_owned());
         }
         if !after.is_empty() {
             msg = after.to_owned();
@@ -254,9 +255,7 @@ pub fn discover_artifact(
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_file()
-                    && path.extension().and_then(|e| e.to_str()) == Some(ext)
-                {
+                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
                     matches.push(path);
                 }
             }

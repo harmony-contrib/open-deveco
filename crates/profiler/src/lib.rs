@@ -135,18 +135,14 @@ impl ProfilerService for ArkProfilerService {
             collected_hotspots: Vec::new(),
             memory_mb: 0.0,
         });
-        log::info!(
-            "Profiler capture started: device={normalized_dev}, kind={kind:?}"
-        );
+        log::info!("Profiler capture started: device={normalized_dev}, kind={kind:?}");
         Ok(())
     }
 
     fn stop_capture(&self, device_id: &str) -> CoreResult<()> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(active) = guard.active.take() else {
-            log::info!(
-                "Profiler stop_capture called with no active session (device={device_id})"
-            );
+            log::info!("Profiler stop_capture called with no active session (device={device_id})");
             return Ok(());
         };
 
@@ -355,7 +351,9 @@ Error name:TypeError
         }"#;
 
         let profiler = ArkProfilerService::new();
-        let report = profiler.parse_cpuprofile(raw).expect("parse recursive profile");
+        let report = profiler
+            .parse_cpuprofile(raw)
+            .expect("parse recursive profile");
         assert_eq!(report.duration_ms, 40);
         assert_eq!(report.hotspots.len(), 2);
 

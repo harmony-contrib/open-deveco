@@ -1,84 +1,442 @@
-//! 底部面板：PTY 交互式终端。
+//! Bottom dock for interactive Ghostty terminals.
+mod session;
 
-use std::time::Duration;
+use std::{rc::Rc, sync::Arc};
 
-use nsh_base::{Terminal, TerminalApi, TerminalEvent, terminal, theme};
-use nsh_core::LineHeight;
-use nsh_core::prelude::*;
+use nsh_base::{button, theme, tooltip};
+use nsh_core::{LineHeight, prelude::*};
+use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
+use open_deveco_core::TerminalService;
 
-use crate::controls::icon_button;
-use crate::i18n::tr;
-use crate::icons::Lucide;
-use crate::store;
+use crate::{
+    controls::{
+        field_frame, icon_button, inline_input, lucide_icon, menu_action, menu_divider,
+        with_context_menu,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    services::app_services,
+    store::{
+        self,
+        terminal::{self, Tab},
+    },
+};
+
+type Surface = ComponentRef<GhosttyTerminal>;
+
+#[derive(Clone, Copy)]
+struct Dock {
+    target: Signal<Option<Surface>>,
+    searching: Signal<bool>,
+    focus: Signal<bool>,
+}
+
+impl Dock {
+    fn api(self) -> Option<Rc<GhosttyTerminalApi>> {
+        self.target.get_untracked()?.api()
+    }
+
+    fn copy(self) {
+        if let Some(api) = self.api() {
+            let selection = api.selection_text();
+            if !selection.is_empty() {
+                drop(set_clipboard_text(selection));
+            }
+        }
+    }
+
+    fn paste(self) {
+        let Some(target) = self.target.get_untracked() else {
+            return;
+        };
+        spawn(async move {
+            let text = clipboard_text().await;
+            if let Some(api) = target.api::<GhosttyTerminalApi>() {
+                api.paste(text);
+                api.focus();
+            }
+        });
+    }
+
+    fn select_all(self) {
+        if let Some(api) = self.api() {
+            api.select_all();
+        }
+    }
+
+    fn finish_search(self) {
+        self.searching.set(false);
+        if let Some(api) = self.api() {
+            api.clear_search();
+            api.focus();
+        }
+    }
+}
 
 pub fn terminal_panel() -> impl IntoElement {
-    let term_ref = component_ref::<Terminal>();
-    let _ = store::ensure_terminal_session(80, 24);
-    let _pump = set_interval(Duration::from_millis(24), move || {
-        let bytes = store::drain_terminal_output();
-        if !bytes.is_empty() {
-            if let Some(api) = term_ref.api::<TerminalApi>() {
-                api.write_bytes(&bytes);
+    dock(app_services().terminal)
+}
+
+fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {
+    let dock = Dock {
+        target: signal(None),
+        searching: signal(false),
+        focus: signal(false),
+    };
+    let panel = element_ref();
+    panel.on_focus_in(move || dock.focus.set(true));
+    panel.on_focus_out(move || dock.focus.set(false));
+    let visible = computed(terminal::visible);
+    let root = computed(store::current_project_root);
+    effect(move || {
+        root.get();
+        if visible.get() && untracked(|| terminal::active().is_none()) {
+            untracked(terminal::new_session);
+        }
+    });
+    cleanup(|| untracked(terminal::reset));
+
+    view()
+        .test_id("terminal-dock")
+        .element_ref(&panel)
+        .flex_1()
+        .w_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .bg(|| theme().background)
+        .style_when(move || !visible.get(), |s| s.hidden())
+        .child(toolbar(dock, service.clone()))
+        .child(when(
+            move || visible.get() && dock.searching.get(),
+            move || find_bar(dock),
+        ))
+        .child(each(
+            terminal::tabs,
+            |tab| (tab.id, tab.generation),
+            move |item, _| session::pane(item.get_untracked(), dock, service.clone()),
+        ))
+}
+
+fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
+    let id = tab.id;
+    let selected = computed(move || terminal::active() == Some(id));
+    let anchor = element_ref();
+    effect(move || {
+        if selected.get() {
+            anchor.reveal(Default::default());
+        }
+    });
+    let shell = tab
+        .shell
+        .as_deref()
+        .and_then(|s| s.file_stem())
+        .map(|s| s.to_string_lossy().into_owned());
+    let label = move || {
+        let title = shell
+            .clone()
+            .unwrap_or_else(|| nsh_core::t!("terminal.local"));
+        if tab.number == 1 {
+            title
+        } else {
+            format!("{title} ({})", tab.number)
+        }
+    };
+    let full_path = tab.cwd.display().to_string();
+    let tab_view = view()
+        .element_ref(&anchor)
+        .relative()
+        .h(px(40.))
+        .pl_3()
+        .pr_1p5()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            button()
+                .test_id(&format!("terminal-tab-{id}"))
+                .selected(move || selected.get())
+                .on_press(move || {
+                    if selected.get() {
+                        if let Some(api) = dock.api() {
+                            api.focus();
+                        }
+                    } else {
+                        terminal::select(id);
+                    }
+                })
+                .h_full()
+                .items_center()
+                .justify_center()
+                .tooltip(tooltip().child(text(full_path)))
+                .child(
+                    text(label)
+                        .max_w(px(140.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(LineHeight::Normal)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if selected.get() {
+                                theme().foreground
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                ),
+        )
+        .child(
+            action(Lucide::X, "terminal.close", move || terminal::close(id))
+                .test_id(&format!("terminal-close-{id}"))
+                .w(px(18.))
+                .h(px(18.)),
+        )
+        .child(when(
+            move || selected.get(),
+            move || {
+                view()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(3.))
+                    .rounded(px(2.))
+                    .bg(move || {
+                        if dock.focus.get() {
+                            theme().ring
+                        } else {
+                            theme().input
+                        }
+                    })
+            },
+        ));
+    with_context_menu(
+        tab_view,
+        [
+            menu_action(tr("terminal.new"), terminal::new_session).into_element(),
+            menu_action(tr("explorer.restart_terminal"), move || {
+                terminal::select(id);
+                terminal::restart();
+            })
+            .into_element(),
+            menu_divider().into_element(),
+            menu_action(tr("terminal.close"), move || terminal::close(id)).into_element(),
+        ],
+    )
+}
+
+fn action(
+    icon: Lucide,
+    label: &'static str,
+    press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    icon_button(icon, tr(label), || false, press)
+        .flex_shrink_0()
+        .tooltip(tooltip().child(text(tr(label))))
+}
+
+fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> impl IntoElement {
+    crate::controls::icon_menu(icon, label, 26.).children(items)
+}
+
+fn presets(service: &dyn TerminalService) -> impl IntoElement + use<> {
+    let mut items = vec![menu_action(tr("terminal.local"), terminal::new_session).into_element()];
+    for shell in service.shells() {
+        let label = shell.display().to_string();
+        items.push(menu_action(label, move || terminal::open_shell(shell.clone())).into_element());
+    }
+    dropdown(Lucide::ChevronDown, "terminal.presets", items)
+}
+
+fn options(dock: Dock) -> impl IntoElement {
+    dropdown(
+        Lucide::EllipsisVertical,
+        "terminal.options",
+        vec![
+            menu_action(tr("terminal.find"), move || dock.searching.set(true)).into_element(),
+            menu_action(tr("terminal.copy"), move || dock.copy()).into_element(),
+            menu_action(tr("terminal.paste"), move || dock.paste()).into_element(),
+            menu_action(tr("terminal.select_all"), move || dock.select_all()).into_element(),
+            menu_divider().into_element(),
+            menu_action(tr("terminal.bottom"), move || {
+                if let Some(api) = dock.api() {
+                    api.scroll_to_bottom();
+                    api.focus();
+                }
+            })
+            .into_element(),
+            menu_action(tr("terminal.clear"), move || {
+                if let Some(api) = dock.api() {
+                    api.clear_scrollback();
+                    api.focus();
+                }
+            })
+            .into_element(),
+            menu_divider().into_element(),
+            menu_action(tr("explorer.restart_terminal"), terminal::restart).into_element(),
+            menu_action(
+                move || {
+                    nsh_core::t!(if store::bottom_panel_maximized() {
+                        "terminal.restore"
+                    } else {
+                        "terminal.maximize"
+                    })
+                },
+                store::toggle_bottom_maximize,
+            )
+            .into_element(),
+        ],
+    )
+}
+
+fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
+    let hovered = signal(false);
+    let show_actions = move || hovered.get() || dock.focus.get();
+    super::tool_header()
+        .h(px(40.))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .child(super::panel_title(crate::store::BottomTab::Terminal).pr_4())
+        .child(
+            scroll()
+                .horizontal()
+                .min_w(px(0.))
+                .max_w(relative(0.62))
+                .h_full()
+                .child(view().flex_row().items_center().child(each(
+                    terminal::tabs,
+                    |tab| tab.id,
+                    move |item, _| session_tab(item.get_untracked(), dock),
+                ))),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .style_when(move || !show_actions(), |s| s.opacity(0.))
+                .child(
+                    action(Lucide::Plus, "terminal.new", terminal::new_session)
+                        .test_id("terminal-new"),
+                )
+                .child(when(
+                    move || terminal::active().is_some(),
+                    move || presets(service.as_ref()),
+                )),
+        )
+        .child(view().flex_1())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .style_when(move || !show_actions(), |s| s.opacity(0.))
+                .child(options(dock))
+                .child(
+                    action(Lucide::Minus, "terminal.hide", store::toggle_bottom_panel)
+                        .test_id("terminal-hide"),
+                ),
+        )
+}
+
+fn find_bar(dock: Dock) -> impl IntoElement {
+    let field = element_ref();
+    let editing = signal(false);
+    field.on_focus_in(move || editing.set(true));
+    field.on_focus_out(move || editing.set(false));
+    effect(move || {
+        if editing.get() {
+            on_key_with(
+                "escape",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..Default::default()
+                },
+                move |_| dock.finish_search(),
+            );
+        }
+    });
+    let query = signal(String::new());
+    let count = signal(0u32);
+    effect(move || {
+        let target = dock.target.get();
+        let value = query.get();
+        if let Some(api) = target.and_then(|surface| surface.api::<GhosttyTerminalApi>()) {
+            if value.is_empty() {
+                api.clear_search();
+                count.set(0);
+            } else {
+                count.set(api.search(value));
             }
         }
     });
-
+    let next = move || {
+        if let Some(api) = dock.api() {
+            api.find_next();
+        }
+    };
     view()
-        .flex_1()
         .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .flex_col()
-        .bg(move || theme().background)
+        .min_w(px(0.))
+        .px_1p5()
+        .py_1()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
+        .bg(|| theme().card)
+        .border_b_1()
+        .border_color(|| theme().border)
         .child(
-            view()
-                .h(px(26.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
+            field_frame()
+                .flex_1()
+                .h(px(26.))
+                .child(lucide_icon(Lucide::Search, 13., || {
+                    color(theme().muted_foreground)
+                }))
                 .child(
-                    text(store::terminal_status)
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                    inline_input()
+                        .element_ref(&field)
+                        .flex_1()
+                        .auto_focus(true)
+                        .test_id("terminal-query")
+                        .placeholder(tr_string("terminal.find"))
+                        .value(move || query.get())
+                        .on_change(move |value: &str| query.set(value.to_owned()))
+                        .on_submit(move |_: &str| next()),
                 )
-                .child(icon_button(
-                    Lucide::RefreshCw,
-                    tr("explorer.restart_terminal"),
-                    || false,
+                .child(when(
+                    move || !query.with(String::is_empty),
                     move || {
-                        if let Some(api) = term_ref.api::<TerminalApi>() {
-                            api.reset();
-                        }
-                        store::restart_terminal_session();
+                        text(move || count.get().to_string())
+                            .text_size(px(12.))
+                            .text_color(move || {
+                                if count.get() == 0 {
+                                    theme().destructive
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            })
                     },
                 )),
         )
         .child(
-            terminal()
-                .component_ref(&term_ref)
-                .flex_1()
-                .w_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .px_2()
-                .py_1()
-                .font_size(px(12.5))
-                .line_height(px(17.5))
-                .cursor_style(|s| s.w(px(2.0)).bg(move || theme().primary))
-                .accessibility_label(tr("tabs.terminal"))
-                .on_data(move |data: &SharedString| {
-                    store::write_terminal_input(data.as_bytes());
-                })
-                .on_resize(move |ev: &TerminalEvent| {
-                    if let TerminalEvent::Resize(cols, rows) = *ev {
-                        store::resize_terminal(cols as u16, rows as u16);
-                    }
-                }),
+            action(Lucide::ChevronUp, "terminal.previous", move || {
+                if let Some(api) = dock.api() {
+                    api.find_prev();
+                }
+            })
+            .disabled(move || count.get() == 0),
+        )
+        .child(
+            action(Lucide::ChevronDown, "terminal.next", next).disabled(move || count.get() == 0),
+        )
+        .child(
+            action(Lucide::X, "terminal.dismiss", move || dock.finish_search())
+                .test_id("terminal-dismiss"),
         )
 }
+
+#[cfg(test)]
+mod tests;

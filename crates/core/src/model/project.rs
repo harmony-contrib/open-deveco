@@ -369,3 +369,25 @@ pub struct SdkManagerConfig {
     pub mirror_url: Option<String>,
     pub proxy_url: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageBuildAction {
+    Build,
+    Clean,
+    Test,
+}
+
+pub struct LanguageBuildRequest<'a> {
+    /// Directory of the chosen manifest, not necessarily the IDE workspace.
+    pub root: &'a std::path::Path,
+    pub toolchain: &'a ToolchainSettings,
+    pub cancel: &'a std::sync::atomic::AtomicBool,
+    pub output: &'a mut dyn FnMut(String),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct LanguageBuildReport {
+    pub success: bool,
+    pub diagnostics: Vec<super::Diagnostic>,
+    pub artifacts: Vec<PathBuf>,
+}

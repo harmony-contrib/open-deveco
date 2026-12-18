@@ -324,7 +324,7 @@ pub fn profiler_body() -> impl IntoElement {
                         .accessible(true)
                         .label(tr("panels.profiler_recording"))
                         .tooltip(nsh_base::tooltip().child(text(tr("panels.profiler_recording"))))
-                        .child(lucide_icon(Lucide::Disc, 16.0, || {
+                        .child(crate::controls::spinner_icon(16.0, || {
                             color(theme().destructive)
                         }))
                 })
@@ -472,16 +472,12 @@ fn profiler_report_section() -> impl IntoElement {
                     .border_1()
                     .border_color(move || theme().border)
                     .child(
-                        text(move || {
-                            profiler_report()
-                                .map(|r| r.summary)
-                                .unwrap_or_default()
-                        })
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                        text(move || profiler_report().map(|r| r.summary).unwrap_or_default())
+                            .w_full()
+                            .min_w(px(0.0))
+                            .text_size(px(11.5))
+                            .line_height(LineHeight::Normal)
+                            .text_color(move || theme().muted_foreground),
                     )
             },
         ))
