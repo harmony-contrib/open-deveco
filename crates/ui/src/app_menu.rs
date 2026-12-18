@@ -494,7 +494,7 @@ pub(crate) fn install() {
                     "menu.help",
                     [
                         action("welcome.learn", crate::welcome::show_learn),
-                        action("welcome.diagnose", crate::welcome::show_diagnostics),
+                        action("health.title", crate::welcome::show_diagnostics),
                     ],
                 )
                 .disabled(blocked),

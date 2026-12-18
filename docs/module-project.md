@@ -100,3 +100,15 @@
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。
+
+### 开发环境诊断
+
+[环境检查器](../crates/project/src/health.rs)在临时目录中探测工具版本，不运行工程内的构建脚本。它检查操作系统与内存、工具链版本、SDK 中的 ArkTS API、NDK、预览器和设备工具，探测 OHPM 仓库 HTTP 响应及本机常用端口。已占用的端口也可能属于正在运行的 HDC 服务或调试器。
+
+导出的 ZIP 包含结构化检查结果 `environment.json` 和 `diagnostic.log`。环境快照只记录检查项、状态和版本或测量结果，不收集完整环境变量、工具路径、仓库和代理地址。日志保留检查状态及可识别日志的时间与级别，移除消息正文。
+
+### OHPM 锁文件分析
+
+[依赖解析器](../crates/project/src/ohpm/analysis.rs)读取根目录和模块的 `oh-package-lock.json5`，通过 `specifiers` 和 `packages` 将声明映射到实际解析版本。树保留传递依赖、循环边和未解析节点，重复子树只展开一次。多个声明范围指向同一个版本时不会产生版本冲突。
+
+选择已解析版本后，工程服务重新核对冲突状态，以增量 JSON5 编辑方式更新根目录 `oh-package.json5` 的 `overrides`。锁文件由 OHPM 安装流程重新生成。涉及本地依赖、Git 源或复杂覆盖规则时应手动检查依赖来源。

@@ -176,3 +176,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
+
+### 环境与依赖诊断
+
+[诊断模型](../crates/core/src/health.rs)区分环境检查的分组、结果和修复入口。`ProjectService::diagnose_environment` 接收工具链、仓库、代理和取消标志，返回 `EnvironmentReport`。`export_diagnostics` 将报告和经过筛选的日志写入 ZIP。`analyze_ohpm` 返回各模块的锁定依赖和版本冲突，`pin_ohpm_version` 根据当前冲突设置根清单版本覆盖。

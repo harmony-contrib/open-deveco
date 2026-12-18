@@ -1,5 +1,6 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
+mod health;
 use nsh_base::{button, theme, title_bar};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
@@ -825,6 +826,7 @@ fn diagnose_panel() -> impl IntoElement {
                 .p_6()
                 .flex_col()
                 .gap_4()
+                .child(health::panel())
                 .child(
                     view()
                         .w_full()
@@ -986,7 +988,13 @@ pub(crate) fn help_window() -> impl IntoElement {
         "open-deveco-help",
         nsh_core::desktop::WindowKind::Normal,
         (760., 560.),
-        crate::i18n::tr_string("menu.help"),
+        move || {
+            if page.get() == HelpPage::Diagnose {
+                tr_string("health.title")()
+            } else {
+                tr_string("menu.help")()
+            }
+        },
         move || page.get() != HelpPage::Closed,
         move |open| {
             if !open {
@@ -1002,7 +1010,13 @@ pub(crate) fn help_window() -> impl IntoElement {
                 .bg(|| theme().background)
                 .child(crate::windows::window_title_bar(
                     Lucide::BookOpen,
-                    tr("menu.help"),
+                    move || {
+                        if page.get() == HelpPage::Diagnose {
+                            tr("health.title")()
+                        } else {
+                            tr("menu.help")()
+                        }
+                    },
                     None,
                 ))
                 .child(when(move || page.get() == HelpPage::Learn, learn_panel))
@@ -1267,6 +1281,8 @@ mod tests {
         app.wait_for("Open-DevEco")?;
         app.press("诊断")?;
 
+        app.wait_for("开发环境诊断")?;
+        app.wait_for("导出诊断报告")?;
         app.wait_for("核心服务模块")?;
         app.wait_for("语言服务 (LSP)")?;
         app.wait_for("工程解析 (Project)")?;

@@ -418,8 +418,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.help",
             vec![
                 menu_action(tr("welcome.learn"), crate::welcome::show_learn).into_element(),
-                menu_action(tr("welcome.diagnose"), crate::welcome::show_diagnostics)
-                    .into_element(),
+                menu_action(tr("health.title"), crate::welcome::show_diagnostics).into_element(),
                 crate::plugins::main_menu("menu.help"),
             ],
         ),
