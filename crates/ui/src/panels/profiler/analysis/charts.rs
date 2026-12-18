@@ -94,7 +94,12 @@ fn scale() -> impl IntoElement {
 pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
     let cpu = matches!(kind, Kind::Cpu | Kind::NativeCpu);
     let heap = kind == Kind::Heap;
-    let mut controls = view().w_full().flex_row().flex_wrap().gap_1();
+    let mut controls = view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1();
     if cpu {
         controls = controls
             .child(mode("panels.profiler_flame", Mode::Plot))
@@ -119,16 +124,11 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
             scale,
         ));
     }
-    let mut pane = view()
-        .w_full()
-        .min_w(px(0.))
-        .flex_col()
-        .gap_1p5()
-        .child(controls);
     if cpu || heap || !r.launch.is_empty() {
-        pane = pane.child(
+        controls = controls.child(
             text_field()
-                .w_full()
+                .flex_1()
+                .min_w(px(180.))
                 .placeholder(tr_string("panels.profiler_search"))
                 .value(|| options().with(|s| s.query.clone()))
                 .on_change(|v: &str| {
@@ -139,47 +139,56 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                 }),
         );
     }
-    pane.child(when(
-        || options().with(|s| s.selected.is_some()),
-        || {
-            text(|| options().with(|s| s.selected.clone().unwrap_or_default()))
-                .text_size(px(11.))
-                .text_color(|| theme().ring)
-                .w_full()
-        },
-    ))
-    .child(dynamic(move || {
-        let s = options().get();
-        let width = 256. * (1 << s.zoom) as f32;
-        let mut out = view().w_full().flex_col().gap_1();
-        let mut rows = Rows::new(&s);
-        if let Some(h) = &r.heap {
-            out = out.child(caption(format!(
-                "{} · {:.2} MiB",
-                h.objects,
-                h.shallow_bytes as f64 / 1048576.
-            )));
-            if h.compared && s.mode == Mode::Plot {
-                out = out.child(caption(nsh_core::t!("panels.profiler_diff")));
-            }
-            heap_rows(&mut rows, h);
-        } else {
-            out = out.child(caption(format!("{} ms", r.duration_ms)));
-            if cpu {
-                match s.mode {
-                    Mode::Plot => out = out.child(flame(r.clone(), width, &s.query)),
-                    Mode::Tree => tree(&mut rows, r.clone()),
-                    Mode::Callers => callers(&mut rows, r.clone()),
+    // Measure the unzoomed viewport so scrolling a zoomed plot cannot grow it.
+    let viewport = signal(1_f32);
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1p5()
+        .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.width.0))
+        .child(controls)
+        .child(when(
+            || options().with(|s| s.selected.is_some()),
+            || {
+                text(|| options().with(|s| s.selected.clone().unwrap_or_default()))
+                    .text_size(px(11.))
+                    .text_color(|| theme().ring)
+                    .w_full()
+            },
+        ))
+        .child(dynamic(move || {
+            let s = options().get();
+            let width = viewport.get().max(1.) * (1 << s.zoom) as f32;
+            let mut out = view().w_full().flex_col().gap_1();
+            let mut rows = Rows::new(&s);
+            if let Some(h) = &r.heap {
+                out = out.child(caption(format!(
+                    "{} · {:.2} MiB",
+                    h.objects,
+                    h.shallow_bytes as f64 / 1048576.
+                )));
+                if h.compared && s.mode == Mode::Plot {
+                    out = out.child(caption(nsh_core::t!("panels.profiler_diff")));
                 }
+                heap_rows(&mut rows, h);
             } else {
-                if !r.timeline.is_empty() {
-                    out = out.child(timeline(&r, kind, width, s.high_rate));
+                out = out.child(caption(format!("{} ms", r.duration_ms)));
+                if cpu {
+                    match s.mode {
+                        Mode::Plot => out = out.child(flame(r.clone(), width, &s.query)),
+                        Mode::Tree => tree(&mut rows, r.clone()),
+                        Mode::Callers => callers(&mut rows, r.clone()),
+                    }
+                } else {
+                    if !r.timeline.is_empty() {
+                        out = out.child(timeline(&r, kind, width, s.high_rate));
+                    }
+                    lanes(&mut rows, &r, width, s.high_rate);
                 }
-                lanes(&mut rows, &r, width, s.high_rate);
             }
-        }
-        out.child(rows.finish()).into_element()
-    }))
+            out.child(rows.finish()).into_element()
+        }))
 }
 fn caption(label: String) -> impl IntoElement {
     text(label)
@@ -266,7 +275,7 @@ fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
     let blocks = layout(&r, width);
     let levels = 1 + blocks.iter().map(|n| n.depth).max().unwrap_or(0);
     let total = cost(&r);
-    let mut canvas = view();
+    let mut canvas = view().test_id("profile-flame-canvas");
     let q = query.to_lowercase();
     for Block {
         index: i,
@@ -689,7 +698,7 @@ mod tests {
             ..Default::default()
         };
         view()
-            .w(px(305.))
+            .w_full()
             .flex_col()
             .child(report(Arc::new(r), Kind::Cpu))
     }
@@ -702,8 +711,23 @@ mod tests {
         })
         .expect("profiler plot");
         app.wait_for("renderPage")?;
+        let plot = "id:profile-flame-canvas";
+        assert_eq!(
+            app.screen().layout(plot)?.unwrap().bounds.size.width,
+            px(360.)
+        );
+        app.set_viewport(Size::new(px(850.), px(640.)))?;
+        app.wait_for("renderPage")?;
+        assert_eq!(
+            app.screen().layout(plot)?.unwrap().bounds.size.width,
+            px(850.)
+        );
         app.press("+")?;
         app.wait_for("2×")?;
+        assert_eq!(
+            app.screen().layout(plot)?.unwrap().bounds.size.width,
+            px(1700.)
+        );
         app.press("调用树")?;
         app.wait_for("renderPage")?;
         app.press("自底向上")?;

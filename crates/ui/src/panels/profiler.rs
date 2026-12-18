@@ -1,4 +1,4 @@
-//! 右侧辅助栏：Profiler 性能采样与设备 FaultLog 异常日志面板。
+//! 底部工具窗口：Profiler 性能采样与设备 FaultLog 异常日志面板。
 //!
 //! 严格遵守 `AGENTS.md` 模块边界约定：
 //! - 仅通过 `crate::services::app_services().profiler` / `.device` 与 `crate::store` 调度采样及日志拉取；
