@@ -5,16 +5,20 @@
 //! `PreviewSnapshot` 组件树（状态变量、嵌套深度与链式修饰符属性），供 UI 层消费。
 
 pub mod parser;
+mod project;
+mod protocol;
+mod session;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use open_deveco_core::{
-    CoreError, CoreResult, PreviewService, PreviewSnapshot, PreviewState, ToolchainSettings,
+    CoreError, CoreResult, PreviewInputEvent, PreviewRequest, PreviewService, PreviewSnapshot,
+    PreviewState, PreviewUpdate, ToolchainSettings,
 };
 
-use parser::parse_arkui_source;
+use session::Session;
 
 const PREVIEWER_REL_DIRS: &[&str] = &[
     "ide/tools/previewer",
@@ -58,6 +62,9 @@ struct PreviewRuntimeState {
     state: PreviewState,
     entry_file: Option<PathBuf>,
     last_snapshot: Option<PreviewSnapshot>,
+    sdk: ToolchainSettings,
+    session: Option<Session>,
+    request: Option<PreviewRequest>,
 }
 
 impl Default for PreviewRuntimeState {
@@ -66,6 +73,9 @@ impl Default for PreviewRuntimeState {
             state: PreviewState::Stopped,
             entry_file: None,
             last_snapshot: None,
+            sdk: Default::default(),
+            session: None,
+            request: None,
         }
     }
 }
@@ -104,6 +114,20 @@ impl ArkPreviewService {
 
     /// 探测 `toolchain.sdk_path` 下是否存在 `rich_previewer` 或 `lite_previewer`。
     pub fn detect_previewer(toolchain: &ToolchainSettings) -> Option<PathBuf> {
+        Self::find_engine(toolchain, false)
+    }
+    fn engine(toolchain: &ToolchainSettings, entry: &Path) -> Option<PathBuf> {
+        let lite = entry
+            .extension()
+            .is_some_and(|ext| matches!(ext.to_str(), Some("js" | "hml")));
+        Self::find_engine(toolchain, lite).filter(|p| {
+            lite == matches!(
+                p.file_stem().and_then(|s| s.to_str()),
+                Some("Simulator" | "lite_previewer")
+            )
+        })
+    }
+    fn find_engine(toolchain: &ToolchainSettings, prefer_lite: bool) -> Option<PathBuf> {
         let sdk = toolchain
             .sdk_path
             .as_deref()
@@ -113,7 +137,10 @@ impl ArkPreviewService {
 
         if sdk_root.is_file() {
             let stem = sdk_root.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if stem == "rich_previewer" || stem == "lite_previewer" {
+            if matches!(
+                stem,
+                "rich_previewer" | "lite_previewer" | "Previewer" | "Simulator"
+            ) {
                 return Some(sdk_root.to_path_buf());
             }
             return None;
@@ -123,17 +150,8 @@ impl ArkPreviewService {
             return None;
         }
 
-        let rich_names: &[&str] = if cfg!(target_os = "windows") {
-            &["rich_previewer.exe", "rich_previewer"]
-        } else {
-            &["rich_previewer", "rich_previewer.exe"]
-        };
-        let lite_names: &[&str] = if cfg!(target_os = "windows") {
-            &["lite_previewer.exe", "lite_previewer"]
-        } else {
-            &["lite_previewer", "lite_previewer.exe"]
-        };
-
+        let rich_names: &[&str] = &["Previewer", "rich_previewer"];
+        let lite_names: &[&str] = &["Simulator", "lite_previewer"];
         let mut candidate_dirs: Vec<PathBuf> = PREVIEWER_REL_DIRS
             .iter()
             .map(|rel| {
@@ -160,12 +178,27 @@ impl ArkPreviewService {
             }
         }
 
-        for names in [rich_names, lite_names] {
+        for dir in candidate_dirs.clone() {
+            if dir.ends_with("previewer") {
+                candidate_dirs.push(dir.join("liteWearable/bin"));
+            }
+        }
+        let order = if prefer_lite {
+            [lite_names, rich_names]
+        } else {
+            [rich_names, lite_names]
+        };
+        for names in order {
             for dir in &candidate_dirs {
                 for name in names {
                     let candidate = dir.join(name);
-                    if candidate.is_file() {
-                        return Some(candidate);
+                    for path in [
+                        candidate.with_extension(std::env::consts::EXE_EXTENSION),
+                        candidate,
+                    ] {
+                        if path.is_file() {
+                            return Some(path);
+                        }
                     }
                 }
             }
@@ -181,7 +214,11 @@ impl PreviewService for ArkPreviewService {
     }
 
     fn state(&self) -> PreviewState {
-        self.runtime.lock().unwrap_or_else(|e| e.into_inner()).state
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.session
+            .as_ref()
+            .and_then(Session::state)
+            .unwrap_or(rt.state)
     }
 
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()> {
@@ -191,15 +228,105 @@ impl PreviewService for ArkPreviewService {
             ));
         }
 
+        let (toolchain, target) = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                rt.sdk.clone(),
+                rt.last_snapshot
+                    .as_ref()
+                    .filter(|s| s.entry_file == entry_file)
+                    .and_then(|s| s.targets.first())
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
+        let root = entry_file
+            .ancestors()
+            .find(|dir| {
+                dir.join("AppScope/app.json5").is_file()
+                    || (dir.join("manifest.json").is_file() && dir.join("app.js").is_file())
+            })
+            .unwrap_or_else(|| entry_file.parent().unwrap_or(entry_file));
+        self.reload_preview(PreviewRequest {
+            root: root.to_owned(),
+            entry_file: entry_file.to_owned(),
+            toolchain,
+            target,
+        })
+    }
+
+    fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
+        let p = &request.target.profile;
+        if request.entry_file.as_os_str().is_empty()
+            || !(20..=3000).contains(&p.width)
+            || !(20..=3000).contains(&p.height)
+            || !(120..=640).contains(&p.dpi)
+            || !(50..=200).contains(&p.font_scale)
+            || p.locale.is_empty()
+            || p.locale.len() > 32
+            || !p
+                .locale
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err(CoreError::InvalidInput(
+                "invalid preview entry or device profile".into(),
+            ));
+        }
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        rt.state = PreviewState::Running;
-        rt.entry_file = Some(entry_file.to_path_buf());
-        log::info!("ArkUI Previewer started for {}", entry_file.display());
+        if Self::engine(&request.toolchain, &request.entry_file).is_some() {
+            let build = !rt.request.as_ref().is_some_and(|prev| {
+                prev.entry_file == request.entry_file
+                    && prev.root == request.root
+                    && prev.toolchain == request.toolchain
+                    && prev.target.component == request.target.component
+                    && prev.target.card == request.target.card
+                    && prev.target.profile != request.target.profile
+                    && rt.session.as_ref().and_then(Session::state) == Some(PreviewState::Running)
+            });
+            if rt.session.is_none() {
+                rt.session =
+                    Some(Session::new().map_err(|e| CoreError::ProcessFailed(e.to_string()))?);
+            }
+            rt.session
+                .as_mut()
+                .unwrap()
+                .start(request.clone(), build)
+                .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+            rt.state = PreviewState::Starting;
+        } else {
+            rt.session.take();
+            rt.state = PreviewState::Running;
+        }
+        rt.entry_file = Some(request.entry_file.clone());
+        rt.request = Some(request);
         Ok(())
+    }
+
+    fn poll_preview(&self) -> PreviewUpdate {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+            .as_ref()
+            .map(Session::poll)
+            .unwrap_or_default()
+    }
+    fn send_input(&self, event: PreviewInputEvent) -> CoreResult<()> {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let session = rt
+            .session
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("structural preview input"))?;
+        session
+            .input(event)
+            .map_err(|e| CoreError::ProcessFailed(e.to_string()))
     }
 
     fn stop_preview(&self) -> CoreResult<()> {
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.session.take();
+        rt.request = None;
         rt.state = PreviewState::Stopped;
         rt.entry_file = None;
         log::info!("ArkUI Previewer stopped");
@@ -235,8 +362,16 @@ impl PreviewService for ArkPreviewService {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Component");
-        let parsed = parse_arkui_source(content, fallback_name);
-        let rich_previewer_path = Self::detect_previewer(toolchain);
+        let (parsed, mut targets) = parser::parse_targets(content, fallback_name);
+        if entry_file
+            .extension()
+            .is_some_and(|ext| matches!(ext.to_str(), Some("js" | "hml")))
+        {
+            targets[0].profile = open_deveco_core::PreviewDeviceProfile::new(
+                open_deveco_core::PreviewDevice::Wearable,
+            );
+        }
+        let rich_previewer_path = Self::engine(toolchain, entry_file);
 
         let notes = match &rich_previewer_path {
             Some(bin) => format!(
@@ -255,6 +390,7 @@ impl PreviewService for ArkPreviewService {
         };
 
         let snapshot = PreviewSnapshot {
+            targets,
             entry_file: entry_file.to_path_buf(),
             component_name: parsed.component_name,
             state_vars: parsed.state_vars,
@@ -264,6 +400,7 @@ impl PreviewService for ArkPreviewService {
         };
 
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.sdk = toolchain.clone();
         rt.last_snapshot = Some(snapshot.clone());
         Ok(snapshot)
     }

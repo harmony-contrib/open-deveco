@@ -34,13 +34,13 @@
   - 内置终端通过 `portable-pty` 启动 Shell，使用 `nsh-ghostty` 渲染。按 `Alt+F12` 或点击左侧终端图标打开全宽面板，支持多会话和历史查找。
   - 支持标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 双模式断点调试，支持行号槽断点、调用栈、作用域变量与表达式求值。
 - **预览、UI 检查与性能分析（`crates/preview` + `crates/profiler` + `crates/device::inspector`）**
-  - **ArkUI 结构化预览**：解析 `@Entry` / `@Component` / `@State` / `build()` 声明式节点树并自动探测 SDK `rich_previewer` / `lite_previewer`。
+  - [ArkUI 预览器](docs/module-preview.md) 通过本机 SDK 渲染页面、组件和卡片，支持交互、源码定位、设备形态切换及保存后增量重载。没有匹配的引擎时展示组件结构。
   - **UI Inspector**：通过 `hdc shell uitest dumpLayout` 抓取真实布局树并支持节点检索与属性查看。
   - **Profiler & FaultLog**：支持采样生命周期管理、`.cpuprofile`（含 CDP 包装格式）热点聚合适配以及设备 `/data/log/faultlog/faultlogger` 崩溃日志拉取与摘要解析。
 
 ### 后续演进（Phase 7 对标路线）
 
-- `rich_previewer` 真实像素帧渲染与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
+- Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
 
 ---
 
@@ -109,7 +109,7 @@ open-deveco/
     ├── device/                   # hdc 设备管理、hilog 采集、uitest dumpLayout、FaultLog 拉取与 PTY 终端
     ├── dap/                      # 标准 DAP 与内置 ArkJS CDP WebSocket 调试引擎
     ├── log/                      # 三级文件日志（Info/Warning/Error）与轮转管理
-    ├── preview/                  # ArkUI 声明式 AST 结构化预览与 SDK previewer 探测
+    ├── preview/                  # ArkUI 结构化预览与 SDK 实时交互
     ├── profiler/                 # 采样生命周期、.cpuprofile 热点聚合与 FaultLog 摘要解析
     └── desktop/                  # 桌面版宿主入口（macOS / Windows / Linux，基于 nsh-platform-gpui）
 ```

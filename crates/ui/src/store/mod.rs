@@ -358,6 +358,7 @@ pub(super) struct IdeState {
     show_clone_repo_modal: bool,
     local_history_modal: Option<(usize, String)>,
     preview_revision: u64,
+    preview_watched: bool,
 }
 
 pub(super) enum BuildJobKind {
@@ -608,6 +609,7 @@ impl Default for IdeState {
             show_clone_repo_modal: false,
             local_history_modal: None,
             preview_revision: 0,
+            preview_watched: false,
         }
     }
 }

@@ -336,6 +336,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.show_clone_repo_modal = false;
         s.local_history_modal = None;
         s.preview_revision = s.preview_revision.wrapping_add(1);
+        s.preview_watched = watch_err.is_none();
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
         s.selected_module = module_label;
@@ -801,6 +802,9 @@ pub fn open_resource_entry(entry: ResourceEntry) {
 pub fn poll_workspace_fs_changes() {
     let services = app_services();
     let git_changed = services.project.take_git_changed();
+    if services.project.take_preview_changed() {
+        bump_preview_revision();
+    }
     if services.project.take_workspace_changed() {
         refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
     } else if git_changed {

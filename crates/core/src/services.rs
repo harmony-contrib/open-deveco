@@ -9,10 +9,10 @@ use crate::model::{
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
-    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
-    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
-    WorkspaceSearchMatch, WorkspaceSymbol,
+    PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
+    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
+    UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -191,6 +191,10 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("git init"))
     }
     fn take_workspace_changed(&self) -> bool;
+    /// Consume coalesced source and resource writes, excluding build output.
+    fn take_preview_changed(&self) -> bool {
+        false
+    }
     /// Index and ref events do not require re-scanning the entire project.
     fn take_git_changed(&self) -> bool {
         false
@@ -454,6 +458,17 @@ pub trait PreviewService: Send + Sync {
     fn state(&self) -> PreviewState;
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()>;
     fn stop_preview(&self) -> CoreResult<()>;
+    /// Queue an incremental build and replace the old session, even on a repeated path.
+    fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
+        self.start_preview(&request.entry_file)
+    }
+    fn send_input(&self, _event: PreviewInputEvent) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("preview input"))
+    }
+    /// Consume pending changes. Unchanged frames are never copied into the UI.
+    fn poll_preview(&self) -> PreviewUpdate {
+        PreviewUpdate::default()
+    }
     fn render_snapshot(
         &self,
         entry_file: &Path,

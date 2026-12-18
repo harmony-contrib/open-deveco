@@ -17,6 +17,7 @@ struct ActiveWatcher {
 pub struct WorkspaceWatcher {
     changed: Arc<AtomicBool>,
     git_changed: Arc<AtomicBool>,
+    preview_changed: Arc<AtomicBool>,
     active: Mutex<Option<ActiveWatcher>>,
 }
 
@@ -39,6 +40,7 @@ impl WorkspaceWatcher {
         Self {
             changed: Arc::new(AtomicBool::new(false)),
             git_changed: Arc::new(AtomicBool::new(false)),
+            preview_changed: Arc::new(AtomicBool::new(false)),
             active: Mutex::new(None),
         }
     }
@@ -51,6 +53,8 @@ impl WorkspaceWatcher {
         let roots = folders.to_vec();
         let flag = self.changed.clone();
         let git_flag = self.git_changed.clone();
+        let preview_flag = self.preview_changed.clone();
+        preview_flag.store(false, Ordering::SeqCst);
         git_flag.store(false, Ordering::SeqCst);
         flag.store(false, Ordering::SeqCst);
 
@@ -58,6 +62,9 @@ impl WorkspaceWatcher {
             move |res: notify::Result<Event>| match res {
                 Ok(ev) => {
                     if is_relevant_event(&ev) {
+                        if ev.paths.iter().any(|path| is_preview_input(path)) {
+                            preview_flag.store(true, Ordering::SeqCst);
+                        }
                         flag.store(true, Ordering::SeqCst);
                     }
                     if matches!(
@@ -91,6 +98,10 @@ impl WorkspaceWatcher {
         Ok(())
     }
 
+    pub(crate) fn take_preview_changed(&self) -> bool {
+        self.preview_changed.swap(false, Ordering::SeqCst)
+    }
+
     pub fn take_git_changed(&self) -> bool {
         self.git_changed.swap(false, Ordering::SeqCst)
     }
@@ -108,23 +119,33 @@ fn is_relevant_event(event: &Event) -> bool {
     if !interesting_kind {
         return false;
     }
-    event.paths.iter().any(|path| {
-        !path.components().any(|c| {
-            let name = c.as_os_str().to_string_lossy();
-            matches!(
-                name.as_ref(),
-                ".git"
-                    | ".hvigor"
-                    | ".idea"
-                    | ".cxx"
-                    | ".preview"
-                    | "oh_modules"
-                    | "node_modules"
-                    | "build"
-                    | "target"
-            )
-        })
+    event.paths.iter().any(|path| is_source_path(path))
+}
+
+fn is_source_path(path: &Path) -> bool {
+    !path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        matches!(
+            name.as_ref(),
+            ".git"
+                | ".hvigor"
+                | ".idea"
+                | ".cxx"
+                | ".preview"
+                | "oh_modules"
+                | "node_modules"
+                | "build"
+                | "target"
+        )
     })
+}
+
+fn is_preview_input(path: &Path) -> bool {
+    is_source_path(path)
+        && (matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("ets" | "ts" | "js" | "hml" | "css")
+        ) || path.components().any(|p| p.as_os_str() == "resources"))
 }
 
 fn is_git_change(path: &Path) -> bool {
@@ -149,4 +170,23 @@ fn nested_git_metadata_invalidates_status_but_not_git_lock_files() {
     assert!(!is_git_change(Path::new(
         "workspace/module/.git/index.lock"
     )));
+}
+
+#[test]
+fn preview_reloads_source_and_resources_but_ignores_compiler_outputs() {
+    for name in [
+        "entry/src/main/ets/Index.ets",
+        "entry/src/main/resources/base/media/icon.png",
+        "pages/face.hml",
+    ] {
+        assert!(is_preview_input(Path::new(name)));
+    }
+    for name in [
+        "entry/.preview/default/resources/base/strings.json",
+        "entry/build/cache.ets",
+        "oh_modules/lib/file.js",
+        "README.md",
+    ] {
+        assert!(!is_preview_input(Path::new(name)));
+    }
 }

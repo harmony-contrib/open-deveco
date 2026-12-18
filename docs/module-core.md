@@ -42,7 +42,7 @@
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_ohpm_install` / `drain_output` / `cancel_active`
 - `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
-- `preview: Arc<dyn PreviewService>` — 预览器状态、启停与结构化快照渲染 `render_snapshot`（Phase 6）
+- `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
 - `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
   - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。

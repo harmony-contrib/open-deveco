@@ -1,32 +1,27 @@
-# 模块文档：`open-deveco-preview`（`crates/preview`）
+# ArkUI 预览器
 
-- **路径**：[../crates/preview/](../crates/preview/)
-- **定位**：实现 `PreviewService` Trait（`ArkPreviewService`，兼容旧类型别名 `PlaceholderPreviewService`，后端名 `preview-service(arkui-ast+rich)`），负责探测本地 OpenHarmony/HarmonyOS SDK 中的 `rich_previewer` / `lite_previewer` 工具链、维护预览会话生命周期与快照缓存，并将 ArkTS `.ets` 源码解析为结构化 `PreviewSnapshot` 组件树供 UI 层渲染预览画布。
-- **关键依赖**：`open-deveco-core`、`log`（零额外第三方解析依赖）。
+[open-deveco-preview](../crates/preview/) 实现 [PreviewService](../crates/core/src/services.rs)。SDK 的编译器、预览器和运行库均来自使用者的本地安装。IDE 通过外部进程调用它们。
 
----
+## 打开预览
 
-## 1. 文件结构
+打开 Stage 工程的 ArkTS 页面，在工作区右侧选择 Previewer。页面名旁的菜单可切换同一文件里的 `@Entry` 和多个 `@Preview` 目标。支持常量参数 `title`、`deviceType`、`width`、`height`、`dpi`、`colorMode` 和 `locale`。组件预览按结构体名加载。卡片根据模块中表单扩展的配置文件或 `WidgetCard.ets` 入口识别。
 
-| 文件 | 职责 |
-| :--- | :--- |
-| [../crates/preview/src/lib.rs](../crates/preview/src/lib.rs) | `ArkPreviewService` 实现 `PreviewService`（`state` / `start_preview` / `stop_preview` / `render_snapshot`），提供 `detect_previewer` 多目录布局探测（覆盖 `ide/tools/previewer`、`toolchains/previewer`、`previewer/common/bin`、OpenHarmony/HMS 及多 API 版本子目录）与最近快照查询 |
-| [../crates/preview/src/parser.rs](../crates/preview/src/parser.rs) | `parse_arkui_source` 声明式 ArkTS/ArkUI 语法解析器：提取 `@Entry` / `@Component` struct 名称、`@State` / `@Prop` / `@Link` / `@Watch` 等状态变量及其初始值，以及 `build()` 块中的组件树节点、嵌套深度与链式修饰符属性（`.fontSize` / `.fontColor` / `.width` / `.height` / `.backgroundColor` / `.padding` / `.margin` 等） |
+- 选择设备可切换手机、折叠态、展开态、平板、二合一和手表。设备上方可旋转屏幕，更多菜单中可设置语言、配色、字体与显示大小。字号通过显示密度调整，布局也会随之缩放。
+- 画布支持点击、拖动和滚轮。点击输入框后可使用键盘。输入法支持取决于 SDK。切换至选取模式后，点击组件跳到源码，在编辑器中定位对应行可高亮组件。源码映射需要 SDK 提供调试行信息。
+- LivePreview 开启时，保存源码或更改资源会触发增量构建。重载会重新创建运行时并重置页面状态。关闭 LivePreview 后可手动刷新。停止、收起面板或关闭工程会结束预览会话。
+- Lite 入口为应用 `pages` 下的 JS 或 HML 文件，应用目录需要 `app.js` 和 `manifest.json`。Lite 使用手表画布，支持触控、表冠滚动和语言切换。
 
----
+## 模块边界
 
-## 2. 工作机制与容错设计
+| 入口 | 职责 |
+| --- | --- |
+| [lib.rs](../crates/preview/src/lib.rs) | 根据工具链的 `sdk_path` 和入口选择引擎。ArkTS 使用 `Previewer` 或 `rich_previewer`，Lite 使用 `Simulator` 或 `lite_previewer`。 |
+| [parser.rs](../crates/preview/src/parser.rs) | 从源文本提取组件、状态变量、声明式节点和预览目标。没有匹配的引擎时提供结构化视图。 |
+| [project.rs](../crates/preview/src/project.rs) | 解析模块、产品、路由和资源，调用 Hvigor 的 `PreviewBuild` 或 SDK 的 Lite 构建工具。Stage 优先使用模块首个 target 绑定的首个产品。 |
+| [session.rs](../crates/preview/src/session.rs) | 在后台管理编译、进程、命令通道、回环 WebSocket 和心跳。新请求替换旧任务。已收到帧的会话异常断开时，用原产物重新启动一次。 |
+| [protocol.rs](../crates/preview/src/protocol.rs) | 校验并解码整帧 RGBA、JPEG 或 PNG，转换输入事件和组件位置。 |
+| [previewer.rs](../crates/ui/src/panels/previewer.rs) | 通过 NSH 展示最新画面，处理焦点、选取、缩放、设备设置和结构视图。 |
 
-1. **零依赖结构化预览**：无论宿主机是否已安装 SDK `rich_previewer`，`render_snapshot` 均可直接从内存编辑缓冲（`source: Option<&str>`）或磁盘文件解析 `.ets` 组件树，正确跳过行注释/块注释、字符串/模板字面量内花括号及 `@Builder` 辅助块，并展开 `if` / `ForEach` 块中的 UI 节点。
-2. **SDK Previewer 探测**：结合 `ToolchainSettings::sdk_path` 优先匹配 `rich_previewer`，未找到时回退探测 `lite_previewer`，并在 `PreviewSnapshot::rich_previewer_path` 与 `notes` 中回报探测状态。
-3. **后续演进（`PLACEHOLDER-02` 深度补齐）**：
-   - 参考 `ohosvscode/previewer-frontend` 协议托管 `rich_previewer` 子进程，建立真实离屏帧缓冲图像流与双向交互事件（点击/滚动）转发；
-   - 支持保存后增量热重载（Hot Reload）与深色模式/字号缩放联动。
+Stage 构建产物位于模块的 `.preview` 缓存中。DevEco Studio 写入的监视模式配置会固定编译入口。构建期间暂时隔离这份生成文件，结束后恢复原件。若其他实例在此期间写入了新配置，保留新文件和原件备份。两个 IDE 同时编译同一模块仍会共用产物目录。
 
----
-
-## 3. 独立测试验证
-
-```bash
-cargo test -p open-deveco-preview -j 1
-```
+[工作区监听器](../crates/project/src/watcher.rs) 合并源码和资源变更，忽略构建产物、包缓存与版本控制目录。UI 通过 `reload_preview` 提交 [PreviewRequest](../crates/core/src/model/preview.rs)，通过 `poll_preview` 取走最新帧、组件范围、日志与错误。画布显示的位图可以降采样，`send_input` 和检查器始终使用原始屏幕像素坐标。
