@@ -9,8 +9,8 @@ use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    language_choices, log_choices, lucide_icon, primary_button, secondary_button,
-    secondary_icon_button, section_header, text_field, version_badge,
+    language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
+    secondary_button, secondary_icon_button, section_header, text_field, version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
