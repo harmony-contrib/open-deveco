@@ -1,8 +1,19 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 16 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 20 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
+
+## ArkTS 工程代码检查（[#13](https://github.com/harmony-contrib/open-deveco/issues/13)）
+
+- [x] [语言服务](docs/module-lsp.md)基于 OHOS OXC 的 AST 与作用域实现四组内置规则，读取 `code-linter.json5`，支持可配置的 ArkUI 格式化。
+- [x] [核心接口](docs/module-core.md)支持工程扫描与文档修复。[问题面板](docs/module-ui.md)提供文件分组、筛选、跳转、批量修复、撤销与 JSON 导出。
+
+## 既有工程增量创建（[#10](https://github.com/harmony-contrib/open-deveco/issues/10)）
+
+- [x] [工程模型](docs/module-core.md)按 Product 保存 SDK、包名、运行系统和签名配置，按 Target 保存产品适用范围。
+- [x] [工程服务](docs/module-project.md)在已有工程中创建 Entry、Feature、HAR、HSP、原生 C++ 库和卡片模块，支持页面、组件、UIAbility 与卡片扩展。
+- [x] [创建向导](docs/module-ui.md)接入文件菜单和工程树，刷新模块运行配置、资源索引与编辑器。签名和工程向导共用 [JSON5 编辑器](docs/module-json5-edit.md)。
 
 ## 0. 总体里程碑总览
 
@@ -76,7 +87,8 @@
    - **Inspector**：`crates/device/src/inspector.rs` 通过 `hdc shell uitest dumpLayout` 抓取布局 JSON 并经自研栈式解析器扁平化为 `UiInspectorNode`，结合 `snapshot_display` 截屏组装 `UiInspectorSnapshot`，驱动右侧 `Inspector` 面板的画布叠加、可折叠组件树、盒模型检查器与源码定位。
    - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；右侧 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
-   - **全文检索**：`scanner::search_workspace_text` + 左侧 `Search` 面板（大小写敏感、后台线程检索、点击定位）。
+   - 编辑器支持查找和替换。工作区搜索支持正则、全词、Glob、Git 忽略规则和分组定位，确认替换前预览改动并为原文件保存本地历史。
+   - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
    - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：

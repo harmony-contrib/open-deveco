@@ -17,10 +17,30 @@ pub struct ModuleInfo {
     pub name: String,
     pub kind: ModuleKind,
     pub root: PathBuf,
-    pub targets: Vec<String>,
-    pub target_products: std::collections::BTreeMap<String, Vec<String>>,
+    pub targets: Vec<ModuleTargetInfo>,
     pub abilities: Vec<String>,
     pub device_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleTargetInfo {
+    pub name: String,
+    /// An omitted or empty mapping makes this target available to every product.
+    pub apply_to_products: Vec<String>,
+}
+
+impl ModuleTargetInfo {
+    pub fn applies_to(&self, product: &str) -> bool {
+        self.apply_to_products.is_empty() || self.apply_to_products.iter().any(|p| p == product)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProductInfo {
+    pub name: String,
+    pub signing_config: Option<String>,
+    pub bundle_name: Option<String>,
+    pub runtime_os: Option<String>,
     pub compile_sdk_version: Option<String>,
     pub compatible_sdk_version: Option<String>,
 }
@@ -32,8 +52,70 @@ pub struct ProjectInfo {
     pub root: PathBuf,
     pub bundle_name: Option<String>,
     pub modules: Vec<ModuleInfo>,
-    pub products: Vec<String>,
+    pub products: Vec<ProductInfo>,
     pub build_modes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleTemplate {
+    EmptyAbility,
+    FeatureAbility,
+    StaticLibrary,
+    SharedLibrary,
+    NativeCpp,
+    ArkUiWidget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewModuleConfig {
+    pub template: ModuleTemplate,
+    pub ability_name: String,
+    pub exported: bool,
+    pub name: String,
+    /// Parent folder relative to the project root.
+    pub directory: PathBuf,
+    pub target: String,
+    pub products: Vec<String>,
+    pub device_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageKind {
+    Page,
+    Component,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityKind {
+    Ui,
+    Form,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPageConfig {
+    pub module: String,
+    pub kind: PageKind,
+    pub name: String,
+    /// Relative to the module's src/main/ets.
+    pub directory: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAbilityConfig {
+    pub module: String,
+    pub kind: AbilityKind,
+    pub exported: bool,
+    pub name: String,
+    /// Relative to the module's src/main/ets.
+    pub directory: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScaffoldResult {
+    pub project: ProjectInfo,
+    /// Source file to reveal after creation.
+    pub file: PathBuf,
+    pub changed_files: Vec<PathBuf>,
 }
 
 /// `$r('app.xxx.xxx')` 资源索引条目。
@@ -211,7 +293,7 @@ pub struct NewProjectConfig {
     pub template: ProjectTemplateKind,
 }
 
-/// 工作区全文检索匹配条目（1-based 行列）。
+/// 工作区全文检索匹配条目（行和 UTF-16 列均从 1 开始）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSearchMatch {
     pub relative_path: String,

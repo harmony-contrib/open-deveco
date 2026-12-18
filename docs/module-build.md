@@ -66,3 +66,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 `build_patch` 根据模块的 `srcPath`、产品与目标定位已部署的 HAP 和符号表。它收集 `src/main/ets` 下修改时间晚于 HAP 的 `.ets`、`.ts`、`.js` 文件，写入变更清单并执行 Arkdown 的 `package-quickfix`。删除文件、资源和原生代码改动需要重新构建部署。
 
 生成补丁前先确认当前产品的签名证书与部署时的 HAP 一致。仅接受本轮生成的单个未签名 HQF，检查 `patch.json` 与非空的 `ets/modules.abc` 后使用产品签名配置签名，签名成功再递增补丁版本号。若包内有 `ets/sourceMaps.map`，将映射一并返回调试会话。
+
+## 工程配置协作
+
+项目结构保存签名配置时通过 [JSON5 编辑器](module-json5-edit.md) 更新指定产品和签名项。工程向导使用同一编辑器追加模块。两个调用方分别校验写回前的原始内容，避免用过期文档覆盖新字段。

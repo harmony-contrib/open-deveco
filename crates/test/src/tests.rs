@@ -1,6 +1,7 @@
 use super::*;
 use open_deveco_core::{
-    BuildArtifact, BuildTarget, DeviceInfo, ModuleKind, ToolchainSettings, plugin::CoverageSummary,
+    BuildArtifact, BuildTarget, DeviceInfo, ModuleKind, ModuleTargetInfo, ProductInfo,
+    ToolchainSettings, plugin::CoverageSummary,
 };
 
 struct Host;
@@ -93,14 +94,23 @@ describe(
             name: "entry".into(),
             root: module,
             kind: ModuleKind::Entry,
-            targets: vec!["default".into(), "ohosTest".into()],
-            target_products: Default::default(),
+            targets: vec![
+                ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: vec![],
+                },
+                ModuleTargetInfo {
+                    name: "ohosTest".into(),
+                    apply_to_products: vec![],
+                },
+            ],
             abilities: vec![],
             device_types: vec![],
-            compile_sdk_version: None,
-            compatible_sdk_version: None,
         }],
-        products: vec!["demo".into()],
+        products: vec![ProductInfo {
+            name: "demo".into(),
+            ..Default::default()
+        }],
         build_modes: vec![],
     };
     (
@@ -116,6 +126,24 @@ describe(
             toolchain: ToolchainSettings::default(),
         },
     )
+}
+
+#[test]
+fn local_tests_skip_instrument_and_other_product_targets() {
+    let (_dir, mut req) = fixture();
+    let module = &mut req.project.modules[0];
+    module.targets[0].apply_to_products = vec!["other".into()];
+    module.targets.push(ModuleTargetInfo {
+        name: "lite".into(),
+        apply_to_products: vec![req.product.clone()],
+    });
+    let local = Plan {
+        module: &req.project.modules[0],
+        kind: TestKind::LocalTest,
+        filter: None,
+    };
+    let args = build_args(&req, &local).unwrap();
+    assert!(args.iter().any(|arg| arg == "module=entry@lite"));
 }
 
 #[test]

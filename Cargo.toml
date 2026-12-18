@@ -10,6 +10,7 @@ members = [
     "crates/rs",
     "crates/cpp",
     "crates/project",
+    "crates/json5-edit",
     "crates/build",
     "crates/device",
     "crates/dap",
@@ -42,6 +43,7 @@ open-deveco-toolchain = { path = "crates/toolchain" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }
+open-deveco-json5-edit = { path = "crates/json5-edit" }
 open-deveco-project = { path = "crates/project" }
 open-deveco-build = { path = "crates/build" }
 open-deveco-device = { path = "crates/device" }
@@ -74,6 +76,8 @@ oxc_allocator = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c
 oxc_parser = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 oxc_formatter = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 oxc_span = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+oxc_ast = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
+oxc_semantic = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 zip = { version = "9.9", default-features = false }
 hapsigner = { git = "https://github.com/harmony-contrib/hapsigner-rs", default-features = false }
 onig = { version = "6.5.3", default-features = false }
@@ -121,5 +125,8 @@ semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 regex = "1"
+ignore = "0.4"
+globset = "0.4"
+walkdir = "2.5.0"
 imara-diff = { version = "0.2", default-features = false }
 wat = "1"

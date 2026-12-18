@@ -19,7 +19,9 @@
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
 | [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 5 套工程模板脚手架（`create_project`）与包名/目录校验 |
-| [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区全文检索（`search_workspace_text`，跳过缓存、符号链接与二进制文件） |
+| [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
+| [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
+| [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
@@ -38,10 +40,9 @@
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
 - **多模板脚手架（`create_project`）**：内置 5 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
-- **工作区全文检索（`search_workspace_text`）**：递归扫描工作区，自动跳过构建/依赖目录、符号链接与常见二进制扩展名，支持大小写敏感切换与结果上限控制。
-- **后续扩展点**：
-  - 引入 `ohosvscode/project-detector` 或更精细的 `resources/` 限定符匹配时，只需替换 `scanner` 目录（如 `scanner/detect.rs`、`scanner/resources.rs`）内部实现，保持 `ProjectService` 不变；
-  - 全局搜索后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换。
+- `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
+- `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
+- `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
 - **SDK Manager（`sdk_manager.rs`）**：
   - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；
   - `fetch_packages` 默认访问 `https://repo.huaweicloud.com/openharmony/os` 目录索引，并行探测 `-Release`/`-LTS` 版本目录下的 `ohos-sdk-windows_linux-public.tar.gz`（macOS 为 `ohos-sdk-mac-public.tar.gz`）与 `.sha256` 生成整包条目（`SdkComponentKind::Bundle`）；传入以 `.json` 结尾的地址时仍兼容 JSON 清单（`packages` / `items` 数组）并解析相对 URL；
@@ -74,9 +75,19 @@
 
 运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 
+## 增量创建
+
+[生成器](../crates/project/src/scaffold/mod.rs)在已有工程中按模板规划文件，生成结果供 Arkdown 使用。无需执行构建命令或安装依赖。
+
+- 模块写入根 `build-profile.json5` 的 `modules`，记录 `srcPath`、目标及所选产品。根 `oh-package.json5` 通过 OHPM 的 `@module:名称` 引用模块。HAR、HSP 和原生 HAR 写入 `dependencies`，应用和卡片模块只写入 `overrides`，避免将 HAP 安装为库。
+- 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
+- [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
+
+执行 `cargo test -p open-deveco-project -j 1 scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+
 ## 工程变体和运行配置
 
-读取工程的 products、buildModeSet、模块 srcPath、targets 和 applyToProducts。共享库模块按 HSP 处理。读取清单时解析 file 依赖路径，供多包部署匹配本地 HSP。
+读取各产品的签名、包名、SDK 与运行系统，以及 `buildModeSet`。按 `srcPath` 定位模块，合并根与模块声明的 `targets`，同名目标保留 `applyToProducts` 约束。共享库模块按 HSP 处理。读取清单时解析 `file:` 与 `@module:` 依赖路径，供多包部署匹配本地 HSP。
 
 配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。
 

@@ -5,9 +5,9 @@ use open_deveco_core::{
     TextEdit, TextPosition, TextRange, WorkspaceEdit,
 };
 
-use super::lint::lint_arkts_or_ts;
 use super::symbols::collect_workspace_symbols;
 use super::text::take_ident;
+use super::{lint::inspect, policy::Policy};
 
 const BUILTIN_SIGNATURES: &[(&str, &str, &[&str])] = &[
     (
@@ -69,45 +69,6 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-fn find_token_span(line: &str, token: &str) -> Option<(u32, u32)> {
-    let chars: Vec<char> = line.chars().collect();
-    let target: Vec<char> = token.chars().collect();
-    if target.is_empty() || chars.len() < target.len() {
-        return None;
-    }
-    for i in 0..=chars.len() - target.len() {
-        if chars[i..i + target.len()] != target[..] {
-            continue;
-        }
-        let before_ok = i == 0 || !is_ident(chars[i - 1]);
-        let after_idx = i + target.len();
-        let after_ok = after_idx == chars.len() || !is_ident(chars[after_idx]);
-        if before_ok && after_ok {
-            return Some((i as u32, after_idx as u32));
-        }
-    }
-    None
-}
-
-fn find_loose_eq_span(line: &str) -> Option<(u32, u32, &'static str)> {
-    let chars: Vec<char> = line.chars().collect();
-    for i in 0..chars.len().saturating_sub(1) {
-        let eq = chars[i] == '=' && chars[i + 1] == '=';
-        let ne = chars[i] == '!' && chars[i + 1] == '=';
-        if !(eq || ne) {
-            continue;
-        }
-        if chars.get(i + 2) == Some(&'=') {
-            continue;
-        }
-        if i > 0 && (chars[i - 1] == '=' || chars[i - 1] == '!') {
-            continue;
-        }
-        return Some((i as u32, (i + 2) as u32, if eq { "===" } else { "!==" }));
-    }
-    None
-}
-
 fn single_file_action(
     title: String,
     kind: &'static str,
@@ -130,19 +91,6 @@ fn single_file_action(
             }],
         }),
         is_preferred,
-    }
-}
-
-fn line_range(line: u32, start_col: u32, end_col: u32) -> TextRange {
-    TextRange {
-        start: TextPosition {
-            line,
-            column: start_col,
-        },
-        end: TextPosition {
-            line,
-            column: end_col,
-        },
     }
 }
 
@@ -220,73 +168,42 @@ pub fn code_actions_local(
     range: TextRange,
     open_docs: &[(PathBuf, String)],
 ) -> Vec<CodeAction> {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut actions = Vec::new();
-    if lines.is_empty() {
-        return actions;
-    }
-    let last_line = lines.len().saturating_sub(1) as u32;
-    let start_line = range.start.line.min(last_line);
-    let end_line = range.end.line.max(range.start.line).min(last_line);
+    configured_actions(
+        current_path,
+        language,
+        content,
+        range,
+        open_docs,
+        &Policy::default(),
+    )
+}
 
-    let diagnostics = lint_arkts_or_ts(current_path, language, content);
-    for diag in diagnostics.iter().filter(|d| {
-        let line0 = d.line.saturating_sub(1);
-        line0 >= start_line && line0 <= end_line
-    }) {
-        let line_idx = diag.line.saturating_sub(1);
-        let Some(line) = lines.get(line_idx as usize) else {
-            continue;
-        };
-        match diag.code.as_deref() {
-            Some("arkts-no-var") => {
-                if let Some((sc, ec)) = find_token_span(line, "var") {
-                    actions.push(single_file_action(
-                        "Replace 'var' with 'let'".to_owned(),
-                        "quickfix",
-                        current_path,
-                        line_range(line_idx, sc, ec),
-                        "let",
-                        true,
-                    ));
-                }
-            }
-            Some("arkts-no-loose-eq") => {
-                if let Some((sc, ec, replacement)) = find_loose_eq_span(line) {
-                    actions.push(single_file_action(
-                        format!("Use strict equality ('{replacement}')"),
-                        "quickfix",
-                        current_path,
-                        line_range(line_idx, sc, ec),
-                        replacement,
-                        true,
-                    ));
-                }
-            }
-            Some("arkts-no-any-unknown") => {
-                if let Some((sc, ec)) = find_token_span(line, "any") {
-                    actions.push(single_file_action(
-                        "Replace 'any' with 'Object'".to_owned(),
-                        "quickfix",
-                        current_path,
-                        line_range(line_idx, sc, ec),
-                        "Object",
-                        false,
-                    ));
-                }
-            }
-            Some("arkts-no-ts-ignore") => {
-                let line_char_len = line.chars().count() as u32;
-                actions.push(single_file_action(
-                    "Remove '@ts-ignore'".to_owned(),
-                    "quickfix",
-                    current_path,
-                    line_range(line_idx, 0, line_char_len),
-                    "",
-                    true,
-                ));
-            }
-            _ => {}
+pub(crate) fn configured_actions(
+    current_path: &Path,
+    language: LanguageId,
+    content: &str,
+    range: TextRange,
+    open_docs: &[(PathBuf, String)],
+    policy: &Policy,
+) -> Vec<CodeAction> {
+    let mut actions = Vec::new();
+    for fix in inspect(current_path, language, content, policy, false).fixes {
+        let line = fix.edit.range.start.line;
+        if (range.start.line..=range.end.line).contains(&line) {
+            let title = format!(
+                "{} ({}:{})",
+                fix.title,
+                line + 1,
+                fix.edit.range.start.column + 1
+            );
+            actions.push(single_file_action(
+                title,
+                "quickfix",
+                current_path,
+                fix.edit.range,
+                &fix.edit.new_text,
+                fix.automatic,
+            ));
         }
     }
 

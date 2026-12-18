@@ -21,6 +21,8 @@ pub(super) enum Query {
     GitPrimary,
     GitSplit,
     Lint,
+    Inspection,
+    FixDocument,
     Format,
     Completion,
     Hover,
@@ -39,6 +41,7 @@ impl Query {
         let ms = match self {
             Self::Analysis | Self::Annotations => 90,
             Self::Workspace => 70,
+            Self::Inspection => 150,
             Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,
             Self::Hover | Self::DefinitionHover => 45,

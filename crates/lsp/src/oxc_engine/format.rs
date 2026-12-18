@@ -9,8 +9,6 @@ pub fn format_source_code(
     content: &str,
 ) -> CoreResult<String> {
     if matches!(language, LanguageId::ArkTs | LanguageId::TypeScript) {
-        let allocator = Allocator::default();
-        let source_type = super::source_type(path, language);
         let options = if language == LanguageId::ArkTs {
             JsFormatOptions {
                 quote_style: QuoteStyle::Single,
@@ -20,15 +18,26 @@ pub fn format_source_code(
         } else {
             JsFormatOptions::default()
         };
-        let formatted = oxc_formatter::format(&allocator, content, source_type, options)
-            .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
-        return formatted
-            .print()
-            .map(|printed| printed.into_code())
-            .map_err(|error| CoreError::Internal(error.to_string()));
+        return format_with_options(path, language, content, options);
     }
 
     Err(CoreError::NotImplemented("non-script formatter"))
+}
+
+pub(crate) fn format_with_options(
+    path: &std::path::Path,
+    language: LanguageId,
+    content: &str,
+    options: JsFormatOptions,
+) -> CoreResult<String> {
+    let allocator = Allocator::default();
+    let source_type = super::source_type(path, language);
+    let formatted = oxc_formatter::format(&allocator, content, source_type, options)
+        .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+    formatted
+        .print()
+        .map(|printed| printed.into_code())
+        .map_err(|error| CoreError::Internal(error.to_string()))
 }
 
 #[cfg(test)]

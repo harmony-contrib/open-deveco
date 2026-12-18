@@ -1,0 +1,243 @@
+//! Bridge the creation dialogs and the current editor session.
+use std::path::{Path, PathBuf};
+
+use open_deveco_core::{
+    NewAbilityConfig, NewModuleConfig, NewPageConfig, PageKind, ProjectInfo, RunConfigurations,
+    ScaffoldResult,
+};
+
+use super::*;
+
+pub(crate) fn context(tree_dir: Option<&str>) -> Result<(ProjectInfo, PathBuf, String), String> {
+    let (root, dir) = if let Some(id) = tree_dir {
+        let (root, relative) =
+            project::tree_target(id).ok_or_else(|| nsh_core::t!("scaffold.no_module"))?;
+        (root.clone(), root.join(relative))
+    } else {
+        state().with_untracked(|s| {
+            let root = s.project.root.clone();
+            let dir = s
+                .active_file_index
+                .and_then(|i| s.files.get(i))
+                .and_then(|f| f.full_path.parent())
+                .filter(|p| p.starts_with(&root))
+                .unwrap_or(&root);
+            (root.clone(), dir.to_owned())
+        })
+    };
+    let info = if root == current_project_root() {
+        state().with_untracked(|s| s.project.clone())
+    } else {
+        app_services()
+            .project
+            .detect_project(&root)
+            .map_err(|e| e.to_string())?
+    };
+    let selected = state().with_untracked(|s| configurations::active(s).module_name.clone());
+    Ok((info, dir, selected))
+}
+
+pub(crate) enum Request {
+    Module(NewModuleConfig),
+    Page(NewPageConfig),
+    Ability(NewAbilityConfig),
+}
+
+fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
+    let module = match request {
+        Request::Module(_) => {
+            return path == project.root.join("build-profile.json5")
+                || path == project.root.join("oh-package.json5");
+        }
+        Request::Page(c) if c.kind == PageKind::Component => return false,
+        Request::Page(c) => &c.module,
+        Request::Ability(c) => &c.module,
+    };
+    project
+        .modules
+        .iter()
+        .find(|m| &m.name == module)
+        .is_some_and(|m| {
+            let main = m.root.join("src/main");
+            path == main.join("module.json5")
+                || path.starts_with(main.join("resources/base/profile"))
+        })
+}
+
+pub(crate) fn submit(
+    project: &ProjectInfo,
+    request: Request,
+    done: impl FnOnce(Result<(), String>) + 'static,
+) {
+    if !workspace_folders().contains(&project.root) {
+        done(Err(nsh_core::t!("scaffold.no_module")));
+        return;
+    }
+    if let Some(path) = state().with_untracked(|s| {
+        s.files
+            .iter()
+            .find(|f| f.dirty && affects(&request, project, &f.full_path))
+            .map(|f| f.path.clone())
+    }) {
+        done(Err(format!(
+            "{} {path}",
+            nsh_core::t!("scaffold.save_first")
+        )));
+        return;
+    }
+    let root = project.root.clone();
+    let service = app_services().project;
+    let new_module = match &request {
+        Request::Module(c) => Some(c.name.clone()),
+        _ => None,
+    };
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            let result = blocking(move || match request {
+                Request::Module(c) => service.add_module(&root, &c),
+                Request::Page(c) => service.add_page(&root, &c),
+                Request::Ability(c) => service.add_ability(&root, &c),
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+            match result {
+                Ok(result) => {
+                    if current_screen() == AppScreen::Workspace
+                        && workspace_folders().contains(&result.project.root)
+                    {
+                        integrate(result, new_module.as_deref());
+                    }
+                    done(Ok(()));
+                }
+                Err(e) => done(Err(e)),
+            }
+        });
+    });
+}
+
+fn insert_profile(project: &ProjectInfo, profiles: &mut RunConfigurations, name: &str) {
+    let Some(mut item) = configurations::defaults(project)
+        .items
+        .into_iter()
+        .find(|item| item.module_name == name)
+    else {
+        return;
+    };
+    if let Some(active) = profiles.items.get(profiles.active) {
+        configurations::choose_product(project, &mut item, &active.product_name);
+    }
+    let mut suffix = 2;
+    while profiles.items.iter().any(|c| c.name == item.name) {
+        item.name = format!("{name} ({suffix})");
+        suffix += 1;
+    }
+    profiles.items.push(item);
+}
+
+fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
+    let services = app_services();
+    let primary = result.project.root == current_project_root();
+    let mut save = None;
+    state().update(|s| {
+        if primary {
+            let first =
+                s.project.modules.is_empty() && s.profiles == configurations::defaults(&s.project);
+            s.project = result.project;
+            if let Some(name) = new_module {
+                if first {
+                    s.profiles = configurations::defaults(&s.project);
+                } else {
+                    insert_profile(&s.project, &mut s.profiles, name);
+                }
+                save = Some(s.profiles.clone());
+            }
+        }
+        // Only refresh files touched by the wizard. An unrelated, dirty tab
+        // and its undo history must survive creation.
+        for f in &mut s.files {
+            if f.dirty || f.content.is_none() || !result.changed_files.contains(&f.full_path) {
+                continue;
+            }
+            match services.project.read_project_file(&f.full_path) {
+                Ok(content) => {
+                    if let Err(e) = services
+                        .lsp
+                        .change_document(&f.full_path, f.language, &content)
+                    {
+                        log::warn!("Scaffold document refresh: {e}");
+                    }
+                    f.content = Some(content.into());
+                }
+                Err(e) => log::warn!("Scaffold reload: {e}"),
+            }
+        }
+    });
+    project::refresh_workspace_tree_inner("[project] Created project sources");
+    if primary && new_module.is_some() {
+        refresh_ohpm_modules();
+    }
+    if let Some(index) =
+        state().with_untracked(|s| s.files.iter().position(|f| f.full_path == result.file))
+    {
+        select_file(index);
+        locate_active_file();
+    }
+    if let Some(profiles) = save {
+        configurations::persist(profiles);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::{
+        BuildTarget, ModuleInfo, ModuleKind, ModuleTargetInfo, ProductInfo, RunConfiguration,
+    };
+
+    #[test]
+    fn adding_library_preserves_custom_profile_and_selects_only_applicable_target() {
+        let project = ProjectInfo {
+            name: "demo".into(),
+            root: "/demo".into(),
+            bundle_name: None,
+            build_modes: vec![],
+            products: ["free", "pro"]
+                .into_iter()
+                .map(|name| ProductInfo {
+                    name: name.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            modules: vec![ModuleInfo {
+                name: "store".into(),
+                root: "/demo/store".into(),
+                kind: ModuleKind::Har,
+                abilities: vec![],
+                device_types: vec![],
+                targets: vec![ModuleTargetInfo {
+                    name: "paid".into(),
+                    apply_to_products: vec!["pro".into()],
+                }],
+            }],
+        };
+        let active = RunConfiguration {
+            name: "store".into(),
+            product_name: "free".into(),
+            ..Default::default()
+        };
+        let mut profiles = RunConfigurations {
+            items: vec![active.clone()],
+            active: 0,
+        };
+        insert_profile(&project, &mut profiles, "store");
+        profiles.validate().unwrap();
+        assert_eq!(profiles.items[profiles.active], active);
+        let added = &profiles.items[1];
+        assert_eq!(added.name, "store (2)");
+        assert_eq!(added.module_name, "store");
+        assert_eq!(added.target, BuildTarget::Har);
+        assert_eq!(added.product_name, "pro");
+        assert_eq!(added.target_name, "paid");
+    }
+}

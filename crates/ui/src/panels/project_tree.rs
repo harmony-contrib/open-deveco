@@ -119,6 +119,8 @@ fn view_menu() -> impl IntoElement {
 
 fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
     let add = crate::controls::icon_menu(Lucide::Plus, "explorer.new_entry", 26.)
+        .children(crate::windows::scaffold::menu(None))
+        .child(menu_divider())
         .child(context_menu_action(
             Some(Lucide::FilePlus),
             tr("explorer.new_file"),
@@ -354,7 +356,10 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             row_btn
                         };
 
-                        let mut menu_items = vec![
+                        let mut new_items =
+                            crate::windows::scaffold::menu(Some(target_dir_for_menu.clone()));
+                        new_items.extend([
+                            menu_divider().into_element(),
                             context_menu_action(
                                 Some(Lucide::FilePlus),
                                 tr("tree_menu.new_file"),
@@ -372,6 +377,14 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 None,
                                 || false,
                                 move || store::begin_new_entry(target_dir_for_menu.clone(), true),
+                            )
+                            .into_element(),
+                        ]);
+                        let mut menu_items = vec![
+                            crate::controls::context_submenu(
+                                Some(Lucide::Plus),
+                                tr("menu.new"),
+                                new_items,
                             )
                             .into_element(),
                         ];

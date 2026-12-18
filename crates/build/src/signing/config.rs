@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use super::{
-    configs, edit, invalid, io_error,
+    configs, invalid, io_error,
     vault::{self, Vault},
 };
 
@@ -282,7 +282,7 @@ pub(super) fn save(
                 json!([c.store_password, c.key_password]);
         }
     }
-    let edited = edit::patch(&raw, &old, &new)?;
+    let edited = open_deveco_json5_edit::patch(&raw, &old, &new).map_err(invalid)?;
     let result = decode(root, &edited, &private)?;
     let mut temp = NamedTempFile::new_in(root).map_err(io_error)?;
     temp.write_all(edited.as_bytes()).map_err(io_error)?;

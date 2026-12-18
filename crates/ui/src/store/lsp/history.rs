@@ -98,6 +98,7 @@ pub fn undo_plugin_workspace_edit() -> bool {
         batch.notify(&services, s);
         s.plugin_undo.as_mut().unwrap().future.push(batch);
     });
+    crate::store::inspection::changed();
     true
 }
 
@@ -149,6 +150,7 @@ pub fn redo_plugin_workspace_edit() -> bool {
         batch.notify(&services, s);
         s.plugin_undo.as_mut().unwrap().past.push_back(batch);
     });
+    crate::store::inspection::changed();
     true
 }
 

@@ -27,7 +27,7 @@
 
 | 模块类别 | 仓库 / 包名 | 来源 | 能力与在 `open-deveco` 中的定位 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过 `oxc_*` (`OHOS 1526b2c9`) 落地本地解析/格式化/Lint，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
+| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过同一提交的 OHOS OXC 库完成本地解析、格式化与语义规则检查，桌面端也可通过 LSP 接入外部 `oxk`，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
 | **用户侧 Rust-ArkTS 模板参考** | `napi-ohos`、`napi-derive-ohos` | `ohos-rs` | 鸿蒙应用通过 Rust 编写动态库并暴露给 ArkTS | 仅用于用户侧模板，IDE 通过外部 `ohpm-rs build` 生成产物 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有适用于桌面宿主机的 `hdc`、LSP Wrapper、脚手架等独立仓库 | **`[占位 / 待核验]`** |
 
@@ -75,7 +75,8 @@
 | **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `arkdown`、`hdc shell` 终端会话 |
 | **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
-| **文件监听与全文检索** | `notify`（`8.2`）+ 自研文本扫描（未来可选 `ignore` / `grep-searcher`） | crates.io / 自研 | `notify` 已用于工作区文件变更监听；`crates/project/src/scanner/search.rs` 已实现工作区全文检索，后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换 |
+| **文件监听与全文检索** | `notify` 8.2、`ignore` 0.4 和 `globset` 0.4（Unlicense 或 MIT）、`regex` 1（MIT 或 Apache-2.0） | crates.io | 文件监听、按 Git 规则遍历目录、文件掩码、Unicode 全词匹配与正则捕获组替换。复用 `sha2` 校验预览及 `tempfile` 暂存文件。 |
+| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片仅启用 PNG 和 JPEG 解码。 |
 
 ---
 
@@ -85,7 +86,9 @@
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
+| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span` / `oxc_ast` / `oxc_semantic` / `oxc_ast_visit`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
+| **工程检查** | `globset` 0.4.22、`walkdir` 2.5.1（MIT / Unlicense） | crates.io | 编译 `code-linter.json5` 路径模式、按目录剪枝和扫描脚本 | 复用工作区锁定版本，测试用 `tempfile` |
+| **语义分析间接依赖** | `itertools` 0.15.0（MIT / Apache-2.0） | crates.io | `oxc_semantic` 的迭代器操作 | 由 Cargo.lock 锁定 |
 | **格式化器辅助依赖** | `fast-glob` 1.1.2、`natord` 1.0.9、`nodejs-built-in-modules` 1.0.0（MIT） | crates.io | OHOS `oxc_formatter` 的匹配与排序逻辑 | 按 Cargo.lock 锁定 |
 | **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
@@ -102,11 +105,12 @@
 
 | 模块 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
+| **工程与签名配置写回** | [open-deveco-json5-edit](docs/module-json5-edit.md) | 自研，GPL-3.0 | 复用已锁定的 json5、serde_json 与 regex，保留未改动字段、注释和换行。 |
 | **工程结构探测与模板脚手架** | 自研 Rust 扫描器（`crates/project/src/scanner/`，未来可参考 `ohosvscode/project-detector` 增强） | 自研 / `ohosvscode` | 扫描工作区、解析 `build-profile.json5` / `app.json5` / `module.json5`、多模块识别与 5 套内置工程模板脚手架（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`） | **已集成**（Phase 2 + Phase 6） |
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
 | **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、清单读取和私服设置，build 进程内调用 install、update、uninstall | 已集成 |
-| **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区全文检索（`search_workspace_text`）、保存自动快照本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
+| **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区检索与替换（`search_workspace`、`replace_workspace_text`）、保存与替换前自动快照、本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 
 ---
 

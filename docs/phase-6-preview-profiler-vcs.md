@@ -20,7 +20,9 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
    └─► ProfilerService::start_capture / stop_capture / parse_cpuprofile ──► CPU 热点占比条与本地 .cpuprofile 导入
 
 左侧检索 & 版本控制 & 工程管理 (crates/project + crates/ui)
-   ├─► ProjectService::search_workspace_text ──► 左侧 Search 面板（大小写切换 + 后台检索 + 点击跳转）
+   ├─► ProjectService::search_workspace ──► Search 面板分组检索与定位
+   ├─► preview_workspace_replace / replace_workspace_text ──► 确认替换与本地历史
+   ├─► resource_catalog / upsert_resource / resource_thumbnail ──► 资源限定符对照、编辑与预览
    ├─► ProjectService::git_{branch,clone,vcs,line_changes}
    │      └──► 状态栏分支菜单 + 左侧提交树 + 底部 Git 图与分支树 + 编辑区 Diff + 独立合并窗口 + 欢迎页克隆
    ├─► ProjectService::create_project (5 套工程模板) ──► 欢迎页 / 菜单新建项目弹窗

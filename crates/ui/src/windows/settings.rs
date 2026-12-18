@@ -1388,17 +1388,21 @@ mod tests {
                 name: "entry".into(),
                 kind: open_deveco_core::ModuleKind::Entry,
                 root: std::path::PathBuf::from("/tmp/demo/entry"),
-                targets: vec!["default".into()],
+                targets: vec![open_deveco_core::ModuleTargetInfo {
+                    name: "default".into(),
+                    apply_to_products: vec![],
+                }],
                 abilities: Vec::new(),
                 device_types: Vec::new(),
-                compile_sdk_version: Some("5.0.0(12)".into()),
-                compatible_sdk_version: None,
-                target_products: Default::default(),
             }],
-            products: Vec::new(),
+            products: vec![open_deveco_core::ProductInfo {
+                name: "default".into(),
+                compile_sdk_version: Some("5.0.0(12)".into()),
+                ..Default::default()
+            }],
             build_modes: Vec::new(),
         };
-        let missing = store::missing_sdk_version_for_project(&project, &installed)
+        let missing = store::missing_sdk_version_for_project(&project, "default", &installed)
             .expect("missing SDK should be detected");
         assert_eq!(missing, "5.0.0(12)");
         app.wait_for("Open-DevEco")?;

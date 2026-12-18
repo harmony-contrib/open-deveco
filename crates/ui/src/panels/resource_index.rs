@@ -1,100 +1,765 @@
-//! 左侧工具栏：`$r()` 资源索引面板。
-
-use nsh_base::theme;
-use nsh_core::LineHeight;
+//! Compare resource variants within one module/source set at a time.
+use crate::{
+    controls::{
+        config_menu, icon_button, menu_action, primary_button, secondary_button, semantic_icon,
+        text_field,
+    },
+    i18n::{tr, tr_string},
+    icons::{Lucide, resource_icon},
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
+use open_deveco_core::{ResourceCatalog, ResourceEdit, ResourceEntry};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-use crate::i18n::tr;
-use crate::store;
+const KINDS: [&str; 5] = ["string", "color", "float", "media", "rawfile"];
+fn scalar(kind: &str) -> bool {
+    matches!(kind, "string" | "color" | "float")
+}
+fn language(q: &str) -> bool {
+    let lang = q.split('_').next().unwrap_or_default();
+    (2..=3).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_lowercase())
+        && !q.contains('-')
+        && !matches!(q, "car" | "tv")
+}
+#[derive(Default, Clone)]
+struct Manager {
+    root: Option<PathBuf>,
+    catalog: ResourceCatalog,
+    directory: usize,
+    kind: usize,
+    filter: String,
+    selection: Option<(String, String)>,
+    missing: bool,
+    unused: bool,
+    busy: bool,
+    message: String,
+    generation: u64,
+}
+fn state() -> Signal<Manager> {
+    global::<Manager>()
+}
+fn draft() -> Signal<Option<ResourceEdit>> {
+    global::<Option<ResourceEdit>>()
+}
+fn editing() -> bool {
+    draft().with(Option::is_some)
+}
+fn busy() -> bool {
+    state().with(|m| m.busy)
+}
+fn load() {
+    let root = store::current_project_root();
+    state().update(|m| {
+        if m.root.as_ref() != Some(&root) {
+            *m = Manager {
+                root: Some(root.clone()),
+                generation: m.generation,
+                ..Default::default()
+            };
+            draft().set(None);
+        }
+        m.generation += 1;
+        m.message.clear();
+        m.busy = true;
+    });
+    let id = state().with_untracked(|m| m.generation);
+    let project = app_services().project;
+    crate::plugins::background_task(
+        move |_| project.resource_catalog(&root).map_err(|e| e.to_string()),
+        move |result| {
+            state().update(|m| {
+                if m.generation != id {
+                    return;
+                }
+                m.busy = false;
+                match result {
+                    Err(e) => m.message = e,
+                    Ok(catalog) => {
+                        let previous = m.catalog.directories.get(m.directory);
+                        m.directory = catalog
+                            .directories
+                            .iter()
+                            .position(|d| Some(d) == previous)
+                            .or_else(|| {
+                                catalog
+                                    .directories
+                                    .iter()
+                                    .position(|d| d.ends_with("src/main/resources"))
+                            })
+                            .unwrap_or(0);
+                        m.catalog = catalog;
+                    }
+                }
+            })
+        },
+    );
+}
 
-pub fn resource_index_body() -> impl IntoElement {
-    scroll()
-        .flex_1()
+fn save() {
+    let Some(edit) = draft().get_untracked() else {
+        return;
+    };
+    let folder = edit.directory.join(&edit.qualifier).join("element");
+    if store::has_dirty_path(|path| path.starts_with(&folder)) {
+        state().update(|m| m.message = nsh_core::t!("lookup.dirty"));
+        return;
+    }
+    let root = store::current_project_root();
+    let project = app_services().project;
+    let dir = root.clone();
+    let key = (edit.kind.clone(), edit.name.clone());
+    state().update(|m| {
+        m.busy = true;
+        m.message.clear()
+    });
+    let id = state().with_untracked(|m| m.generation);
+    crate::plugins::background_task(
+        move |_| {
+            project
+                .upsert_resource(&dir, &edit)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if store::current_project_root() != root {
+                return;
+            }
+            if let Ok(path) = &result {
+                store::files_written(std::slice::from_ref(path))
+            }
+            if state().with_untracked(|m| m.generation != id) {
+                return;
+            }
+            match result {
+                Ok(_) => {
+                    draft().set(None);
+                    state().update(|m| m.selection = Some(key));
+                    load()
+                }
+                Err(e) => state().update(|m| {
+                    m.busy = false;
+                    m.message = e
+                }),
+            }
+        },
+    );
+}
+fn edit(qualifier: &str, existing: Option<&ResourceEntry>) {
+    let next = state().with_untracked(|m| {
+        let directory = m.catalog.directories.get(m.directory)?.clone();
+        let (kind, name) = m
+            .selection
+            .clone()
+            .unwrap_or_else(|| (KINDS[m.kind].into(), String::new()));
+        let expected = existing.map(|e| e.value.clone());
+        Some(ResourceEdit {
+            directory,
+            kind,
+            name,
+            qualifier: qualifier.into(),
+            value: expected.clone().unwrap_or_default(),
+            expected,
+        })
+    });
+    draft().set(next)
+}
+fn row() -> View {
+    view()
         .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_1()
+}
+fn note(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    text(label)
+        .text_size(px(11.))
+        .text_color(|| theme().muted_foreground)
+}
+fn form() -> View {
+    let fixed_name = draft().with_untracked(|e| e.as_ref().is_some_and(|e| !e.name.is_empty()));
+    let fixed_variant =
+        draft().with_untracked(|e| e.as_ref().is_some_and(|e| e.expected.is_some()));
+    view()
+        .flex_col()
+        .w_full()
+        .gap_1()
+        .child(note(tr("lookup.name")))
         .child(
-            view()
+            text_field()
+                .test_id("resource.name")
                 .w_full()
-                .min_w(px(0.0))
-                .p_2()
-                .flex_col()
-                .gap_1()
+                .disabled(move || fixed_name || busy())
+                .value(|| draft().with(|e| e.as_ref().map(|e| e.name.clone()).unwrap_or_default()))
+                .on_change(|v: &str| {
+                    draft().update(|e| {
+                        if let Some(e) = e {
+                            e.name = v.into()
+                        }
+                    })
+                }),
+        )
+        .child(note(tr("lookup.qualifier")))
+        .child(
+            text_field()
+                .test_id("resource.qualifier")
+                .w_full()
+                .disabled(move || fixed_variant || busy())
+                .placeholder("base, zh_CN, en_US, dark, tablet")
+                .value(|| {
+                    draft().with(|e| e.as_ref().map(|e| e.qualifier.clone()).unwrap_or_default())
+                })
+                .on_change(|v: &str| {
+                    draft().update(|e| {
+                        if let Some(e) = e {
+                            e.qualifier = v.into()
+                        }
+                    })
+                }),
+        )
+        .child(note(tr("lookup.value")))
+        .child(
+            text_field()
+                .test_id("resource.value")
+                .w_full()
+                .disabled(busy)
+                .value(|| draft().with(|e| e.as_ref().map(|e| e.value.clone()).unwrap_or_default()))
+                .on_change(|v: &str| {
+                    draft().update(|e| {
+                        if let Some(e) = e {
+                            e.value = v.into()
+                        }
+                    })
+                }),
+        )
+        .child(
+            row()
+                .mt_2()
                 .child(
-                    text(store::project_modules_summary)
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                    primary_button(tr("lookup.save"), save)
+                        .test_id("resource.save")
+                        .disabled(|| {
+                            busy()
+                                || draft().with(|e| {
+                                    e.as_ref()
+                                        .is_none_or(|e| e.name.is_empty() || e.qualifier.is_empty())
+                                })
+                        }),
                 )
-                .child(when(
-                    move || store::indexed_resources().is_empty(),
-                    || {
-                        text(tr("explorer.no_resources"))
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground)
-                    },
+                .child(
+                    secondary_button(tr("modals.cancel"), || {
+                        draft().set(None);
+                        state().update(|m| m.message.clear())
+                    })
+                    .disabled(busy)
+                    .test_id("resource.cancel"),
+                ),
+        )
+}
+
+fn group(
+    m: &Manager,
+    entries: Vec<ResourceEntry>,
+) -> BTreeMap<(String, String), Vec<ResourceEntry>> {
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let Some(dir) = m.catalog.directories.get(m.directory) else {
+        return groups;
+    };
+    for e in entries {
+        if e.file_path.starts_with(dir)
+            && KINDS
+                .iter()
+                .position(|&k| k == e.kind)
+                .unwrap_or(KINDS.len())
+                == m.kind
+        {
+            groups
+                .entry((e.kind.clone(), e.name.clone()))
+                .or_default()
+                .push(e);
+        }
+    }
+    groups
+}
+fn missing<'a>(catalog: &'a ResourceCatalog, entries: &[ResourceEntry]) -> Vec<&'a str> {
+    if !entries.first().is_some_and(|e| e.kind == "string") {
+        return vec![];
+    }
+    catalog
+        .qualifiers
+        .iter()
+        .map(String::as_str)
+        .filter(|q| language(q) && !entries.iter().any(|e| e.qualifier == *q))
+        .collect()
+}
+fn thumbnail(path: PathBuf) -> impl IntoElement {
+    let root = store::current_project_root();
+    let project = app_services().project;
+    let src = signal(None::<ImageSrc>);
+    let message = signal(String::new());
+    spawn(async move {
+        match blocking(move || {
+            project
+                .resource_thumbnail(&root, &path)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        {
+            Ok(Ok(t)) => src.set(Some(ImageSrc::rgba(t.width, t.height, t.rgba))),
+            Ok(Err(e)) => message.set(e),
+            Err(e) => message.set(e.to_string()),
+        }
+    });
+    dynamic(move || match src.get() {
+        Some(img) => image(img)
+            .w(px(160.))
+            .h(px(100.))
+            .object_fit(nsh_core::ResizeMode::Contain)
+            .into_element(),
+        None => note(message.get()).into_element(),
+    })
+}
+
+fn detail(m: &Manager, kind: &str, name: &str, entries: &[ResourceEntry]) -> View {
+    let mut body = view().w_full().flex_col().gap_1().child(
+        row()
+            .child(
+                icon_button(
+                    Lucide::ArrowLeft,
+                    tr("panels.preview_back"),
+                    || false,
+                    || state().update(|m| m.selection = None),
+                )
+                .test_id("resource.back"),
+            )
+            .child(
+                text(format!("{kind}.{name}"))
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
+    );
+    if let Some(first) = entries.first() {
+        body = body.child(note(first.resource_expr.clone()));
+        if !m.catalog.references.contains(&first.resource_expr) {
+            body = body.child(note(tr("lookup.unused")))
+        }
+    }
+    let mut qualifiers = if scalar(kind) {
+        m.catalog.qualifiers.clone()
+    } else {
+        Vec::new()
+    };
+    for entry in entries {
+        if !qualifiers.contains(&entry.qualifier) {
+            qualifiers.push(entry.qualifier.clone())
+        }
+    }
+    qualifiers.sort_by_key(|q| q != "base");
+    for q in qualifiers {
+        let is_language = language(&q);
+        let found = entries.iter().find(|e| e.qualifier == q);
+        let mut title = row().child(
+            text(q.clone())
+                .flex_1()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+        if let Some(e) = found
+            && !matches!(kind, "media" | "rawfile")
+        {
+            let entry = e.clone();
+            title = title.child(icon_button(
+                Lucide::FileCode,
+                tr("lookup.open"),
+                || false,
+                move || store::open_resource_entry(entry.clone()),
+            ));
+        }
+        if scalar(kind) {
+            let old = found.cloned();
+            let (icon, label) = if found.is_some() {
+                (Lucide::Pencil, "menu.edit")
+            } else {
+                (Lucide::Plus, "lookup.add_variant")
+            };
+            title = title.child(icon_button(
+                icon,
+                tr(label),
+                || false,
+                move || edit(&q, old.as_ref()),
+            ));
+        }
+        body = body.child(
+            title
+                .mt_1()
+                .border_t_1()
+                .border_color(|| theme().sidebar_border),
+        );
+        if let Some(entry) = found {
+            if kind == "media" {
+                body = body.child(thumbnail(entry.file_path.clone()));
+            }
+            body = body.child(text(entry.value.clone()).text_size(px(12.)));
+        } else if kind == "string" && is_language {
+            body = body.child(note(tr("lookup.missing")));
+        } else {
+            body = body.child(note("—"))
+        }
+    }
+    if scalar(kind) {
+        body = body.child(
+            secondary_button(tr("lookup.add_variant"), || edit("", None))
+                .test_id("resource.variant")
+                .mt_2(),
+        );
+    }
+    body
+}
+fn list(m: &Manager, entries: Vec<ResourceEntry>) -> View {
+    let mut body = view().flex_col().w_full().gap_1();
+    let groups = group(m, entries);
+    if let Some(key) = &m.selection {
+        return detail(
+            m,
+            &key.0,
+            &key.1,
+            groups.get(key).map(Vec::as_slice).unwrap_or_default(),
+        );
+    }
+    let filter = m.filter.to_lowercase();
+    let mut count = 0;
+    for (key, entries) in groups {
+        let first = &entries[0];
+        let unused = !m.catalog.references.contains(&first.resource_expr);
+        let absent = missing(&m.catalog, &entries);
+        if (m.unused && !unused)
+            || (m.missing && absent.is_empty())
+            || !(filter.is_empty()
+                || first.resource_expr.to_lowercase().contains(&filter)
+                || entries
+                    .iter()
+                    .any(|e| e.value.to_lowercase().contains(&filter)))
+        {
+            continue;
+        }
+        let label = first.name.clone();
+        let mut item = button()
+            .accessibility_label(SharedString::from(label.clone()))
+            .w_full()
+            .min_w(px(0.))
+            .flex_col()
+            .items_start()
+            .px_1()
+            .py_1()
+            .rounded(px(4.))
+            .hover(|s| s.bg(|| theme().sidebar_accent))
+            .on_press(move || state().update(|m| m.selection = Some(key.clone())))
+            .child(
+                row()
+                    .child(semantic_icon(resource_icon(&first.kind), 14.))
+                    .child(
+                        text(label)
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(note(entries.len().to_string())),
+            )
+            .child(
+                text(first.value.clone())
+                    .text_size(px(11.))
+                    .w_full()
+                    .truncate()
+                    .text_color(|| theme().muted_foreground),
+            );
+        if !absent.is_empty() {
+            item = item.child(
+                text(format!(
+                    "{} · {}",
+                    nsh_core::t!("lookup.missing"),
+                    absent.join(", ")
                 ))
-                .child(each(
-                    store::indexed_resources,
-                    |item| {
-                        format!(
-                            "{}:{}:{}:{}",
-                            item.module_name, item.qualifier, item.kind, item.name
+                .text_size(px(11.))
+                .text_color(|| theme().destructive),
+            )
+        }
+        if unused {
+            item = item.child(note(tr("lookup.unused")))
+        }
+        count += 1;
+        body = body.child(item)
+    }
+    if count == 0 && !m.busy {
+        body = body.child(note(tr("explorer.no_resources")))
+    }
+    body
+}
+
+fn directory_label(root: &Path, dir: &Path) -> SharedString {
+    dir.strip_prefix(root)
+        .unwrap_or(dir)
+        .display()
+        .to_string()
+        .into()
+}
+fn header() -> View {
+    let mut tabs = row().flex_wrap();
+    for idx in 0..=KINDS.len() {
+        let label = KINDS
+            .get(idx)
+            .map_or_else(|| tr("lookup.other")(), |s| SharedString::from(*s));
+        tabs = tabs.child(
+            button()
+                .rounded(px(4.))
+                .px_2()
+                .h(px(24.))
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    if state().with(|m| m.kind == idx) {
+                        theme().sidebar_accent
+                    } else {
+                        theme().sidebar
+                    }
+                })
+                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .on_press(move || {
+                    state().update(|m| {
+                        m.kind = idx;
+                        m.missing = false
+                    })
+                })
+                .child(text(label).text_size(px(12.))),
+        );
+    }
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1()
+        .child(dynamic(|| {
+            state().with(|m| {
+                let root = m.root.as_deref().unwrap_or(Path::new(""));
+                let dirs = m
+                    .catalog
+                    .directories
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, dir)| {
+                        menu_action(directory_label(root, dir), move || {
+                            state().update(|m| m.directory = idx)
+                        })
+                        .into_element()
+                    })
+                    .collect();
+                row()
+                    .child(config_menu(
+                        Lucide::Folder,
+                        || {
+                            state().with(|m| {
+                                m.catalog
+                                    .directories
+                                    .get(m.directory)
+                                    .map(|dir| {
+                                        directory_label(
+                                            m.root.as_deref().unwrap_or(Path::new("")),
+                                            dir,
+                                        )
+                                    })
+                                    .unwrap_or_else(tr("lookup.target"))
+                            })
+                        },
+                        || px(180.),
+                        dirs,
+                    ))
+                    .child(
+                        icon_button(
+                            Lucide::RefreshCw,
+                            tr("lookup.refresh"),
+                            || false,
+                            || {
+                                store::refresh_workspace_tree();
+                                load()
+                            },
                         )
-                    },
-                    |item, _| {
-                        let entry = item.get_untracked();
-                        let expr = entry.resource_expr.clone();
-                        let detail = format!(
-                            "{} · {} [{}]",
-                            entry.value, entry.qualifier, entry.module_name
-                        );
-                        let jump = entry.clone();
-                        nsh_base::button()
-                            .on_press(move || store::open_resource_entry(jump.clone()))
-                            .w_full()
-                            .min_w(px(0.0))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(4.0))
-                            .flex_col()
-                            .items_start()
-                            .gap_0p5()
-                            .hover(|s| s.bg(move || theme().sidebar_accent))
-                            .child(
-                                view()
-                                    .w_full()
-                                    .min_w(px(0.))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(crate::controls::semantic_icon(
-                                        crate::icons::resource_icon(&entry.kind),
-                                        14.,
-                                    ))
-                                    .child(
-                                        text(expr)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().sidebar_foreground),
-                                    ),
-                            )
-                            .child(
-                                text(detail)
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                    },
+                        .disabled(busy),
+                    )
+            })
+        }))
+        .child(tabs)
+        .child(
+            row()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .placeholder(tr_string("lookup.resource_search"))
+                        .test_id("resource.filter")
+                        .value(|| state().with(|m| m.filter.clone()))
+                        .on_change(|v: &str| state().update(|m| m.filter = v.into())),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Languages,
+                        tr("lookup.missing"),
+                        || state().with(|m| m.missing),
+                        || state().update(|m| m.missing = !m.missing),
+                    )
+                    .test_id("resource.missing")
+                    .disabled(|| state().with(|m| m.kind != 0)),
+                )
+                .child(
+                    icon_button(
+                        Lucide::EyeOff,
+                        tr("lookup.unused"),
+                        || state().with(|m| m.unused),
+                        || state().update(|m| m.unused = !m.unused),
+                    )
+                    .test_id("resource.unused"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Plus,
+                        tr("lookup.new_resource"),
+                        || false,
+                        || edit("base", None),
+                    )
+                    .test_id("resource.new")
+                    .disabled(|| {
+                        state().with(|m| m.busy || m.catalog.directories.is_empty() || m.kind >= 3)
+                    }),
+                ),
+        )
+}
+fn panel(entries: Memo<Vec<ResourceEntry>>) -> View {
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex_col()
+        .p_2()
+        .gap_1()
+        .text_color(|| theme().sidebar_foreground)
+        .text_size(px(12.))
+        .child(
+            text(store::project_modules_summary)
+                .truncate()
+                .text_color(|| theme().muted_foreground)
+                .text_size(px(11.)),
+        )
+        .child(when(
+            || !editing() && state().with(|m| m.selection.is_none()),
+            header,
+        ))
+        .child(when(busy, || {
+            crate::controls::spinner_icon(16., || color(theme().ring))
+        }))
+        .child(when(
+            || state().with(|m| !m.message.is_empty()),
+            || text(|| state().with(|m| m.message.clone())).text_color(|| theme().destructive),
+        ))
+        .child(
+            scroll()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(when(editing, form))
+                .child(when(
+                    || !editing(),
+                    move || dynamic(move || state().with(|m| list(m, entries.get()))),
                 )),
         )
+}
+pub fn resource_index_body() -> impl IntoElement {
+    let root = computed(store::current_project_root);
+    effect(move || {
+        let current = root.get();
+        if state().with_untracked(|m| m.root.as_ref() != Some(&current) || !m.busy) {
+            load()
+        }
+    });
+    panel(computed(store::indexed_resources))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[component]
+    fn Resources() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().set(Manager {
+            root: Some("/root".into()),
+            catalog: ResourceCatalog {
+                directories: vec![
+                    "/root/entry/resources".into(),
+                    "/root/other/resources".into(),
+                ],
+                qualifiers: ["base", "zh_CN", "en_US", "dark", "tablet"]
+                    .map(String::from)
+                    .into(),
+                references: ["$r('app.string.title')".into()].into(),
+            },
+            ..Default::default()
+        });
+        let entries = computed(|| {
+            [
+                ("entry", "title", "base"),
+                ("entry", "title", "zh_CN"),
+                ("other", "title", "en_US"),
+                ("entry", "unused", "base"),
+            ]
+            .into_iter()
+            .map(|(module, name, q)| ResourceEntry {
+                module_name: module.into(),
+                name: name.into(),
+                kind: "string".into(),
+                qualifier: q.into(),
+                file_path: format!("/root/{module}/resources/{q}/element/string.json").into(),
+                line: 1,
+                resource_expr: format!("$r('app.string.{name}')"),
+                value: format!("{name} in {q}"),
+            })
+            .collect::<Vec<_>>()
+        });
+        view()
+            .w(px(252.))
+            .h(px(650.))
+            .flex_col()
+            .child(panel(entries))
+    }
+
+    #[test]
+    fn compare_only_within_source_set_filter_and_cancel_edits() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Resources>());
+        config.viewport = nsh_engine::Size::new(px(400.), px(680.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Missing translation · en_US")?;
+        app.press("id:resource.unused")?;
+        app.wait_for_gone("title in base", std::time::Duration::from_secs(1))?;
+        app.wait_for("unused in base")?;
+        app.press("id:resource.unused")?;
+        app.press("title")?;
+        app.wait_for("title in zh_CN")?;
+        app.wait_for("tablet")?;
+        app.press("id:resource.variant")?;
+        app.type_text("id:resource.qualifier", "en_US")?;
+        app.type_text("id:resource.value", "Example")?;
+        app.press("id:resource.cancel")?;
+        app.press("id:resource.back")?;
+        app.press("id:resource.new")?;
+        app.type_text("id:resource.name", "another")?;
+        app.press("id:resource.cancel")?;
+        app.wait_for("Missing translation · en_US")
+    }
 }

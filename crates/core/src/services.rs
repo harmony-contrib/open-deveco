@@ -34,6 +34,14 @@ pub trait LspService: Send + Sync {
     }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
+    /// Inspect scripts under this root, including open editor snapshots.
+    fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("workspace inspection"))
+    }
+    /// Non-overlapping fixes against exactly this buffer, in UTF-16 source order.
+    fn fix_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::TextEdit>> {
+        Err(crate::CoreError::NotImplemented("document fixes"))
+    }
     fn complete(
         &self,
         _path: &Path,
@@ -261,6 +269,27 @@ pub trait ProjectService: Send + Sync {
     fn remove_recent_project(&self, _root: &Path) -> CoreResult<()> {
         Ok(())
     }
+    fn add_module(
+        &self,
+        _root: &Path,
+        _config: &crate::NewModuleConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add module"))
+    }
+    fn add_page(
+        &self,
+        _root: &Path,
+        _config: &crate::NewPageConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add page"))
+    }
+    fn add_ability(
+        &self,
+        _root: &Path,
+        _config: &crate::NewAbilityConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add ability"))
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }
@@ -272,6 +301,57 @@ pub trait ProjectService: Send + Sync {
         _limit: usize,
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
         Ok(Vec::new())
+    }
+    fn search_workspace(
+        &self,
+        root: &Path,
+        options: &crate::WorkspaceSearchOptions,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        if options.use_regex
+            || options.whole_word
+            || !options.include_globs.is_empty()
+            || !options.exclude_globs.is_empty()
+            || !options.respect_gitignore
+        {
+            return Err(crate::CoreError::NotImplemented(
+                "advanced workspace search",
+            ));
+        }
+        self.search_workspace_text(root, &options.query, options.case_sensitive, options.limit)
+    }
+    fn preview_workspace_replace(
+        &self,
+        _root: &Path,
+        _request: &crate::WorkspaceReplaceRequest,
+    ) -> CoreResult<crate::WorkspaceReplacePreview> {
+        Err(crate::CoreError::NotImplemented(
+            "preview workspace replace",
+        ))
+    }
+    fn replace_workspace_text(
+        &self,
+        _root: &Path,
+        _request: &crate::WorkspaceReplaceRequest,
+        _preview: &crate::WorkspaceReplacePreview,
+    ) -> CoreResult<crate::WorkspaceReplaceReport> {
+        Err(crate::CoreError::NotImplemented("workspace replace"))
+    }
+    fn resource_catalog(&self, _root: &Path) -> CoreResult<crate::ResourceCatalog> {
+        Err(crate::CoreError::NotImplemented("resource catalog"))
+    }
+    fn upsert_resource(
+        &self,
+        _root: &Path,
+        _edit: &crate::ResourceEdit,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("edit resource"))
+    }
+    fn resource_thumbnail(
+        &self,
+        _root: &Path,
+        _file: &Path,
+    ) -> CoreResult<crate::ResourceThumbnail> {
+        Err(crate::CoreError::NotImplemented("resource thumbnail"))
     }
     fn save_local_history(
         &self,

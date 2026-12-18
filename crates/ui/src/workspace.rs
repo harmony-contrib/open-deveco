@@ -28,6 +28,13 @@ use crate::panels::{
 use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 
 pub(crate) fn find_in_files() {
+    open_search(false);
+}
+pub(crate) fn replace_in_files() {
+    open_search(true);
+}
+fn open_search(replace: bool) {
+    crate::panels::search::open(replace);
     if !store::show_left_sidebar() || store::active_left_tab() != LeftToolTab::Search {
         store::select_left_stripe_tab(LeftToolTab::Search);
     }
@@ -42,7 +49,10 @@ pub fn workspace_shell() -> impl IntoElement {
     bind("shift+f12", store::find_references_at_cursor);
     bind("f2", store::begin_rename_symbol_at_cursor);
     bind("ctrl+shift+o", store::open_workspace_symbol_modal);
+    crate::editor::find::bind();
     bind("mod+shift+f", find_in_files);
+    bind("mod+shift+r", replace_in_files);
+    bind("ctrl+shift+h", replace_in_files);
     bind("mod+1", || {
         store::select_left_stripe_tab(LeftToolTab::Project)
     });
@@ -123,9 +133,31 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.file",
             vec![
+                context_submenu(None, tr("menu.new"), {
+                    let mut entries = vec![
+                        menu_action(tr("menu.new_project"), store::open_new_project_modal)
+                            .into_element(),
+                        menu_action(tr("welcome.clone_repo"), store::open_clone_repo_modal)
+                            .into_element(),
+                        menu_divider().into_element(),
+                    ];
+                    entries.extend(crate::windows::scaffold::menu(None));
+                    entries.extend([
+                        menu_divider().into_element(),
+                        menu_action(tr("explorer.new_file"), || {
+                            store::begin_new_entry(String::new(), false)
+                        })
+                        .into_element(),
+                        menu_action(tr("explorer.new_folder"), || {
+                            store::begin_new_entry(String::new(), true)
+                        })
+                        .into_element(),
+                    ]);
+                    entries
+                })
+                .into_element(),
                 menu_action(tr("menu.open_project"), store::open_project_dialog).into_element(),
                 menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
-                menu_action(tr("menu.new_project"), store::create_project_stub).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("menu.sdk_manager"), store::open_sdk_settings).into_element(),
@@ -137,6 +169,17 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                 menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                 crate::plugins::main_menu("menu.file"),
+            ],
+        ),
+        (
+            "menu.edit",
+            vec![
+                menu_action(tr("lookup.find"), || crate::editor::find::open(false)).into_element(),
+                menu_action(tr("lookup.replace"), || crate::editor::find::open(true))
+                    .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("menu.find_in_files"), find_in_files).into_element(),
+                menu_action(tr("lookup.files"), replace_in_files).into_element(),
             ],
         ),
         (
@@ -154,6 +197,8 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.code",
             vec![
                 menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
+                menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
+                menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
                 menu_action(tr("menu.code_format"), store::format_active_file).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("menu.find_references"), store::find_references_at_cursor)
@@ -1039,9 +1084,15 @@ fn variant_menu() -> impl IntoElement {
                 .get()
                 .into_iter()
                 .map(|(product, target)| {
-                    menu_action(format!("{product} · {target}"), move || {
-                        profiles::switch_variant(&product, &target)
-                    })
+                    let mark =
+                        profiles::selected_variant(&product, &target).then_some(Lucide::Check);
+                    crate::controls::context_menu_action(
+                        mark,
+                        format!("{product} · {target}"),
+                        None,
+                        || false,
+                        move || profiles::switch_variant(&product, &target),
+                    )
                     .into_element()
                 })
                 .collect::<Vec<_>>()

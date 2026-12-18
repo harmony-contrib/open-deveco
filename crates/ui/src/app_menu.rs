@@ -61,6 +61,12 @@ fn file(workspace: bool, document: bool) -> Item {
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
     if workspace {
+        new.push(Item::separator());
+        new.extend(
+            crate::windows::scaffold::Kind::ALL
+                .into_iter()
+                .map(|kind| action(kind.key(), move || kind.open(None))),
+        );
         new.extend([
             Item::separator(),
             action("explorer.new_file", || {
@@ -113,7 +119,10 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
+            action("lookup.find", || crate::editor::find::open(false)).shortcut("mod+f"),
+            action("lookup.replace", || crate::editor::find::open(true)).shortcut("ctrl+h"),
             action("menu.find_in_files", crate::workspace::find_in_files).shortcut("mod+shift+f"),
+            action("lookup.files", crate::workspace::replace_in_files).shortcut("mod+shift+r"),
         ]);
     }
     menu("menu.edit", items)
@@ -275,6 +284,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 action_if(document, "menu.code_format", store::format_active_file)
                     .shortcut("ctrl+alt+l"),
                 action_if(document, "menu.code_lint", store::trigger_lint),
+                action("inspection.inspect", store::inspection::start),
+                action_if(document, "inspection.fix", store::inspection::fix_current),
                 action_if(
                     document,
                     "modals.code_actions_title",

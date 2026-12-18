@@ -6,6 +6,27 @@
 
 ---
 
+## 工作区代码检查
+
+`LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
+
+- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
+
+## 工程变体与增量创建
+
+`ProjectInfo.products` 保存 `Vec<ProductInfo>`。通过 `name` 选取产品后，可读 `signing_config`、`bundle_name`、`compile_sdk_version`、`compatible_sdk_version` 与 `runtime_os`。SDK 的数值和字符串统一以字符串表示。`ModuleInfo.targets` 改用 `Vec<ModuleTargetInfo>`，调用 `target.applies_to(product_name)` 判断可用性，空映射适用于全部产品。插件接口继续提供目标名称和首个适用产品的 SDK。
+
+`ProjectService` 提供以下对象安全的方法，默认实现返回 `NotImplemented`。成功时 `ScaffoldResult` 包含重读的工程、应打开的源文件与本次实际变动的文件路径。
+
+```rust
+fn add_module(&self, root: &Path, config: &NewModuleConfig) -> CoreResult<ScaffoldResult>;
+fn add_page(&self, root: &Path, config: &NewPageConfig) -> CoreResult<ScaffoldResult>;
+fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<ScaffoldResult>;
+```
+
+`NewModuleConfig.directory` 是相对于工程根的父目录。`NewPageConfig` 和 `NewAbilityConfig` 通过模块名定位，`directory` 相对于该模块的 `src/main/ets`。调用方提供不含扩展名的名称。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |
@@ -40,7 +61,7 @@
 - `tests: Arc<dyn TestService>` 提供 [Hypium 测试发现、运行事件、报告与覆盖率](module-test.md)。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
-- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区全文检索（`search_workspace_text`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
+- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区检索与替换（`search_workspace`、`preview_workspace_replace`、`replace_workspace_text`）、资源编辑与缩略图（`resource_catalog`、`upsert_resource`、`resource_thumbnail`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
 - `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
@@ -61,6 +82,7 @@
 
 - **OHPM 依赖作用域**：`OhpmDepScope`（`Dependencies` / `DevDependencies` / `DynamicDependencies`），`OhpmModuleDeps` 同步扩展 `dev_dependencies` 与 `dynamic_dependencies`。
 - **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
+- [检索和资源模型](../crates/core/src/model/search.rs) 中的 `WorkspaceSearchOptions` 描述查询条件，`WorkspaceReplaceRequest` 指定单项或全部替换，`WorkspaceReplacePreview` 按文件汇总待确认改动，`WorkspaceReplaceReport` 返回变更路径与替换次数。`ResourceCatalog`、`ResourceEdit` 和 `ResourceThumbnail` 分别描述目录与引用、按原值校验的写入和解码后的图像。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
 - **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
 

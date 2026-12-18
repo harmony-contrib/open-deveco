@@ -1,10 +1,12 @@
 //! 真实磁盘工程解析、目录树扫描与文件读写。
 
+mod changes;
 mod detect;
 pub(crate) mod files;
 mod outline;
+pub(crate) mod resource_edit;
 mod resources;
-mod search;
+pub(crate) mod search;
 mod templates;
 
 use std::fs;
@@ -14,16 +16,21 @@ use serde::Deserialize;
 
 pub use detect::detect_project;
 pub(crate) use detect::project_template_hint;
+pub(crate) use detect::validate_build_profile;
 pub use files::{
     create_project_entry, delete_project_entry, list_project_files, read_project_file,
     rename_project_file, write_project_file,
 };
 pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
-pub use search::search_workspace_text;
+
 pub use templates::create_project;
+pub(crate) use templates::native_sources;
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;
     json5::from_str(&raw).ok()
 }
+
+#[cfg(test)]
+mod search_tests;
