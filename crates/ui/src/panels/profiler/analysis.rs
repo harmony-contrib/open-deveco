@@ -4,8 +4,8 @@ mod charts;
 use super::error_banner;
 use crate::{
     controls::{
-        icon_button, primary_icon_button, scope_chip, secondary_icon_button, section_header,
-        text_field, version_badge,
+        config_menu, icon_button, lucide_icon, menu_action, primary_icon_button, scope_chip,
+        secondary_icon_button, text_field, version_badge,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -394,6 +394,14 @@ fn update_live() {
     }
 }
 
+fn select_kind(kind: Kind) {
+    state().update(|s| {
+        s.kind = Some(kind);
+        s.error = None;
+        s.processes = None;
+    });
+}
+
 fn scenes() -> impl IntoElement {
     let mut tabs = view()
         .w_full()
@@ -415,12 +423,7 @@ fn scenes() -> impl IntoElement {
             scope_chip(
                 tr(label),
                 move || profiler_kind() == kind,
-                move || {
-                    state().update(|s| {
-                        s.kind = Some(kind);
-                        s.error = None;
-                    });
-                },
+                move || select_kind(kind),
             )
             .disabled(locked),
         );
@@ -443,24 +446,20 @@ fn primary_label() -> SharedString {
     tr(key)()
 }
 
-pub(super) fn body() -> impl IntoElement {
-    let _timer = set_interval(Duration::from_secs(1), update_live);
+fn session() -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.))
         .flex_col()
-        .gap_2()
-        .child(section_header(
-            tr("panels.profiler_title"),
-            Some(
-                when(
-                    || state().with(|s| s.target.is_some()),
-                    || version_badge(tr("panels.profiler_recording")),
-                )
-                .into_element(),
-            ),
-        ))
-        .child(scenes())
+        .gap_1p5()
+        .child(
+            view()
+                .w_full()
+                .border_1()
+                .border_color(|| theme().input)
+                .rounded(px(4.))
+                .child(crate::workspace::device_menu(|| px(278.))),
+        )
         .child(when(|| needs_process(profiler_kind()), process_picker))
         .child(
             view()
@@ -500,39 +499,155 @@ pub(super) fn body() -> impl IntoElement {
                     }),
                 ),
         )
-        .child(when(
-            || state().with(|s| s.error.is_some()),
-            || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+        .child(config_menu(
+            Lucide::Activity,
+            tr("panels.profiler_realtime"),
+            || px(278.),
+            [
+                (Kind::Memory, "panels.profiler_memory"),
+                (Kind::Network, "panels.profiler_network"),
+            ]
+            .into_iter()
+            .map(|(kind, key)| {
+                menu_action(tr(key), move || {
+                    select_kind(kind);
+                    record();
+                })
+                .disabled(locked)
+                .into_element()
+            })
+            .collect(),
         ))
-        .child(dynamic(|| {
-            let kind = profiler_kind();
-            let (target, report) = state().with(|s| (s.target.clone(), s.report.clone()));
-            let mut content = view().w_full().min_w(px(0.)).flex_col().gap_1p5();
-            if let Some(t) = &target {
-                content = content.child(
-                    text(format!("{}  {}", t.device_id, t.bundle_name))
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(|| theme().destructive),
-                );
-            }
-            if let Some(r) = report.filter(|r| r.kind == Some(kind)) {
-                content = content.child(charts::report(r, kind));
-            } else {
-                let key = match kind {
-                    Kind::Launch => "panels.profiler_launch_help",
-                    Kind::Network => "panels.profiler_network_help",
-                    Kind::Heap => "panels.profiler_heap_help",
-                    _ if target.is_some() => "panels.profiler_recording",
-                    _ => "panels.profiler_no_report",
-                };
-                content = content.child(
-                    text(tr(key))
-                        .w_full()
-                        .text_size(px(11.5))
-                        .text_color(|| theme().muted_foreground),
-                )
-            }
-            content.into_element()
-        }))
+}
+
+fn assistant() -> impl IntoElement {
+    let mut guide = view().w_full().flex_col().gap_2();
+    for key in [
+        "panels.profiler_no_report",
+        "panels.profiler_heap_help",
+        "panels.profiler_network_help",
+        "panels.profiler_launch_help",
+    ] {
+        guide = guide.child(
+            text(tr(key))
+                .w_full()
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        );
+    }
+    guide
+}
+
+fn sidebar() -> impl IntoElement {
+    let help = signal(false);
+    let mut tabs = view().w_full().flex_row().items_center().gap_3();
+    for (open, key) in [
+        (false, "panels.profiler_session"),
+        (true, "panels.profiler_assistant"),
+    ] {
+        let active = move || help.get() == open;
+        tabs = tabs.child(
+            button()
+                .selected(active)
+                .on_press(move || help.set(open))
+                .h(px(26.))
+                .items_center()
+                .justify_center()
+                .border_b(px(2.))
+                .border_color(move || if active() { theme().ring } else { theme().card })
+                .child(text(tr(key)).text_size(px(13.)).text_color(move || {
+                    if active() {
+                        theme().ring
+                    } else {
+                        theme().foreground
+                    }
+                })),
+        );
+    }
+    view()
+        .test_id("profiler-session")
+        .w(px(304.))
+        .min_w(px(0.))
+        .px_2()
+        .flex_col()
+        .gap_2()
+        .border_r_1()
+        .border_color(|| theme().border)
+        .child(tabs.child(when(
+            || state().with(|s| s.target.is_some()),
+            || version_badge(tr("panels.profiler_recording")),
+        )))
+        .child(when(move || help.get(), assistant).otherwise(session))
+}
+
+pub(super) fn body() -> impl IntoElement {
+    let _timer = set_interval(Duration::from_secs(1), update_live);
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .flex_wrap()
+        .gap_2()
+        .child(sidebar())
+        .child(
+            view()
+                .test_id("profiler-report")
+                .flex_1()
+                .min_w(px(254.))
+                .flex_col()
+                .gap_2()
+                .child(scenes())
+                .child(when(
+                    || state().with(|s| s.error.is_some()),
+                    || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+                ))
+                .child(report()),
+        )
+}
+
+fn report() -> impl IntoElement {
+    dynamic(|| {
+        let kind = profiler_kind();
+        let (target, report) = state().with(|s| (s.target.clone(), s.report.clone()));
+        let mut content = view().w_full().min_w(px(0.)).flex_col().gap_1p5();
+        if let Some(t) = &target {
+            content = content.child(
+                text(format!("{}  {}", t.device_id, t.bundle_name))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(|| theme().destructive),
+            );
+        }
+        if let Some(r) = report.filter(|r| r.kind == Some(kind)) {
+            content = content.child(charts::report(r, kind));
+        } else {
+            let key = match kind {
+                Kind::Launch => "panels.profiler_launch_help",
+                Kind::Network => "panels.profiler_network_help",
+                Kind::Heap => "panels.profiler_heap_help",
+                _ if target.is_some() => "panels.profiler_recording",
+                _ => "panels.profiler_no_report",
+            };
+            content = content.child(
+                view()
+                    .w_full()
+                    .min_h(px(100.))
+                    .gap_2()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(lucide_icon(Lucide::Gauge, 42., || {
+                        color(crate::icons::Tone::Success.color())
+                    }))
+                    .child(
+                        text(tr(key))
+                            .w_full()
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            )
+        }
+        content.into_element()
+    })
 }

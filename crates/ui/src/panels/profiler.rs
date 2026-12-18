@@ -1,4 +1,4 @@
-//! 右侧工具窗口，性能采集和故障日志共用当前设备。
+//! 底部工具窗口，性能采集和故障日志共用当前设备。
 mod analysis;
 
 use super::{error_banner, faultlog};

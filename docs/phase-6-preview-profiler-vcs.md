@@ -14,7 +14,7 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
    ├─► ArkUI 声明式解析器 (@Entry/@Component/@State/build()) ──► Previewer 面板（Phone / Foldable / Tablet 画布）
    └─► ProjectService::save_local_history (SQLite local_history) ──► 标签右键本地历史 Diff 对比与恢复
 
-右侧辅助栏 (Inspector / Profiler)
+右侧辅助栏 (Inspector) 与底部工具窗口 (Profiler)
    ├─► DeviceService::capture_ui_inspector (hdc uitest dumpLayout + snapshot_display) ──► Inspector 截屏叠加、组件树、盒模型与源码定位
    ├─► DeviceService::pull_fault_logs (/data/log/faultlog/faultlogger) ──► Profiler FaultLog 摘要列表
    └─► ProfilerService::start_capture / stop_capture / parse_cpuprofile ──► CPU 热点占比条与本地 .cpuprofile 导入

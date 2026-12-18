@@ -85,7 +85,7 @@
    - 右侧 `Previewer` 面板提供 Phone / Foldable / Tablet 设备外框切换、保存自动重绘与状态/节点结构视图。
 2. **ArkUI Inspector 与 Profiler / FaultLog（`crates/device` + `crates/profiler` + `crates/ui`）**：
    - **Inspector**：`crates/device/src/inspector.rs` 通过 `hdc shell uitest dumpLayout` 抓取布局 JSON 并经自研栈式解析器扁平化为 `UiInspectorNode`，结合 `snapshot_display` 截屏组装 `UiInspectorSnapshot`，驱动右侧 `Inspector` 面板的画布叠加、可折叠组件树、盒模型检查器与源码定位。
-   - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；右侧 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
+   - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；底部 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - 编辑器支持查找和替换。工作区搜索支持正则、全词、Glob、Git 忽略规则和分组定位，确认替换前预览改动并为原文件保存本地历史。
    - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。

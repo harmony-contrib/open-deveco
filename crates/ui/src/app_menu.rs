@@ -150,6 +150,7 @@ fn view_menu() -> Item {
         BottomTab::Debug,
         BottomTab::Tests,
         BottomTab::HiLog,
+        BottomTab::Profiler,
         BottomTab::Problems,
         BottomTab::References,
     ] {
@@ -164,11 +165,7 @@ fn view_menu() -> Item {
         .shortcut("alt+f12"),
     );
     items.push(Item::separator());
-    for tab in [
-        RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
-        RightPanelTab::Profiler,
-    ] {
+    for tab in [RightPanelTab::Previewer, RightPanelTab::Inspector] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
         }));

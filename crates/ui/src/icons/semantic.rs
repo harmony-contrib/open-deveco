@@ -196,7 +196,6 @@ impl RightPanelTab {
         match self {
             Self::Previewer => Lucide::Eye,
             Self::Inspector => Lucide::ScanEye,
-            Self::Profiler => Lucide::Gauge,
         }
     }
 }
@@ -207,6 +206,7 @@ impl BottomTab {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
             Self::HiLog => Lucide::ScrollText,
+            Self::Profiler => Lucide::Gauge,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
             Self::References => Lucide::Link,
@@ -328,14 +328,7 @@ mod tests {
                 ]
                 .map(LeftToolTab::icon),
             )
-            .chain(
-                [
-                    RightPanelTab::Previewer,
-                    RightPanelTab::Profiler,
-                    RightPanelTab::Inspector,
-                ]
-                .map(RightPanelTab::icon),
-            )
+            .chain([RightPanelTab::Previewer, RightPanelTab::Inspector].map(RightPanelTab::icon))
         {
             assert!(!seen.contains(&glyph), "a tool reuses another tool's icon");
             seen.push(glyph);

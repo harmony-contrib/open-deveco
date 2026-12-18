@@ -100,7 +100,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 
 - 左侧工程面板初始宽度为 `252px`，可切换工程、提交、资源、结构和搜索视图。
 - 中间编辑区占用剩余宽度。底部工具窗口默认收起，展开时横跨三栏，初始高度为 `232px`。
-- 右侧辅助栏初始宽度为 `300px`，承载 `Previewer / Inspector / Profiler`。工程打开时默认收起预览器，点击右侧图标或使用工具菜单可打开。
+- 右侧辅助栏初始宽度为 `300px`，承载 `Previewer / Inspector`。工程打开时默认收起预览器，点击右侧图标或使用工具菜单可打开。
 - 编辑器拆分区域通过 `resizable_panel_group` 支持水平（向右拆分）与垂直（向下拆分）比例拖拽；调试面板内部三栏同样支持横向拖拽。
 
 ---
@@ -137,7 +137,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 | [src/panels/references.rs](src/panels/references.rs) | `references_panel()`：LSP 查找引用结果列表，点击跳转到对应文件行列。 |
 | [src/panels/previewer.rs](src/panels/previewer.rs) | `previewer_body()`：ArkUI Previewer 面板（Phone/Foldable/Tablet 设备形态切换、`.ets` 声明式快照树渲染、`@State` 徽章与 `rich_previewer` 探测状态）。 |
 | [src/panels/inspector.rs](src/panels/inspector.rs) | `inspector_body()`：ArkUI Inspector 面板（异步 `uitest dumpLayout` 抓取、节点过滤、`v_resizable` 组件树与选中节点属性表）。 |
-| [src/panels/profiler.rs](src/panels/profiler.rs) | `profiler_body()`：Profiler 与 FaultLog 面板（CPU/Heap/Trace 采样控制、`.cpuprofile` 导入与热点占比条、设备 FaultLog 拉取与展开详情）。 |
+| [src/panels/profiler.rs](src/panels/profiler.rs) | `profiler_body()`：底部 Profiler 会话、报告与 FaultLog 面板（CPU/Heap/Trace 采样控制、`.cpuprofile` 导入与热点占比条、设备 FaultLog 拉取与展开详情）。 |
 
 ---
 

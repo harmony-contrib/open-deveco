@@ -128,6 +128,7 @@ pub enum BottomTab {
     BuildOutput,
     Problems,
     HiLog,
+    Profiler,
     Debug,
     Terminal,
     References,
@@ -137,11 +138,12 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
         Self::HiLog,
+        Self::Profiler,
         Self::Debug,
         Self::Terminal,
         Self::References,
@@ -154,6 +156,7 @@ impl BottomTab {
             Self::BuildOutput => "tabs.build",
             Self::Problems => "tabs.problems",
             Self::HiLog => "tabs.hilog",
+            Self::Profiler => "tabs.profiler",
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
@@ -172,7 +175,6 @@ impl BottomTab {
 pub enum RightPanelTab {
     Previewer,
     Inspector,
-    Profiler,
 }
 
 impl RightPanelTab {
@@ -180,7 +182,6 @@ impl RightPanelTab {
         match self {
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
-            Self::Profiler => "tabs.profiler",
         }
     }
 
