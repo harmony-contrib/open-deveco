@@ -196,3 +196,11 @@ pub struct FaultLogSummary {
     pub summary: String,
     pub raw_excerpt: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceProcessInfo {
+    pub pid: u32,
+    /// Process name including any application process suffix.
+    pub bundle_name: String,
+    pub user: String,
+}

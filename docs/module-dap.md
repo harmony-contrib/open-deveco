@@ -19,6 +19,8 @@
 | [../crates/dap/src/adapter.rs](../crates/dap/src/adapter.rs) | 用户配置的插件 DAP 适配器启动握手、条件断点、取消和超时 |
 | [../crates/dap/src/cdp_bridge.rs](../crates/dap/src/cdp_bridge.rs) | 纯 Rust WebSocket 握手/帧编解码与 ArkJS CDP `CdpClient`（`Debugger.enable` / `setBreakpointByUrl` / `paused` / `resume` / `evaluateOnCallFrame`） |
 | [inspection.rs](../crates/dap/src/inspection.rs) | 两种协议共用的暂停、切帧、作用域与 Watch 刷新策略 |
+| [native.rs](../crates/dap/src/native.rs) | 选择目标架构的 LLDB 服务端、查找符号和 sysroot、生成附加命令 |
+| [orchestration.rs](../crates/dap/src/orchestration.rs) | 通过设备服务管理转发和附加，关联两套调试器，合并断点与控制台 |
 | [source_map.rs](../crates/dap/src/source_map.rs) | 加载 Hvigor 和独立 Source Map v3，建立生成位置与源码位置的双向索引 |
 
 ---
@@ -68,6 +70,11 @@ DAP 写入使用 `setVariable`。CDP 对作用域内的变量使用 `Debugger.se
 
 CDP 设置断点时反查生成脚本和列。DAP 保留适配器的源码断点语义。两个后端都可把生成位置还原到工程源码。应用 HQF 后，`update_source_map` 用补丁中的映射覆盖相应脚本，并重新绑定断点。构建与设备操作分别由 [构建服务](module-build.md) 和 [设备服务](module-device.md) 执行。
 
-## 运行配置中的原生调试
+## 原生与混合调试
 
-指定 Native 时，通过 HDC 映射用户指定的设备端口，LLDB DAP 使用 gdb-remote 连接该本机端口。符号目录按配置顺序加入搜索路径，可切换全局变量和 gdb-remote 报文日志。禁止把远端 PID 作为本机进程 ID 附加。
+通过 `DapManager::with_device` 注入[设备服务](module-device.md)。启动应用后传入设备、包名和 PID，也可从进程列表选择已有目标。调用方已提供本机转发端口时，单引擎会话沿用现有连接，转发仍由调用方管理。
+
+1. Native 根据设备架构在 SDK 中查找对应的签名版 `lldb-server`，或从 NDK 的 `llvm/lib/clang/<版本>` 中选择匹配的服务端。设备服务负责推送、附加和确认监听。设备端口默认为 1234，本机转发端口动态分配。
+2. 主机端优先使用 NDK 的 `lldb-dap` 或 `lldb-vscode`。`initCommands` 设置可用的 OHOS sysroot，将显式符号目录和发现的构建目录加入 `target.exec-search-paths` 与 `target.debug-file-search-paths`。C/C++、Rust 和仓颉需要与设备产物匹配的调试信息。可在运行配置中补充工程外的符号目录。若产物只对应一个 Cargo 工程根目录，LLDB 将相对源码路径映射到该目录，使编辑器的绝对路径断点能匹配 Rust 的调试信息。
+3. `attachCommands` 通过 `gdb-remote` 连接转发端口。远端 PID 仅交给设备服务。附加到运行中的 ArkTS 应用时，调试服务请求 `aa attach` 并转发对应的 Ark 运行时端点，停止时释放该请求。
+4. Dual 共用一个会话句柄。ArkTS 和 JS 断点交给脚本引擎，原生源码断点交给 LLDB。任一引擎新暂停时切到该引擎，也可在调试面板手动切换。线程、栈帧、变量引用和单步操作属于当前引擎，两个引擎分别刷新 Watch。停止会话或启动中途失败时释放已创建的适配器、端口转发和端侧服务。

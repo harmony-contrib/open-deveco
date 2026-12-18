@@ -159,6 +159,7 @@ pub enum DebuggerType {
     Auto,
     ArkTs,
     Native,
+    Dual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

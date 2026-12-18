@@ -360,6 +360,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "testing.with_coverage",
                     store::testing::run_coverage,
                 ),
+                action_if(
+                    !busy && !store::debug_active(),
+                    "attach.menu",
+                    crate::windows::attach::open,
+                ),
                 action("debugger.view", crate::windows::breakpoints::open),
                 action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(

@@ -179,6 +179,10 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 包管理窗口的安装、更新、移除操作调用内置 ohpm-core，后台操作完成后刷新依赖与打开的未修改清单。
 
+在调试器页选择 ArkTS、Native 或混合调试。也可以从「运行 → [附加调试器到进程](../crates/ui/src/windows/attach.rs)…」选择设备和调试类型，按进程名或 PID 筛选。默认优先显示与工程包名匹配的进程。勾选「显示所有进程」后可以选择其他应用，此时窗口提示检查源码和符号。附加会直接连接运行中的进程，跳过构建、安装和重新启动。
+
+混合调试时，调试面板提供 ArkTS 和 Native 两个入口，并标记暂停状态。切换入口会更新线程、栈帧、变量与单步操作的目标。断点列表和控制台保留两套引擎的信息。
+
 ## ArkUI Inspector
 
 [Inspector 面板](../crates/ui/src/panels/inspector.rs) 通过 `DeviceService::capture_ui_inspector` 异步抓取 `UiInspectorSnapshot`，在右侧辅助栏依次呈现设备截屏画布、可折叠组件树与属性/盒模型检查器：

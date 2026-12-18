@@ -101,6 +101,14 @@ pub fn resolve_dap_adapter(toolchain: &ToolchainSettings, native_lldb: bool) -> 
         &["arkts-dap"]
     };
 
+    if native_lldb && let Some(root) = crate::native::ndk(toolchain) {
+        for name in names {
+            let executable = root.join("llvm/bin").join(name);
+            if executable.is_file() {
+                return Some(executable);
+            }
+        }
+    }
     if let Some(sdk) = toolchain
         .sdk_path
         .as_deref()
@@ -734,6 +742,22 @@ pub fn apply_dap_event(
             clear(&mut snap);
             snap.status = DebugSessionStatus::Stopped;
             snap.console_lines.push(format!("[dap] Session {ev_name}"));
+        }
+        "breakpoint" => {
+            // A pending native breakpoint can resolve when a shared object loads.
+            let bp = &body["breakpoint"];
+            if let (Some(path), Some(line), Some(verified)) = (
+                bp["source"]["path"].as_str(),
+                bp["line"].as_u64(),
+                bp["verified"].as_bool(),
+            ) {
+                let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                for point in &mut snap.breakpoints {
+                    if point.file == Path::new(path) && u64::from(point.line) == line {
+                        point.verified = point.enabled && verified && body["reason"] != "removed";
+                    }
+                }
+            }
         }
         "output" => {
             if let Some(txt) = body.get("output").and_then(Value::as_str) {

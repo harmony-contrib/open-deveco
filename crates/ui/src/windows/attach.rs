@@ -1,0 +1,546 @@
+//! Run → Attach Debugger to Process. No build, install or launch on this path.
+use super::{tool_window, window_title_bar};
+use crate::{
+    controls::{
+        config_menu, icon_button, menu_action, option_checkbox, primary_button, secondary_button,
+        text_field,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::{desktop::WindowKind, prelude::*};
+use open_deveco_core::{
+    DebuggerType as Mode, DeviceInfo, DeviceProcessInfo as Process, DeviceState,
+};
+
+#[derive(Default, Clone)]
+struct Draft {
+    open: bool,
+    generation: u64,
+    busy: bool,
+    devices: Vec<DeviceInfo>,
+    device: String,
+    bundle: String,
+    rows: Vec<Process>,
+    selected: Option<u32>,
+    mode: Mode,
+    all: bool,
+    filter: String,
+    error: String,
+}
+impl Draft {
+    fn matches(&self, p: &Process) -> bool {
+        self.bundle.is_empty() || p.bundle_name.split(':').next() == Some(&self.bundle)
+    }
+    fn visible(&self, p: &Process) -> bool {
+        (self.all || self.matches(p))
+            && (p
+                .bundle_name
+                .to_lowercase()
+                .contains(&self.filter.to_lowercase())
+                || p.pid.to_string().contains(&self.filter))
+    }
+    fn selected(&self) -> Option<&Process> {
+        self.rows
+            .iter()
+            .find(|p| Some(p.pid) == self.selected && self.visible(p))
+    }
+    fn select_first(&mut self) {
+        if self.selected().is_none() {
+            self.selected = self.rows.iter().find(|p| self.visible(p)).map(|p| p.pid)
+        }
+    }
+}
+fn draft() -> Signal<Draft> {
+    global::<Draft>()
+}
+pub(crate) fn is_open() -> bool {
+    draft().with(|d| d.open)
+}
+fn close() {
+    draft().update(|d| {
+        *d = Draft {
+            generation: d.generation + 1,
+            ..Default::default()
+        }
+    })
+}
+pub(crate) fn open() {
+    if store::build_busy() || store::debug_active() {
+        return;
+    }
+    let (bundle, mode) = store::attach_defaults();
+    draft().update(|d| {
+        *d = Draft {
+            open: true,
+            generation: d.generation,
+            device: store::selected_device_id().unwrap_or_default(),
+            all: bundle.is_empty(),
+            bundle,
+            mode: if mode == Mode::Auto {
+                Mode::ArkTs
+            } else {
+                mode
+            },
+            ..Default::default()
+        }
+    });
+    refresh()
+}
+
+fn refresh() {
+    draft().update(|d| {
+        d.busy = true;
+        d.rows.clear();
+        d.error.clear();
+        d.generation += 1
+    });
+    let (generation, preferred) = draft().with_untracked(|d| (d.generation, d.device.clone()));
+    let service = app_services().device;
+    let toolchain = store::current_toolchain();
+    crate::plugins::background_task(
+        move |_| {
+            service.configure_toolchain(&toolchain);
+            let mut devices = service.list_devices().map_err(|e| e.to_string())?;
+            devices.retain(|d| d.state == DeviceState::Online);
+            let id = devices
+                .iter()
+                .find(|d| d.id == preferred)
+                .or(devices.first())
+                .map(|d| d.id.clone())
+                .unwrap_or_default();
+            let rows = if id.is_empty() {
+                Ok(vec![])
+            } else {
+                service.list_processes(&id)
+            };
+            Ok((devices, id, rows))
+        },
+        move |result| {
+            draft().update(|d| {
+                if d.generation != generation {
+                    return;
+                }
+                d.busy = false;
+                match result {
+                    Err(e) => d.error = e,
+                    Ok((devices, id, rows)) => {
+                        d.devices = devices;
+                        if d.device != id {
+                            d.selected = None
+                        }
+                        d.device = id;
+                        match rows {
+                            Ok(rows) => {
+                                d.rows = rows;
+                                d.select_first()
+                            }
+                            Err(e) => d.error = e.to_string(),
+                        }
+                    }
+                }
+            })
+        },
+    )
+}
+fn disabled() -> bool {
+    store::build_busy()
+        || store::debug_active()
+        || draft().with(|d| d.busy || d.device.is_empty() || d.selected().is_none())
+}
+fn attach() {
+    if disabled() {
+        return;
+    }
+    let Some((id, p, mode)) =
+        draft().with_untracked(|d| d.selected().cloned().map(|p| (d.device.clone(), p, d.mode)))
+    else {
+        return;
+    };
+    close();
+    store::select_device(id.clone());
+    store::attach_process(id, p, mode)
+}
+
+const MODES: [(Mode, &str); 3] = [
+    (Mode::ArkTs, "run_config.arkts"),
+    (Mode::Native, "run_config.native"),
+    (Mode::Dual, "attach.dual"),
+];
+fn row() -> View {
+    view().flex_row().items_center().min_w(px(0.)).gap_2()
+}
+fn device_label() -> SharedString {
+    draft().with(|d| {
+        d.devices
+            .iter()
+            .find(|v| v.id == d.device)
+            .map(|v| store::device_label(&v.name, &v.id))
+            .unwrap_or_else(tr("status.no_device"))
+    })
+}
+fn selectors() -> View {
+    let devices = computed(|| draft().with(|d| d.devices.clone()));
+    row()
+        .w_full()
+        .child(config_menu(
+            Lucide::Smartphone,
+            device_label,
+            || px(232.),
+            vec![
+                dynamic(move || {
+                    devices
+                        .get()
+                        .into_iter()
+                        .map(|v| {
+                            let label = store::device_label(&v.name, &v.id);
+                            menu_action(label, move || {
+                                draft().update(|d| {
+                                    d.device = v.id.clone();
+                                    d.selected = None
+                                });
+                                refresh();
+                            })
+                            .into_element()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .into_element(),
+            ],
+        ))
+        .child(view().flex_1())
+        .child(text(tr("run_config.debug_type")).text_size(px(12.)))
+        .child(config_menu(
+            Lucide::Bug,
+            || {
+                draft().with(|d| {
+                    tr(MODES
+                        .iter()
+                        .find(|(m, _)| *m == d.mode)
+                        .map_or("run_config.arkts", |m| m.1))()
+                })
+            },
+            || px(204.),
+            MODES
+                .into_iter()
+                .map(|(mode, key)| {
+                    menu_action(tr(key), move || draft().update(|d| d.mode = mode)).into_element()
+                })
+                .collect(),
+        ))
+        .child(
+            icon_button(Lucide::RefreshCw, tr("lookup.refresh"), || false, refresh)
+                .test_id("attach.refresh")
+                .disabled(|| draft().with(|d| d.busy)),
+        )
+}
+
+fn columns(name: SharedString, pid: SharedString, user: SharedString) -> View {
+    row()
+        .w_full()
+        .px_2()
+        .text_size(px(12.))
+        .child(text(name).truncate().min_w(px(0.)).flex_1())
+        .child(text(pid).w(px(82.)).truncate())
+        .child(text(user).w(px(108.)).truncate())
+}
+fn list() -> View {
+    let visible = computed(|| {
+        draft().with(|d| {
+            d.rows
+                .iter()
+                .filter(|p| d.visible(p))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    view()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .rounded(px(5.))
+        .overflow_hidden()
+        .bg(|| theme().background)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(
+            columns(
+                tr("attach.process")(),
+                tr("attach.pid")(),
+                tr("attach.user")(),
+            )
+            .h(px(29.))
+            .bg(|| theme().sidebar)
+            .font_weight(FontWeight::MEDIUM),
+        )
+        .child(when(
+            move || visible.with(Vec::is_empty),
+            || {
+                view().flex_1().p_3().items_center().justify_center().child(
+                    text(|| {
+                        draft().with(|d| {
+                            if !d.error.is_empty() {
+                                return d.error.clone();
+                            }
+                            let key = if d.busy {
+                                "attach.waiting"
+                            } else if d.device.is_empty() {
+                                "status.no_hdc_device"
+                            } else {
+                                "attach.empty"
+                            };
+                            nsh_core::t!(key)
+                        })
+                    })
+                    .text_size(px(13.))
+                    .text_color(|| theme().muted_foreground),
+                )
+            },
+        ))
+        .child(
+            scroll()
+                .w_full()
+                .min_h(px(0.))
+                .flex_1()
+                .child(view().w_full().flex_col().child(each(
+                    move || visible.get(),
+                    |p| (p.pid, p.bundle_name.clone(), p.user.clone()),
+                    |item, _| {
+                        let p = item.get_untracked();
+                        let pid = p.pid;
+                        let selected = move || draft().with(|d| d.selected == Some(pid));
+                        button()
+                            .test_id(&format!("attach.pid-{pid}"))
+                            .accessibility_label(SharedString::from(format!(
+                                "{} ({pid})",
+                                p.bundle_name
+                            )))
+                            .selected(selected)
+                            .on_press(move || draft().update(|d| d.selected = Some(pid)))
+                            .w_full()
+                            .h(px(29.))
+                            .flex_row()
+                            .items_center()
+                            .hover(|s| s.bg(|| theme().sidebar_accent))
+                            .style_when(selected, |s| s.bg(|| theme().accent))
+                            .child(columns(
+                                p.bundle_name.into(),
+                                pid.to_string().into(),
+                                p.user.into(),
+                            ))
+                    },
+                ))),
+        )
+}
+
+fn content() -> View {
+    crate::modals::dismiss_on_escape(close);
+    view()
+        .size_full()
+        .flex_col()
+        .bg(|| theme().sidebar)
+        .text_color(|| theme().foreground)
+        .child(window_title_bar(Lucide::Bug, tr("attach.title"), None))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .p_3()
+                .gap_2()
+                .flex_col()
+                .child(selectors())
+                .child(
+                    row()
+                        .w_full()
+                        .child(
+                            text_field()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .auto_focus(true)
+                                .test_id("attach.filter")
+                                .placeholder(tr_string("attach.filter"))
+                                .on_change(|value: &str| {
+                                    draft().update(|d| {
+                                        d.filter = value.to_owned();
+                                        d.select_first()
+                                    })
+                                })
+                                .on_submit(|_: &str| attach()),
+                        )
+                        .child(option_checkbox(
+                            "attach.all",
+                            || draft().with(|d| d.all),
+                            |value| {
+                                draft().update(|d| {
+                                    d.all = value;
+                                    d.select_first()
+                                })
+                            },
+                        )),
+                )
+                .child(list())
+                .child(when(
+                    || draft().with(|d| d.selected().is_some_and(|p| !d.matches(p))),
+                    || {
+                        text(tr("attach.mismatch"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(secondary_button(tr("modals.cancel"), close))
+                        .child(
+                            primary_button(tr("attach.action"), attach)
+                                .test_id("attach.go")
+                                .disabled(disabled),
+                        ),
+                ),
+        )
+}
+pub(crate) fn window() -> impl IntoElement {
+    tool_window(
+        "attach-process",
+        WindowKind::Dialog,
+        (760., 504.),
+        tr_string("attach.title"),
+        is_open,
+        |show| {
+            if !show {
+                close()
+            }
+        },
+        content,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::set_app_services;
+    use open_deveco_core::{
+        AppServices, CoreResult, DapService, DebugSessionConfig, DebugSessionHandle,
+        DebugSessionSnapshot, DebugSessionStatus, DeviceService,
+    };
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    #[derive(Default)]
+    struct Target(Mutex<Vec<DebugSessionConfig>>);
+    impl DeviceService for Target {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+        fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+            Ok(vec![DeviceInfo {
+                id: "target-1".into(),
+                name: "Device".into(),
+                state: DeviceState::Online,
+                is_emulator: false,
+            }])
+        }
+        fn list_processes(&self, id: &str) -> CoreResult<Vec<Process>> {
+            assert_eq!(id, "target-1");
+            Ok([(100, "org.demo"), (420, "org.other:task")]
+                .map(|(pid, name)| Process {
+                    pid,
+                    bundle_name: name.into(),
+                    user: "test".into(),
+                })
+                .into())
+        }
+        fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+            panic!("Attach must not install")
+        }
+    }
+    impl DapService for Target {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+        fn start_session(&self, c: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+            self.0.lock().unwrap().push(c);
+            Ok(DebugSessionHandle {
+                session_id: "pair".into(),
+            })
+        }
+        fn snapshot(&self, id: &str) -> Option<DebugSessionSnapshot> {
+            Some(DebugSessionSnapshot {
+                session_id: id.into(),
+                status: DebugSessionStatus::Running,
+                ..Default::default()
+            })
+        }
+        fn stop_session(&self, _: &DebugSessionHandle) -> CoreResult<()> {
+            Ok(())
+        }
+    }
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone())
+        }
+    }
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        view()
+            .child(primary_button("Open", || {
+                open();
+                draft().update(|d| {
+                    d.bundle = "org.demo".into();
+                    d.all = false
+                });
+            }))
+            .child(text(|| {
+                store::read_debug(|s| s.session_id.clone()).unwrap_or_default()
+            }))
+            .child(window())
+    }
+    #[test]
+    fn filter_select_mode_and_attach_without_relaunch() -> Result<(), String> {
+        let target = Arc::new(Target::default());
+        let mut services = app_services();
+        let _restore = Restore(services.clone());
+        services.device = target.clone();
+        services.dap = target.clone();
+        set_app_services(services);
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.viewport = nsh_engine::Size::new(px(1000.), px(720.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("Open")?;
+        ui.press("Open")?;
+        ui.wait_for("id:attach.pid-100")?;
+        ui.wait_for_gone("id:attach.pid-420", Duration::from_secs(1))?;
+        ui.press("Show all processes")?;
+        ui.type_text("id:attach.filter", "420")?;
+        ui.wait_for_gone("id:attach.pid-100", Duration::from_secs(1))?;
+        ui.press("id:attach.pid-420")?;
+        ui.wait_for(
+            "The selected process belongs to a different bundle. Check the source and symbols.",
+        )?;
+        ui.press("ArkTS / JS")?;
+        ui.press("Dual (ArkTS + Native)")?;
+        ui.press("id:attach.go")?;
+        ui.wait_for("pair")?;
+        let requests = target.0.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let cfg = &requests[0];
+        assert_eq!(cfg.pid, Some(420));
+        assert_eq!(cfg.device_id, "target-1");
+        assert_eq!(cfg.bundle_name, "org.other");
+        assert!(cfg.dual_mode && cfg.ability_name.is_none());
+        Ok(())
+    }
+}

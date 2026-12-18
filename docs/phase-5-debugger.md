@@ -7,16 +7,17 @@
 
 ## 1. 链路概览
 
-Phase 5 打通了「断点切换 → 构建签名部署 → `aa start -D` 调试拉起 → PID 探测与 `fport` 转发 → DAP/CDP 附加与单步变量查看」的完整链路：
+可通过运行配置启动调试，也可以从运行菜单选择设备上的应用进程。后者跳过构建和部署，核对进程后直接进入[调试会话](module-dap.md)。
 
 ```text
 编辑器行号槽点击 ──► toggle_breakpoint_at_line ──► 红点 Gutter Decoration + DapService::set_source_breakpoints
 工具栏 / 菜单 Debug ──► 后台异步流水线：
    ├─► BuildService::run_reloadable (sign=true)
    ├─► DeviceService::install_package
-   ├─► DeviceService::launch_ability(debug_mode=true) ──► hdc shell aa start -D
-   ├─► DeviceService::resolve_pid + port_forward       ──► tcp:<port> -> ark:<pid>@Debugger
-   └─► DapService::start_session (arkts-dap / lldb-dap / 内置 ArkJS CDP WebSocket)
+   ├─► DeviceService::launch_ability + resolve_pid
+   └─► DapService::start_session (ArkTS / Native / Dual)
+          ├──► ArkTS 转发 ark:<pid>@Debugger，连接 arkts-dap 或内置 ArkJS CDP
+          ├──► Native 启动 lldb-server 并转发设备端口，连接 LLDB DAP
           └──► 轮询 snapshot() ──► Debug 面板（线程 / 调用栈 / 变量树 / Watch / 控制台）+ 暂停行高亮跳转
 ```
 

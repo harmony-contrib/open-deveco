@@ -352,6 +352,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("testing.with_coverage"), store::testing::run_coverage)
                     .disabled(|| !store::testing::can_cover())
                     .into_element(),
+                menu_action(tr("attach.menu"), crate::windows::attach::open)
+                    .disabled(|| store::build_busy() || store::debug_active())
+                    .into_element(),
                 menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
                 menu_action(tr("debugger.apply"), store::apply_changes)
                     .disabled(|| !store::can_reload())

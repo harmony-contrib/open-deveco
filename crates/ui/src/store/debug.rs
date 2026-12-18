@@ -7,6 +7,134 @@ use crate::services::app_services;
 
 use super::*;
 
+fn debug_config(
+    s: &IdeState,
+    device_id: String,
+    bundle_name: String,
+    mode: DebuggerType,
+) -> DebugSessionConfig {
+    let profile = configurations::active(s);
+    DebugSessionConfig {
+        device_id,
+        bundle_name,
+        enable_native_lldb: mode == DebuggerType::Native,
+        dual_mode: mode == DebuggerType::Dual,
+        lldb_remote_port: Some(profile.lldb_port),
+        native_symbol_dirs: profile
+            .symbol_directories
+            .iter()
+            .map(PathBuf::from)
+            .collect(),
+        show_globals: profile.show_globals,
+        lldb_log_packets: profile.lldb_log_packets,
+        workspace_root: Some(s.project.root.clone()),
+        product: Some(profile.product_name.clone()),
+        toolchain: Some(s.toolchain.clone()),
+        initial_breakpoints: s.breakpoints.clone(),
+        watches: s.watches.clone(),
+        exceptions: s.exceptions,
+        ..Default::default()
+    }
+}
+
+fn start(services: &AppServices, cfg: DebugSessionConfig) -> CoreResult<DebugSessionSnapshot> {
+    let handle = services.dap.start_session(cfg)?;
+    if let Some(snap) = services.dap.snapshot(&handle.session_id) {
+        return Ok(snap);
+    }
+    services.dap.stop_session(&handle)?;
+    Err(CoreError::ProcessFailed("Missing debugger snapshot".into()))
+}
+
+pub(crate) fn attach_defaults() -> (String, DebuggerType) {
+    state().with(|s| {
+        (
+            configurations::active_bundle(s),
+            configurations::active(s).debugger,
+        )
+    })
+}
+
+pub(crate) fn attach_process(device: String, process: DeviceProcessInfo, mode: DebuggerType) {
+    if build_busy() || debug_active() {
+        return;
+    }
+    let root = current_project_root();
+    let services = app_services();
+    let bundle = process
+        .bundle_name
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let mut cfg = state().with(|s| debug_config(s, device.clone(), bundle, mode));
+    cfg.pid = Some(process.pid);
+    let job = execution::Job::new(Activity::Debug);
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.debug_snapshot = None;
+        s.debug_console_logs.clear();
+        s.last_paused_location = None;
+        s.reload = None;
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Debug;
+        s.status_message = StatusText::Key("status.debug_progress");
+    });
+    let stale = nsh_core::t!("attach.stale");
+    crate::plugins::background_task(
+        move |_| {
+            services
+                .device
+                .configure_toolchain(cfg.toolchain.as_ref().unwrap());
+            let processes = services
+                .device
+                .list_processes(&device)
+                .map_err(|e| e.to_string())?;
+            if !processes.contains(&process) {
+                return Err(stale);
+            }
+            cancel.check().map_err(|e| e.to_string())?;
+            start(&services, cfg).map_err(|e| e.to_string())
+        },
+        move |result| {
+            let cancelled = cancelling()
+                || root != current_project_root()
+                || current_screen() != AppScreen::Workspace;
+            if activity() == Some(Activity::Debug) {
+                state().update(|s| s.job = None)
+            }
+            if cancelled {
+                if let Ok(snap) = result {
+                    release(snap.session_id)
+                }
+                set_status_custom(nsh_core::t!("status.task_stopped"));
+                return;
+            }
+            match result {
+                Ok(snap) => state().update(|s| {
+                    s.debug_console_logs
+                        .extend(snap.console_lines.iter().cloned().map(SharedString::from));
+                    s.status_message = StatusText::Custom(
+                        format!(
+                            "{}{}",
+                            nsh_core::t!("status.debug_started"),
+                            snap.session_id
+                        )
+                        .into(),
+                    );
+                    s.record_session(snap);
+                }),
+                Err(e) => report_error(e),
+            }
+        },
+    )
+}
+
+pub(crate) fn select_debug_engine(native: bool) {
+    dispatch(move |d, id| d.select_debug_engine(id, native));
+}
+
 pub fn trigger_debug() {
     deploy(true);
 }
@@ -16,13 +144,12 @@ pub(super) fn deploy(debug: bool) {
         return;
     }
     let services = app_services();
-    let (req, config, device_id, bundle_name, breakpoints) = state().with(|s| {
+    let (req, config, device_id, bundle_name) = state().with(|s| {
         (
             configurations::request(s, BuildTask::Build),
             configurations::active(s).clone(),
             s.selected_device_id.clone().unwrap_or_default(),
             configurations::active_bundle(s),
-            s.breakpoints.clone(),
         )
     });
     let ability_name = if config.specified_ability {
@@ -60,7 +187,9 @@ pub(super) fn deploy(debug: bool) {
         });
         return;
     }
-    let (watches, exceptions) = state().with(|s| (s.watches.clone(), s.exceptions));
+    let mut settings =
+        state().with(|s| debug_config(s, device_id.clone(), bundle_name.clone(), config.debugger));
+    settings.ability_name = Some(ability_name.clone());
     let requests = if install {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
@@ -206,78 +335,32 @@ pub(super) fn deploy(debug: bool) {
                         })
                         .map_err(|e| e.to_string())?;
                     if debug {
-                        let root = req.workspace_root.clone();
-                        let toolchain = req.toolchain.clone();
-                        let mut pid = None;
-                        for _ in 0..5 {
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        let pid = loop {
                             cancel.check().map_err(|e| e.to_string())?;
-                            if let Ok(Some(found)) =
-                                services.device.resolve_pid(&device_id, &bundle_name)
-                            {
-                                pid = Some(found);
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(350));
-                        }
-                        let pid_str = pid.map(|p| p.to_string());
-                        started_hilog = services
-                            .device
-                            .start_hilog(&device_id, pid_str.as_deref())
-                            .is_ok();
-
-                        let local_port = if native {
-                            let port = allocate_free_local_port();
-                            services
+                            if let Some(found) = services
                                 .device
-                                .port_forward(
-                                    &device_id,
-                                    &format!("tcp:{port}"),
-                                    &format!("tcp:{}", config.lldb_port),
-                                )
-                                .map_err(|e| e.to_string())?;
-                            Some(port)
-                        } else if let Some(p) = pid {
-                            let port = allocate_free_local_port();
-                            let _ = services.device.port_forward(
-                                &device_id,
-                                &format!("tcp:{port}"),
-                                &format!("ark:{p}@Debugger"),
-                            );
-                            Some(port)
-                        } else {
-                            None
+                                .resolve_pid(&device_id, &bundle_name)
+                                .map_err(|e| e.to_string())?
+                            {
+                                break found;
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                return Err(format!("No running process for {bundle_name}"));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(150));
                         };
-
-                        let cfg = DebugSessionConfig {
-                            device_id: device_id.clone(),
-                            bundle_name: bundle_name.clone(),
-                            ability_name: Some(ability_name.clone()),
-                            enable_native_lldb: native,
-                            show_globals: config.show_globals,
-                            symbol_directories: config.symbol_directories,
-                            lldb_log_packets: config.lldb_log_packets,
-                            workspace_root: Some(root),
-                            pid,
-                            local_debug_port: local_port,
-                            toolchain: Some(toolchain),
-                            product: Some(req.product_name.clone()),
-                            watches,
-                            exceptions,
-                            initial_breakpoints: breakpoints,
-                        };
+                        settings.pid = Some(pid);
                         cancel.check().map_err(|e| e.to_string())?;
-                        debug_session = Some(match services.dap.start_session(cfg) {
-                            Ok(handle) => Ok(services
-                                .dap
-                                .snapshot(&handle.session_id)
-                                .unwrap_or_else(|| DebugSessionSnapshot {
-                                    session_id: handle.session_id,
-                                    backend: DebugBackendKind::ArktsDap,
-                                    status: DebugSessionStatus::Running,
-                                    ..DebugSessionSnapshot::default()
-                                })),
-                            Err(err) => Err(err.to_string()),
-                        });
+                        let session = start(&services, settings).map_err(|e| e.to_string());
+                        if session.is_ok() {
+                            started_hilog = services
+                                .device
+                                .start_hilog(&device_id, Some(&pid.to_string()))
+                                .is_ok();
+                        }
+                        debug_session = Some(session);
                     } else {
                         started_hilog = services.device.start_hilog(&device_id, None).is_ok();
                     }
@@ -564,18 +647,24 @@ pub(crate) fn set_variable(parent: i64, revision: u64, name: String, value: Stri
     })
 }
 
+pub(super) fn release(sid: String) {
+    let dap = app_services().dap;
+    crate::plugins::background_task(
+        move |_| {
+            dap.stop_session(&DebugSessionHandle { session_id: sid })
+                .map_err(|e| e.to_string())
+        },
+        |result| {
+            if let Err(e) = result {
+                report_error(e)
+            }
+        },
+    );
+}
+
 pub fn debug_stop() {
-    let services = app_services();
-    if let Some(sid) = live_session_id()
-        && let Err(err) = services
-            .dap
-            .stop_session(&DebugSessionHandle { session_id: sid })
-    {
-        state().update(|s| {
-            s.status_message = StatusText::Custom(err.to_string().into());
-            s.debug_console_logs.push(format!("[dap] {err}").into());
-        });
-        return;
+    if let Some(sid) = live_session_id() {
+        release(sid)
     }
     state().update(|s| {
         s.reload = None;

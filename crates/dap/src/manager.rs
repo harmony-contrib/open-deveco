@@ -29,6 +29,10 @@ pub(super) struct ManagedDebugSession {
 pub struct DapManager {
     pub(super) next_id: AtomicU64,
     pub(super) sessions: Mutex<HashMap<String, Arc<ManagedDebugSession>>>,
+    // Serialize device setup and teardown with host shutdown, without blocking snapshots.
+    pub(super) shutting_down: Mutex<bool>,
+    pub(super) groups: Mutex<HashMap<String, crate::orchestration::Group>>,
+    pub(super) device: Option<Arc<dyn open_deveco_core::DeviceService>>,
 }
 
 impl std::fmt::Debug for DapManager {
@@ -43,14 +47,7 @@ impl DapManager {
     }
 
     pub(super) fn get_session(&self, session_id: &str) -> CoreResult<Arc<ManagedDebugSession>> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| {
-                CoreError::InvalidInput(format!("debug session not found: {session_id}"))
-            })
+        self.session_for(session_id, None)
     }
 
     pub(super) fn start_dap_session(
@@ -68,29 +65,7 @@ impl DapManager {
         let caps = client.initialize(adapter_id)?;
 
         let attach_args = if backend == DebugBackendKind::LldbDap {
-            let mut commands = Vec::new();
-            for dir in &config.symbol_directories {
-                if dir.contains(['\n', '\r', '\0', '`']) {
-                    return Err(CoreError::InvalidInput("Invalid symbol directory".into()));
-                }
-                commands.push(format!(
-                    "settings append target.debug-file-search-paths {}",
-                    serde_json::to_string(dir).expect("string")
-                ));
-            }
-            if config.lldb_log_packets {
-                commands.push("log enable gdb-remote packets".into());
-            }
-            let mut attach = json!({"request":"attach","initCommands":commands,
-                "displayGlobals":config.show_globals,"bundleName":config.bundle_name});
-            if let Some(port) = config.local_debug_port {
-                attach["attachCommands"] = json!([format!("gdb-remote 127.0.0.1:{port}")]);
-            } else if config.device_id.is_empty() {
-                attach["pid"] = json!(config.pid);
-            } else {
-                return Err(CoreError::InvalidInput("Missing LLDB remote port".into()));
-            }
-            attach
+            crate::native::attach(config)?
         } else {
             json!({
                 "request": "attach",
@@ -106,7 +81,9 @@ impl DapManager {
                     .unwrap_or_default(),
             })
         };
-        client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
+        if backend != DebugBackendKind::LldbDap {
+            client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
+        }
         let (buffered, initial_bps) = crate::adapter::Startup::attach().configure(
             &client,
             &ev_rx,

@@ -30,8 +30,8 @@ pub use debug::{
     SourceBreakpoint,
 };
 pub use device::{
-    DeviceInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig,
-    UiInspectorNode, UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
+    DeviceInfo, DeviceProcessInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel,
+    LaunchConfig, UiInspectorNode, UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,
