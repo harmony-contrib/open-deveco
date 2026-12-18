@@ -99,6 +99,8 @@ pub enum DebugSessionStatus {
 pub struct DebugSessionSnapshot {
     pub session_id: String,
     pub backend: DebugBackendKind,
+    /// In Dual mode this is the state of the other engine.
+    pub peer_status: Option<DebugSessionStatus>,
     pub status: DebugSessionStatus,
     pub active_thread_id: Option<i64>,
     pub selected_frame_id: Option<i64>,
@@ -122,6 +124,10 @@ pub struct DebugSessionConfig {
     pub bundle_name: String,
     pub ability_name: Option<String>,
     pub enable_native_lldb: bool,
+    pub dual_mode: bool,
+    pub native_symbol_dirs: Vec<PathBuf>,
+    /// Device-side port for the managed server, distinct from the host port.
+    pub lldb_remote_port: Option<u16>,
     pub symbol_directories: Vec<String>,
     pub show_globals: bool,
     pub lldb_log_packets: bool,

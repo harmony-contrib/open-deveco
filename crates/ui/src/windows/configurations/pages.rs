@@ -274,6 +274,7 @@ pub(super) fn debugger() -> impl IntoElement {
         (Auto, "run_config.detect"),
         (ArkTs, "run_config.arkts"),
         (Native, "run_config.native"),
+        (Dual, "attach.dual"),
     ];
     form()
         .child(row(

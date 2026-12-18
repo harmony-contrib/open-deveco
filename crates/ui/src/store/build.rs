@@ -185,13 +185,6 @@ pub fn trigger_run() {
     super::debug::deploy(false);
 }
 
-pub(super) fn allocate_free_local_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or(18765)
-}
-
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
@@ -447,9 +440,7 @@ pub fn poll_runtime_streams() {
             s.job = None;
             if cancelled {
                 if let Some(Ok(snapshot)) = outcome.debug_session {
-                    let _ = services.dap.stop_session(&DebugSessionHandle {
-                        session_id: snapshot.session_id,
-                    });
+                    super::debug::release(snapshot.session_id);
                 }
                 s.status_message = StatusText::Key("status.task_stopped");
                 push_log(s, nsh_core::t!("status.task_stopped"));

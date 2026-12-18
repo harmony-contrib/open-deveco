@@ -26,73 +26,21 @@ impl DapService for DapManager {
     }
 
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let session_id = format!("dap-{id}");
-        let toolchain = config.toolchain.clone().unwrap_or_default();
-
-        if config.enable_native_lldb {
-            let adapter = resolve_dap_adapter(&toolchain, true).ok_or_else(|| {
-                CoreError::ProcessFailed(
-                    "lldb-dap / lldb-vscode not found in NDK or PATH (configure SDK path in Toolchain Settings)"
-                        .to_owned(),
-                )
-            })?;
-            let (client, ev_rx) =
-                DapClient::spawn_stdio(&adapter, &[], config.workspace_root.as_deref())?;
-            return self.start_dap_session(
-                session_id,
-                DebugBackendKind::LldbDap,
-                client,
-                ev_rx,
-                &config,
-            );
+        if config.dual_mode
+            || (self.device.is_some()
+                && !config.device_id.is_empty()
+                && config.local_debug_port.is_none())
+        {
+            return self.start_device(config);
         }
-
-        if let Some(adapter) = resolve_dap_adapter(&toolchain, false) {
-            let (client, ev_rx) =
-                DapClient::spawn_stdio(&adapter, &[], config.workspace_root.as_deref())?;
-            return self.start_dap_session(
-                session_id,
-                DebugBackendKind::ArktsDap,
-                client,
-                ev_rx,
-                &config,
-            );
-        }
-
-        if let Some(port) = config.local_debug_port {
-            return self.start_cdp_session(session_id, port, &config);
-        }
-
-        log::warn!(
-            "No arkts-dap binary or forwarded Ark CDP port available for device={}, bundle={}",
-            config.device_id,
-            config.bundle_name
-        );
-        Err(CoreError::ProcessFailed(
-            "No debug target available: install 'arkts-dap' in PATH or connect an online device to forward ArkJS CDP port"
-                .to_owned(),
-        ))
+        self.start_engine(config)
     }
-
+    fn select_debug_engine(&self, sid: &str, native: bool) -> CoreResult<()> {
+        self.select_engine(sid, native)
+    }
     fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()> {
-        let removed = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&handle.session_id);
-        let Some(session) = removed else {
-            return Ok(());
-        };
-        match &session.transport {
-            TransportHandle::Dap(client) => client.disconnect(),
-            TransportHandle::ArkCdp(client) => client.close(),
-        }
-        let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        snap.status = DebugSessionStatus::Stopped;
-        Ok(())
+        self.stop_group(handle)
     }
-
     fn set_breakpoints(
         &self,
         session_id: &str,
@@ -121,7 +69,9 @@ impl DapService for DapManager {
         if points.iter().any(|p| p.file != file || p.line == 0) {
             return Err(CoreError::InvalidInput("Invalid source breakpoint".into()));
         }
-        let session = self.get_session(session_id)?;
+        let Some(session) = self.breakpoint_session(session_id, file)? else {
+            return Ok(Vec::new());
+        };
         let updated = match &session.transport {
             TransportHandle::Dap(c) => c.set_points(file, points)?,
             TransportHandle::ArkCdp(c) => c.set_points(file, points)?,
@@ -183,7 +133,7 @@ impl DapService for DapManager {
     }
 
     fn update_source_map(&self, sid: &str, data: &[u8]) -> CoreResult<()> {
-        let session = self.get_session(sid)?;
+        let session = self.session_for(sid, Some(false))?;
         match &session.transport {
             TransportHandle::Dap(c) => c.maps.lock().unwrap().overlay(data)?,
             TransportHandle::ArkCdp(c) => c.maps.lock().unwrap().overlay(data)?,
@@ -195,7 +145,7 @@ impl DapService for DapManager {
         Ok(())
     }
     fn set_exception_breakpoints(&self, sid: &str, mode: ExceptionBreakpoints) -> CoreResult<()> {
-        match &self.get_session(sid)?.transport {
+        match &self.session_for(sid, Some(false))?.transport {
             TransportHandle::Dap(c) => c.exceptions(mode),
             TransportHandle::ArkCdp(c) => c.exceptions(mode),
         }
@@ -256,6 +206,13 @@ impl DapService for DapManager {
         inspector.select(&session.snapshot, frame)
     }
     fn set_watches(&self, sid: &str, expressions: &[String]) -> CoreResult<()> {
+        let linked = self.linked_engines(sid);
+        if !linked.is_empty() {
+            for id in linked {
+                self.set_watches(&id, expressions)?;
+            }
+            return Ok(());
+        }
         let session = self.get_session(sid)?;
         let mut values = pending(expressions);
         let (revision, frame) = {
@@ -312,22 +269,81 @@ impl DapService for DapManager {
     }
 
     fn snapshot(&self, session_id: &str) -> Option<DebugSessionSnapshot> {
-        let session = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()?;
-        Some(
-            session
-                .snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
-        )
+        self.snapshot_for(session_id)
     }
 }
 
+impl DapManager {
+    pub(super) fn start_engine(
+        &self,
+        config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let session_id = format!("dap-{id}");
+        let toolchain = config.toolchain.clone().unwrap_or_default();
+
+        if config.enable_native_lldb {
+            let adapter = resolve_dap_adapter(&toolchain, true).ok_or_else(|| {
+                CoreError::ProcessFailed(
+                    "lldb-dap / lldb-vscode not found in NDK or PATH (configure SDK path in Toolchain Settings)"
+                        .to_owned(),
+                )
+            })?;
+            let (client, ev_rx) =
+                DapClient::spawn_stdio(&adapter, &[], config.workspace_root.as_deref())?;
+            return self.start_dap_session(
+                session_id,
+                DebugBackendKind::LldbDap,
+                client,
+                ev_rx,
+                &config,
+            );
+        }
+
+        if let Some(adapter) = resolve_dap_adapter(&toolchain, false) {
+            let (client, ev_rx) =
+                DapClient::spawn_stdio(&adapter, &[], config.workspace_root.as_deref())?;
+            return self.start_dap_session(
+                session_id,
+                DebugBackendKind::ArktsDap,
+                client,
+                ev_rx,
+                &config,
+            );
+        }
+
+        if let Some(port) = config.local_debug_port {
+            return self.start_cdp_session(session_id, port, &config);
+        }
+
+        log::warn!(
+            "No arkts-dap binary or forwarded Ark CDP port available for device={}, bundle={}",
+            config.device_id,
+            config.bundle_name
+        );
+        Err(CoreError::ProcessFailed(
+            "No debug target available: install 'arkts-dap' in PATH or connect an online device to forward ArkJS CDP port"
+                .to_owned(),
+        ))
+    }
+
+    pub(super) fn stop_engine(&self, handle: &DebugSessionHandle) {
+        let removed = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&handle.session_id);
+        let Some(session) = removed else {
+            return;
+        };
+        match &session.transport {
+            TransportHandle::Dap(client) => client.disconnect(),
+            TransportHandle::ArkCdp(client) => client.close(),
+        }
+        let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        snap.status = DebugSessionStatus::Stopped;
+    }
+}
 impl DapManager {
     fn resume_with(
         &self,

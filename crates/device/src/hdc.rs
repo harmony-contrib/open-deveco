@@ -550,7 +550,7 @@ pub(crate) fn exec_hdc_shell(
     args.push("shell".to_owned());
     args.extend(shell_args.iter().map(|s| (*s).to_owned()));
 
-    let output = Command::new(hdc).args(&args).output().map_err(|err| {
+    let output = bounded_command(hdc, &args).map_err(|err| {
         CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
     })?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();

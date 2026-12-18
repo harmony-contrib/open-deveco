@@ -10,6 +10,8 @@ pub mod dap_client;
 mod adapter;
 mod inspection;
 mod manager;
+mod native;
+mod orchestration;
 mod service;
 mod source_map;
 

@@ -29,7 +29,7 @@ use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
 
-fn assemble_services() -> AppServices {
+fn assemble_services() -> (AppServices, Arc<DapManager>) {
     let project = Arc::new(ProjectManager::new());
     let initial_level = project
         .load_log_level()
@@ -68,7 +68,7 @@ fn assemble_services() -> AppServices {
         device.configure_toolchain(&toolchain);
     }
 
-    let dap = Arc::new(DapManager::new());
+    let dap = Arc::new(DapManager::with_device(device.clone()));
     let cj = Arc::new(CangjieManager::new());
     let rs = Arc::new(RustOhosManager::new());
     let cpp = Arc::new(CppNdkManager::new());
@@ -84,7 +84,7 @@ fn assemble_services() -> AppServices {
     );
     let sdk: Arc<dyn SdkService> = project.clone();
     let build = Arc::new(BuildRunner::new());
-    AppServices {
+    let services = AppServices {
         tests: Arc::new(open_deveco_test::HypiumRunner::new(
             build.clone(),
             device.clone(),
@@ -98,7 +98,7 @@ fn assemble_services() -> AppServices {
         sdk,
         build,
         device,
-        dap,
+        dap: dap.clone(),
         preview: Arc::new(ArkPreviewService::new()),
         profiler: Arc::new(ArkProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
@@ -106,7 +106,8 @@ fn assemble_services() -> AppServices {
         cj,
         rs,
         cpp,
-    }
+    };
+    (services, dap)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -120,7 +121,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let services = assemble_services();
+    let (services, dap) = assemble_services();
     log::info!(
         "Open-DevEco initialized (log level: {}, log dir: {})",
         services.log.level().as_str(),
@@ -179,6 +180,7 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     );
+    dap.shutdown_device_sessions();
     if let Some(emulators) = device.emulators() {
         emulators.shutdown();
     }
@@ -200,7 +202,7 @@ mod tests {
 
     #[test]
     fn desktop_assembles_all_independent_modules() {
-        let services = assemble_services();
+        let (services, _) = assemble_services();
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");

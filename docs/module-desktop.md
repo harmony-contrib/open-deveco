@@ -20,7 +20,7 @@
 
 1. `assemble_services()`：
    - 创建 `ProjectManager`，从 SQLite `settings` 读取 `log.level`（默认 `Error`），初始化 `open_deveco_log::init_global_logger`（若数据目录不可写则回退至系统临时目录）。
-   - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。
+   - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。通过 `DapManager::with_device` 将同一设备服务交给调试模块，用于附加进程和管理端口转发。桌面窗口退出时，先通过 `shutdown_device_sessions` 释放设备调试会话，再关闭托管的模拟器。
    - 实例化其余模块（包括 `ArkPreviewService`、`ArkProfilerService`、`LspManager`、`BuildRunner`、`DapManager`、`PtyTerminalManager` 及 `CangjieManager` / `RustOhosManager` / `CppNdkManager`）并打包为 `AppServices`。
    - [HypiumRunner](module-test.md) 与工作区共享构建、设备和调试服务，负责调度本地与设备测试。
 2. `--headless` 模式：输出插件启用与安装数量、13 个服务后端名称（`lsp`, `project`, `tests`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。

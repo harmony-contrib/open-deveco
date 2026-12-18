@@ -542,6 +542,28 @@ pub trait EmulatorService: Send + Sync {
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn list_processes(&self, _device_id: &str) -> CoreResult<Vec<crate::DeviceProcessInfo>> {
+        Err(crate::CoreError::NotImplemented(
+            "list application processes",
+        ))
+    }
+    fn push_file(&self, _device_id: &str, _local: &Path, _remote: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("hdc file send"))
+    }
+    /// An executable and literal arguments. No shell operators or scripts.
+    fn exec_shell(&self, _device_id: &str, _cmd: &[&str]) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("hdc shell"))
+    }
+    fn start_lldb_server(
+        &self,
+        _device_id: &str,
+        _server: &Path,
+        _pid: u32,
+        _port: u16,
+    ) -> CoreResult<Box<dyn DebugServer>> {
+        Err(crate::CoreError::NotImplemented("start lldb-server"))
+    }
+
     fn emulators(&self) -> Option<&dyn EmulatorService> {
         None
     }
@@ -618,8 +640,16 @@ pub trait DeviceService: Send + Sync {
     }
 }
 
+/// Owns only the uploaded debugger and its temporary files, never the application.
+pub trait DebugServer: Send + Sync {
+    fn stop(&mut self) -> CoreResult<()>;
+}
+
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    fn select_debug_engine(&self, _session_id: &str, _native: bool) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("dual debugger"))
+    }
     fn name(&self) -> &'static str;
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle>;
     fn stop_session(&self, handle: &DebugSessionHandle) -> CoreResult<()>;

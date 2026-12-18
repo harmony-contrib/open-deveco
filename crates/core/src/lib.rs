@@ -22,15 +22,15 @@ pub use model::{
     AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
     CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
     DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
-    DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceInfo, DeviceState,
-    Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload,
-    EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorSpec, EmulatorStatus,
-    ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry,
-    HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest,
-    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
-    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
-    ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig,
-    NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceInfo,
+    DeviceProcessInfo, DeviceState, Diagnostic, DiagnosticSeverity, EmulatorBackend,
+    EmulatorCommand, EmulatorDownload, EmulatorImageInfo, EmulatorInstance, EmulatorInventory,
+    EmulatorSpec, EmulatorStatus, ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit,
+    FoldingRange, GitCommitEntry, HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent,
+    InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+    LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink,
+    LogRecordLevel, ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig,
+    NewModuleConfig, NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
     OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight,
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
     PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate,
@@ -48,7 +48,7 @@ pub use model::{
 };
 #[cfg(feature = "ide")]
 pub use services::{
-    AppServices, BuildService, DapService, DeviceService, EmulatorService,
+    AppServices, BuildService, DapService, DebugServer, DeviceService, EmulatorService,
     LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
     ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalService, TestService,
 };

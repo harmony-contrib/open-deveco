@@ -3,6 +3,7 @@
 //! 负责整合 `hdc` CLI / `hdc_rs` 协议适配器、`hilog` 日志流采集、
 //! 设备安装与 Ability 拉起及跨平台 `portable-pty` 终端会话。
 
+mod debug;
 mod emulator;
 pub mod hdc;
 pub mod hilog;
@@ -49,6 +50,28 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn list_processes(
+        &self,
+        device_id: &str,
+    ) -> CoreResult<Vec<open_deveco_core::DeviceProcessInfo>> {
+        debug::processes(&self.current_toolchain(), device_id)
+    }
+    fn push_file(&self, device_id: &str, local: &Path, remote: &str) -> CoreResult<()> {
+        debug::push(&self.current_toolchain(), device_id, local, remote)
+    }
+    fn exec_shell(&self, device_id: &str, cmd: &[&str]) -> CoreResult<String> {
+        debug::shell(&self.current_toolchain(), device_id, cmd)
+    }
+    fn start_lldb_server(
+        &self,
+        device_id: &str,
+        server: &Path,
+        pid: u32,
+        port: u16,
+    ) -> CoreResult<Box<dyn open_deveco_core::DebugServer>> {
+        debug::start(self.current_toolchain(), device_id, server, pid, port)
+    }
+
     fn emulators(&self) -> Option<&dyn open_deveco_core::EmulatorService> {
         Some(&self.emulators)
     }

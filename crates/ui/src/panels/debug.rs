@@ -50,9 +50,60 @@ fn command(icon: Lucide, key: &'static str, enabled: fn() -> bool, run: fn()) ->
     icon_button(icon, tr(key), || false, run).disabled(move || !enabled())
 }
 
+fn engines() -> impl IntoElement {
+    use open_deveco_core::DebugBackendKind;
+    when(
+        || store::read_debug(|s| s.peer_status.is_some()).unwrap_or(false),
+        || {
+            row().children(
+                [
+                    (false, nsh_core::t!("attach.arkts")),
+                    (true, nsh_core::t!("attach.native")),
+                ]
+                .map(|(native, label)| {
+                    let selected = move || {
+                        store::read_debug(|s| (s.backend == DebugBackendKind::LldbDap) == native)
+                            .unwrap_or(false)
+                    };
+                    button()
+                        .selected(selected)
+                        .on_press(move || store::select_debug_engine(native))
+                        .h(px(24.))
+                        .px_2()
+                        .rounded(px(4.))
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(|| theme().sidebar_accent))
+                        .style_when(selected, |s| s.bg(|| theme().accent))
+                        .child(
+                            text(move || {
+                                store::read_debug(|s| {
+                                    let active = (s.backend == DebugBackendKind::LldbDap) == native;
+                                    let status = if active {
+                                        Some(&s.status)
+                                    } else {
+                                        s.peer_status.as_ref()
+                                    };
+                                    if matches!(status, Some(Status::Paused { .. })) {
+                                        format!("{} · {}", label, nsh_core::t!("attach.paused"))
+                                    } else {
+                                        label.to_string()
+                                    }
+                                })
+                                .unwrap_or_default()
+                            })
+                            .text_size(px(12.)),
+                        )
+                }),
+            )
+        },
+    )
+}
+
 fn toolbar(console: Signal<bool>) -> impl IntoElement {
     super::panel_toolbar()
         .child(super::panel_title(store::BottomTab::Debug))
+        .child(engines())
         .child(
             row()
                 .flex_1()

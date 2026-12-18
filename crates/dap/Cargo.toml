@@ -12,3 +12,7 @@ serde_json.workspace = true
 [[test]]
 name = "plugin_adapter"
 harness = false
+
+[[test]]
+name = "dual"
+harness = false
