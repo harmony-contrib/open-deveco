@@ -25,6 +25,9 @@ const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_EXTRACTED_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const DEFAULT_SDK_MIRROR: &str = "https://repo.huaweicloud.com/openharmony/os";
 
+type MirrorArchive = (String, String, u64);
+type MirrorProbe = (String, CoreResult<Option<MirrorArchive>>);
+
 /// SDK 管理器后端服务：无自有状态，配置持久化由调用方注入的存储闭包完成。
 fn cancelled_err() -> CoreError {
     CoreError::ProcessFailed("SDK task cancelled".into())
@@ -316,30 +319,29 @@ fn fetch_mirror_packages(
     let platform = mirror_platform_label();
     let workers = versions.len().clamp(1, 6);
     let chunk_size = versions.len().div_ceil(workers).max(1);
-    let probed: Vec<(String, CoreResult<Option<(String, String, u64)>>)> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = versions
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    let agent = agent.clone();
-                    let base = base.to_owned();
-                    let chunk = chunk.to_vec();
-                    scope.spawn(move || {
-                        chunk
-                            .into_iter()
-                            .map(|version| {
-                                let result = find_mirror_archive(&agent, &base, &version, archives);
-                                (version, result)
-                            })
-                            .collect::<Vec<_>>()
-                    })
+    let probed: Vec<MirrorProbe> = std::thread::scope(|scope| {
+        let handles: Vec<_> = versions
+            .chunks(chunk_size)
+            .map(|chunk| {
+                let agent = agent.clone();
+                let base = base.to_owned();
+                let chunk = chunk.to_vec();
+                scope.spawn(move || {
+                    chunk
+                        .into_iter()
+                        .map(|version| {
+                            let result = find_mirror_archive(&agent, &base, &version, archives);
+                            (version, result)
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
-                .collect()
-        });
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    });
     let mut out = Vec::new();
     for (version, result) in probed {
         let Some((archive, sha256, size_bytes)) = result? else {
@@ -439,7 +441,7 @@ fn find_mirror_archive(
     base: &str,
     version: &str,
     candidates: &[&str],
-) -> CoreResult<Option<(String, String, u64)>> {
+) -> CoreResult<Option<MirrorArchive>> {
     for archive in candidates {
         let sha_url = format!("{base}/{version}/{archive}.sha256");
         let (status, bytes) = http_get_bytes(agent, &sha_url, "text/plain", 4096)?;
@@ -894,6 +896,7 @@ fn download_to_cache(
         .max(resp.body().content_length().unwrap_or(0));
     let mut file = fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(cache_file)
         .map_err(|err| CoreError::Internal(format!("failed to open SDK download file: {err}")))?;
@@ -1720,11 +1723,9 @@ mod tests {
         ]);
         let hash = sha256_hex(&tar_bytes);
         let archive = mirror_archive_candidates()[0];
-        let html = format!(
-            "<html><body><a href=\"../\">..</a><a href=\"5.0.2-Release/\">5.0.2-Release/</a><a href=\"5.0.1-Release/\">5.0.1-Release/</a><a href=\"6.0-Beta1/\">6.0-Beta1/</a></body></html>"
-        );
+        let html = "<html><body><a href=\"../\">..</a><a href=\"5.0.2-Release/\">5.0.2-Release/</a><a href=\"5.0.1-Release/\">5.0.1-Release/</a><a href=\"6.0-Beta1/\">6.0-Beta1/</a></body></html>";
         let server = MockServer::start(vec![
-            ("/".into(), html.into_bytes(), 200),
+            ("/".into(), html.as_bytes().to_vec(), 200),
             (
                 format!("/5.0.2-Release/{archive}.sha256"),
                 format!("{hash}\n").into_bytes(),

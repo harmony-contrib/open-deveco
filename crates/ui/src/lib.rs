@@ -288,7 +288,7 @@ mod tests {
         let inserted = "import { AbilityResult } from '@ohos.app.ability.common';\n";
         for ch in inserted.chars() {
             let mut buf = [0u8; 4];
-            app.type_text(&editor_label, ch.encode_utf8(&mut buf))
+            app.type_text(editor_label, ch.encode_utf8(&mut buf))
                 .map_err(|e| e.to_string())?;
         }
         app.wait_for("text:/AbilityResult/")

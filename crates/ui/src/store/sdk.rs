@@ -110,10 +110,10 @@ pub fn open_sdk_manager() {
     let services = app_services();
     if let Ok(config) = services.sdk.load_sdk_manager_config() {
         state().update(|s| {
-            if let Some(dir) = config.install_dir {
-                if s.toolchain_draft.sdk_path.is_none() {
-                    s.toolchain_draft.sdk_path = Some(dir);
-                }
+            if let Some(dir) = config.install_dir
+                && s.toolchain_draft.sdk_path.is_none()
+            {
+                s.toolchain_draft.sdk_path = Some(dir);
             }
             s.sdk_mirror_url = config.mirror_url.unwrap_or_default();
             s.sdk_proxy_url = config.proxy_url.unwrap_or_default();

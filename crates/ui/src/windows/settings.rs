@@ -770,109 +770,98 @@ fn sdk_installed_group() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(
-            view().w_full().flex_col().gap_1p5().children(
-                store::sdk_installed()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(_idx, version)| {
-                        let api = version.api_version.clone();
-                        let components: Vec<String> = version
-                            .components
-                            .iter()
-                            .map(|c| c.label().to_owned())
-                            .collect();
+        .child(view().w_full().flex_col().gap_1p5().children(
+            store::sdk_installed().into_iter().map(|version| {
+                let api = version.api_version.clone();
+                let components: Vec<String> = version
+                    .components
+                    .iter()
+                    .map(|c| c.label().to_owned())
+                    .collect();
+                view()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .p_2p5()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().card)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .child(
                         view()
-                            .w_full()
+                            .flex_1()
                             .min_w(px(0.0))
-                            .p_2p5()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                text(SharedString::from(api.clone()))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || theme().foreground),
+                            )
+                            .child(
+                                text(SharedString::from(format!(
+                                    "{} · {} B",
+                                    components.join(", "),
+                                    version.disk_size_bytes
+                                )))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        view()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .rounded(move || theme().radius)
-                            .bg(move || theme().card)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        text(SharedString::from(api.clone()))
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(
-                                        text(SharedString::from(format!(
-                                            "{} · {} B",
-                                            components.join(", "),
-                                            version.disk_size_bytes
-                                        )))
-                                        .truncate()
+                            .gap_1p5()
+                            .child(when(
+                                {
+                                    let api = api.clone();
+                                    move || {
+                                        store::sdk_active_version()
+                                            .is_some_and(|active| active.eq_ignore_ascii_case(&api))
+                                    }
+                                },
+                                || {
+                                    text(tr("settings.sdk_active"))
                                         .text_size(px(11.5))
-                                        .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(when(
-                                        {
-                                            let api = api.clone();
-                                            move || {
-                                                store::sdk_active_version().is_some_and(|active| {
-                                                    active.eq_ignore_ascii_case(&api)
-                                                })
-                                            }
-                                        },
-                                        || {
-                                            text(tr("settings.sdk_active"))
-                                                .text_size(px(11.5))
-                                                .text_color(|| crate::theme::SUCCESS)
-                                        },
-                                    ))
-                                    .child(when(
-                                        {
-                                            let api = api.clone();
-                                            move || {
-                                                !store::sdk_active_version().is_some_and(|active| {
-                                                    active.eq_ignore_ascii_case(&api)
-                                                })
-                                            }
-                                        },
-                                        {
-                                            let api = api.clone();
-                                            move || {
-                                                secondary_icon_button(
-                                                    Lucide::Check,
-                                                    tr("settings.sdk_set_active"),
-                                                    {
-                                                        let api = api.clone();
-                                                        move || {
-                                                            store::set_active_sdk_version(
-                                                                api.clone(),
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        },
-                                    ))
-                                    .child(secondary_icon_button(
-                                        Lucide::Trash,
-                                        tr("settings.sdk_uninstall"),
-                                        move || store::uninstall_sdk_version(api.clone()),
-                                    )),
-                            )
-                    }),
-            ),
-        )
+                                        .text_color(|| crate::theme::SUCCESS)
+                                },
+                            ))
+                            .child(when(
+                                {
+                                    let api = api.clone();
+                                    move || {
+                                        !store::sdk_active_version()
+                                            .is_some_and(|active| active.eq_ignore_ascii_case(&api))
+                                    }
+                                },
+                                {
+                                    let api = api.clone();
+                                    move || {
+                                        secondary_icon_button(
+                                            Lucide::Check,
+                                            tr("settings.sdk_set_active"),
+                                            {
+                                                let api = api.clone();
+                                                move || store::set_active_sdk_version(api.clone())
+                                            },
+                                        )
+                                    }
+                                },
+                            ))
+                            .child(secondary_icon_button(
+                                Lucide::Trash,
+                                tr("settings.sdk_uninstall"),
+                                move || store::uninstall_sdk_version(api.clone()),
+                            )),
+                    )
+            }),
+        ))
 }
 
 fn sdk_packages_group() -> impl IntoElement {
