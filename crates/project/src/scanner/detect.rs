@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use open_deveco_core::{CoreError, CoreResult, ModuleInfo, ModuleKind, ProjectInfo};
+use open_deveco_core::{
+    CoreError, CoreResult, ModuleInfo, ModuleKind, ProjectInfo, ProjectTemplateKind,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -17,6 +19,7 @@ struct AppScopeJson5 {
 #[serde(rename_all = "camelCase")]
 struct AppScopeInner {
     bundle_name: Option<String>,
+    bundle_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +81,31 @@ struct ModuleJson5Inner {
 #[serde(rename_all = "camelCase")]
 struct ModuleAbility {
     name: String,
+}
+
+/// Only inspect the markers used by the bundled templates. A missing or
+/// unrecognized directory keeps the generic folder badge.
+pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> {
+    use ProjectTemplateKind::*;
+    if parse_json5::<AppScopeJson5>(&root.join("AppScope/app.json5"))
+        .and_then(|scope| scope.app?.bundle_type)
+        .as_deref()
+        == Some("atomicService")
+    {
+        return Some(AtomicService);
+    }
+    for (path, kind) in [
+        ("native/Cargo.toml", RustNative),
+        ("entry/src/main/cangjie/cjpm.toml", CangjieInterop),
+        ("entry/src/main/cpp/CMakeLists.txt", NativeCpp),
+    ] {
+        if root.join(path).is_file() {
+            return Some(kind);
+        }
+    }
+    root.join("entry/src/main/ets")
+        .is_dir()
+        .then_some(EmptyAbility)
 }
 
 /// 识别并解析本地鸿蒙 / OpenHarmony 工程配置。

@@ -67,13 +67,13 @@ fn item(page: SettingsPage) -> impl IntoElement {
         .selected(selected)
         .on_press(move || store::select_settings_page(page))
         .w_full()
-        .h(px(34.0))
+        .h(px(28.0))
         .px_2p5()
         .gap_2()
         .flex_row()
         .items_center()
         .justify_start()
-        .rounded(|| theme().radius)
+        .rounded(px(3.0))
         .bg(move || item_background(selected(), false))
         .hover(|s| s.bg(move || item_background(selected(), true)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring))
@@ -82,7 +82,7 @@ fn item(page: SettingsPage) -> impl IntoElement {
             text(tr(label(page)))
                 .min_w(px(0.0))
                 .truncate()
-                .text_size(px(13.0))
+                .text_size(px(13.5))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(tint),
@@ -92,18 +92,21 @@ fn item(page: SettingsPage) -> impl IntoElement {
 pub(super) fn sidebar() -> impl IntoElement {
     let query = signal(String::new());
     let mut nav = view()
-        .w(px(214.0))
+        .w(relative(0.27))
+        .min_w(px(190.))
+        .max_w(px(276.))
         .h_full()
         .flex_shrink_0()
         .flex_col()
-        .gap_1()
-        .px_2p5()
-        .py_3()
+        .px_2()
+        .py_2p5()
         .bg(|| theme().sidebar)
         .border_r_1()
         .border_color(|| theme().sidebar_border)
         .child(
             field_frame()
+                .h(px(26.))
+                .rounded(px(4.))
                 .w_full()
                 .child(lucide_icon(Lucide::Search, 14.0, || {
                     color(theme().muted_foreground)
@@ -112,6 +115,7 @@ pub(super) fn sidebar() -> impl IntoElement {
                     inline_input()
                         .flex_1()
                         .test_id("settings-search")
+                        .auto_focus(true)
                         .placeholder(tr_string("settings.search"))
                         .value(move || query.get())
                         .on_change(move |v: &str| {
@@ -124,7 +128,7 @@ pub(super) fn sidebar() -> impl IntoElement {
                         }),
                 ),
         )
-        .child(view().h(px(4.0)));
+        .child(view().h(px(8.0)));
     for page in PAGES {
         nav = nav.child(when(
             move || matches_page(page, &query.get()),
@@ -145,18 +149,16 @@ pub(super) fn sidebar() -> impl IntoElement {
 pub(super) fn heading() -> impl IntoElement {
     view()
         .w_full()
-        .h(px(52.0))
+        .h(px(46.0))
         .flex_shrink_0()
         .px_5()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_3()
-        .border_b_1()
-        .border_color(|| theme().border)
         .child(
             text(|| SharedString::from(nsh_core::t!(label(store::settings_page()))))
-                .text_size(px(16.0))
+                .text_size(px(14.0))
                 .line_height(LineHeight::Normal)
                 .font_weight(FontWeight::SEMIBOLD),
         )

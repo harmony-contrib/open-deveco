@@ -1,6 +1,8 @@
 //! Open-DevEco 品牌标识与 Lucide 矢量图标。
 
 mod path;
+mod semantic;
+pub(crate) use semantic::*;
 
 use nsh_core::element::ImageSrc;
 pub(crate) use path::PathIcon;

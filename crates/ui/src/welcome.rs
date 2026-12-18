@@ -1,7 +1,5 @@
 //! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
 
-use std::hash::{DefaultHasher, Hash, Hasher};
-
 use nsh_base::{button, theme, title_bar};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
@@ -13,7 +11,7 @@ use crate::controls::{
     version_badge,
 };
 use crate::i18n::{self, LanguageOption, tr, tr_string};
-use crate::icons::Lucide;
+use crate::icons::{IconSpec, Lucide, project_icon};
 use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
 
@@ -312,6 +310,7 @@ fn projects_top_bar() -> impl IntoElement {
 }
 
 fn projects_body() -> impl IntoElement {
+    let templates = store::recent_templates();
     let list = scroll().flex_1().w_full().min_w(px(0.0)).min_h(px(0.0));
     list.child(
         view()
@@ -354,13 +353,19 @@ fn projects_body() -> impl IntoElement {
             .child(each(
                 store::filtered_recent_projects,
                 |item| item.path.clone(),
-                |item, _| {
+                move |item, _| {
                     let path = item.get_untracked().path;
+                    let badge_path = path.clone();
                     let open_path = path.clone();
                     let remove_path = path.clone();
                     recent_project_row(
                         move || item.get().name,
                         path,
+                        move || {
+                            project_icon(
+                                templates.with(|map| map.get(badge_path.as_str()).copied()),
+                            )
+                        },
                         move || store::open_recent_project(open_path.as_str()),
                         move || store::remove_recent_project(remove_path.as_str()),
                     )
@@ -369,27 +374,14 @@ fn projects_body() -> impl IntoElement {
     )
 }
 
-// 按列表的路径键分配颜色，搜索或重排后同一项目仍使用相同的标记。
-fn project_badge_color(path: &str) -> AdaptiveColor {
-    const COLORS: [AdaptiveColor; 5] = [
-        AdaptiveColor::rgb(0x295bb5, 0x96bdff),
-        AdaptiveColor::rgb(0x087365, 0x75d6c2),
-        AdaptiveColor::rgb(0x7042ad, 0xc7a8ff),
-        AdaptiveColor::rgb(0x9b531b, 0xf2b77e),
-        AdaptiveColor::rgb(0xa23e6b, 0xf3a3c7),
-    ];
-    let mut hash = DefaultHasher::new();
-    path.hash(&mut hash);
-    COLORS[hash.finish() as usize % COLORS.len()]
-}
-
 fn recent_project_row(
     name: impl IntoReactive<SharedString>,
     path: SharedString,
+    badge: impl Fn() -> IconSpec + 'static,
     on_open: impl Fn() + 'static,
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let badge_color = project_badge_color(path.as_str());
+    let badge = computed(badge);
     view()
         .group()
         .w_full()
@@ -418,12 +410,14 @@ fn recent_project_row(
                         .h(px(36.0))
                         .flex_shrink_0()
                         .rounded(px(9.0))
-                        .bg(badge_color.opacity(0.13))
+                        .bg(move || badge.get().tone.color().opacity(0.13))
                         .items_center()
                         .justify_center()
-                        .child(lucide_icon(Lucide::FolderCode, 20.0, move || {
-                            color(badge_color)
-                        })),
+                        .child(lucide_icon(
+                            move || badge.get().glyph,
+                            20.0,
+                            move || color(badge.get().tone.color()),
+                        )),
                 )
                 .child(
                     view()
@@ -628,12 +622,12 @@ fn customize_panel() -> impl IntoElement {
 fn diag_icon_for_key(key: &str) -> Lucide {
     match key {
         "diag.lsp" => Lucide::CodeXml,
-        "diag.project" => Lucide::FolderTree,
+        "diag.project" => store::LeftToolTab::Project.icon(),
         "diag.build" => Lucide::Hammer,
         "diag.device" => Lucide::Smartphone,
         "diag.dap" => Lucide::Bug,
-        "diag.preview" => Lucide::ScanEye,
-        "diag.profiler" => Lucide::Activity,
+        "diag.preview" => store::RightPanelTab::Previewer.icon(),
+        "diag.profiler" => store::RightPanelTab::Profiler.icon(),
         "diag.terminal" => Lucide::SquareTerminal,
         _ => Lucide::Server,
     }
@@ -969,6 +963,57 @@ fn diag_card(
         .child(view().flex_shrink_0().child(status_badge))
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum HelpPage {
+    #[default]
+    Closed,
+    Learn,
+    Diagnose,
+}
+
+pub(crate) fn show_learn() {
+    global::<HelpPage>().set(HelpPage::Learn);
+}
+
+pub(crate) fn show_diagnostics() {
+    global::<HelpPage>().set(HelpPage::Diagnose);
+}
+
+/// Keep the project's buffers open when help is invoked from the workspace.
+pub(crate) fn help_window() -> impl IntoElement {
+    let page = global::<HelpPage>();
+    crate::windows::tool_window(
+        "open-deveco-help",
+        nsh_core::desktop::WindowKind::Normal,
+        (760., 560.),
+        crate::i18n::tr_string("menu.help"),
+        move || page.get() != HelpPage::Closed,
+        move |open| {
+            if !open {
+                page.set(HelpPage::Closed)
+            }
+        },
+        move || {
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .bg(|| theme().background)
+                .child(crate::windows::window_title_bar(
+                    Lucide::BookOpen,
+                    tr("menu.help"),
+                    None,
+                ))
+                .child(when(move || page.get() == HelpPage::Learn, learn_panel))
+                .child(when(
+                    move || page.get() == HelpPage::Diagnose,
+                    diagnose_panel,
+                ))
+        },
+    )
+}
+
 fn learn_panel() -> impl IntoElement {
     scroll()
         .flex_1()
@@ -1059,6 +1104,7 @@ mod tests {
             .child(recent_project_row(
                 "HarmonyDemo",
                 PROJECT_PATH.into(),
+                || project_icon(None),
                 move || opened.set(true),
                 move || removed.set(true),
             ))

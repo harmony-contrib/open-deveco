@@ -3,7 +3,7 @@ mod session;
 
 use std::{rc::Rc, sync::Arc};
 
-use nsh_base::{button, menu, theme, tooltip};
+use nsh_base::{button, theme, tooltip};
 use nsh_core::{LineHeight, prelude::*};
 use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 use open_deveco_core::TerminalService;
@@ -236,34 +236,8 @@ fn action(
         .tooltip(tooltip().child(text(tr(label))))
 }
 
-fn terminal_menu() -> nsh_base::MenuElement {
-    menu().offset(px(3.)).popup_style(|s| {
-        s.p_1()
-            .min_w(px(196.))
-            .rounded(|| theme().radius)
-            .bg(|| theme().popover)
-            .border_1()
-            .border_color(|| theme().border)
-            .shadow_md()
-    })
-}
-
 fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> impl IntoElement {
-    terminal_menu()
-        .trigger(
-            view()
-                .w(px(24.))
-                .h(px(26.))
-                .accessible(true)
-                .label(tr(label))
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
-                .hover(|s| s.bg(|| theme().accent))
-                .tooltip(tooltip().child(text(tr(label))))
-                .child(lucide_icon(icon, 15., || color(theme().sidebar_foreground))),
-        )
-        .children(items)
+    crate::controls::icon_menu(icon, label, 26.).children(items)
 }
 
 fn presets(service: &dyn TerminalService) -> impl IntoElement + use<> {
@@ -323,7 +297,7 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
         .h(px(40.))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .child(super::panel_title("tabs.terminal").pr_4())
+        .child(super::panel_title(crate::store::BottomTab::Terminal).pr_4())
         .child(
             scroll()
                 .horizontal()

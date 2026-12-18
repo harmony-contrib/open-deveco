@@ -8,7 +8,7 @@ use nsh_ghostty::{
 };
 use open_deveco_core::{CoreError, TerminalService};
 
-use super::{Dock, Surface, menu_action, menu_divider, terminal_menu};
+use super::{Dock, Surface, menu_action, menu_divider};
 use crate::{
     i18n::tr,
     store::terminal::{self, Tab},
@@ -221,7 +221,7 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
             move || {
                 let (x, y, empty) = context.get_untracked().unwrap();
                 view().absolute().left(px(x)).top(px(y)).child(
-                    terminal_menu()
+                    crate::controls::popup_menu()
                         .default_open(true)
                         .on_close(move || context.set(None))
                         .trigger(view().w(px(1.)).h(px(1.)))

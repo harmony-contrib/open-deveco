@@ -52,14 +52,8 @@ pub(crate) fn hide_tool() -> impl IntoElement {
     .tooltip(nsh_base::tooltip().child(text(tr("explorer.hide_tool"))))
 }
 
-pub(crate) fn panel_title(key: &'static str) -> View {
-    view().flex_shrink_0().justify_center().child(
-        text(tr(key))
-            .text_size(px(13.))
-            .font_weight(FontWeight::BOLD)
-            .line_height(LineHeight::Normal)
-            .text_color(|| theme().foreground),
-    )
+pub(crate) fn panel_title(tab: crate::store::BottomTab) -> View {
+    crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_shrink_0()
 }
 
 pub(crate) fn tool_header() -> View {

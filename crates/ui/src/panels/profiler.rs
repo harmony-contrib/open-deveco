@@ -324,7 +324,7 @@ pub fn profiler_body() -> impl IntoElement {
                         .accessible(true)
                         .label(tr("panels.profiler_recording"))
                         .tooltip(nsh_base::tooltip().child(text(tr("panels.profiler_recording"))))
-                        .child(lucide_icon(Lucide::Disc, 16.0, || {
+                        .child(crate::controls::spinner_icon(16.0, || {
                             color(theme().destructive)
                         }))
                 })

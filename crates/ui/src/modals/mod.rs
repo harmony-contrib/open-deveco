@@ -1,5 +1,23 @@
 //! 模态弹窗模块：轻量文件操作（重命名、新建文件/目录、删除确认）、LSP 交互弹窗与核心向导/对比弹窗。
 
+pub(crate) fn is_open() -> bool {
+    crate::store::dialog_open()
+        || crate::plugins::dialog_open()
+        || crate::plugins::vcs::merge::active()
+}
+
+/// Bound to the modal's lifetime, including when an input owns focus.
+pub(crate) fn dismiss_on_escape(close: fn()) {
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| close(),
+    );
+}
+
 pub mod dialogs;
 pub mod entry;
 pub mod lsp;

@@ -29,11 +29,46 @@ pub fn lucide_icon(
     size_px: f32,
     tint: impl Fn() -> Hsla + Copy + 'static,
 ) -> impl IntoElement {
-    svg(icon.into_reactive().map(Lucide::source))
+    let icon = icon.into_reactive();
+    let loading = icon.clone().map(|glyph| glyph == Lucide::LoaderCircle);
+    svg(icon.map(Lucide::source))
+        .style_when(loading, |s| s.animate_spin())
         .w(px(size_px))
         .h(px(size_px))
         .flex_shrink_0()
         .text_color(tint)
+}
+
+pub(crate) fn spinner_icon(
+    size: f32,
+    tint: impl Fn() -> Hsla + Copy + 'static,
+) -> impl IntoElement {
+    lucide_icon(Lucide::LoaderCircle, size, tint)
+}
+
+pub(crate) fn semantic_icon(spec: crate::icons::IconSpec, size: f32) -> impl IntoElement {
+    lucide_icon(spec.glyph, size, move || color(spec.tone.color()))
+}
+
+pub(crate) fn tool_title(
+    icon: impl IntoReactive<Lucide>,
+    label: impl IntoReactive<SharedString>,
+) -> View {
+    view()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(lucide_icon(icon, 15., || color(theme().muted_foreground)))
+        .child(
+            text(label)
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(LineHeight::Normal)
+                .text_color(|| theme().foreground),
+        )
 }
 
 /// 主次动作共用尺寸和焦点样式。实心主色只用于强调主要操作。
@@ -53,13 +88,13 @@ fn action_button(
     let mut action = button()
         .on_press(on_press)
         .h(px(28.0))
-        .px_2p5()
+        .px_3()
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_center()
         .gap_1p5()
-        .rounded(move || theme().radius)
+        .rounded(px(4.0))
         .active(|s| s.opacity(0.8))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
     action = if primary {
@@ -192,7 +227,7 @@ pub fn stripe_button(
         .selected(active)
         .on_press(on_press)
         .w(px(30.))
-        .h(px(36.))
+        .h(px(38.))
         .min_h(px(27.))
         .items_center()
         .justify_center()
@@ -207,7 +242,7 @@ pub fn stripe_button(
                     if highlighted() {
                         theme().primary
                     } else if active() {
-                        theme().accent
+                        theme().sidebar_primary
                     } else {
                         AdaptiveColor::TRANSPARENT
                     }
@@ -221,11 +256,13 @@ pub fn stripe_button(
                         }
                     })
                 })
-                .child(lucide_icon(icon, 18., move || {
+                .child(lucide_icon(icon, 19., move || {
                     color(if highlighted() {
                         theme().primary_foreground
+                    } else if active() {
+                        theme().sidebar_primary_foreground
                     } else {
-                        theme().sidebar_foreground
+                        theme().muted_foreground
                     })
                 })),
         )
@@ -240,8 +277,10 @@ fn tool_button<M>(
     size: f32,
     icon_size: f32,
 ) -> ButtonElement {
+    let label: Prop<Option<SharedString>> = label.into_prop().into();
     button()
         .accessibility_label(label)
+        .tooltip(nsh_base::tooltip().child(text(move || label.get().unwrap_or_default())))
         .selected(active)
         .on_press(on_press)
         .w(px(size))
@@ -284,43 +323,11 @@ pub fn tab_item(
         )
 }
 
-/// 可点击配置胶囊（如 Target / Device）。
-pub fn config_chip(
-    icon: Lucide,
-    label: impl Fn() -> SharedString + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .on_press(on_press)
-        .h(px(28.0))
-        .px_2()
-        .max_w(px(164.0))
-        .tooltip(nsh_base::tooltip().child(text(label)))
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().muted)
-        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.opacity(0.82))
-        .child(lucide_icon(icon, 13.0, move || {
-            color(theme().muted_foreground)
-        }))
-        .child(
-            text(label)
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().foreground),
-        )
-}
-
-/// 顶部运行配置下拉框（带图标与下拉箭头，外观与配置芯片一致）。
+/// 顶部运行配置下拉框。
 pub fn config_menu(
     icon: Lucide,
-    label: impl IntoReactive<SharedString>,
+    label: impl Fn() -> SharedString + Copy + 'static,
+    max_width: impl Fn() -> Points + Copy + 'static,
     items: Vec<AnyElement>,
 ) -> impl IntoElement {
     let mut m = menu()
@@ -331,27 +338,33 @@ pub fn config_menu(
                 .rounded(move || theme().radius)
                 .bg(move || theme().popover)
                 .border_1()
-                .border_color(move || theme().border)
+                .border_color(|| theme().border)
                 .shadow_md()
         })
         .trigger(
             view()
                 .h(px(28.0))
-                .px_2p5()
+                .max_w(max_width)
+                .overflow_hidden()
+                .tooltip(nsh_base::tooltip().child(text(label)))
+                .px_2()
                 .flex_row()
                 .items_center()
                 .gap_1p5()
                 .rounded(move || theme().radius)
-                .bg(move || theme().muted)
-                .border_1()
-                .border_color(move || theme().border)
                 .hover(|s| s.bg(move || theme().accent))
-                .child(lucide_icon(icon, 13.0, move || {
+                .child(lucide_icon(icon, 15.0, move || {
                     color(theme().muted_foreground)
                 }))
                 .child(
                     text(label)
-                        .text_size(px(12.5))
+                        .min_w(px(0.))
+                        // Reserve both icons (15 + 12), two gaps (6 each)
+                        // and the trigger padding (8 on each side).
+                        .max_w(move || max_width() - px(55.))
+                        .flex_shrink(1.)
+                        .truncate()
+                        .text_size(px(13.5))
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().foreground),
                 )
@@ -382,6 +395,39 @@ pub fn status_pill(label: impl IntoReactive<SharedString>) -> impl IntoElement {
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().muted_foreground),
         )
+}
+
+pub(crate) fn popup_menu() -> nsh_base::MenuElement {
+    menu().offset(px(3.)).popup_style(|s| {
+        s.p_1()
+            .min_w(px(196.))
+            .rounded(|| theme().radius)
+            .bg(|| theme().popover)
+            .border_1()
+            .border_color(|| theme().border)
+            .shadow_md()
+    })
+}
+
+/// Toolbar, explorer and terminal menus share keyboard and hover affordances.
+pub(crate) fn icon_menu(icon: Lucide, key: &'static str, size: f32) -> nsh_base::MenuElement {
+    let label = crate::i18n::tr(key);
+    popup_menu().trigger(
+        view()
+            .w(px(size))
+            .h(px(size))
+            .accessible(true)
+            .label(label)
+            .items_center()
+            .justify_center()
+            .rounded(|| theme().radius)
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .tooltip(nsh_base::tooltip().child(text(label)))
+            .child(lucide_icon(icon, size * 0.6, || {
+                color(theme().sidebar_foreground)
+            })),
+    )
 }
 
 /// 顶部下拉菜单封装。
@@ -701,7 +747,7 @@ pub(crate) fn modal_layer(z_index: i32) -> View {
         .p_4()
         .items_center()
         .justify_center()
-        .bg(|| hsla(0.62, 0.42, 0.055, 0.56))
+        .bg(|| hsla(0., 0., 0., 0.24))
 }
 
 /// 统一圆角、边框与阴影的模态弹窗容器外框（默认纵向布局，支持链式追加内容或覆盖内边距）。
@@ -710,10 +756,10 @@ pub fn modal_shell(width_px: f32) -> View {
         .w(px(width_px))
         .max_w(relative(1.0))
         .max_h(relative(1.0))
-        .p_5()
+        .p_4()
         .flex_col()
         .gap_3()
-        .rounded(px(12.0))
+        .rounded(px(7.0))
         .bg(move || theme().popover)
         .border_1()
         .border_color(move || theme().input)

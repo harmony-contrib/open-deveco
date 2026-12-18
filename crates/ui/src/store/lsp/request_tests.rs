@@ -231,11 +231,11 @@ mod refactoring {
             lsp: service.clone(),
             ..original
         });
-        let mut ui = Headless::start(nsh_engine::EngineConfig {
-            viewport: nsh_engine::Size::new(px(1320.), px(920.)),
-            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Workspace>())
-        })
-        .expect("workspace");
+        // Exercise the full menu bar. macOS groups commands under the toolbar menu.
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Workspace>());
+        config.environment.os = nsh_core::platform::Os::Linux;
+        config.viewport = nsh_engine::Size::new(px(1320.), px(920.));
+        let mut ui = Headless::start(config).expect("workspace");
         ui.wait_for("Buffers abc abc")?;
         preview(&mut ui)?;
         ui.wait_for("Buffers abc abc")?;

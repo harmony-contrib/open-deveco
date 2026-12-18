@@ -15,20 +15,46 @@
 | [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
-| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | DevEco 4.1 三栏工作区骨架装配（菜单标题栏、配置条、左/右工具条、底栏容器、状态栏 Git 分支/光标/诊断计数及弹窗挂载） |
+| [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
-| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 暗色语义主题 Token（`apply_ide_theme`） |
+| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 明暗主题 Token（`apply_ide_theme`） |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
+| [icons/semantic.rs](../crates/ui/src/icons/semantic.rs) | 工具窗口、项目模板、文件、目录、资源、符号和诊断的图标与颜色映射 |
 | [../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) | 多语言 YAML 加载器（[../locales/](../locales/) 下 `zh-CN.yaml` / `zh-TW.yaml` / `en.yaml` / `ru.yaml`）与响应式 `tr` / `tr_string` |
 
 ---
 
-[设置窗口](../crates/ui/src/windows/settings.rs) 从「文件 → 设置…」、欢迎页齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链和日志，右侧面板独立滚动。切换分类保留工具链草稿，语言和主题即时生效，插件设置在保存或重置后生效。原插件入口直接定位到设置中的插件标签。
+### macOS 界面对照
+
+在相同的 Atlas 示例工程中，工作区窗口为 1160 × 740 点，设备列表使用本地测试数据。左列为 `8a7e0c2` 的默认深色外观，右列为本次改动后跟随系统的浅色外观。
+
+| 界面 | 调整前 | 调整后 |
+| --- | --- | --- |
+| 工作区 | ![原双行工具栏与项目树](images/ui/workspace-before.jpg) | ![单行工具栏、文件图标与底部路径](images/ui/workspace-after.jpg) |
+| 新建项目 | ![模板和项目信息位于同一弹窗](images/ui/new-project-before.jpg) | ![独立向导的模板选择页](images/ui/new-project-after.jpg) |
+
+### 工程窗口与工具栏
+
+40 px 标题栏从左到右显示项目切换、Git 分支、同步与构建、模块和设备、运行、调试及检查。点击项目名可查看当前路径、切换最近项目、打开、新建或附加工程，也可返回欢迎页。设备下拉列出当前目标，支持切换、刷新和打开设备管理器。空间足够时右侧显示符号搜索与设置。macOS 在系统菜单栏列出常用命令，运行区右侧的「⋮」保留窗口内菜单及插件入口。Windows 和 Linux 在可用宽度达到 1200 px（俄语 1420 px）时直接显示七组菜单，窄窗口用左侧按钮展开相同命令及插件入口。
+
+项目树和编辑器标签栏的标题区均高 40 px，左右工具条各宽 40 px。项目树以 20 px 行高显示可折叠的根节点、工程名和路径。首次打开只展开当前文件的上级目录，点击标签会在项目树中显示对应文件。窄面板将全部展开与折叠移至「项目视图选项」。使用 `⌘1`（Windows 和 Linux 为 `Ctrl+1`）切换项目树。32 px 状态栏左侧的路径支持悬停查看全文。
+
+文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。主题可通过 `project-badge`、`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
+
+### 系统菜单和二级窗口
+
+[macOS 系统菜单](../crates/ui/src/app_menu.rs) 在欢迎页提供文件、编辑、工具、窗口和帮助。进入工程后增加视图、导航、代码、重构、构建、运行和 Git。菜单随语言、活动文档、构建状态和插件能力更新。模态窗口打开时，工作区命令暂停响应，撤销、剪切、复制、粘贴等原生编辑操作仍指向当前输入框。
+
+[新建项目和克隆仓库](../crates/ui/src/modals/dialogs.rs) 使用独立对话框。新建项目先按应用或元服务筛选和搜索模板，再填写项目名称、包名和保存位置。返回上一步保留草稿，重新打开从模板页开始。克隆窗口在提交前显示本地路径。按 Esc 可取消向导或关闭设置。
+
+[设置窗口](../crates/ui/src/windows/settings.rs) 可从 macOS 应用菜单、窗口内文件菜单、齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链和日志，右侧面板独立滚动。工具链页的「应用」保留当前窗口，取消只放弃未应用的修改。语言和主题即时生效，插件设置在保存或重置后生效。
+
+[工具窗口](../crates/ui/src/windows/mod.rs) 共用 30 px 居中标题栏。设备管理用单行列表显示连接状态和当前目标。OHPM 在顶部切换模块和依赖作用域，左右两栏分别用于检索与管理依赖。学习与诊断在独立窗口中展示，保留当前工程和编辑器。
 
 [plugins/](../crates/ui/src/plugins/) 管理安装、工作区授权、主题选择、命令面板和右键交互。以 App 为异步任务所有者，按注册表代号、文档和选区验证延迟返回的编辑。通过 [PluginService](module-core.md#4-插件协议) 读取贡献和调度命令。
 
@@ -36,7 +62,7 @@
 
 打开工程时预览器默认收起。点击右侧的预览器图标或使用「工具」菜单可打开预览器。收起后暂停视图的快照更新。
 
-左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。蓝色表示焦点所在的工具窗口，灰色表示已展开的其他窗口。
+左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。深浅两种选中底色区分获得焦点和仍保持展开的工具窗口。
 
 - `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮选择 Shell。右键终端内容可复制、粘贴、全选或查找。关闭最后一个会话会收起面板。
 - 在终端中按 `⌘F`（macOS）或 `Ctrl+Shift+F`（其他桌面系统）查找，按 `Esc` 回到输入。会话标签的右键菜单提供新建、重启和关闭操作。

@@ -6,6 +6,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 pub fn refactor_dialog() -> impl IntoElement {
+    super::dismiss_on_escape(model::close);
     modal_layer(125).child(
         modal_shell(600.0)
             .child(
@@ -50,6 +51,7 @@ pub fn refactor_dialog() -> impl IntoElement {
                 text_field()
                     .w_full()
                     .h(px(32.))
+                    .auto_focus(true)
                     .value(model::parameter)
                     .on_change(model::set_parameter)
                     .placeholder(tr_string("refactor.parameter"))

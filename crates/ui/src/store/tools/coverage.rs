@@ -202,7 +202,10 @@ const PAGE: usize = 40;
 pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
     let rerun = action.clone();
     let heading = crate::panels::panel_toolbar()
-        .child(crate::panels::panel_title("coverage.title"))
+        .child(crate::controls::tool_title(
+            crate::store::BottomTab::Reports.icon(),
+            tr("coverage.title"),
+        ))
         .child(
             text(SharedString::from(action.title.clone()))
                 .truncate()

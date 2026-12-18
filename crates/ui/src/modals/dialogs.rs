@@ -243,371 +243,468 @@ fn submit_new_project() {
     }
 }
 
-fn template_meta(kind: ProjectTemplateKind) -> (&'static str, Lucide, &'static str) {
+fn dialog_surface(icon: Lucide, key: &'static str) -> View {
+    view()
+        .w_full()
+        .h_full()
+        .flex_1()
+        .flex_col()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .overflow_hidden()
+        .bg(|| theme().card)
+        .text_color(|| theme().foreground)
+        .child(crate::windows::window_title_bar(icon, tr(key), None))
+}
+
+fn dialog_footer() -> View {
+    view()
+        .w_full()
+        .px_5()
+        .py_3()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(|| theme().border)
+}
+
+fn form_row(key: &'static str, input: impl IntoElement) -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            text(tr(key))
+                .w(px(146.))
+                .flex_shrink_0()
+                .text_size(px(13.5))
+                .text_color(|| theme().foreground),
+        )
+        .child(view().flex_1().min_w(px(0.)).child(input))
+}
+
+fn template_label(kind: ProjectTemplateKind) -> &'static str {
+    use ProjectTemplateKind::*;
     match kind {
-        ProjectTemplateKind::EmptyAbility => {
-            ("modals.tpl_empty", Lucide::Smartphone, "ArkTS Stage")
-        }
-        ProjectTemplateKind::AtomicService => {
-            ("modals.tpl_atomic", Lucide::LayoutGrid, "Service Card")
-        }
-        ProjectTemplateKind::NativeCpp => ("modals.tpl_cpp", Lucide::Cpu, "C/C++ NAPI"),
-        ProjectTemplateKind::RustNative => ("modals.tpl_rust", Lucide::Wrench, "ohrs / napi-ohos"),
-        ProjectTemplateKind::CangjieInterop => {
-            ("modals.tpl_cj", Lucide::Sparkles, "@Interop[ArkTS]")
-        }
+        EmptyAbility => "modals.tpl_empty",
+        AtomicService => "modals.tpl_atomic",
+        NativeCpp => "modals.tpl_cpp",
+        RustNative => "modals.tpl_rust",
+        CangjieInterop => "modals.tpl_cj",
     }
 }
 
-/// 新建 HarmonyOS / OpenHarmony 项目向导弹窗。
-pub fn new_project_modal() -> impl IntoElement {
-    when(store::show_new_project_modal, || {
-        new_project_state().update(|s| {
-            s.error = None;
-            if s.project_name.trim().is_empty() {
-                s.project_name = "HarmonyApp".to_owned();
-            }
-            if s.bundle_name.trim().is_empty() {
-                s.bundle_name = "com.example.harmonyapp".to_owned();
-            }
-            if s.parent_dir.trim().is_empty() {
-                s.parent_dir = default_projects_dir();
-            }
-        });
+fn template_preview(kind: ProjectTemplateKind, large: bool) -> impl IntoElement {
+    let (width, height) = if large { (158., 240.) } else { (102., 128.) };
+    view()
+        .w(px(width))
+        .h(px(height))
+        .flex_col()
+        .rounded(px(5.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().background)
+        .child(
+            view()
+                .w_full()
+                .h(px(16.))
+                .px_2()
+                .justify_center()
+                .bg(|| theme().primary)
+                .child(
+                    view()
+                        .w(px(28.))
+                        .h(px(3.))
+                        .bg(|| theme().primary_foreground),
+                ),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(crate::controls::semantic_icon(
+                    crate::icons::project_icon(Some(kind)),
+                    if large { 36. } else { 26. },
+                )),
+        )
+}
 
-        let mut tpl_grid = view()
-            .w_full()
-            .min_w(px(0.0))
-            .flex_row()
-            .flex_wrap()
-            .gap_2();
-        for kind in ProjectTemplateKind::ALL {
-            let (label_key, icon, tag) = template_meta(kind);
-            let selected = move || new_project_state().with(|s| s.template == kind);
-            tpl_grid = tpl_grid.child(
-                button()
-                    .selected(selected)
-                    .on_press(move || {
+fn template_card(kind: ProjectTemplateKind) -> impl IntoElement {
+    let selected = move || new_project_state().with(|s| s.template == kind);
+    button()
+        .selected(selected)
+        .on_press(move || new_project_state().update(|s| s.template = kind))
+        .w(relative(0.32))
+        .min_w(px(0.))
+        .flex_col()
+        .items_center()
+        .gap_1p5()
+        .py_1()
+        .rounded(|| theme().radius)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .child(
+            view()
+                .p_2()
+                .rounded(px(5.))
+                .border_2()
+                .border_color(move || {
+                    if selected() {
+                        theme().ring
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .child(template_preview(kind, false)),
+        )
+        .child(
+            text(tr(template_label(kind)))
+                .max_w(relative(1.))
+                .text_center()
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+}
+
+fn choose_template(
+    query: Signal<String>,
+    matches: Memo<Vec<ProjectTemplateKind>>,
+) -> impl IntoElement {
+    let mut categories = view()
+        .w(relative(0.24))
+        .min_w(px(142.))
+        .pr_3()
+        .h_full()
+        .flex_col()
+        .border_r_1()
+        .border_color(|| theme().border);
+    for (key, atomic) in [("modals.application", false), ("modals.atomic", true)] {
+        let selected = move || {
+            new_project_state()
+                .with(|s| (s.template == ProjectTemplateKind::AtomicService) == atomic)
+        };
+        categories = categories.child(
+            button()
+                .selected(selected)
+                .w_full()
+                .h(px(36.))
+                .px_2p5()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .rounded(px(4.))
+                .on_press(move || {
+                    query.set(String::new());
+                    if !selected() {
                         new_project_state().update(|s| {
-                            s.template = kind;
-                            s.error = None;
-                        });
-                    })
-                    .w(px(176.0))
-                    .p_2p5()
-                    .flex_col()
-                    .items_start()
-                    .gap_1()
-                    .rounded(move || theme().radius)
-                    .bg(move || {
-                        if selected() {
-                            theme().sidebar_primary
-                        } else {
-                            theme().card
-                        }
-                    })
-                    .border_1()
-                    .border_color(move || {
-                        if selected() {
-                            theme().ring
-                        } else {
-                            theme().border
-                        }
-                    })
-                    .hover(move |s| {
-                        s.bg(move || {
-                            if selected() {
-                                theme().sidebar_primary
+                            s.template = if atomic {
+                                ProjectTemplateKind::AtomicService
                             } else {
-                                theme().accent
+                                ProjectTemplateKind::EmptyAbility
                             }
-                        })
+                        });
+                    }
+                })
+                .bg(move || {
+                    if selected() {
+                        theme().primary
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(|s| {
+                    s.bg(move || {
+                        if selected() {
+                            theme().primary
+                        } else {
+                            theme().accent
+                        }
                     })
-                    .active(|s| s.opacity(0.86))
-                    .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                    .child(
+                })
+                .child(text(tr(key)).text_size(px(14.)).text_color(move || {
+                    if selected() {
+                        theme().primary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                })),
+        );
+    }
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .flex_row()
+        .gap_5()
+        .child(categories)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex_col()
+                .gap_2()
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(crate::controls::tool_title(
+                            Lucide::LayoutGrid,
+                            tr("modals.template_label"),
+                        ))
+                        .child(
+                            crate::controls::field_frame()
+                                .w(px(200.))
+                                .child(lucide_icon(Lucide::Search, 15., || {
+                                    color(theme().muted_foreground)
+                                }))
+                                .child(
+                                    crate::controls::inline_input()
+                                        .flex_1()
+                                        .value(move || query.get())
+                                        .placeholder(tr_string("modals.template_search"))
+                                        .on_change(move |v: &str| {
+                                            query.set(v.to_owned());
+                                            let filtered = matches.get();
+                                            if let Some(&kind) = filtered.first()
+                                                && !filtered.contains(
+                                                    &new_project_state().get_untracked().template,
+                                                )
+                                            {
+                                                new_project_state().update(|s| s.template = kind);
+                                            }
+                                        }),
+                                ),
+                        ),
+                )
+                .child(
+                    scroll().flex_1().min_h(px(0.)).w_full().child(
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(each(
+                                move || matches.get(),
+                                |kind| kind.id(),
+                                |item, _| template_card(item.get_untracked()),
+                            ))
+                            .child(when(
+                                move || matches.with(Vec::is_empty),
+                                || {
+                                    text(tr("settings.no_results"))
+                                        .p_3()
+                                        .text_color(|| theme().muted_foreground)
+                                },
+                            )),
+                    ),
+                ),
+        )
+}
+
+fn configure_project() -> impl IntoElement {
+    let draft = new_project_state();
+    let kind = draft.get_untracked().template;
+    let project = styled_modal_input(
+        move || draft.with(|s| s.project_name.clone()),
+        move |v| {
+            draft.update(|s| {
+                s.project_name = v.to_owned();
+                s.error = None;
+            })
+        },
+        |_| submit_new_project(),
+        "modals.project_name",
+    )
+    .auto_focus(true);
+    let bundle = styled_modal_input(
+        move || draft.with(|s| s.bundle_name.clone()),
+        move |v| {
+            draft.update(|s| {
+                s.bundle_name = v.to_owned();
+                s.error = None;
+            })
+        },
+        |_| submit_new_project(),
+        "modals.bundle_name",
+    );
+    let location = styled_modal_input(
+        move || draft.with(|s| s.parent_dir.clone()),
+        |v| set_new_project_parent_dir(v.to_owned()),
+        |_| submit_new_project(),
+        "modals.location",
+    )
+    .flex_1();
+    let browse = secondary_icon_button(Lucide::FolderOpen, tr("modals.browse"), move || {
+        open_folder_picker(
+            nsh_core::t!("modals.location"),
+            draft.with_untracked(|s| s.parent_dir.clone()),
+            set_new_project_parent_dir,
+        );
+    });
+    let path = move || {
+        draft.with(|s| {
+            PathBuf::from(s.parent_dir.trim())
+                .join(s.project_name.trim())
+                .display()
+                .to_string()
+        })
+    };
+    scroll().w_full().flex_1().min_h(px(0.)).child(
+        view()
+            .w_full()
+            .flex_row()
+            .gap_5()
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_col()
+                    .gap_3()
+                    .child(form_row("modals.project_name", project))
+                    .child(form_row("modals.bundle_name", bundle))
+                    .child(form_row(
+                        "modals.location",
                         view()
                             .w_full()
                             .flex_row()
                             .items_center()
-                            .justify_between()
-                            .gap_1p5()
-                            .child(lucide_icon(icon, 14.5, move || {
-                                if selected() {
-                                    color(theme().sidebar_primary_foreground)
-                                } else {
-                                    color(theme().ring)
-                                }
-                            }))
-                            .child(
-                                text(tag)
-                                    .text_size(px(10.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || {
-                                        if selected() {
-                                            theme().sidebar_primary_foreground
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    }),
-                            ),
-                    )
+                            .gap_2()
+                            .child(location)
+                            .child(browse),
+                    ))
                     .child(
-                        text(tr(label_key))
+                        text(path)
                             .w_full()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                if selected() {
-                                    theme().sidebar_primary_foreground
-                                } else {
-                                    theme().foreground
-                                }
-                            }),
-                    ),
-            );
-        }
-
-        modal_backdrop(
-            modal_shell(600.0)
-                .p_0()
-                .gap_0()
-                .overflow_hidden()
-                .child(
-                    view()
-                        .w_full()
-                        .px_5()
-                        .pt_4()
-                        .pb_3()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .border_b_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_row()
-                                .items_center()
-                                .gap_2p5()
-                                .child(
-                                    view()
-                                        .w(px(30.0))
-                                        .h(px(30.0))
-                                        .flex_shrink_0()
-                                        .rounded(move || theme().radius)
-                                        .bg(move || theme().muted)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .items_center()
-                                        .justify_center()
-                                        .child(lucide_icon(Lucide::FolderPlus, 15.0, move || {
-                                            color(theme().ring)
-                                        })),
-                                )
-                                .child(
-                                    text(tr("modals.new_project_title"))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(15.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().popover_foreground),
-                                ),
-                        )
-                        .child(icon_button(
-                            Lucide::X,
-                            tr("modals.close"),
-                            || false,
-                            close_new_project,
-                        )),
-                )
-                .child(
-                    scroll()
-                        .flex_auto()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .child(
-                            view()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(when(
+                        move || draft.with(|s| s.error.is_some()),
+                        move || {
+                            text(move || draft.with(|s| s.error.clone()).unwrap_or_default())
                                 .w_full()
-                                .min_w(px(0.0))
-                                .px_5()
-                                .py_4()
-                                .flex_col()
-                                .gap_3()
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(
-                                            text(tr("modals.template_label"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(tpl_grid),
-                                )
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.project_name"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(styled_modal_input(
-                                            move || {
-                                                new_project_state().with(|s| s.project_name.clone())
-                                            },
-                                            move |val: &str| {
-                                                new_project_state().update(|s| {
-                                                    s.project_name = val.to_owned();
-                                                    s.error = None;
-                                                });
-                                            },
-                                            move |_: &str| submit_new_project(),
-                                            "modals.project_name",
-                                        )),
-                                )
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.bundle_name"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(styled_modal_input(
-                                            move || {
-                                                new_project_state().with(|s| s.bundle_name.clone())
-                                            },
-                                            move |val: &str| {
-                                                new_project_state().update(|s| {
-                                                    s.bundle_name = val.to_owned();
-                                                    s.error = None;
-                                                });
-                                            },
-                                            move |_: &str| submit_new_project(),
-                                            "modals.bundle_name",
-                                        )),
-                                )
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.location"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(
-                                            view()
-                                                .w_full()
-                                                .min_w(px(0.0))
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    styled_modal_input(
-                                                        move || {
-                                                            new_project_state()
-                                                                .with(|s| s.parent_dir.clone())
-                                                        },
-                                                        move |val: &str| {
-                                                            new_project_state().update(|s| {
-                                                                s.parent_dir = val.to_owned();
-                                                                s.error = None;
-                                                            });
-                                                        },
-                                                        move |_: &str| submit_new_project(),
-                                                        "modals.location",
-                                                    )
-                                                    .flex_1(),
-                                                )
-                                                .child(secondary_icon_button(
-                                                    Lucide::FolderOpen,
-                                                    tr("modals.browse"),
-                                                    move || {
-                                                        let current = new_project_state()
-                                                            .with_untracked(|s| {
-                                                                s.parent_dir.clone()
-                                                            });
-                                                        open_folder_picker(
-                                                            nsh_core::t!("modals.location"),
-                                                            current,
-                                                            set_new_project_parent_dir,
-                                                        );
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            text(move || {
-                                                new_project_state().with(|s| {
-                                                    let p = PathBuf::from(s.parent_dir.trim())
-                                                        .join(s.project_name.trim());
-                                                    p.display().to_string()
-                                                })
-                                            })
-                                            .truncate()
-                                            .text_size(px(11.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().muted_foreground),
-                                        ),
-                                )
-                                .child(when(
-                                    move || new_project_state().with(|s| s.error.is_some()),
-                                    || {
-                                        text(move || {
-                                            new_project_state()
-                                                .with(|s| s.error.clone())
-                                                .unwrap_or_default()
-                                        })
-                                        .text_size(px(12.0))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().destructive)
-                                    },
-                                )),
-                        ),
+                                .text_size(px(13.))
+                                .text_color(|| theme().destructive)
+                        },
+                    )),
+            )
+            .child(
+                view()
+                    .w(px(180.))
+                    .items_center()
+                    .flex_col()
+                    .gap_3()
+                    .child(template_preview(kind, true))
+                    .child(
+                        text(tr(template_label(kind)))
+                            .text_center()
+                            .text_size(px(13.))
+                            .text_color(|| theme().foreground),
+                    ),
+            ),
+    )
+}
+
+fn new_project_content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(close_new_project);
+    let configure = signal(false);
+    let query = signal(String::new());
+    let matches = computed(move || {
+        let term = query.get().trim().to_lowercase();
+        let atomic = new_project_state().with(|s| s.template == ProjectTemplateKind::AtomicService);
+        ProjectTemplateKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                (*kind == ProjectTemplateKind::AtomicService) == atomic
+                    && (term.is_empty()
+                        || nsh_core::t!(template_label(*kind))
+                            .to_lowercase()
+                            .contains(&term)
+                        || kind.id().contains(&term))
+            })
+            .collect::<Vec<_>>()
+    });
+    dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .px_6()
+                .py_4()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(move || {
+                        if configure.get() {
+                            tr("modals.configure_project")()
+                        } else {
+                            tr("modals.choose_template")()
+                        }
+                    })
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(|| theme().foreground),
                 )
                 .child(
-                    view()
-                        .w_full()
-                        .px_5()
-                        .py_3()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(move || theme().border)
-                        .child(secondary_button(tr("modals.cancel"), close_new_project))
-                        .child(primary_icon_button(
-                            Lucide::Check,
-                            tr("modals.create"),
-                            submit_new_project,
-                        )),
+                    when(move || configure.get(), configure_project)
+                        .otherwise(move || choose_template(query, matches)),
                 ),
         )
-    })
+        .child(
+            dialog_footer()
+                .child(secondary_button(tr("modals.cancel"), close_new_project).min_w(px(80.)))
+                .child(
+                    secondary_button(tr("modals.previous"), move || configure.set(false))
+                        .min_w(px(80.))
+                        .disabled(move || !configure.get())
+                        .style_when(move || !configure.get(), |s| s.opacity(0.48)),
+                )
+                .child(
+                    when(
+                        move || configure.get(),
+                        || {
+                            crate::controls::primary_button(tr("modals.create"), submit_new_project)
+                                .min_w(px(80.))
+                        },
+                    )
+                    .otherwise(move || {
+                        crate::controls::primary_button(tr("modals.next"), move || {
+                            configure.set(true)
+                        })
+                        .min_w(px(80.))
+                        .disabled(move || matches.with(Vec::is_empty))
+                        .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48))
+                    }),
+                ),
+        )
+}
+
+pub fn new_project_modal() -> impl IntoElement {
+    crate::windows::tool_window(
+        "open-deveco-new-project",
+        nsh_core::desktop::WindowKind::Dialog,
+        (940., 626.),
+        tr_string("modals.new_project_title"),
+        store::show_new_project_modal,
+        |open| {
+            if !open {
+                close_new_project()
+            }
+        },
+        new_project_content,
+    )
 }
 
 // ── 2. 克隆 Git 仓库弹窗 ─────────────────────────────────────────────────────
@@ -684,12 +781,11 @@ fn resolve_clone_target(
 ) -> Result<PathBuf, String> {
     let parent = parent_dir.trim();
     if parent.is_empty() {
-        return Err("Parent directory cannot be empty".to_owned());
+        return Err(nsh_core::t!("modals.clone_missing_parent"));
     }
     let manual = dir_name.trim();
     let resolved_name = if manual.is_empty() {
-        derive_repo_dir_name(repo_url)
-            .ok_or_else(|| "Cannot parse target folder name from repository URL".to_owned())?
+        derive_repo_dir_name(repo_url).ok_or_else(|| nsh_core::t!("modals.clone_missing_name"))?
     } else {
         if manual == "."
             || manual == ".."
@@ -698,7 +794,7 @@ fn resolve_clone_target(
             || manual.contains("..")
             || manual.contains('\0')
         {
-            return Err(format!("Invalid directory name: '{manual}'"));
+            return Err(nsh_core::t!("modals.clone_invalid_name"));
         }
         manual.to_owned()
     };
@@ -730,7 +826,7 @@ fn start_clone_repo() {
     }
     if repo_url.is_empty() {
         clone_state().update(|s| {
-            s.error = Some("Repository URL cannot be empty".into());
+            s.error = Some(nsh_core::t!("modals.clone_missing_url").into());
         });
         return;
     }
@@ -819,288 +915,138 @@ fn poll_clone_repo_result() {
 
 /// 克隆远程 Git 仓库向导弹窗。
 pub fn clone_repo_modal() -> impl IntoElement {
-    when(store::show_clone_repo_modal, || {
-        clone_state().update(|s| {
-            s.error = None;
-            if s.parent_dir.trim().is_empty() {
-                s.parent_dir = default_projects_dir();
+    crate::windows::tool_window(
+        "open-deveco-clone",
+        nsh_core::desktop::WindowKind::Dialog,
+        (690., 350.),
+        tr_string("modals.clone_title"),
+        store::show_clone_repo_modal,
+        |open| {
+            if !open {
+                close_clone_repo()
             }
-        });
+        },
+        clone_content,
+    )
+}
 
-        let _poll = set_interval(Duration::from_millis(50), poll_clone_repo_result);
-
-        modal_backdrop(
-            modal_shell(560.0)
-                .p_0()
-                .gap_0()
-                .overflow_hidden()
-                .child(
-                    view()
-                        .w_full()
-                        .px_5()
-                        .pt_4()
-                        .pb_3()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .border_b_1()
-                        .border_color(move || theme().border)
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex_row()
-                                .items_center()
-                                .gap_2p5()
-                                .child(
-                                    view()
-                                        .w(px(30.0))
-                                        .h(px(30.0))
-                                        .flex_shrink_0()
-                                        .rounded(move || theme().radius)
-                                        .bg(move || theme().muted)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .items_center()
-                                        .justify_center()
-                                        .child(lucide_icon(Lucide::FolderGit2, 15.0, move || {
-                                            color(theme().ring)
-                                        })),
-                                )
-                                .child(
-                                    text(tr("modals.clone_title"))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(15.0))
-                                        .line_height(LineHeight::Normal)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || theme().popover_foreground),
-                                ),
-                        )
-                        .child(icon_button(
-                            Lucide::X,
-                            tr("modals.close"),
-                            || false,
-                            close_clone_repo,
-                        )),
-                )
-                .child(
-                    scroll()
-                        .flex_auto()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .child(
-                            view()
+fn clone_content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(close_clone_repo);
+    let _poll = set_interval(Duration::from_millis(50), poll_clone_repo_result);
+    let draft = clone_state();
+    let busy = move || draft.with(|s| s.busy);
+    let url = styled_modal_input(
+        move || draft.with(|s| s.repo_url.clone()),
+        move |v| {
+            draft.update(|s| {
+                s.repo_url = v.to_owned();
+                s.error = None;
+            })
+        },
+        |_| start_clone_repo(),
+        "modals.clone_url_placeholder",
+    )
+    .auto_focus(true);
+    let parent = styled_modal_input(
+        move || draft.with(|s| s.parent_dir.clone()),
+        |v| set_clone_parent_dir(v.to_owned()),
+        |_| start_clone_repo(),
+        "modals.clone_parent",
+    )
+    .flex_1();
+    let browse = secondary_icon_button(Lucide::FolderOpen, tr("modals.browse"), move || {
+        open_folder_picker(
+            nsh_core::t!("modals.clone_parent"),
+            draft.with_untracked(|s| s.parent_dir.clone()),
+            set_clone_parent_dir,
+        );
+    });
+    let dir = styled_modal_input(
+        move || draft.with(|s| s.dir_name.clone()),
+        move |v| {
+            draft.update(|s| {
+                s.dir_name = v.to_owned();
+                s.error = None;
+            })
+        },
+        |_| start_clone_repo(),
+        "modals.clone_dir_name",
+    );
+    let path = move || {
+        draft.with(|s| {
+            let dir = if s.dir_name.trim().is_empty() {
+                derive_repo_dir_name(&s.repo_url).unwrap_or_default()
+            } else {
+                s.dir_name.trim().to_owned()
+            };
+            PathBuf::from(s.parent_dir.trim())
+                .join(dir)
+                .display()
+                .to_string()
+        })
+    };
+    dialog_surface(Lucide::FolderGit2, "modals.clone_title")
+        .child(
+            scroll().flex_1().min_h(px(0.)).w_full().child(
+                view()
+                    .w_full()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .child(form_row("modals.clone_url", url))
+                    .child(form_row(
+                        "modals.clone_parent",
+                        view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(parent)
+                            .child(browse),
+                    ))
+                    .child(form_row("modals.clone_dir_name", dir))
+                    .child(
+                        text(path)
+                            .w_full()
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(when(
+                        move || draft.with(|s| s.error.is_some()),
+                        move || {
+                            text(move || draft.with(|s| s.error.clone()).unwrap_or_default())
                                 .w_full()
-                                .min_w(px(0.0))
-                                .px_5()
-                                .py_4()
-                                .flex_col()
-                                .gap_3()
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.clone_url"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(styled_modal_input(
-                                            move || clone_state().with(|s| s.repo_url.clone()),
-                                            move |val: &str| {
-                                                clone_state().update(|s| {
-                                                    s.repo_url = val.to_owned();
-                                                    s.error = None;
-                                                });
-                                            },
-                                            move |_: &str| start_clone_repo(),
-                                            "modals.clone_url_placeholder",
-                                        )),
-                                )
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.clone_parent"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(
-                                            view()
-                                                .w_full()
-                                                .min_w(px(0.0))
-                                                .flex_row()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    styled_modal_input(
-                                                        move || {
-                                                            clone_state()
-                                                                .with(|s| s.parent_dir.clone())
-                                                        },
-                                                        move |val: &str| {
-                                                            clone_state().update(|s| {
-                                                                s.parent_dir = val.to_owned();
-                                                                s.error = None;
-                                                            });
-                                                        },
-                                                        move |_: &str| start_clone_repo(),
-                                                        "modals.clone_parent",
-                                                    )
-                                                    .flex_1(),
-                                                )
-                                                .child(secondary_icon_button(
-                                                    Lucide::FolderOpen,
-                                                    tr("modals.browse"),
-                                                    move || {
-                                                        if clone_state().with_untracked(|s| s.busy)
-                                                        {
-                                                            return;
-                                                        }
-                                                        let current =
-                                                            clone_state().with_untracked(|s| {
-                                                                s.parent_dir.clone()
-                                                            });
-                                                        open_folder_picker(
-                                                            nsh_core::t!("modals.clone_parent"),
-                                                            current,
-                                                            set_clone_parent_dir,
-                                                        );
-                                                    },
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    view()
-                                        .w_full()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            text(tr("modals.clone_dir_name"))
-                                                .text_size(px(12.0))
-                                                .line_height(LineHeight::Normal)
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || theme().popover_foreground),
-                                        )
-                                        .child(styled_modal_input(
-                                            move || clone_state().with(|s| s.dir_name.clone()),
-                                            move |val: &str| {
-                                                clone_state().update(|s| {
-                                                    s.dir_name = val.to_owned();
-                                                    s.error = None;
-                                                });
-                                            },
-                                            move |_: &str| start_clone_repo(),
-                                            "modals.clone_dir_name",
-                                        ))
-                                        .child(
-                                            text(move || {
-                                                clone_state().with(|s| {
-                                                    let name = if !s.dir_name.trim().is_empty() {
-                                                        s.dir_name.trim().to_owned()
-                                                    } else {
-                                                        derive_repo_dir_name(&s.repo_url)
-                                                            .unwrap_or_else(|| "repo".to_owned())
-                                                    };
-                                                    PathBuf::from(s.parent_dir.trim())
-                                                        .join(name)
-                                                        .display()
-                                                        .to_string()
-                                                })
-                                            })
-                                            .truncate()
-                                            .text_size(px(11.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().muted_foreground),
-                                        ),
-                                )
-                                .child(when(
-                                    move || clone_state().with(|s| s.error.is_some()),
-                                    || {
-                                        text(move || {
-                                            clone_state()
-                                                .with(|s| s.error.clone())
-                                                .unwrap_or_default()
-                                        })
-                                        .text_size(px(12.0))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().destructive)
-                                    },
-                                )),
-                        ),
-                )
+                                .text_size(px(13.))
+                                .text_color(|| theme().destructive)
+                        },
+                    )),
+            ),
+        )
+        .child(
+            dialog_footer()
+                .child(secondary_button(tr("modals.cancel"), close_clone_repo).min_w(px(80.)))
                 .child(
-                    view()
-                        .w_full()
-                        .px_5()
-                        .py_3()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(move || theme().border)
-                        .child(secondary_button(tr("modals.cancel"), close_clone_repo))
-                        .child(
-                            button()
-                                .disabled(move || clone_state().with(|s| s.busy))
-                                .on_press(start_clone_repo)
-                                .h(px(28.0))
-                                .px_3()
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .gap_1p5()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().primary)
-                                .hover(|s| s.opacity(0.9))
-                                .active(|s| s.opacity(0.8))
-                                .style_when(
-                                    move || clone_state().with(|s| s.busy),
-                                    |s| s.opacity(0.6),
-                                )
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .child(lucide_icon(
-                                    move || {
-                                        if clone_state().with(|s| s.busy) {
-                                            Lucide::LoaderCircle
-                                        } else {
-                                            Lucide::GitBranch
-                                        }
-                                    },
-                                    13.5,
-                                    move || color(theme().primary_foreground),
-                                ))
-                                .child(
-                                    text(move || -> SharedString {
-                                        if clone_state().with(|s| s.busy) {
-                                            nsh_core::t!("modals.cloning").into()
-                                        } else {
-                                            nsh_core::t!("modals.clone_start").into()
-                                        }
-                                    })
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().primary_foreground),
-                                ),
-                        ),
+                    primary_icon_button(
+                        move || {
+                            if busy() {
+                                Lucide::LoaderCircle
+                            } else {
+                                Lucide::GitBranch
+                            }
+                        },
+                        move || {
+                            if busy() {
+                                tr("modals.cloning")()
+                            } else {
+                                tr("modals.clone_start")()
+                            }
+                        },
+                        start_clone_repo,
+                    )
+                    .disabled(busy)
+                    .style_when(busy, |s| s.opacity(0.6)),
                 ),
         )
-    })
 }
 
 // ── 3. 本地历史记录弹窗 ──────────────────────────────────────────────────────
@@ -1286,6 +1232,7 @@ pub fn local_history_modal() -> impl IntoElement {
                 }
             });
 
+            super::dismiss_on_escape(close_local_history);
             let is_put_label =
                 store::local_history_modal().is_some_and(|(_, action)| action == "put_label");
 
@@ -1304,8 +1251,8 @@ pub fn local_history_modal() -> impl IntoElement {
             .when(is_put_label, |el| el.auto_focus(true));
 
             modal_backdrop(
-                modal_shell(780.0)
-                    .h(px(500.0))
+                modal_shell(960.0)
+                    .h(px(590.0))
                     .p_0()
                     .gap_0()
                     .overflow_hidden()
@@ -2096,7 +2043,15 @@ mod tests {
         app.wait_for("新建 HarmonyOS / OpenHarmony 项目")?;
         app.wait_for("Empty Ability (ArkTS)")?;
         app.wait_for("仓颉互操作 (Cangjie @Interop)")?;
+        app.press("元服务")?;
+        app.wait_for("Atomic Service (元服务)")?;
+        app.press("应用")?;
         app.press("Rust Native (ohrs)")?;
+        app.press("下一步")?;
+        app.wait_for("配置项目")?;
+        app.press("上一步")?;
+        app.wait_for("选择项目模板")?;
+        app.press("下一步")?;
 
         app.on_pick_paths(vec![temp_dir.clone()])?;
         app.press("浏览…")?;

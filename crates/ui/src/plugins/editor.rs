@@ -53,6 +53,12 @@ impl EditorTarget {
         handle
     }
 
+    pub(crate) fn focus_source(self) {
+        if let Some((_, api)) = self.api() {
+            api.focus();
+        }
+    }
+
     pub(crate) fn focused(self) {
         global::<Self>().set(self);
     }

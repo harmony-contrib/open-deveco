@@ -9,6 +9,7 @@ use crate::i18n::{tr, tr_string};
 use crate::store;
 
 pub fn rename_symbol_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::cancel_rename_symbol);
     modal_layer(120).child(
         modal_shell(420.0)
             .child(
@@ -32,6 +33,8 @@ pub fn rename_symbol_modal() -> impl IntoElement {
             )
             .child(
                 text_field()
+                    .auto_focus(true)
+                    .on_submit(|_: &str| store::commit_rename_symbol())
                     .w_full()
                     .h(px(32.0))
                     .value(store::rename_symbol_new_name)
@@ -86,8 +89,9 @@ pub fn rename_symbol_modal() -> impl IntoElement {
 }
 
 pub fn code_actions_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::close_code_actions);
     modal_layer(130).child(
-        modal_shell(480.0)
+        modal_shell(520.0)
             .child(
                 text(tr("modals.code_actions_title"))
                     .text_size(px(14.0))
@@ -151,8 +155,9 @@ pub fn code_actions_modal() -> impl IntoElement {
 }
 
 pub fn workspace_symbol_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::close_workspace_symbol_modal);
     modal_layer(140).child(
-        modal_shell(560.0)
+        modal_shell(680.0)
             .child(
                 text(tr("modals.workspace_symbol_title"))
                     .text_size(px(14.0))
@@ -162,6 +167,8 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
             )
             .child(
                 text_field()
+                    .auto_focus(true)
+                    .on_submit(|_: &str| store::jump_to_workspace_symbol(0))
                     .w_full()
                     .h(px(32.0))
                     .value(store::workspace_symbol_query)
@@ -177,7 +184,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground)
                 },
             ))
-            .child(scroll().max_h(px(320.0)).w_full().child(
+            .child(scroll().max_h(px(354.0)).w_full().child(
                 view().w_full().flex_col().gap_0p5().child(each(
                     move || {
                         store::workspace_symbol_results()
@@ -192,6 +199,7 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             symbol.range.start.line,
                             symbol.range.start.column,
                             symbol.name.clone(),
+                            symbol.kind,
                         )
                     },
                     |item, _| {
@@ -202,14 +210,11 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             .and_then(|n| n.to_str())
                             .unwrap_or("file")
                             .to_owned();
-                        let label = format!(
-                            "{}  {:?}  {}:{}",
-                            symbol.name,
-                            symbol.kind,
-                            file_name,
-                            symbol.range.start.line + 1,
-                        );
+                        let location = format!("{}:{}", file_name, symbol.range.start.line + 1);
                         nsh_base::button()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
                             .w_full()
                             .justify_start()
                             .px_2()
@@ -217,12 +222,26 @@ pub fn workspace_symbol_modal() -> impl IntoElement {
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().accent))
                             .on_press(move || store::jump_to_workspace_symbol(idx))
+                            .child(crate::controls::semantic_icon(
+                                crate::icons::symbol_icon(symbol.kind),
+                                15.,
+                            ))
                             .child(
-                                text(SharedString::from(label))
+                                text(symbol.name)
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_left()
                                     .truncate()
                                     .text_size(px(12.0))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || theme().foreground),
+                            )
+                            .child(
+                                text(location)
+                                    .max_w(relative(0.5))
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
                             )
                     },
                 )),

@@ -11,6 +11,24 @@ pub fn selected_module_label() -> SharedString {
     state().with(|s| s.selected_module.clone())
 }
 
+pub(crate) fn run_action_label(key: &'static str) -> SharedString {
+    let selected = selected_module_label();
+    let target = active_module_name(&selected);
+    format!("{} ‘{target}’", nsh_core::t!(key)).into()
+}
+
+fn target_name(target: BuildTarget) -> &'static str {
+    match target {
+        BuildTarget::Hap => "HAP",
+        BuildTarget::Hsp => "HSP",
+        BuildTarget::App => "APP",
+    }
+}
+
+pub fn build_target_label() -> &'static str {
+    state().with(|s| target_name(s.selected_target))
+}
+
 pub fn cycle_build_target() {
     state().update(|s| {
         s.selected_target = match s.selected_target {
@@ -19,9 +37,9 @@ pub fn cycle_build_target() {
         };
         s.status_message = StatusText::Custom(
             format!(
-                "{}{:?}",
+                "{}{}",
                 nsh_core::t!("status.target_switched"),
-                s.selected_target
+                target_name(s.selected_target)
             )
             .into(),
         );
@@ -45,11 +63,11 @@ pub fn cancel_active_build() {
 
 pub fn device_summary() -> SharedString {
     state().with(|s| {
-        if s.devices.is_empty() {
-            nsh_core::t!("status.no_device").into()
-        } else {
-            s.device_summary.clone()
-        }
+        s.devices
+            .iter()
+            .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())
+            .map(|dev| device_label(&dev.name, &dev.id))
+            .unwrap_or_else(|| nsh_core::t!("status.no_device").into())
     })
 }
 
@@ -723,10 +741,10 @@ pub fn trigger_profiler() {
     state().update(|s| {
         s.show_right_panel = true;
         s.active_right_tab = RightPanelTab::Profiler;
-        match services
-            .profiler
-            .start_capture(s.device_summary.as_str(), ProfileSampleKind::Cpu)
-        {
+        match services.profiler.start_capture(
+            s.selected_device_id.as_deref().unwrap_or_default(),
+            ProfileSampleKind::Cpu,
+        ) {
             Ok(()) => {
                 s.status_message = StatusText::Key("status.profiler_capturing");
                 push_log(s, "[profiler] CPU capture started");

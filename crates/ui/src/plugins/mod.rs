@@ -22,5 +22,5 @@ pub(super) use controller::{
 };
 pub(super) use custom_editor::{editor_workspace, show_source};
 pub(super) use editor::{EditorTarget, Target, editor_menu, refactor_range, source_open};
-pub(super) use manager::plugin_window;
+pub(super) use manager::{dialog_open, plugin_window};
 pub(super) use settings::{settings_plugins, settings_themes};

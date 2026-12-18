@@ -19,7 +19,7 @@ pub fn debug_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
-                .child(super::panel_title("tabs.debug"))
+                .child(super::panel_title(crate::store::BottomTab::Debug))
                 .child(
                     view()
                         .min_w(px(0.0))

@@ -4,8 +4,9 @@ use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
-use crate::controls::secondary_button;
+use crate::controls::{secondary_icon_button, spinner_icon};
 use crate::i18n::tr;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn logs_panel() -> impl IntoElement {
@@ -17,12 +18,22 @@ pub fn logs_panel() -> impl IntoElement {
         .flex_col()
         .child(
             super::panel_toolbar()
-                .child(super::panel_title("tabs.build"))
+                .child(super::panel_title(crate::store::BottomTab::BuildOutput))
                 .child(view().flex_1())
                 .child(when(store::build_busy, || {
-                    secondary_button(tr("panels.build_cancel"), store::cancel_active_build)
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(spinner_icon(15., || color(theme().ring)))
+                        .child(secondary_icon_button(
+                            Lucide::Square,
+                            tr("panels.build_cancel"),
+                            store::cancel_active_build,
+                        ))
                 }))
-                .child(secondary_button(
+                .child(secondary_icon_button(
+                    Lucide::Eraser,
                     tr("panels.build_clear"),
                     store::clear_output_logs,
                 ))

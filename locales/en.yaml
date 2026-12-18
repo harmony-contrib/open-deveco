@@ -45,6 +45,17 @@ diag:
   terminal: "Integrated Terminal (PTY)"
 
 menu:
+  edit: "Edit"
+  find_in_files: "Find in Files…"
+  new: "New"
+  recent: "Recent Projects"
+  tool_windows: "Tool Windows"
+  navigate: "Navigate"
+  references: "Find References"
+  refactor: "Refactor"
+  window: "Window"
+  open_projects: "Open Projects"
+  main: "Main Menu"
   settings: "Settings…"
   file: "File"
   open_project: "Open Project..."
@@ -66,7 +77,6 @@ menu:
   sync_project: "Sync Project (Hvigor)"
   build_target: "Build Active Target"
   cycle_target: "Cycle Artifact (HAP/HSP)"
-  edit_configurations: "Edit Configurations... (Reserved)"
   run: "Run"
   run_entry: "Run 'entry'"
   debug_entry: "Debug 'entry'"
@@ -127,6 +137,9 @@ terminal:
   select_all: "Select All"
 
 explorer:
+  expand_all: "Expand All"
+  options: "Project View Options"
+  new_entry: "New File or Folder"
   hide_tool: "Hide Tool Window"
   new_file: "New File"
   new_folder: "New Directory"
@@ -183,6 +196,13 @@ tab_menu:
   rename_file: "Rename File..."
 
 modals:
+  choose_template: "Choose Your Ability Template"
+  configure_project: "Configure Your Project"
+  application: "Application"
+  atomic: "Atomic Service"
+  previous: "Previous"
+  next: "Next"
+  template_search: "Search templates"
   plugin_rename_preview: "Preview changes"
   plugin_rename_apply: "Apply changes"
   rename_title: "Rename File"
@@ -222,6 +242,10 @@ modals:
   clone_url_placeholder: "https://gitcode.com/org/repo.git or git@..."
   clone_parent: "Parent Directory"
   clone_dir_name: "Directory Name"
+  clone_missing_url: "Enter the repository URL"
+  clone_missing_parent: "Choose a parent directory"
+  clone_missing_name: "Enter a local directory name. It could not be determined from the repository URL."
+  clone_invalid_name: "Enter a valid local directory name"
   clone_start: "Clone"
   cloning: "Cloning…"
   history_title: "Local History"
@@ -236,6 +260,7 @@ modals:
   close: "Close"
 
 settings:
+  apply: "Apply"
   title: "Settings"
   search: "Search settings"
   no_results: "No matching settings"
@@ -262,6 +287,8 @@ settings:
   not_detected: "Not detected"
 
 panels:
+  device_name: "Device"
+  device_status: "Status"
   preview_title: "ArkUI Previewer (PLACEHOLDER-02)"
   start_preview: "Start Preview"
   preview_stub_subtitle: "Preview Canvas Stub"
@@ -335,7 +362,7 @@ panels:
   ohpm_scope_dev: "devDependencies"
   ohpm_scope_dyn: "dynamicDependencies"
   ohpm_manual_pkg_placeholder: "Package name (e.g. @ohos/axios)"
-  ohpm_manual_ver_placeholder: "Version (e.g. ^2.2.0 or latest)"
+  ohpm_manual_ver_placeholder: "Version"
   ohpm_add_btn: "Add"
   ohpm_filter_installed: "Filter installed dependencies..."
   ohpm_open_manifest: "Open oh-package.json5"
@@ -379,7 +406,6 @@ status:
   no_hdc_device: "No HDC device connected"
   target_device: "Target device: "
   target_switched: "Target switched to: "
-  edit_config_stub: "Edit run configuration is reserved"
   module_switched: "Module/Target switched to: "
   hilog_streaming: "HiLog streaming: "
   hilog_stopped: "HiLog stopped"

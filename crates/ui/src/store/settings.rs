@@ -170,6 +170,14 @@ pub fn detect_toolchain_draft() {
 }
 
 pub fn save_toolchain_modal() {
+    persist_toolchain(true);
+}
+
+pub(crate) fn apply_toolchain_draft() {
+    persist_toolchain(false);
+}
+
+fn persist_toolchain(close: bool) {
     let services = app_services();
     let draft = state().with(|s| s.toolchain_draft.clone());
     match services.project.save_toolchain_settings(&draft) {
@@ -179,7 +187,7 @@ pub fn save_toolchain_modal() {
             services.lsp.configure_workspace(&root, &draft);
             state().update(|s| {
                 s.toolchain = draft;
-                s.show_settings_modal = false;
+                s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });

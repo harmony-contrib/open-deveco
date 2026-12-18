@@ -60,7 +60,7 @@ fn matches(query: &str) -> Vec<Action> {
 
 fn palette(picker: Option<(&str, &str)>) -> impl IntoElement {
     let query = signal(String::new());
-    let mut body = view().w_full().min_w(px(0.0)).p_4().flex_col().gap_2();
+    let mut body = view().w_full().min_w(px(0.0)).p_2().flex_col().gap_1();
     if let Some((provider, title)) = picker {
         body = body
             .child(note(SharedString::from(provider.to_owned())))
@@ -93,11 +93,12 @@ fn palette(picker: Option<(&str, &str)>) -> impl IntoElement {
                 let id = action.command.id;
                 button()
                     .w_full()
-                    .p_2()
+                    .px_2()
+                    .py_1()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .rounded(|| theme().radius)
+                    .rounded(px(4.))
                     .disabled(!action.enabled)
                     .opacity(if action.enabled { 1.0 } else { 0.5 })
                     .hover(|s| s.bg(|| theme().accent))
@@ -324,6 +325,7 @@ fn title_key() -> &'static str {
 }
 
 fn content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(|| show(None));
     let page = computed(|| ui_state().with(|w| w.page.clone()));
     view()
         .w_full()
@@ -364,14 +366,19 @@ fn content() -> impl IntoElement {
             view()
                 .w_full()
                 .px_4()
-                .py_3()
+                .py_2p5()
+                .bg(|| theme().sidebar)
                 .border_t_1()
                 .border_color(|| theme().border)
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .child(secondary_button(tr("plugins.done"), || show(None))),
+                .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.))),
         )
+}
+
+pub(crate) fn dialog_open() -> bool {
+    ui_state().with(|w| w.page.is_some())
 }
 
 pub(crate) fn plugin_window() -> impl IntoElement {
@@ -380,7 +387,7 @@ pub(crate) fn plugin_window() -> impl IntoElement {
         WindowKind::Dialog,
         (660.0, 580.0),
         || nsh_core::t!(title_key()),
-        || ui_state().with(|w| w.page.is_some()),
+        dialog_open,
         |open| {
             if !open {
                 show(None);
