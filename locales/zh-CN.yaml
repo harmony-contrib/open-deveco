@@ -478,6 +478,8 @@ settings:
   sdk_immediate: "在线 SDK 管理操作立即生效并写回本地数据库"
 
 fault:
+  log: "日志"
+  cache: "名称缓存"
   title: "FaultLog"
   refresh: "刷新故障日志"
   import: "导入日志"

@@ -478,6 +478,8 @@ settings:
   sdk_immediate: "Online SDK operations apply immediately and persist to local SQLite"
 
 fault:
+  log: "Log"
+  cache: "Name cache"
   title: "FaultLog"
   refresh: "Refresh FaultLog"
   import: "Import log"
@@ -488,7 +490,7 @@ fault:
   native: "Native"
   freeze: "Freeze"
   empty: "No matching FaultLog records"
-  analyze: "Analyze Stack Trace"
+  analyze: "AnalyzeStackTrace"
   placeholder: "Paste a stack trace or a full crash report"
   start: "Start analysis"
   map: "Source Map"

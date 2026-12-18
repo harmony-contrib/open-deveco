@@ -133,12 +133,18 @@ impl Files {
         warnings: &mut Vec<String>,
     ) -> CoreResult<Self> {
         let mut files = Self::default();
+        if let Some(cache) = &options.name_cache {
+            if !cache.is_file() {
+                return Err(invalid(format!("Name cache: {}", cache.display())));
+            }
+            files.names.push(cache.clone());
+        }
         if let Some(p) = &options.source_map {
             if !p.is_file() {
                 return Err(invalid(format!("Source Map: {}", p.display())));
             }
             files.maps.push(p.clone());
-            if let Some(parent) = p.parent() {
+            if let Some(parent) = p.parent().filter(|_| options.name_cache.is_none()) {
                 for name in ["nameCache.json", "obfuscation/nameCache.json"] {
                     let cache = parent.join(name);
                     if cache.is_file() {
@@ -208,7 +214,9 @@ impl Files {
                     match name.to_ascii_lowercase().as_str() {
                         "sourcemap.json" | "sourcemaps.json" | "sourcemaps.map"
                         | "sourcemap.map" => files.maps.push(path.into()),
-                        "namecache.json" => files.names.push(path.into()),
+                        "namecache.json" if options.name_cache.is_none() => {
+                            files.names.push(path.into())
+                        }
                         _ => {}
                     }
                 }

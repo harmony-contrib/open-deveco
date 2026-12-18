@@ -478,6 +478,8 @@ settings:
   sdk_immediate: "線上 SDK 管理操作立即生效並寫回本機資料庫"
 
 fault:
+  log: "日誌"
+  cache: "名稱快取"
   title: "FaultLog"
   refresh: "重新整理故障日誌"
   import: "匯入日誌"

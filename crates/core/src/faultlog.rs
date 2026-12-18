@@ -26,6 +26,7 @@ pub struct SymbolicatedFaultLog {
 pub struct FaultLogOptions {
     pub file_name: String,
     pub source_map: Option<PathBuf>,
+    pub name_cache: Option<PathBuf>,
     pub symbol_dir: Option<PathBuf>,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }

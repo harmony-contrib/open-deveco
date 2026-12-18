@@ -478,6 +478,8 @@ settings:
   sdk_immediate: "Операции SDK применяются сразу и сохраняются в локальной SQLite"
 
 fault:
+  log: "Журнал"
+  cache: "Кэш имён"
   title: "FaultLog"
   refresh: "Обновить FaultLog"
   import: "Импорт журнала"

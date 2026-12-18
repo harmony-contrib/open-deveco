@@ -51,6 +51,35 @@ fn hvigor_maps_one_based_positions_names_and_does_not_guess_unmapped_lines() {
     assert_eq!(report.frames[3].raw, "at native (native)");
 }
 #[test]
+fn explicit_cache_overrides_generated_names_without_replacing_the_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    file(root, "Index.ets", "code");
+    file(
+        root,
+        "build/sourcemap.json",
+        r#"{"version":3,"file":"a.js","sources":["Index.ets"],"names":[],"mappings":"AAAA"}"#,
+    );
+    file(
+        root,
+        "build/nameCache.json",
+        r#"{"IdentifierCache":{"App#old:5:2":"a"}}"#,
+    );
+    let cache = file(
+        root,
+        "chosen.json",
+        r#"{"IdentifierCache":{"App#submit:5:2":"a"}}"#,
+    );
+    let opts = FaultLogOptions {
+        name_cache: Some(cache),
+        ..Default::default()
+    };
+    let report = symbolicate("at a (a.js:1:1)", root, &Default::default(), &opts).unwrap();
+    assert_eq!(report.frames[0].symbol.as_deref(), Some("submit"));
+    assert!(report.frames[0].in_project);
+}
+
+#[test]
 fn manual_map_takes_priority_and_is_bound_to_verified_workspace_sources() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
