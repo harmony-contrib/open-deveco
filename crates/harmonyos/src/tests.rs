@@ -33,6 +33,7 @@ fn embedded_surface_opens_a_sandbox_project_and_uses_local_services() -> Result<
             project_name: "Atlas".into(),
             bundle_name: "org.example.atlas".into(),
             template: ProjectTemplateKind::EmptyAbility,
+            options: Default::default(),
         })
         .unwrap();
     assert_eq!(

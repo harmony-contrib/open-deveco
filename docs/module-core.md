@@ -180,3 +180,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
+
+### 创建工程
+
+[创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。

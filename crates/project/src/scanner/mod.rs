@@ -7,7 +7,7 @@ mod outline;
 pub(crate) mod resource_edit;
 mod resources;
 pub(crate) mod search;
-mod templates;
+pub(crate) mod templates;
 
 use std::fs;
 use std::path::Path;

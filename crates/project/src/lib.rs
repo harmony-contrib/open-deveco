@@ -1,5 +1,6 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
+mod catalog;
 mod db;
 mod git;
 mod ohpm;
@@ -409,6 +410,24 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn project_sdk_versions(&self, root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
+        toolchain::project_sdk_versions(root)
+    }
+
+    fn project_input_error(
+        &self,
+        config: &NewProjectConfig,
+    ) -> Option<open_deveco_core::ProjectInputError> {
+        scanner::templates::validate(config).err()
+    }
+
+    fn project_templates(
+        &self,
+        source: &str,
+    ) -> CoreResult<Vec<open_deveco_core::ProjectTemplateMeta>> {
+        catalog::load(source)
+    }
+
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",
@@ -853,6 +872,7 @@ mod tests {
                 project_name: "AlphaApp".to_owned(),
                 bundle_name: "com.example.alpha".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         let proj_b = pm
@@ -861,6 +881,7 @@ mod tests {
                 project_name: "BetaApp".to_owned(),
                 bundle_name: "com.example.beta".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(pm.list_recent_projects().unwrap().len(), 2);
@@ -997,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_all_five_project_templates_and_validates_inputs() {
+    fn creates_builtin_project_templates_and_validates_inputs() {
         let temp_root = temp_test_dir("templates");
         let pm = ProjectManager::with_db_path(temp_root.join("db/projects.db"));
 
@@ -1009,6 +1030,7 @@ mod tests {
                     project_name: bad_name.to_owned(),
                     bundle_name: "com.example.valid".to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -1021,6 +1043,7 @@ mod tests {
                     project_name: "ValidName".to_owned(),
                     bundle_name: bad_bundle.to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -1036,11 +1059,12 @@ mod tests {
                 project_name: "OccupiedApp".to_owned(),
                 bundle_name: "com.example.occupied".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap_err();
         assert!(matches!(occupied_err, CoreError::InvalidInput(_)));
 
-        // Empty existing target directory should succeed
+        // An existing directory is reserved even when empty
         let empty_existing = temp_root.join("EmptyPrecreated");
         fs::create_dir_all(&empty_existing).unwrap();
         let pre = pm
@@ -1049,9 +1073,10 @@ mod tests {
                 project_name: "EmptyPrecreated".to_owned(),
                 bundle_name: "com.example.precreated".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
-            .unwrap();
-        assert_eq!(pre.name, "EmptyPrecreated");
+            .unwrap_err();
+        assert!(matches!(pre, CoreError::InvalidInput(_)));
 
         // 2. EmptyAbility
         let empty_info = pm
@@ -1060,6 +1085,7 @@ mod tests {
                 project_name: "TplEmpty".to_owned(),
                 bundle_name: "com.example.empty".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(empty_info.bundle_name.as_deref(), Some("com.example.empty"));
@@ -1089,6 +1115,7 @@ mod tests {
                 project_name: "TplAtomic".to_owned(),
                 bundle_name: "com.example.atomic".to_owned(),
                 template: ProjectTemplateKind::AtomicService,
+                options: Default::default(),
             })
             .unwrap();
         let atomic_app_json =
@@ -1114,6 +1141,7 @@ mod tests {
                 project_name: "TplCpp".to_owned(),
                 bundle_name: "com.example.cpp".to_owned(),
                 template: ProjectTemplateKind::NativeCpp,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1145,6 +1173,7 @@ mod tests {
                 project_name: "TplRust".to_owned(),
                 bundle_name: "com.example.rust".to_owned(),
                 template: ProjectTemplateKind::RustNative,
+                options: Default::default(),
             })
             .unwrap();
         assert!(rs_info.root.join("native/Cargo.toml").is_file());
@@ -1163,6 +1192,7 @@ mod tests {
                 project_name: "TplCangjie".to_owned(),
                 bundle_name: "com.example.cangjie".to_owned(),
                 template: ProjectTemplateKind::CangjieInterop,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1210,9 +1240,9 @@ mod tests {
             )]
         );
 
-        // create_project also persists to recent_projects
-        assert_eq!(pm.list_recent_projects().unwrap().len(), 6);
-
+        let recent = pm.list_recent_projects().unwrap();
+        assert_eq!(recent.len(), 5);
+        assert!(!recent.iter().any(|p| p.root == empty_existing));
         let _ = fs::remove_dir_all(&temp_root);
     }
 

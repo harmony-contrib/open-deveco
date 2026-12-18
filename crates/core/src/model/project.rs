@@ -262,15 +262,19 @@ pub enum ProjectTemplateKind {
     NativeCpp,
     RustNative,
     CangjieInterop,
+    WebAbility,
+    ServiceWidget,
 }
 
 impl ProjectTemplateKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::EmptyAbility,
         Self::AtomicService,
         Self::NativeCpp,
         Self::RustNative,
         Self::CangjieInterop,
+        Self::WebAbility,
+        Self::ServiceWidget,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -280,6 +284,8 @@ impl ProjectTemplateKind {
             Self::NativeCpp => "native_cpp",
             Self::RustNative => "rust_native",
             Self::CangjieInterop => "cangjie_interop",
+            Self::WebAbility => "web_ability",
+            Self::ServiceWidget => "service_widget",
         }
     }
 }
@@ -291,6 +297,7 @@ pub struct NewProjectConfig {
     pub project_name: String,
     pub bundle_name: String,
     pub template: ProjectTemplateKind,
+    pub options: super::ProjectOptions,
 }
 
 /// 工作区全文检索匹配条目（行和 UTF-16 列均从 1 开始）。

@@ -13,6 +13,11 @@ pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub use model::{
+    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
+    ProjectTemplateMeta,
+};
+#[cfg(feature = "ide")]
 pub mod profile;
 #[cfg(feature = "ide")]
 pub use profile::{

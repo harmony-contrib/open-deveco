@@ -132,6 +132,85 @@ fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
     roots
 }
 
+pub(crate) fn project_sdk_versions(root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
+    let mut versions = std::collections::BTreeSet::new();
+    for dir in sdk_version_roots(root).into_iter().chain([
+        root.to_owned(),
+        root.join("default/openharmony"),
+        root.join("openharmony"),
+    ]) {
+        if dir
+            .file_name()
+            .is_some_and(|v| v.to_string_lossy().to_ascii_lowercase().starts_with("api"))
+        {
+            versions.insert(api_level(&dir));
+        }
+        for manifest in [
+            "ets/oh-uni-package.json",
+            "oh-uni-package.json",
+            "js/oh-uni-package.json",
+        ] {
+            if let Ok(bytes) = std::fs::read(dir.join(manifest))
+                && let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(level) = meta.get("apiVersion")
+                && let Ok(n) = level.as_str().unwrap_or(&level.to_string()).parse::<u32>()
+            {
+                versions.insert(n);
+            }
+        }
+    }
+    let maximum = versions
+        .iter()
+        .copied()
+        .filter(|n| (4..1000).contains(n))
+        .max()
+        .unwrap_or(0);
+    // A bundled SDK can target earlier releases even when those SDKs are not installed.
+    let mut releases = std::collections::BTreeMap::new();
+    for base in [
+        root.join("default"),
+        root.to_owned(),
+        root.parent().unwrap_or(root).to_owned(),
+    ] {
+        let path = base.join("hms/ets/build-tools/ts-checker-hooks/sdkApiVersionMap.json");
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(map) =
+                serde_json::from_slice::<std::collections::BTreeMap<String, Vec<String>>>(&bytes)
+        {
+            for (key, values) in map {
+                if let Some(value) = values.first()
+                    && let Some(api) = crate::scanner::templates::api(value)
+                    && api <= maximum
+                    && (key == api.to_string() || key == *value)
+                {
+                    releases.insert(api, value.clone());
+                }
+            }
+            break;
+        }
+    }
+    for &api in &versions {
+        if (4..=maximum).contains(&api) {
+            releases.entry(api).or_insert_with(|| {
+                if api == 12 {
+                    "5.0.0(12)".into()
+                } else {
+                    api.to_string()
+                }
+            });
+        }
+    }
+    releases
+        .into_iter()
+        .rev()
+        .map(|(api, version)| open_deveco_core::ProjectSdkVersion {
+            api,
+            version,
+            installed: versions.contains(&api),
+        })
+        .collect()
+}
+
 fn api_level(path: &Path) -> u32 {
     path.file_name()
         .and_then(|n| n.to_str())
