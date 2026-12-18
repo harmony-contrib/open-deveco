@@ -3,6 +3,7 @@
 //! 负责整合 `hdc` CLI / `hdc_rs` 协议适配器、`hilog` 日志流采集、
 //! 设备安装与 Ability 拉起及跨平台 `portable-pty` 终端会话。
 
+mod acquisition;
 mod debug;
 mod emulator;
 pub mod hdc;
@@ -50,6 +51,18 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn record_device_profile(
+        &self,
+        t: &open_deveco_core::ProfileTarget,
+    ) -> CoreResult<Box<dyn open_deveco_core::ProfileRecorder>> {
+        acquisition::record(self.current_toolchain(), t)
+    }
+    fn sample_device_metric(&self, t: &open_deveco_core::ProfileTarget) -> CoreResult<String> {
+        acquisition::sample(&self.current_toolchain(), t)
+    }
+    fn read_smaps_rollup(&self, device_id: &str, pid: u32) -> CoreResult<String> {
+        acquisition::rollup(&self.current_toolchain(), device_id, pid)
+    }
     fn list_processes(
         &self,
         device_id: &str,

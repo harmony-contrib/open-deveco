@@ -9,6 +9,13 @@ pub mod error;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub mod profile;
+#[cfg(feature = "ide")]
+pub use profile::{
+    FlameNode, FrameMetric, HeapClass, HeapDominator, HeapSnapshotReport, LaunchStage,
+    ProfilePoint, ProfileRecorder, ProfileTarget,
+};
+#[cfg(feature = "ide")]
 pub mod services;
 #[cfg(feature = "ide")]
 mod syntax;

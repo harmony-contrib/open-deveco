@@ -80,6 +80,28 @@ pub(super) struct Group {
     attach: Option<ArkAttach>,
 }
 impl Group {
+    fn attach_ark(
+        &mut self,
+        device: &Arc<dyn DeviceService>,
+        id: &str,
+        bundle: String,
+    ) -> CoreResult<()> {
+        if bundle.is_empty()
+            || bundle.starts_with('-')
+            || !bundle
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(invalid("Invalid bundle name"));
+        }
+        ArkAttach::command(&**device, id, &bundle, "attach")?;
+        self.attach = Some(ArkAttach {
+            device: device.clone(),
+            id: id.to_string(),
+            bundle,
+        });
+        Ok(())
+    }
     fn forward(
         &mut self,
         device: &Arc<dyn DeviceService>,
@@ -242,21 +264,7 @@ impl DapManager {
             }
             if !config.enable_native_lldb || config.dual_mode {
                 if config.ability_name.is_none() {
-                    let bundle = config.bundle_name.clone();
-                    if bundle.is_empty()
-                        || bundle.starts_with('-')
-                        || !bundle
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                    {
-                        return Err(invalid("Invalid bundle name"));
-                    }
-                    ArkAttach::command(&**device, id, &bundle, "attach")?;
-                    group.attach = Some(ArkAttach {
-                        device: device.clone(),
-                        id: id.clone(),
-                        bundle,
-                    });
+                    group.attach_ark(device, id, config.bundle_name.clone())?;
                 }
                 let mut child = config.clone();
                 child.enable_native_lldb = false;
@@ -368,6 +376,84 @@ impl DapManager {
         let mut view = read(&g.active().session_id)?;
         view.session_id = id.into();
         Some(view)
+    }
+}
+
+struct ArkRecording {
+    client: Arc<crate::cdp_bridge::CdpClient>,
+    heap: bool,
+    _resources: Group,
+    recording: bool,
+}
+impl Drop for ArkRecording {
+    fn drop(&mut self) {
+        if self.recording
+            && let Err(e) = self.client.stop_cpu()
+        {
+            log::warn!("Cannot discard CPU profile: {e}");
+        }
+        self.client.close();
+    }
+}
+impl open_deveco_core::ProfileRecorder for ArkRecording {
+    fn finish(mut self: Box<Self>) -> CoreResult<String> {
+        self.recording = false;
+        if self.heap {
+            self.client.take_heap_snapshot()
+        } else {
+            self.client.stop_cpu()
+        }
+    }
+}
+impl DapManager {
+    pub(super) fn ark_recording(
+        &self,
+        target: &open_deveco_core::ProfileTarget,
+    ) -> CoreResult<Box<dyn open_deveco_core::ProfileRecorder>> {
+        use open_deveco_core::ProfileSampleKind;
+        let heap = match target.kind {
+            ProfileSampleKind::Cpu => false,
+            ProfileSampleKind::Heap => true,
+            _ => return Err(invalid("Expected ArkTS CPU or heap profile")),
+        };
+        let shutdown = self.shutting_down.lock().unwrap();
+        if *shutdown {
+            return Err(invalid("Device debugger is shutting down"));
+        }
+        let device = self
+            .device
+            .as_ref()
+            .ok_or_else(|| invalid("Device service required"))?;
+        let id = &target.device_id;
+        let pid = target
+            .pid
+            .filter(|pid| *pid > 1)
+            .ok_or_else(|| invalid("No running target process"))?;
+        let remote = format!("ark:{pid}@Debugger");
+        if self
+            .groups
+            .lock()
+            .unwrap()
+            .values()
+            .any(|g| g.forwards.iter().any(|f| &f.id == id && f.remote == remote))
+        {
+            return Err(invalid(
+                "Stop ArkTS debugging before profiling this process",
+            ));
+        }
+        let mut resources = Group::default();
+        resources.attach_ark(device, id, target.bundle_name.clone())?;
+        let port = resources.forward(device, id, remote)?;
+        let (client, _) = crate::cdp_bridge::CdpClient::connect(port)?;
+        if !heap {
+            client.start_cpu()?;
+        }
+        Ok(Box::new(ArkRecording {
+            client,
+            heap,
+            _resources: resources,
+            recording: !heap,
+        }))
     }
 }
 

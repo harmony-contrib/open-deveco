@@ -1,0 +1,538 @@
+//! Recording controls and asynchronous report delivery for the Profiler tool window.
+mod charts;
+
+use super::error_banner;
+use crate::{
+    controls::{
+        icon_button, primary_icon_button, scope_chip, secondary_icon_button, section_header,
+        text_field, version_badge,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::{
+    file_dialog::{FileFilter, OpenDialog},
+    prelude::*,
+};
+use open_deveco_core::{
+    CoreResult, DeviceProcessInfo, DeviceState, ProfileReport, ProfileSampleKind as Kind,
+    ProfileTarget, ProfilerService,
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+#[derive(Clone, Default)]
+struct State {
+    kind: Option<Kind>,
+    target: Option<ProfileTarget>,
+    bundle: String,
+    processes: Option<(String, Arc<[DeviceProcessInfo]>)>,
+    selected: Option<(String, DeviceProcessInfo)>,
+    busy: bool,
+    report: Option<Arc<ProfileReport>>,
+    previous_heap: Option<Arc<ProfileReport>>,
+    error: Option<SharedString>,
+}
+
+fn state() -> Signal<State> {
+    global::<State>()
+}
+pub(super) fn profiler_kind() -> Kind {
+    state().with(|s| s.kind.unwrap_or(Kind::Cpu))
+}
+fn locked() -> bool {
+    state().with(|s| s.busy || s.target.is_some())
+}
+fn busy() -> bool {
+    state().with(|s| s.busy)
+}
+fn needs_process(kind: Kind) -> bool {
+    !matches!(kind, Kind::Launch | Kind::Trace | Kind::Network)
+}
+fn error(message: impl Into<SharedString>) {
+    state().update(|s| s.error = Some(message.into()))
+}
+fn device() -> Option<String> {
+    store::selected_device_id().or_else(|| {
+        store::devices()
+            .into_iter()
+            .find(|d| d.state == DeviceState::Online)
+            .map(|d| d.id)
+    })
+}
+
+enum Action {
+    Start(ProfileTarget),
+    Stop(String),
+    Import(PathBuf),
+    Cancel,
+}
+enum ResultView {
+    Started(ProfileTarget),
+    Report(Arc<ProfileReport>),
+    Canceled,
+}
+
+fn collect(
+    profiler: &dyn ProfilerService,
+    action: Action,
+    previous: Option<Arc<ProfileReport>>,
+) -> CoreResult<ResultView> {
+    let mut report = match action {
+        Action::Import(path) => profiler.import_profile(&path)?,
+        Action::Cancel => {
+            profiler.cancel_capture();
+            return Ok(ResultView::Canceled);
+        }
+        request => {
+            let id = match request {
+                Action::Start(t) => {
+                    profiler.start_target(t.clone())?;
+                    if t.kind != Kind::Heap {
+                        return Ok(ResultView::Started(t));
+                    }
+                    t.device_id
+                }
+                Action::Stop(id) => id,
+                _ => unreachable!(),
+            };
+            profiler.stop_capture(&id)?;
+            profiler
+                .latest_report()
+                .ok_or_else(|| open_deveco_core::CoreError::Internal("No profile data".into()))?
+        }
+    };
+    if let Some(old) = previous.as_ref().and_then(|r| r.heap.as_ref())
+        && let Some(heap) = &report.heap
+    {
+        report.heap = Some(profiler.compare_heap(old, heap)?);
+    }
+    Ok(ResultView::Report(Arc::new(report)))
+}
+
+fn dispatch(action: Action) {
+    if busy() {
+        return;
+    }
+    let services = app_services();
+    let tools = store::current_toolchain();
+    let process = state().with_untracked(|s| s.selected.clone());
+    let stale = nsh_core::t!("attach.stale");
+    let previous = state().with_untracked(|s| s.previous_heap.clone());
+    state().update(|s| {
+        s.busy = true;
+        s.error = None;
+    });
+    crate::plugins::background_task(
+        move |_| {
+            if let Action::Start(t) = &action {
+                services.device.configure_toolchain(&tools);
+                if t.pid.is_some()
+                    && let Some((id, process)) = process
+                    && (id != t.device_id
+                        || !services
+                            .device
+                            .list_processes(&id)
+                            .map_err(|e| e.to_string())?
+                            .contains(&process))
+                {
+                    return Err(stale);
+                }
+            }
+            collect(services.profiler.as_ref(), action, previous).map_err(|e| e.to_string())
+        },
+        |outcome| {
+            if outcome.is_ok() {
+                charts::reset();
+            }
+            state().update(|s| {
+                s.busy = false;
+                s.target = None;
+                match outcome {
+                    Ok(ResultView::Started(t)) => {
+                        s.target = Some(t);
+                        s.report = None;
+                    }
+                    Ok(ResultView::Report(report)) => {
+                        s.kind = report.kind;
+                        if report.heap.is_some() {
+                            s.previous_heap = Some(report.clone());
+                        }
+                        s.report = Some(report);
+                    }
+                    Ok(ResultView::Canceled) => s.report = None,
+                    Err(e) => s.error = Some(e.into()),
+                }
+            });
+        },
+    )
+}
+
+fn process_list_open() -> bool {
+    state().with(|s| s.processes.is_some())
+}
+fn toggle_process_list() {
+    if process_list_open() {
+        state().update(|s| s.processes = None);
+        return;
+    }
+    let Some(id) = device() else {
+        error(tr("panels.profiler_no_device")());
+        return;
+    };
+    let service = app_services().device;
+    let tools = store::current_toolchain();
+    state().update(|s| {
+        s.busy = true;
+        s.error = None;
+    });
+    crate::plugins::background_task(
+        move |_| {
+            service.configure_toolchain(&tools);
+            let rows = service.list_processes(&id).map_err(|e| e.to_string())?;
+            Ok((id, Arc::<[DeviceProcessInfo]>::from(rows)))
+        },
+        |result| {
+            state().update(|s| {
+                s.busy = false;
+                match result {
+                    Ok(list) => s.processes = Some(list),
+                    Err(e) => s.error = Some(e.into()),
+                }
+            })
+        },
+    );
+}
+fn process_picker() -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_1()
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .placeholder(|| {
+                            if process_list_open() {
+                                nsh_core::t!("attach.filter")
+                            } else {
+                                tr_string("panels.profiler_target")()
+                            }
+                        })
+                        .value(|| state().with(|s| s.bundle.clone()))
+                        .on_change(|v: &str| {
+                            state().update(|s| {
+                                s.bundle = v.to_owned();
+                                s.selected = None;
+                            })
+                        })
+                        .disabled(locked),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronDown,
+                        tr("attach.all"),
+                        process_list_open,
+                        toggle_process_list,
+                    )
+                    .disabled(locked),
+                ),
+        )
+        .child(when(process_list_open, || {
+            dynamic(|| {
+                let mut items = view().w_full().flex_col();
+                let (list, q) = state().with(|s| {
+                    let filter = if s.selected.is_some() {
+                        String::new()
+                    } else {
+                        s.bundle.to_lowercase()
+                    };
+                    (s.processes.clone(), filter)
+                });
+                let mut count = 0;
+                if let Some((id, processes)) = list {
+                    for p in processes.iter().filter(|p| {
+                        p.bundle_name.to_lowercase().contains(&q) || p.pid.to_string().contains(&q)
+                    }) {
+                        let label = format!("{}  ·  {}", p.pid, p.bundle_name);
+                        let selected = (id.clone(), p.clone());
+                        items = items.child(
+                            button()
+                                .w_full()
+                                .min_w(px(0.))
+                                .h(px(23.))
+                                .px_1()
+                                .hover(|s| s.bg(|| theme().accent))
+                                .on_press(move || {
+                                    state().update(|s| {
+                                        s.bundle = selected.1.bundle_name.clone();
+                                        s.selected = Some(selected.clone());
+                                        s.processes = None;
+                                    })
+                                })
+                                .child(
+                                    text(label)
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(|| theme().foreground),
+                                ),
+                        );
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    items = items.child(
+                        text(tr("attach.empty"))
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    );
+                }
+                scroll()
+                    .w_full()
+                    .h(px(count.clamp(1, 6) as f32 * 23.))
+                    .child(items)
+                    .into_element()
+            })
+        }))
+}
+
+fn record() {
+    if let Some(id) = state().with_untracked(|s| s.target.as_ref().map(|t| t.device_id.clone())) {
+        dispatch(Action::Stop(id));
+        return;
+    }
+    let Some(device_id) = device() else {
+        error(tr("panels.profiler_no_device")());
+        return;
+    };
+    let kind = profiler_kind();
+    let mut bundle_name = state().with_untracked(|s| s.bundle.trim().to_owned());
+    if needs_process(kind) && bundle_name.is_empty() {
+        bundle_name = store::attach_defaults().0;
+    }
+    if needs_process(kind) && bundle_name.is_empty() {
+        error(tr("panels.profiler_target")());
+        return;
+    }
+    let mut pid = None;
+    if needs_process(kind)
+        && let Some((_, p)) = state().with_untracked(|s| s.selected.clone())
+    {
+        pid = Some(p.pid);
+        bundle_name = p
+            .bundle_name
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+    }
+    state().update(|s| s.processes = None);
+    dispatch(Action::Start(ProfileTarget {
+        device_id,
+        bundle_name,
+        kind,
+        pid,
+    }));
+}
+
+fn import() {
+    spawn(async {
+        let title = nsh_core::t!("panels.profiler_import");
+        let dialog = OpenDialog::files()
+            .title(title.clone())
+            .button_label(nsh_core::t!("modals.ok"))
+            .filter(FileFilter::new(
+                title,
+                [
+                    "cpuprofile",
+                    "heapsnapshot",
+                    "json",
+                    "ftrace",
+                    "trace",
+                    "txt",
+                ],
+            ));
+        match pick_paths(dialog).await {
+            Ok(Some(files)) if !locked() => {
+                if let Some(path) = files.into_iter().next() {
+                    dispatch(Action::Import(path))
+                }
+            }
+            Err(e) => error(e),
+            _ => {}
+        }
+    });
+}
+fn update_live() {
+    let kind = profiler_kind();
+    if !matches!(kind, Kind::Network | Kind::Memory)
+        || !state().with_untracked(|s| s.target.is_some() && !s.busy)
+    {
+        return;
+    }
+    let timeline = app_services().profiler.live_timeline();
+    if let Some(last) = timeline.last() {
+        let duration_ms = last.time_ms as u64;
+        state().update(|s| {
+            s.report = Some(Arc::new(ProfileReport {
+                kind: Some(kind),
+                duration_ms,
+                timeline,
+                ..Default::default()
+            }))
+        })
+    }
+}
+
+fn scenes() -> impl IntoElement {
+    let mut tabs = view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap_1();
+    for (kind, label) in [
+        (Kind::Cpu, "panels.profiler_cpu"),
+        (Kind::NativeCpu, "panels.profiler_native"),
+        (Kind::Memory, "panels.profiler_memory"),
+        (Kind::Heap, "panels.profiler_heap"),
+        (Kind::Frame, "panels.profiler_frame"),
+        (Kind::Launch, "panels.profiler_launch"),
+        (Kind::Trace, "panels.profiler_trace"),
+        (Kind::Network, "panels.profiler_network"),
+    ] {
+        tabs = tabs.child(
+            scope_chip(
+                tr(label),
+                move || profiler_kind() == kind,
+                move || {
+                    state().update(|s| {
+                        s.kind = Some(kind);
+                        s.error = None;
+                    });
+                },
+            )
+            .disabled(locked),
+        );
+    }
+    tabs
+}
+
+fn primary_label() -> SharedString {
+    let key = if busy() {
+        "panels.profiler_busy"
+    } else if locked() {
+        "panels.profiler_stop"
+    } else if profiler_kind() == Kind::Heap {
+        "panels.profiler_snapshot"
+    } else if profiler_kind() == Kind::Cpu {
+        "panels.capture_cpu"
+    } else {
+        "panels.profiler_record"
+    };
+    tr(key)()
+}
+
+pub(super) fn body() -> impl IntoElement {
+    let _timer = set_interval(Duration::from_secs(1), update_live);
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .child(section_header(
+            tr("panels.profiler_title"),
+            Some(
+                when(
+                    || state().with(|s| s.target.is_some()),
+                    || version_badge(tr("panels.profiler_recording")),
+                )
+                .into_element(),
+            ),
+        ))
+        .child(scenes())
+        .child(when(|| needs_process(profiler_kind()), process_picker))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .gap_1p5()
+                .child(
+                    primary_icon_button(
+                        || {
+                            if busy() {
+                                Lucide::LoaderCircle
+                            } else if locked() {
+                                Lucide::Square
+                            } else {
+                                Lucide::Activity
+                            }
+                        },
+                        primary_label,
+                        record,
+                    )
+                    .disabled(busy),
+                )
+                .child(
+                    when(
+                        || state().with(|s| s.target.is_some()),
+                        || {
+                            secondary_icon_button(Lucide::X, tr("panels.profiler_discard"), || {
+                                dispatch(Action::Cancel)
+                            })
+                            .disabled(busy)
+                        },
+                    )
+                    .otherwise(|| {
+                        secondary_icon_button(Lucide::Upload, tr("panels.profiler_import"), import)
+                            .disabled(locked)
+                    }),
+                ),
+        )
+        .child(when(
+            || state().with(|s| s.error.is_some()),
+            || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+        ))
+        .child(dynamic(|| {
+            let kind = profiler_kind();
+            let (target, report) = state().with(|s| (s.target.clone(), s.report.clone()));
+            let mut content = view().w_full().min_w(px(0.)).flex_col().gap_1p5();
+            if let Some(t) = &target {
+                content = content.child(
+                    text(format!("{}  {}", t.device_id, t.bundle_name))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(|| theme().destructive),
+                );
+            }
+            if let Some(r) = report.filter(|r| r.kind == Some(kind)) {
+                content = content.child(charts::report(r, kind));
+            } else {
+                let key = match kind {
+                    Kind::Launch => "panels.profiler_launch_help",
+                    Kind::Network => "panels.profiler_network_help",
+                    Kind::Heap => "panels.profiler_heap_help",
+                    _ if target.is_some() => "panels.profiler_recording",
+                    _ => "panels.profiler_no_report",
+                };
+                content = content.child(
+                    text(tr(key))
+                        .w_full()
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+            }
+            content.into_element()
+        }))
+}

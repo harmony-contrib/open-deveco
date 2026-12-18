@@ -6760,6 +6760,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "open-deveco-core",
+ "serde",
  "serde_json",
 ]
 
