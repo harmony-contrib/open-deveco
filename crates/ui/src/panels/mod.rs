@@ -21,7 +21,6 @@ pub use hilog::hilog_panel;
 pub use inspector::inspector_body;
 pub use previewer::previewer_body;
 pub use problems::problems_panel;
-pub use profiler::profiler_body;
 pub use project_tree::left_explorer_panel;
 pub use references::references_panel;
 pub use terminal::terminal_panel;
@@ -41,6 +40,50 @@ pub(super) fn hash_str(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+pub(crate) fn profiler_panel() -> impl IntoElement {
+    use crate::store::{self, BottomTab};
+
+    view()
+        .test_id("profiler-dock")
+        .w_full()
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            tool_header()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(panel_title(BottomTab::Profiler))
+                .child(view().flex_1())
+                .child(dynamic(|| {
+                    let (icon, label) = if store::bottom_panel_maximized() {
+                        (Lucide::Minimize, "terminal.restore")
+                    } else {
+                        (Lucide::Maximize, "terminal.maximize")
+                    };
+                    crate::controls::icon_button(
+                        icon,
+                        tr(label),
+                        || false,
+                        store::toggle_bottom_maximize,
+                    )
+                    .tooltip(nsh_base::tooltip().child(text(tr(label))))
+                    .into_element()
+                }))
+                .child(hide_tool()),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.)).w_full().child(
+                view()
+                    .w_full()
+                    .p_2()
+                    .flex_col()
+                    .child(profiler::profiler_body()),
+            ),
+        )
 }
 
 pub(crate) fn hide_tool() -> impl IntoElement {

@@ -33,8 +33,13 @@ pub struct PreviewSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileSampleKind {
     Cpu,
+    NativeCpu,
+    Memory,
     Heap,
     Trace,
+    Frame,
+    Launch,
+    Network,
 }
 
 /// Profiler 热点函数统计。
@@ -55,6 +60,12 @@ pub struct ProfileReport {
     pub duration_ms: u64,
     pub memory_mb: f64,
     pub hotspots: Vec<ProfileHotspot>,
+    pub flame_nodes: Vec<crate::FlameNode>,
+    pub flame_roots: Vec<usize>,
+    pub heap: Option<crate::HeapSnapshotReport>,
+    pub frames: Vec<crate::FrameMetric>,
+    pub launch: Vec<crate::LaunchStage>,
+    pub timeline: Vec<crate::ProfilePoint>,
     pub summary: String,
 }
 

@@ -627,7 +627,7 @@ fn diag_icon_for_key(key: &str) -> Lucide {
         "diag.device" => Lucide::Smartphone,
         "diag.dap" => Lucide::Bug,
         "diag.preview" => store::RightPanelTab::Previewer.icon(),
-        "diag.profiler" => store::RightPanelTab::Profiler.icon(),
+        "diag.profiler" => store::BottomTab::Profiler.icon(),
         "diag.terminal" => Lucide::SquareTerminal,
         _ => Lucide::Server,
     }

@@ -1,23 +1,20 @@
-//! 右侧辅助栏：Profiler 性能采样与设备 FaultLog 异常日志面板。
+//! 底部工具窗口：Profiler 性能采样与设备 FaultLog 异常日志面板。
 //!
 //! 严格遵守 `AGENTS.md` 模块边界约定：
 //! - 仅通过 `crate::services::app_services().profiler` / `.device` 与 `crate::store` 调度采样及日志拉取；
-//! - 支持 CPU / Heap / Trace 采样切换、`.cpuprofile` 导入解析、热点排行进度条与 FaultLog 展开查看。
+mod analysis;
 
-use std::fs;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nsh_base::{button, theme};
 use nsh_core::LineHeight;
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
-use open_deveco_core::{DeviceState, FaultLogSummary, ProfileReport, ProfileSampleKind};
+use open_deveco_core::{DeviceState, FaultLogSummary};
 
 use crate::controls::{
-    badge_pill, empty_state_card, lucide_icon, primary_icon_button, progress_bar, scope_chip,
-    secondary_icon_button, section_header, version_badge,
+    badge_pill, lucide_icon, secondary_icon_button, section_header, version_badge,
 };
 use crate::i18n::tr;
 use crate::icons::Lucide;
@@ -30,10 +27,6 @@ type FaultLogOutcome = Result<Vec<FaultLogSummary>, String>;
 
 #[derive(Clone)]
 struct ProfilerPanelState {
-    kind: ProfileSampleKind,
-    capturing: bool,
-    report: Option<ProfileReport>,
-    error: Option<SharedString>,
     faultlogs: Vec<FaultLogSummary>,
     faultlogs_busy: bool,
     faultlogs_error: Option<SharedString>,
@@ -44,10 +37,6 @@ struct ProfilerPanelState {
 impl Default for ProfilerPanelState {
     fn default() -> Self {
         Self {
-            kind: ProfileSampleKind::Cpu,
-            capturing: false,
-            report: None,
-            error: None,
             faultlogs: Vec::new(),
             faultlogs_busy: false,
             faultlogs_error: None,
@@ -59,26 +48,6 @@ impl Default for ProfilerPanelState {
 
 fn profiler_state() -> Signal<ProfilerPanelState> {
     global::<ProfilerPanelState>()
-}
-
-fn profiler_kind() -> ProfileSampleKind {
-    profiler_state().with(|s| s.kind)
-}
-
-fn set_profiler_kind(kind: ProfileSampleKind) {
-    profiler_state().update(|s| s.kind = kind);
-}
-
-fn profiler_capturing() -> bool {
-    profiler_state().with(|s| s.capturing)
-}
-
-fn profiler_report() -> Option<ProfileReport> {
-    profiler_state().with(|s| s.report.clone())
-}
-
-fn profiler_error() -> Option<SharedString> {
-    profiler_state().with(|s| s.error.clone())
 }
 
 fn faultlogs() -> Vec<FaultLogSummary> {
@@ -104,125 +73,6 @@ fn toggle_faultlog_expanded(idx: usize) {
         } else {
             Some(idx)
         };
-    });
-}
-
-fn active_device_id_or_local() -> String {
-    store::selected_device_id()
-        .or_else(|| {
-            store::devices()
-                .into_iter()
-                .find(|d| d.state == DeviceState::Online)
-                .map(|d| d.id)
-        })
-        .unwrap_or_else(|| "local".to_owned())
-}
-
-fn toggle_profiler_capture() {
-    let services = app_services();
-    let device_id = active_device_id_or_local();
-    let (capturing, kind) = profiler_state().with_untracked(|s| (s.capturing, s.kind));
-
-    if capturing {
-        match services.profiler.stop_capture(&device_id) {
-            Ok(()) => {
-                let report = services.profiler.latest_report();
-                let summary_note = report
-                    .as_ref()
-                    .map(|r| r.summary.clone())
-                    .unwrap_or_else(|| "Profiler capture stopped".to_owned());
-                profiler_state().update(|s| {
-                    s.capturing = false;
-                    s.error = None;
-                    if let Some(rep) = report {
-                        s.report = Some(rep);
-                    }
-                });
-                store::push_workspace_log(format!("[profiler] {summary_note}"));
-                store::set_status_custom(summary_note);
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                profiler_state().update(|s| {
-                    s.capturing = false;
-                    s.error = Some(msg.clone().into());
-                });
-                store::push_workspace_log(format!("[profiler] Stop capture failed: {msg}"));
-            }
-        }
-    } else {
-        match services.profiler.start_capture(&device_id, kind) {
-            Ok(()) => {
-                profiler_state().update(|s| {
-                    s.capturing = true;
-                    s.error = None;
-                });
-                let msg = format!("[profiler] Started {kind:?} capture on {device_id}");
-                store::push_workspace_log(msg.clone());
-                store::set_status_custom(msg);
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                profiler_state().update(|s| {
-                    s.capturing = false;
-                    s.error = Some(msg.clone().into());
-                });
-                store::push_workspace_log(format!("[profiler] Start capture failed: {msg}"));
-            }
-        }
-    }
-}
-
-fn import_cpuprofile_dialog() {
-    spawn(async move {
-        let picked = pick_paths(
-            OpenDialog::files()
-                .title(nsh_core::t!("panels.profiler_import"))
-                .button_label(nsh_core::t!("modals.ok"))
-                .filter(FileFilter::new("CPU Profile", ["cpuprofile", "json"])),
-        )
-        .await;
-
-        match picked {
-            Ok(Some(paths)) => {
-                let Some(path) = paths.into_iter().next() else {
-                    return;
-                };
-                match fs::read_to_string(&path) {
-                    Ok(raw) => match app_services().profiler.parse_cpuprofile(&raw) {
-                        Ok(report) => {
-                            let summary = report.summary.clone();
-                            profiler_state().update(|s| {
-                                s.report = Some(report);
-                                s.error = None;
-                            });
-                            store::push_workspace_log(format!(
-                                "[profiler] Imported {}: {summary}",
-                                path.display()
-                            ));
-                            store::set_status_custom(summary);
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            profiler_state().update(|s| s.error = Some(msg.clone().into()));
-                            store::push_workspace_log(format!("[profiler] Parse failed: {msg}"));
-                        }
-                    },
-                    Err(err) => {
-                        let msg = err.to_string();
-                        profiler_state().update(|s| s.error = Some(msg.clone().into()));
-                        store::push_workspace_log(format!(
-                            "[profiler] Failed to read {}: {msg}",
-                            path.display()
-                        ));
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                profiler_state().update(|s| s.error = Some(err.into()));
-            }
-        }
     });
 }
 
@@ -306,333 +156,30 @@ fn poll_faultlog_channel() {
     }
 }
 
-/// 渲染右侧辅助栏「Profiler」面板（采样切换、采集控制、`.cpuprofile` 导入、热点进度条与 FaultLog 查看）。
 pub fn profiler_body() -> impl IntoElement {
     poll_faultlog_channel();
     let _poll = set_interval(Duration::from_millis(80), poll_faultlog_channel);
-
     view()
         .w_full()
         .min_w(px(0.0))
         .flex_col()
         .gap_3()
-        .child(section_header(
-            tr("panels.profiler_title"),
-            Some(
-                when(profiler_capturing, || {
-                    view()
-                        .accessible(true)
-                        .label(tr("panels.profiler_recording"))
-                        .tooltip(nsh_base::tooltip().child(text(tr("panels.profiler_recording"))))
-                        .child(crate::controls::spinner_icon(16.0, || {
-                            color(theme().destructive)
-                        }))
-                })
-                .otherwise(|| {
-                    version_badge(move || match profiler_kind() {
-                        ProfileSampleKind::Cpu => "CPU",
-                        ProfileSampleKind::Heap => "Heap",
-                        ProfileSampleKind::Trace => "Trace",
-                    })
-                })
-                .into_element(),
-            ),
-        ))
-        // 采样类型切换胶囊（CPU / Heap / Trace）
+        .child(analysis::body())
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(scope_chip(
-                    "CPU",
-                    move || profiler_kind() == ProfileSampleKind::Cpu,
-                    || set_profiler_kind(ProfileSampleKind::Cpu),
-                ))
-                .child(scope_chip(
-                    "Heap",
-                    move || profiler_kind() == ProfileSampleKind::Heap,
-                    || set_profiler_kind(ProfileSampleKind::Heap),
-                ))
-                .child(scope_chip(
-                    "Trace",
-                    move || profiler_kind() == ProfileSampleKind::Trace,
-                    || set_profiler_kind(ProfileSampleKind::Trace),
-                )),
+            secondary_icon_button(
+                || {
+                    if faultlogs_busy() {
+                        Lucide::LoaderCircle
+                    } else {
+                        Lucide::Bug
+                    }
+                },
+                tr("panels.profiler_faultlog"),
+                trigger_pull_faultlogs,
+            )
+            .disabled(faultlogs_busy),
         )
-        // 操作按钮栏：采集启停 / 导入 .cpuprofile / 拉取 FaultLog
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    when(profiler_capturing, || {
-                        primary_icon_button(
-                            Lucide::Square,
-                            tr("panels.profiler_stop"),
-                            toggle_profiler_capture,
-                        )
-                    })
-                    .otherwise(|| {
-                        primary_icon_button(
-                            Lucide::Activity,
-                            tr("panels.capture_cpu"),
-                            toggle_profiler_capture,
-                        )
-                    }),
-                )
-                .child(secondary_icon_button(
-                    Lucide::Upload,
-                    tr("panels.profiler_import"),
-                    import_cpuprofile_dialog,
-                ))
-                .child(secondary_icon_button(
-                    || {
-                        if faultlogs_busy() {
-                            Lucide::LoaderCircle
-                        } else {
-                            Lucide::Bug
-                        }
-                    },
-                    tr("panels.profiler_faultlog"),
-                    trigger_pull_faultlogs,
-                )),
-        )
-        .child(when(
-            move || profiler_error().is_some(),
-            || error_banner(move || profiler_error().unwrap_or_default()),
-        ))
-        // 报告摘要与热点排行
-        .child(when(
-            move || profiler_report().is_none(),
-            || {
-                empty_state_card(
-                    Lucide::Gauge,
-                    tr("panels.profiler_title"),
-                    tr("panels.profiler_no_report"),
-                )
-            },
-        ))
-        .child(when(
-            move || profiler_report().is_some(),
-            profiler_report_section,
-        ))
-        // 设备 FaultLog 列表
         .child(faultlog_section())
-}
-
-fn profiler_report_section() -> impl IntoElement {
-    view()
-        .w_full()
-        .min_w(px(0.0))
-        .flex_col()
-        .gap_2p5()
-        // 耗时与内存摘要卡片
-        .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .flex_row()
-                .gap_2()
-                .child(metric_card(
-                    Lucide::Clock,
-                    "Duration",
-                    move || -> SharedString {
-                        profiler_report()
-                            .map(|r| format!("{} ms", r.duration_ms))
-                            .unwrap_or_else(|| "0 ms".to_owned())
-                            .into()
-                    },
-                ))
-                .child(metric_card(
-                    Lucide::MemoryStick,
-                    "Memory",
-                    move || -> SharedString {
-                        profiler_report()
-                            .map(|r| format!("{:.1} MB", r.memory_mb))
-                            .unwrap_or_else(|| "0.0 MB".to_owned())
-                            .into()
-                    },
-                )),
-        )
-        .child(when(
-            move || profiler_report().is_some_and(|r| !r.summary.is_empty()),
-            || {
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_2()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().background)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .child(
-                        text(move || profiler_report().map(|r| r.summary).unwrap_or_default())
-                            .w_full()
-                            .min_w(px(0.0))
-                            .text_size(px(11.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
-                    )
-            },
-        ))
-        // 热点排行
-        .child(section_header(
-            tr("panels.profiler_hotspots"),
-            Some(
-                version_badge(move || -> SharedString {
-                    profiler_report()
-                        .map(|r| format!("{}", r.hotspots.len()))
-                        .unwrap_or_else(|| "0".to_owned())
-                        .into()
-                })
-                .into_element(),
-            ),
-        ))
-        .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .flex_col()
-                .gap_1p5()
-                .child(each(
-                    move || {
-                        profiler_report()
-                            .map(|r| {
-                                r.hotspots
-                                    .into_iter()
-                                    .take(30)
-                                    .enumerate()
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
-                    },
-                    |(idx, h)| {
-                        format!(
-                            "{idx}:{}:{}:{:.2}:{:.2}:{:.2}",
-                            h.symbol, h.module_name, h.self_ms, h.total_ms, h.percent
-                        )
-                    },
-                    |item, _| {
-                        let (_, hotspot) = item.get_untracked();
-                        let pct = hotspot.percent;
-                        let metrics_line = format!(
-                            "self {:.2} ms · total {:.2} ms · {:.1}%",
-                            hotspot.self_ms, hotspot.total_ms, hotspot.percent
-                        );
-                        let bar_color = if pct >= 50.0 {
-                            AdaptiveColor::from(hsla(0.0, 0.72, 0.50, 1.0))
-                        } else if pct >= 20.0 {
-                            AdaptiveColor::from(hsla(0.10, 0.80, 0.52, 1.0))
-                        } else {
-                            AdaptiveColor::from(hsla(0.60, 0.74, 0.56, 1.0))
-                        };
-
-                        view()
-                            .w_full()
-                            .min_w(px(0.0))
-                            .p_2()
-                            .rounded(move || theme().radius)
-                            .bg(move || theme().background)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                view()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1p5()
-                                    .child(
-                                        text(hotspot.symbol)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(
-                                        text(format!("{pct:.1}%"))
-                                            .text_size(px(11.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().ring),
-                                    ),
-                            )
-                            .when(!hotspot.module_name.is_empty(), |v| {
-                                v.child(
-                                    text(hotspot.module_name)
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(10.5))
-                                        .line_height(LineHeight::Normal)
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                            })
-                            .child(progress_bar(move || pct, bar_color))
-                            .child(
-                                text(metrics_line)
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(10.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                    },
-                )),
-        )
-}
-
-fn metric_card(
-    icon: Lucide,
-    label: &'static str,
-    value: impl Fn() -> SharedString + 'static,
-) -> impl IntoElement {
-    view()
-        .flex_1()
-        .min_w(px(0.0))
-        .p_2p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().background)
-        .border_1()
-        .border_color(move || theme().border)
-        .flex_col()
-        .gap_1()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(lucide_icon(icon, 12.0, move || {
-                    color(theme().muted_foreground)
-                }))
-                .child(
-                    text(label)
-                        .text_size(px(11.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
-        .child(
-            text(value)
-                .truncate()
-                .text_size(px(14.0))
-                .line_height(LineHeight::Normal)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || theme().foreground),
-        )
 }
 
 fn faultlog_section() -> impl IntoElement {
@@ -840,7 +387,9 @@ mod tests {
                     .w_full()
                     .p_3()
                     .flex_col()
-                    .child(text(move || format!("active={:?}", profiler_kind())))
+                    .child(text(move || {
+                        format!("active={:?}", analysis::profiler_kind())
+                    }))
                     .child(profiler_body()),
             )
     }
@@ -854,12 +403,23 @@ mod tests {
         .expect("headless profiler panel should start");
 
         app.wait_for("采集 CPU")?;
-        app.wait_for("导入 .cpuprofile")?;
+        app.wait_for("导入文件…")?;
         app.wait_for("拉取 FaultLog")?;
         app.wait_for("active=Cpu")?;
 
         app.press("Heap")?;
         app.wait_for("active=Heap")?;
+        app.wait_for("抓取快照")?;
+        app.press("内存")?;
+        app.wait_for("active=Memory")?;
+        app.press("帧分析")?;
+        app.wait_for("active=Frame")?;
+        app.press("应用启动")?;
+        app.wait_for("active=Launch")?;
+        app.press("网络")?;
+        app.wait_for("active=Network")?;
+        app.press("原生 CPU")?;
+        app.wait_for("active=NativeCpu")?;
         app.press("Trace")?;
         app.wait_for("active=Trace")?;
         app.press("CPU")?;

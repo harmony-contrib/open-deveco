@@ -44,7 +44,7 @@
 - **可视化分析引擎（`preview` / `profiler` / `device::inspector`）**：
   - `crates/preview` 落地 `ArkPreviewService`（ArkUI 结构解析、SDK 帧流与交互）；
   - `crates/device` 落地 `uitest dumpLayout` 布局抓取与设备 FaultLog 拉取；
-  - `crates/profiler` 落地 `ArkProfilerService`（采样会话状态机、`.cpuprofile` 热点聚合与 FaultLog 摘要解析）。
+  - `crates/profiler` 落地 `ArkProfilerService`（设备采样、火焰图、堆快照、帧与启动时间轴及 FaultLog 摘要解析）。
 
 ---
 
@@ -85,7 +85,7 @@
    - 右侧 `Previewer` 面板提供 Phone / Foldable / Tablet 设备外框切换、保存自动重绘与状态/节点结构视图。
 2. **ArkUI Inspector 与 Profiler / FaultLog（`crates/device` + `crates/profiler` + `crates/ui`）**：
    - **Inspector**：`crates/device/src/inspector.rs` 通过 `hdc shell uitest dumpLayout` 抓取布局 JSON 并经自研栈式解析器扁平化为 `UiInspectorNode`，结合 `snapshot_display` 截屏组装 `UiInspectorSnapshot`，驱动右侧 `Inspector` 面板的画布叠加、可折叠组件树、盒模型检查器与源码定位。
-   - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；右侧 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
+   - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；底部 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - 编辑器支持查找和替换。工作区搜索支持正则、全词、Glob、Git 忽略规则和分组定位，确认替换前预览改动并为原文件保存本地历史。
    - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。
@@ -119,7 +119,8 @@
    - [x] 支持 SDK 预览进程、页面与组件、卡片、设备形态切换、输入回传、源码双向定位和保存增量重载。无匹配引擎时保留结构化预览。
    - [ ] 保留运行时状态的快速更新、多设备同屏和独立字体缩放。
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
-   - 支持 `.heapsnapshot` / `rawheap` 内存快照分析、`hdc shell hitrace` / SmartPerf 帧率（ArkUI Jank）、冷启动、网络与能耗时间轴及交互式火焰图；
+   - [x] [Profiler](docs/module-profiler.md) 接入 Ark CDP 与 HDC，支持 CPU 火焰图、堆快照支配树及对比、PSS、帧与启动时间轴和整机网络速率。
+   - [ ] 扩展 `rawheap` 与能耗分析。
    - 结合构建产物 `sourcemap.json` 与 NDK `llvm-addr2line` 自动还原 `jscrash` / `cppcrash` 源码行号与符号栈。
 3. **测试与代码质量体系**：
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。

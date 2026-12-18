@@ -51,7 +51,7 @@
 | [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 构建、编译数据库与 clang-format | 已集成 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
 | [module-preview.md](./module-preview.md) | `open-deveco-preview` | SDK 实时帧、交互、设备切换、保存重载与结构化预览 | 可用 |
-| [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | CPU/Heap/Trace 采集状态机、V8/ArkCompiler `.cpuprofile` 热点聚合与 FaultLog 摘要解析 | 核心可用（Heap/Trace 待深化） |
+| [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | ArkTS 与原生 CPU 采样、内存与堆快照对比、HiTrace 帧与启动分析、网络速率及 FaultLog 摘要 | 可用 |
 
 ---
 

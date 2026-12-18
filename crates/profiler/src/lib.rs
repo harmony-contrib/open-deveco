@@ -1,44 +1,42 @@
 //! `open-deveco-profiler` 独立性能与内存分析模块。
 //!
-//! 支持 V8 / ArkCompiler `.cpuprofile` JSON 采样解析、热点函数耗时统计与排序、
+//! 对接设备与 ArkTS 采样服务，提供调用树、堆快照与时间轴分析，
 //! 设备侧 FaultLog 摘要反解，以及基于 `Mutex` 状态机的采集会话生命周期管理。
 
 pub mod cpuprofile;
 pub mod faultlog;
+mod heap;
+mod timeline;
 
-use std::fs;
-use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-use open_deveco_core::{
-    CoreError, CoreResult, FaultLogSummary, ProfileHotspot, ProfileReport, ProfileSampleKind,
-    ProfilerService,
-};
-
+mod capture;
 use cpuprofile::parse_cpuprofile_json;
 use faultlog::parse_faultlog_text;
+use open_deveco_core::{
+    CoreError, CoreResult, DapService, DeviceService, FaultLogSummary, HeapSnapshotReport,
+    ProfilePoint, ProfileReport, ProfileSampleKind, ProfileTarget, ProfilerService,
+};
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
-#[derive(Debug, Clone)]
-struct ActiveCaptureSession {
-    device_id: String,
-    kind: ProfileSampleKind,
-    started_at: Instant,
-    started_epoch_ms: u128,
-    collected_hotspots: Vec<ProfileHotspot>,
-    memory_mb: f64,
-}
-
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct ProfilerRuntimeState {
-    active: Option<ActiveCaptureSession>,
+    active: Option<capture::Session>,
     latest_report: Option<ProfileReport>,
 }
-
-/// ArkCompiler CPU/Heap/Trace 采样解析与 FaultLog 分析服务。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ArkProfilerService {
     state: Mutex<ProfilerRuntimeState>,
+    sources: Option<capture::Sources>,
+}
+impl std::fmt::Debug for ArkProfilerService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArkProfilerService")
+            .field("connected", &self.sources.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// 向后兼容旧占位类型名。
@@ -47,6 +45,13 @@ pub type PlaceholderProfilerService = ArkProfilerService;
 impl ArkProfilerService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_sources(device: Arc<dyn DeviceService>, dap: Arc<dyn DapService>) -> Self {
+        Self {
+            sources: Some(capture::Sources { device, dap }),
+            ..Self::default()
+        }
     }
 
     /// 返回当前是否处于采集进行中状态。
@@ -65,7 +70,7 @@ impl ArkProfilerService {
             .unwrap_or_else(|e| e.into_inner())
             .active
             .as_ref()
-            .map(|s| (s.device_id.clone(), s.kind))
+            .map(|s| (s.target.device_id.clone(), s.target.kind))
     }
 
     /// 从磁盘路径加载并解析 `.cpuprofile` 文件。
@@ -84,10 +89,8 @@ impl ArkProfilerService {
         let mut report = self.parse_cpuprofile(raw_json)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut active) = guard.active {
-            active.collected_hotspots = report.hotspots.clone();
-            if report.device_id.is_empty() {
-                report.device_id = active.device_id.clone();
-            }
+            report.device_id = active.target.device_id.clone();
+            active.ingest(report.clone())?;
         } else if !device_id.trim().is_empty() {
             report.device_id = device_id.trim().to_owned();
         }
@@ -106,78 +109,83 @@ impl ProfilerService for ArkProfilerService {
         "profiler-service(cpuprofile+faultlog)"
     }
 
-    fn start_capture(&self, device_id: &str, kind: ProfileSampleKind) -> CoreResult<()> {
-        let normalized_dev = {
-            let trimmed = device_id.trim();
-            if trimmed.is_empty() {
-                "local".to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        };
-        let started_epoch_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.active.is_some() {
-            log::warn!(
-                "Replacing active profiler capture session for device='{}', kind={kind:?}",
-                normalized_dev
-            );
+    fn start_target(&self, target: ProfileTarget) -> CoreResult<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.active.is_some() {
+            return Err(CoreError::InvalidInput(
+                "A recording is already active".into(),
+            ));
         }
-        guard.active = Some(ActiveCaptureSession {
-            device_id: normalized_dev.clone(),
+        state.active = Some(capture::Session::begin(target, self.sources.as_ref())?);
+        Ok(())
+    }
+    fn start_capture(&self, device_id: &str, kind: ProfileSampleKind) -> CoreResult<()> {
+        self.start_target(ProfileTarget {
+            device_id: device_id.to_owned(),
+            pid: None,
+            bundle_name: String::new(),
             kind,
-            started_at: Instant::now(),
-            started_epoch_ms,
-            collected_hotspots: Vec::new(),
-            memory_mb: 0.0,
-        });
-        log::info!("Profiler capture started: device={normalized_dev}, kind={kind:?}");
-        Ok(())
+        })
     }
-
     fn stop_capture(&self, device_id: &str) -> CoreResult<()> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(active) = guard.active.take() else {
-            log::info!("Profiler stop_capture called with no active session (device={device_id})");
-            return Ok(());
-        };
-
-        let elapsed_ms = active.started_at.elapsed().as_millis().max(1) as u64;
-        let effective_dev = {
-            let trimmed = device_id.trim();
-            if trimmed.is_empty() {
-                active.device_id
-            } else {
-                trimmed.to_owned()
-            }
-        };
-
-        let summary = format!(
-            "Captured {:?} profile on '{}' in {} ms (started_at_ms={}, hotspots={})",
-            active.kind,
-            effective_dev,
-            elapsed_ms,
-            active.started_epoch_ms,
-            active.collected_hotspots.len(),
-        );
-
-        let report = ProfileReport {
-            kind: Some(active.kind),
-            device_id: effective_dev,
-            duration_ms: elapsed_ms,
-            memory_mb: active.memory_mb,
-            hotspots: active.collected_hotspots,
-            summary,
-        };
-        log::info!("Profiler capture stopped: {}", report.summary);
-        guard.latest_report = Some(report);
+        let mut state = self.state.lock().unwrap();
+        if state
+            .active
+            .as_ref()
+            .is_some_and(|s| !device_id.is_empty() && s.target.device_id != device_id)
+        {
+            return Err(CoreError::InvalidInput(
+                "Recording belongs to another device".into(),
+            ));
+        }
+        if let Some(active) = state.active.take() {
+            state.latest_report = Some(active.finish()?);
+        }
         Ok(())
     }
-
+    fn cancel_capture(&self) {
+        self.state.lock().unwrap().active.take();
+    }
+    fn live_timeline(&self) -> Vec<ProfilePoint> {
+        self.state
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .map(capture::Session::timeline)
+            .unwrap_or_default()
+    }
+    fn import_profile(&self, path: &Path) -> CoreResult<ProfileReport> {
+        let size = fs::metadata(path)
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?
+            .len();
+        if size > 256 * 1024 * 1024 {
+            return Err(CoreError::InvalidInput(
+                "Maximum profile size: 256 MiB".into(),
+            ));
+        }
+        let raw = fs::read_to_string(path).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "heapsnapshot" => capture::heap_report(&raw),
+            "txt" | "ftrace" | "trace" => timeline::trace(&raw, ProfileSampleKind::Trace, None),
+            "json" if raw.contains("\"recordSampleInfo\"") => cpuprofile::native(&raw),
+            "json" if raw.contains("\"node_fields\"") => capture::heap_report(&raw),
+            _ => self.parse_cpuprofile(&raw),
+        }
+    }
+    fn compare_heap(
+        &self,
+        before: &HeapSnapshotReport,
+        after: &HeapSnapshotReport,
+    ) -> CoreResult<HeapSnapshotReport> {
+        Ok(heap::compare(before, after))
+    }
     fn latest_report(&self) -> Option<ProfileReport> {
         self.state
             .lock()
@@ -193,8 +201,6 @@ impl ProfilerService for ArkProfilerService {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
-    use std::time::Duration;
 
     use super::*;
 
@@ -288,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_start_stop_lifecycle_produces_latest_report() {
+    fn offline_capture_requires_data_and_does_not_overwrite_an_active_session() {
         let profiler = ArkProfilerService::new();
         assert!(!profiler.is_capturing());
         assert!(profiler.latest_report().is_none());
@@ -306,18 +312,16 @@ mod tests {
             Some(("emulator-5554".to_owned(), ProfileSampleKind::Cpu))
         );
 
-        thread::sleep(Duration::from_millis(12));
-        profiler
-            .stop_capture("emulator-5554")
-            .expect("stop capture");
+        assert!(
+            profiler
+                .start_capture("another", ProfileSampleKind::Cpu)
+                .is_err()
+        );
+        assert!(profiler.stop_capture("another").is_err());
+        assert!(profiler.is_capturing());
+        assert!(profiler.stop_capture("emulator-5554").is_err());
         assert!(!profiler.is_capturing());
-        assert!(profiler.active_session().is_none());
-
-        let report = profiler.latest_report().expect("report after stop");
-        assert_eq!(report.kind, Some(ProfileSampleKind::Cpu));
-        assert_eq!(report.device_id, "emulator-5554");
-        assert!(report.duration_ms >= 10);
-        assert!(report.summary.contains("emulator-5554"));
+        assert!(profiler.latest_report().is_none());
     }
 
     #[test]

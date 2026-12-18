@@ -1,216 +1,191 @@
-//! V8 / ArkCompiler `.cpuprofile` JSON 解析与热点函数聚合统计。
-
+//! V8 / ArkCompiler CPU profiles, including CDP response envelopes.
+use open_deveco_core::{
+    CoreError, CoreResult, FlameNode, ProfileHotspot, ProfileReport, ProfileSampleKind,
+};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-use open_deveco_core::{CoreError, CoreResult, ProfileHotspot, ProfileReport, ProfileSampleKind};
-use serde_json::Value;
-
-#[derive(Debug, Clone)]
-struct CpuNode {
-    id: u64,
-    symbol: String,
-    module_name: String,
-    hit_count: u64,
-    children: Vec<u64>,
-    parent: Option<u64>,
+fn invalid(msg: &str) -> CoreError {
+    CoreError::InvalidInput(msg.into())
+}
+fn id(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+fn coordinate(v: &Value) -> Option<u32> {
+    u32::try_from(v.as_u64()?).ok()?.checked_add(1)
 }
 
-#[derive(Debug, Default)]
-struct FuncTiming {
-    self_us: f64,
-    total_us: f64,
-}
-
-/// 解析标准 V8 / ArkCompiler `.cpuprofile` JSON（亦兼容 CDP `Profiler.stop` 返回的 `{ "profile": ... }` 包装）。
 pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
-    let trimmed = raw_json.trim();
-    if trimmed.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "cpuprofile JSON cannot be empty".to_owned(),
-        ));
-    }
-
-    let root: Value = serde_json::from_str(trimmed)
-        .map_err(|err| CoreError::InvalidInput(format!("invalid .cpuprofile JSON: {err}")))?;
-
-    let profile_obj = root
+    let root: Value =
+        serde_json::from_str(raw_json).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+    let profile = root
         .get("profile")
-        .or_else(|| root.get("result").and_then(|r| r.get("profile")))
+        .or_else(|| root.pointer("/result/profile"))
         .unwrap_or(&root);
-
-    let nodes_val = profile_obj
-        .get("nodes")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| {
-            CoreError::InvalidInput("cpuprofile JSON missing 'nodes' array".to_owned())
-        })?;
-
-    let mut nodes_by_id: HashMap<u64, CpuNode> = HashMap::with_capacity(nodes_val.len());
-    let mut parent_of: HashMap<u64, u64> = HashMap::new();
-
-    for node_val in nodes_val {
-        let Some(node) = parse_cpu_node(node_val) else {
-            continue;
-        };
-        for &child_id in &node.children {
-            parent_of.insert(child_id, node.id);
+    let input = profile["nodes"]
+        .as_array()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| invalid("Missing CPU nodes"))?;
+    let mut nodes = Vec::with_capacity(input.len());
+    let mut ids = HashMap::with_capacity(input.len());
+    let mut parents = HashMap::new();
+    let mut hits = Vec::new();
+    for n in input {
+        let nid = id(&n["id"]).ok_or_else(|| invalid("Missing CPU node ID"))?;
+        if ids.insert(nid, nodes.len()).is_some() {
+            return Err(invalid("Duplicate CPU node ID"));
         }
-        if let Some(pid) = node.parent {
-            parent_of.entry(node.id).or_insert(pid);
-        }
-        nodes_by_id.insert(node.id, node);
-    }
-
-    let start_us = profile_obj
-        .get("startTime")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let end_us = profile_obj
-        .get("endTime")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let span_us = if end_us > start_us {
-        end_us - start_us
-    } else {
-        0.0
-    };
-
-    let samples: Vec<u64> = profile_obj
-        .get("samples")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(as_node_id).collect())
-        .unwrap_or_default();
-
-    let time_deltas: Vec<f64> = profile_obj
-        .get("timeDeltas")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|v| v.as_f64().unwrap_or(0.0).max(0.0))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut timings: HashMap<(String, String), FuncTiming> = HashMap::new();
-    let mut total_sampled_us = 0.0f64;
-    let mut sample_count = 0usize;
-
-    if !samples.is_empty() {
-        let mut sample_us: Vec<f64> = if time_deltas.is_empty() {
-            let per_sample = if span_us > 0.0 {
-                span_us / samples.len() as f64
-            } else {
-                1000.0
-            };
-            vec![per_sample; samples.len()]
+        let frame = n.get("callFrame").unwrap_or(n);
+        let symbol = frame["functionName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("(anonymous)");
+        let url = frame["url"].as_str().unwrap_or_default().trim();
+        let name = if url.is_empty() && symbol.starts_with('(') && symbol.ends_with(')') {
+            "runtime"
         } else {
-            (0..samples.len())
-                .map(|i| time_deltas.get(i).copied().unwrap_or(0.0).max(0.0))
-                .collect()
+            url.strip_prefix("file://").unwrap_or(url)
         };
-
-        if sample_us.iter().sum::<f64>() <= 0.0 && span_us > 0.0 {
-            let per_sample = span_us / samples.len() as f64;
-            sample_us.fill(per_sample);
+        nodes.push(FlameNode {
+            symbol: symbol.into(),
+            module_name: name.into(),
+            line: coordinate(&frame["lineNumber"]),
+            column: coordinate(&frame["columnNumber"]),
+            ..Default::default()
+        });
+        hits.push(n["hitCount"].as_u64().unwrap_or_default());
+        if let Some(p) = id(&n["parent"]) {
+            parents.entry(nid).or_insert(p);
         }
-
-        let mut visited_nodes = HashSet::new();
-        let mut credited_funcs: HashSet<(String, String)> = HashSet::new();
-
-        for (idx, &nid) in samples.iter().enumerate() {
-            let Some(node) = nodes_by_id.get(&nid) else {
+        if let Some(children) = n["children"].as_array() {
+            for c in children.iter().filter_map(id) {
+                if let Some(previous) = parents.insert(c, nid)
+                    && previous != nid
+                {
+                    return Err(invalid("Ambiguous CPU call tree"));
+                }
+            }
+        }
+    }
+    let mut roots = Vec::new();
+    for (&nid, &i) in &ids {
+        match parents.get(&nid).and_then(|p| ids.get(p)) {
+            Some(&p) => {
+                nodes[p].children.push(i);
+                nodes[i].parent = Some(p);
+            }
+            None => roots.push(i),
+        }
+    }
+    roots.sort_unstable();
+    for n in &mut nodes {
+        n.children.sort_unstable()
+    }
+    let span = (profile["endTime"].as_f64().unwrap_or_default()
+        - profile["startTime"].as_f64().unwrap_or_default())
+    .max(0.0);
+    let samples = profile["samples"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let deltas = profile["timeDeltas"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut count = 0u64;
+    if samples.is_empty() {
+        for h in &hits {
+            count = count
+                .checked_add(*h)
+                .ok_or_else(|| invalid("CPU count overflow"))?;
+        }
+        let step = if span > 0.0 && count > 0 {
+            span / count as f64 / 1000.0
+        } else {
+            1.0
+        };
+        for (node, h) in nodes.iter_mut().zip(hits) {
+            node.self_ms = h as f64 * step;
+        }
+    } else {
+        let step = if span > 0.0 {
+            span / samples.len() as f64 / 1000.0
+        } else {
+            1.0
+        };
+        let have_time = deltas.iter().any(|v| v.as_f64().is_some_and(|v| v > 0.));
+        for (i, sample) in samples.iter().enumerate() {
+            let Some(&index) = id(sample).and_then(|n| ids.get(&n)) else {
                 continue;
             };
-            let dt = sample_us[idx];
-            sample_count += 1;
-            total_sampled_us += dt;
-
-            let self_key = (node.symbol.clone(), node.module_name.clone());
-            timings.entry(self_key).or_default().self_us += dt;
-
-            visited_nodes.clear();
-            credited_funcs.clear();
-            let mut cursor = Some(nid);
-            while let Some(cur_id) = cursor {
-                if !visited_nodes.insert(cur_id) {
-                    break;
-                }
-                if let Some(anc) = nodes_by_id.get(&cur_id) {
-                    let key = (anc.symbol.clone(), anc.module_name.clone());
-                    if credited_funcs.insert(key.clone()) {
-                        timings.entry(key).or_default().total_us += dt;
-                    }
-                }
-                cursor = parent_of.get(&cur_id).copied();
-            }
-        }
-    } else {
-        // 回退模式：若仅提供 `hitCount` 而缺少 `samples` 数组
-        let total_hits: u64 = nodes_by_id.values().map(|n| n.hit_count).sum();
-        if total_hits > 0 {
-            let us_per_hit = if span_us > 0.0 {
-                span_us / total_hits as f64
+            count += 1;
+            let dt = if have_time {
+                deltas
+                    .get(i)
+                    .and_then(Value::as_f64)
+                    .map(|us| us.max(0.0) / 1000.0)
+                    .unwrap_or(step)
             } else {
-                1000.0
+                step
             };
-            let mut visited_nodes = HashSet::new();
-            let mut credited_funcs: HashSet<(String, String)> = HashSet::new();
-            for node in nodes_by_id.values() {
-                if node.hit_count == 0 {
-                    continue;
-                }
-                let dt = node.hit_count as f64 * us_per_hit;
-                sample_count += node.hit_count as usize;
-                total_sampled_us += dt;
-
-                let self_key = (node.symbol.clone(), node.module_name.clone());
-                timings.entry(self_key).or_default().self_us += dt;
-
-                visited_nodes.clear();
-                credited_funcs.clear();
-                let mut cursor = Some(node.id);
-                while let Some(cur_id) = cursor {
-                    if !visited_nodes.insert(cur_id) {
-                        break;
-                    }
-                    if let Some(anc) = nodes_by_id.get(&cur_id) {
-                        let key = (anc.symbol.clone(), anc.module_name.clone());
-                        if credited_funcs.insert(key.clone()) {
-                            timings.entry(key).or_default().total_us += dt;
-                        }
-                    }
-                    cursor = parent_of.get(&cur_id).copied();
-                }
-            }
+            nodes[index].self_ms += dt;
         }
     }
+    aggregate(nodes, roots, span / 1000.0, count, ProfileSampleKind::Cpu)
+}
 
-    let mut hotspots: Vec<ProfileHotspot> = timings
-        .into_iter()
-        .filter(|((sym, _), t)| {
-            if sym == "(root)" && t.self_us <= 0.0 {
-                return false;
+// Aggregate a node once per callsite rather than walking its ancestors for every
+// sample. Recursive functions contribute inclusive time only at their outermost call.
+fn aggregate(
+    mut nodes: Vec<FlameNode>,
+    roots: Vec<usize>,
+    span: f64,
+    count: u64,
+    kind: ProfileSampleKind,
+) -> CoreResult<ProfileReport> {
+    let mut times: HashMap<(String, String), (f64, f64)> = HashMap::new();
+    let mut active = HashSet::new();
+    let mut stack: Vec<_> = roots.iter().map(|&i| (i, None)).collect();
+    let mut seen = 0;
+    let sampled = nodes.iter().map(|n| n.self_ms).sum::<f64>();
+    if !sampled.is_finite() || !span.is_finite() {
+        return Err(invalid("CPU duration overflow"));
+    }
+    while let Some((i, exit)) = stack.pop() {
+        let n = &nodes[i];
+        let key = (n.symbol.clone(), n.module_name.clone());
+        if let Some(outermost) = exit {
+            let total = n.self_ms + n.children.iter().map(|&c| nodes[c].total_ms).sum::<f64>();
+            let entry = times.entry(key.clone()).or_default();
+            entry.0 += n.self_ms;
+            if outermost {
+                entry.1 += total;
+                active.remove(&key);
             }
-            t.self_us > 0.0 || t.total_us > 0.0
-        })
-        .map(|((symbol, module_name), t)| {
-            let self_ms = t.self_us / 1000.0;
-            let total_ms = t.total_us / 1000.0;
-            let percent = if total_sampled_us > 0.0 {
-                ((t.self_us / total_sampled_us) * 100.0) as f32
-            } else {
-                0.0
-            };
-            ProfileHotspot {
+            nodes[i].total_ms = total;
+        } else {
+            seen += 1;
+            stack.push((i, Some(active.insert(key))));
+            stack.extend(n.children.iter().map(|&c| (c, None)));
+        }
+    }
+    if seen != nodes.len() {
+        return Err(invalid("Cyclic CPU call tree"));
+    }
+    let mut hotspots: Vec<_> = times
+        .into_iter()
+        .filter(|((name, _), (own, total))| *total > 0.0 && (name != "(root)" || *own > 0.0))
+        .map(
+            |((symbol, module_name), (self_ms, total_ms))| ProfileHotspot {
                 symbol,
                 module_name,
                 self_ms,
                 total_ms,
-                percent,
-            }
-        })
+                percent: (self_ms * 100.0 / sampled) as f32,
+            },
+        )
         .collect();
-
     hotspots.sort_by(|a, b| {
         b.self_ms
             .total_cmp(&a.self_ms)
@@ -218,91 +193,132 @@ pub fn parse_cpuprofile_json(raw_json: &str) -> CoreResult<ProfileReport> {
             .then_with(|| a.symbol.cmp(&b.symbol))
             .then_with(|| a.module_name.cmp(&b.module_name))
     });
-
-    let duration_us = if span_us > 0.0 {
-        span_us
-    } else {
-        total_sampled_us
-    };
-    let duration_ms = if duration_us > 0.0 {
-        (duration_us / 1000.0).round().max(1.0) as u64
+    let duration = if span > 0.0 { span } else { sampled };
+    let duration_ms = if duration > 0.0 {
+        duration.round().max(1.0) as u64
     } else {
         0
     };
-
-    let summary = format!(
-        "Parsed {} CPU hotspot(s) from {} sample(s) ({} ms)",
-        hotspots.len(),
-        sample_count,
-        duration_ms
-    );
-
     Ok(ProfileReport {
-        kind: Some(ProfileSampleKind::Cpu),
-        device_id: String::new(),
+        kind: Some(kind),
         duration_ms,
-        memory_mb: 0.0,
+        summary: format!(
+            "Parsed {} CPU hotspot(s) from {count} sample(s) ({duration_ms} ms)",
+            hotspots.len()
+        ),
         hotspots,
-        summary,
+        flame_nodes: nodes,
+        flame_roots: roots,
+        ..Default::default()
     })
 }
 
-fn parse_cpu_node(val: &Value) -> Option<CpuNode> {
-    let id = val.get("id").and_then(as_node_id)?;
-    let frame = val.get("callFrame").unwrap_or(val);
-
-    let raw_name = frame
-        .get("functionName")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    let symbol = if raw_name.is_empty() {
-        "(anonymous)".to_owned()
-    } else {
-        raw_name.to_owned()
-    };
-
-    let raw_url = frame
-        .get("url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
-    let module_name = normalize_module_name(raw_url, &symbol);
-
-    let hit_count = val.get("hitCount").and_then(|v| v.as_u64()).unwrap_or(0);
-
-    let children = val
-        .get("children")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(as_node_id).collect())
-        .unwrap_or_default();
-
-    let parent = val.get("parent").and_then(as_node_id);
-
-    Some(CpuNode {
-        id,
-        symbol,
-        module_name,
-        hit_count,
-        children,
-        parent,
-    })
-}
-
-fn as_node_id(val: &Value) -> Option<u64> {
-    val.as_u64()
-        .or_else(|| val.as_i64().and_then(|n| u64::try_from(n).ok()))
-        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-}
-
-fn normalize_module_name(raw_url: &str, symbol: &str) -> String {
-    let cleaned = raw_url.strip_prefix("file://").unwrap_or(raw_url).trim();
-    if !cleaned.is_empty() {
-        return cleaned.to_owned();
+/// HiPerf calendar time is not a per-thread metric. Normalize event weights
+/// by the requested sample frequency to show estimated on-CPU milliseconds.
+pub(super) fn native(raw: &str) -> CoreResult<ProfileReport> {
+    let data: Value =
+        serde_json::from_str(raw).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+    let mut nodes: Vec<FlameNode> = vec![];
+    let mut roots = vec![];
+    let mut count = 0u64;
+    for config in data["recordSampleInfo"].as_array().into_iter().flatten() {
+        for process in config["processes"].as_array().into_iter().flatten() {
+            for thread in process["threads"].as_array().into_iter().flatten() {
+                let events = thread["eventCount"].as_f64().unwrap_or_default();
+                let samples = thread["sampleCount"].as_u64().unwrap_or_default();
+                if events <= 0.0 || samples == 0 {
+                    continue;
+                }
+                count = count.saturating_add(samples);
+                let mut stack = vec![(&thread["CallOrder"], None::<usize>)];
+                while let Some((item, parent)) = stack.pop() {
+                    let function = &data["SymbolMap"][item["symbol"].to_string()];
+                    let name = function["symbol"]
+                        .as_str()
+                        .or_else(|| item["funcName"].as_str())
+                        .unwrap_or("(unknown)");
+                    let module = function["file"]
+                        .as_u64()
+                        .and_then(|i| data["symbolsFileList"][i as usize].as_str())
+                        .unwrap_or_default();
+                    let idx = nodes.len();
+                    if let Some(p) = parent {
+                        nodes[p].children.push(idx)
+                    } else {
+                        roots.push(idx)
+                    }
+                    nodes.push(FlameNode {
+                        parent,
+                        symbol: if parent.is_none() {
+                            format!("TID {}", thread["tid"])
+                        } else {
+                            name.to_owned()
+                        },
+                        module_name: module.to_owned(),
+                        self_ms: item["selfEvents"].as_f64().unwrap_or_default()
+                            * samples as f64
+                            * 10.0
+                            / events,
+                        ..Default::default()
+                    });
+                    for child in item["callStack"].as_array().into_iter().flatten() {
+                        stack.push((child, Some(idx)));
+                    }
+                }
+            }
+        }
     }
-    if symbol.starts_with('(') && symbol.ends_with(')') {
-        "runtime".to_owned()
-    } else {
-        String::new()
+    if nodes.iter().all(|n| n.self_ms == 0.0) {
+        return Err(invalid("No HiPerf call stacks"));
+    }
+    aggregate(nodes, roots, 0.0, count, ProfileSampleKind::NativeCpu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn captures_call_sites_and_rejects_cycles() {
+        let r=parse_cpuprofile_json(r#"{"nodes":[{"id":1,"children":[3]},{"id":3,"callFrame":{"lineNumber":0,"columnNumber":5,"functionName":"foo"}}],"samples":[3,1],"timeDeltas":[1250,250]}"#).unwrap();
+        assert_eq!(r.flame_roots, [0]);
+        assert_eq!(r.flame_nodes[0].children, [1]);
+        assert_eq!(r.flame_nodes[0].total_ms, 1.5);
+        assert_eq!(r.flame_nodes[1].self_ms, 1.25);
+        assert_eq!(r.flame_nodes[1].line, Some(1));
+        assert!(parse_cpuprofile_json(r#"{"nodes":[{"id":1,"children":[1]}]}"#).is_err());
+    }
+    #[test]
+    fn all_sample_costs_match_a_per_sample_stack_walk() {
+        let nodes:Vec<_>=(1..=255usize).map(|i|serde_json::json!({"id":i,"parent":i/2,"callFrame":{"functionName":format!("render{i}")}})).collect();
+        let samples: Vec<_> = (0..100000).map(|i| 128 + i % 128).collect();
+        let mut own = [0u32; 256];
+        let mut total = [0u32; 256];
+        for &leaf in &samples {
+            own[leaf] += 1;
+            let mut node = leaf;
+            while node > 0 {
+                total[node] += 1;
+                node /= 2;
+            }
+        }
+        let raw =
+            serde_json::json!({"nodes":nodes,"samples":samples,"timeDeltas":vec![1000;100000]})
+                .to_string();
+        let r = parse_cpuprofile_json(&raw).unwrap();
+        assert_eq!(r.duration_ms, 100000);
+        assert_eq!(r.hotspots.len(), 255);
+        for h in r.hotspots {
+            let i: usize = h.symbol.strip_prefix("render").unwrap().parse().unwrap();
+            assert_eq!(h.self_ms, f64::from(own[i]));
+            assert_eq!(h.total_ms, f64::from(total[i]));
+            assert_eq!(r.flame_nodes[i - 1].total_ms, h.total_ms);
+        }
+    }
+
+    #[test]
+    fn native_maps_sample_weights_to_symbols() {
+        let r=native(r#"{"SymbolMap":{"7":{"symbol":"foo","file":0}},"symbolsFileList":["lib.so"],"recordSampleInfo":[{"processes":[{"threads":[{"eventCount":55,"sampleCount":2,"tid":4,"CallOrder":{"callStack":[{"symbol":7,"selfEvents":55}]}}]}]}]}"#).unwrap();
+        assert_eq!(r.hotspots[0].symbol, "foo");
+        assert_eq!(r.hotspots[0].self_ms, 20.);
     }
 }

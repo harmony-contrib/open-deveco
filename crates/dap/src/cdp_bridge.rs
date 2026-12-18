@@ -31,6 +31,7 @@ pub struct CdpClient {
     state: Mutex<Runtime>,
     pub(super) maps: Mutex<Maps>,
     breakpoint_lock: Mutex<()>,
+    heap: Arc<Mutex<Option<CoreResult<String>>>>,
 }
 
 impl Drop for CdpClient {
@@ -99,7 +100,9 @@ impl CdpClient {
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
         let pong_stream = Arc::new(Mutex::new(stream));
 
+        let heap = Arc::new(Mutex::new(None));
         let client = Arc::new(Self {
+            heap: heap.clone(),
             stream: Arc::clone(&pong_stream),
             next_id: AtomicI64::new(1),
             pending,
@@ -147,6 +150,24 @@ impl CdpClient {
                                         let _ = tx.send(Ok(res));
                                     }
                                 }
+                            } else if msg["method"] == "HeapProfiler.addHeapSnapshotChunk" {
+                                let mut output = heap.lock().unwrap();
+                                if let Some(result) = output.as_mut()
+                                    && let Ok(buf) = result
+                                {
+                                    match msg.pointer("/params/chunk").and_then(Value::as_str) {
+                                        Some(chunk)
+                                            if buf.len() + chunk.len() <= 256 * 1024 * 1024 =>
+                                        {
+                                            buf.push_str(chunk)
+                                        }
+                                        _ => {
+                                            *result = Err(CoreError::ProcessFailed(
+                                                "Invalid or oversized heap snapshot chunk".into(),
+                                            ))
+                                        }
+                                    }
+                                }
                             } else if msg.get("method").is_some() {
                                 let _ = ev_tx.send(msg);
                             }
@@ -158,6 +179,38 @@ impl CdpClient {
         });
 
         Ok((client, ev_rx))
+    }
+
+    pub(super) fn start_cpu(&self) -> CoreResult<()> {
+        self.request("Profiler.enable", json!({}))?;
+        self.request("Profiler.start", json!({})).map(|_| ())
+    }
+    pub(super) fn stop_cpu(&self) -> CoreResult<String> {
+        let result = self.request("Profiler.stop", json!({}))?;
+        Ok(result.to_string())
+    }
+    pub(super) fn take_heap_snapshot(&self) -> CoreResult<String> {
+        self.request("HeapProfiler.enable", json!({}))?;
+        *self.heap.lock().unwrap() = Some(Ok(String::new()));
+        // The socket reader assembles all chunks before completing the request.
+        let response = self.request(
+            "HeapProfiler.takeHeapSnapshot",
+            json!({"reportProgress":false}),
+        );
+        let snapshot = self
+            .heap
+            .lock()
+            .unwrap()
+            .take()
+            .expect("active heap recording");
+        response?;
+        let raw = snapshot?;
+        if raw.is_empty() {
+            return Err(CoreError::ProcessFailed(
+                "No heap snapshot chunks returned".into(),
+            ));
+        }
+        Ok(raw)
     }
 
     pub fn request(&self, method: &str, params: Value) -> CoreResult<Value> {
@@ -204,7 +257,12 @@ impl CdpClient {
             }
         }
 
-        rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
+        let timeout = if method == "HeapProfiler.takeHeapSnapshot" {
+            120
+        } else {
+            8
+        };
+        rx.recv_timeout(Duration::from_secs(timeout)).map_err(|_| {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1094,4 +1152,66 @@ pub fn read_ws_frame<R: Read>(reader: &mut R) -> CoreResult<Option<(u8, Vec<u8>)
         }
     }
     Ok(Some((opcode, payload)))
+}
+
+#[cfg(test)]
+mod profiler_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn cpu_stop_and_heap_chunks_are_delivered_in_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut io = BufReader::new(listener.accept().unwrap().0);
+            io.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(io.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            io.get_mut()
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                .unwrap();
+            for expected in [
+                "Profiler.enable",
+                "Profiler.start",
+                "Profiler.stop",
+                "HeapProfiler.enable",
+                "HeapProfiler.takeHeapSnapshot",
+            ] {
+                let (_, bytes) = read_ws_frame(&mut io).unwrap().unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["method"], expected);
+                if expected == "HeapProfiler.takeHeapSnapshot" {
+                    for chunk in [r#"{"nodes":"#, "[7]}"] {
+                        let event = json!({"method":"HeapProfiler.addHeapSnapshotChunk","params":{"chunk":chunk}});
+                        write_ws_frame(io.get_mut(), 1, &serde_json::to_vec(&event).unwrap())
+                            .unwrap();
+                    }
+                }
+                let result = if expected == "Profiler.stop" {
+                    json!({"profile":{"nodes":[{"id":1}]}})
+                } else {
+                    json!({})
+                };
+                let reply = json!({"id":request["id"],"result":result});
+                write_ws_frame(io.get_mut(), 1, &serde_json::to_vec(&reply).unwrap()).unwrap();
+            }
+        });
+        let (client, _) = CdpClient::connect(port).unwrap();
+        client.start_cpu().unwrap();
+        assert_eq!(
+            client.stop_cpu().unwrap(),
+            r#"{"profile":{"nodes":[{"id":1}]}}"#
+        );
+        assert_eq!(client.take_heap_snapshot().unwrap(), r#"{"nodes":[7]}"#);
+        server.join().unwrap();
+    }
 }

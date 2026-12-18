@@ -151,6 +151,7 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Profiler,
         BottomTab::Problems,
         BottomTab::References,
     ] {
@@ -169,7 +170,6 @@ fn view_menu() -> Item {
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
-        RightPanelTab::Profiler,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)

@@ -696,6 +696,19 @@ pub trait DeviceService: Send + Sync {
     fn dump_ui_layout(&self, _device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
     }
+
+    fn record_device_profile(
+        &self,
+        _target: &crate::ProfileTarget,
+    ) -> CoreResult<Box<dyn crate::ProfileRecorder>> {
+        Err(crate::CoreError::NotImplemented("device profiling"))
+    }
+    fn sample_device_metric(&self, _target: &crate::ProfileTarget) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("device metric"))
+    }
+    fn read_smaps_rollup(&self, _device_id: &str, _pid: u32) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("process memory rollup"))
+    }
     /// Capture the live ArkUI layout tree together with a device screenshot.
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         let nodes = self.dump_ui_layout(device_id)?;
@@ -716,6 +729,12 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    fn record_ark_profile(
+        &self,
+        _target: &crate::ProfileTarget,
+    ) -> CoreResult<Box<dyn crate::ProfileRecorder>> {
+        Err(crate::CoreError::NotImplemented("Ark profiling"))
+    }
     fn select_debug_engine(&self, _session_id: &str, _native: bool) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("dual debugger"))
     }
@@ -861,6 +880,23 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
+        self.start_capture(&target.device_id, target.kind)
+    }
+    fn import_profile(&self, _path: &Path) -> CoreResult<ProfileReport> {
+        Err(crate::CoreError::NotImplemented("profile import"))
+    }
+    fn cancel_capture(&self) {}
+    fn live_timeline(&self) -> Vec<crate::ProfilePoint> {
+        Vec::new()
+    }
+    fn compare_heap(
+        &self,
+        _before: &crate::HeapSnapshotReport,
+        _after: &crate::HeapSnapshotReport,
+    ) -> CoreResult<crate::HeapSnapshotReport> {
+        Err(crate::CoreError::NotImplemented("heap comparison"))
+    }
     fn name(&self) -> &'static str;
     fn start_capture(&self, device_id: &str, kind: ProfileSampleKind) -> CoreResult<()>;
     fn stop_capture(&self, device_id: &str) -> CoreResult<()>;

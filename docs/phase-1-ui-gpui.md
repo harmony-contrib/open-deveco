@@ -27,8 +27,8 @@
    - [macOS 系统菜单](../crates/ui/src/app_menu.rs) 随欢迎页和工程切换。设置、设备管理、OHPM 与项目向导共用独立窗口标题栏，默认明暗外观跟随系统。
    - 左侧工具栏（`Project` 目录树、`Resource ($r)` 索引、`Structure` 文件大纲）。
    - 中间多标签代码编辑器（固定标签页、向右/向下拆分、路径复制、文件重命名、本地打开位置、`Ctrl+S` / `Ctrl+F4` 快捷键）。
-   - 左侧工具条下半部分切换 `Build / Problems / HiLog / Terminal` 等工具窗口。底部停靠区横跨三栏，下方是全局状态栏。
-   - 右侧辅助栏（`Previewer / Inspector / Profiler`），另有设备和 OHPM 独立窗口入口。
+   - 左侧工具条下半部分切换 `Build / Problems / HiLog / Profiler / Terminal` 等工具窗口。底部停靠区横跨三栏，下方是全局状态栏。
+   - 右侧辅助栏（`Previewer / Inspector`），另有设备和 OHPM 独立窗口入口。
 4. **YAML 多语言支持（[../crates/ui/src/i18n.rs](../crates/ui/src/i18n.rs) + [../locales/](../locales/)）**：
    - 一语言一独立 YAML 文件：`zh-CN.yaml`（简体中文，默认）、`zh-TW.yaml`（繁體中文）、`en.yaml`（English）、`ru.yaml`（Русский），使用 `serde-saphyr` 解析并接入 NSH 响应式 `t!()`，支持运行时热切换与 SQLite 持久化。
 5. **NSH 跨平台应用图标声明（[../crates/desktop/nsh.json](../crates/desktop/nsh.json)）**：
