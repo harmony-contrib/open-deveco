@@ -6,13 +6,15 @@
 
 ---
 
+欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |
 | :--- | :--- |
 | [../crates/project/src/lib.rs](../crates/project/src/lib.rs) | `ProjectManager` 封装及完整 `ProjectService` 实现与集成日志埋点 |
 | [../crates/project/src/scanner/mod.rs](../crates/project/src/scanner/mod.rs) | `scanner` 子模块声明、公共函数 re-export 与共享 `parse_json5` 解析 helper |
-| [../crates/project/src/scanner/detect.rs](../crates/project/src/scanner/detect.rs) | 工程解析（`detect_project`）与 `build-profile.json5` / `module.json5` 模块、元数据解析 |
+| [../crates/project/src/scanner/detect.rs](../crates/project/src/scanner/detect.rs) | 工程解析（`detect_project`）、最近项目模板提示（`project_template_hint`）与 `build-profile.json5` / `module.json5` 模块、元数据解析 |
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |

@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 use open_deveco_core::WorkspaceSearchMatch;
 
 use crate::controls::{
-    empty_state_card, icon_button, lucide_icon, primary_icon_button, text_field, version_badge,
+    empty_state_card, icon_button, primary_icon_button, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -234,7 +234,7 @@ pub fn search_panel_body() -> impl IntoElement {
                         )
                         .child(when(
                             || search_state().with(|s| s.busy),
-                            || lucide_icon(Lucide::LoaderCircle, 15.0, || color(theme().ring)),
+                            || crate::controls::spinner_icon(15.0, || color(theme().ring)),
                         ))
                         .child(when(
                             || search_state().with(|s| !s.busy && !s.results.is_empty()),
@@ -347,9 +347,13 @@ pub fn search_panel_body() -> impl IntoElement {
                                             .flex_row()
                                             .items_center()
                                             .gap_1()
-                                            .child(lucide_icon(Lucide::FileCode, 11.5, move || {
-                                                color(theme().ring)
-                                            }))
+                                            .child(crate::controls::semantic_icon(
+                                                crate::icons::file_icon_for_path(
+                                                    &m.relative_path,
+                                                    None,
+                                                ),
+                                                14.,
+                                            ))
                                             .child(
                                                 text(loc_label)
                                                     .flex_1()

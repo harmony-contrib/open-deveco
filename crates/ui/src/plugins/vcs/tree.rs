@@ -230,9 +230,8 @@ fn file_row(provider: &Provider, c: &VcsChange, depth: usize, w: &Window) -> Any
             .on_press(move || run(op.clone()))
             .child(crate::plugins::file_icon(
                 move || filename.clone(),
-                Lucide::FileCode,
                 None,
-                move |tint| color(tint.unwrap_or_else(|| change_color(kind))),
+                None,
             ))
             .child(
                 text(name)

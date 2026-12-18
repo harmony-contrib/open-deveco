@@ -5,8 +5,8 @@ use crate::{
 };
 use nsh_base::{menu, theme};
 
-pub(crate) fn branch_menu() -> AnyElement {
-    dynamic(|| {
+pub(crate) fn branch_menu(room: Memo<f32>) -> AnyElement {
+    dynamic(move || {
         let current = store::git_branch().unwrap_or_default();
         let mut list = menu()
             .offset(px(4.))
@@ -21,19 +21,23 @@ pub(crate) fn branch_menu() -> AnyElement {
             })
             .trigger(
                 view()
+                    .test_id("toolbar.branch")
                     .flex_row()
                     .items_center()
                     .gap_1()
                     .px_1p5()
-                    .h(px(21.))
+                    .h(px(28.))
                     .rounded(px(4.))
                     .hover(|s| s.bg(|| theme().accent))
-                    .child(lucide_icon(Lucide::GitBranch, 12., || color(theme().ring)))
+                    .child(lucide_icon(Lucide::GitBranch, 15., || {
+                        color(theme().muted_foreground)
+                    }))
                     .child(
                         text(SharedString::from(current.clone()))
-                            .max_w(px(164.))
+                            .max_w(move || px(((room.get() - 640.) * 0.45).clamp(44., 112.)))
+                            .tooltip(nsh_base::tooltip().child(text(current.clone())))
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(px(13.5))
                             .text_color(|| theme().foreground),
                     )
                     .child(lucide_icon(Lucide::ChevronDown, 11., || {

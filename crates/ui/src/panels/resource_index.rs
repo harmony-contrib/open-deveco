@@ -64,14 +64,26 @@ pub fn resource_index_body() -> impl IntoElement {
                             .gap_0p5()
                             .hover(|s| s.bg(move || theme().sidebar_accent))
                             .child(
-                                text(expr)
+                                view()
                                     .w_full()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .line_height(LineHeight::Normal)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().sidebar_foreground),
+                                    .min_w(px(0.))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(crate::controls::semantic_icon(
+                                        crate::icons::resource_icon(&entry.kind),
+                                        14.,
+                                    ))
+                                    .child(
+                                        text(expr)
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .line_height(LineHeight::Normal)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || theme().sidebar_foreground),
+                                    ),
                             )
                             .child(
                                 text(detail)

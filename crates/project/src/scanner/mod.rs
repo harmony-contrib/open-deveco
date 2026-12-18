@@ -13,6 +13,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 pub use detect::detect_project;
+pub(crate) use detect::project_template_hint;
 pub use files::{
     create_project_entry, delete_project_entry, list_project_files, read_project_file,
     rename_project_file, write_project_file,

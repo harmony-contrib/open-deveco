@@ -1,8 +1,5 @@
 use nsh_base::{button, theme};
-use nsh_core::{
-    keymap::{Keystroke, When},
-    prelude::*,
-};
+use nsh_core::{keymap::Keystroke, prelude::*};
 use open_deveco_core::plugin::{Action, Request};
 
 use crate::{
@@ -307,11 +304,7 @@ fn acceptable_shortcut(key: &str, apple: bool) -> Option<Keystroke> {
 }
 
 pub(crate) fn bind_shortcuts() {
-    let options = KeyOptions {
-        when: When::Always,
-        ..KeyOptions::default()
-    };
-    on_key_with("mod+shift+p", options, |_| open_palette());
+    crate::bind_main_shortcut("mod+shift+p", open_palette);
     // NSH unbinds handlers as their owner is disposed. Refreshing the
     // catalog disposes the previous effect before installing its new keys.
     effect(move || {
@@ -326,9 +319,7 @@ pub(crate) fn bind_shortcuts() {
             }
             used.push(shortcut);
             let id = command.id.clone();
-            on_key_with(key, options, move |_| {
-                dispatch(PALETTE, &Target::focused(), &id)
-            });
+            crate::bind_main_shortcut(key, move || dispatch(PALETTE, &Target::focused(), &id));
         }
     });
 }

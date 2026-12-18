@@ -569,9 +569,10 @@ fn files() -> AnyElement {
                         .on_press(move || {
                             show_patch(origin.clone(), id.clone(), from.clone(), Some(path.clone()))
                         })
-                        .child(lucide_icon(Lucide::FileCode, 13., move || {
-                            color(change_color(kind))
-                        }))
+                        .child(crate::controls::semantic_icon(
+                            crate::icons::file_icon_for_path(&f.path, None),
+                            14.,
+                        ))
                         .child(
                             text(SharedString::from(
                                 f.path.rsplit('/').next().unwrap_or_default().to_owned(),
@@ -606,7 +607,10 @@ pub(crate) fn panel() -> AnyElement {
                 .flex_col()
                 .child(
                     crate::panels::panel_toolbar()
-                        .child(crate::panels::panel_title("vcs.open"))
+                        .child(crate::controls::tool_title(
+                            store::BottomTab::Git.icon(),
+                            tr("vcs.open"),
+                        ))
                         .child(crate::panels::hide_tool()),
                 )
                 .child(
@@ -624,6 +628,7 @@ fn workbench() -> AnyElement {
     let filter = global::<Filter>();
     let creating = signal(false);
     let bar = crate::panels::tool_header()
+        .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
         .h(px(40.))
         .gap_1()
         .border_b_1()

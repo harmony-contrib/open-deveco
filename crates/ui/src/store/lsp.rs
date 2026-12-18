@@ -268,7 +268,10 @@ pub fn hover_tooltip() -> Option<HoverTooltip> {
 }
 
 pub fn clear_hover_tooltip() {
-    state().update(|s| s.hover_tooltip = None);
+    Query::Hover.cancel();
+    if state().with_untracked(|s| s.hover_tooltip.is_some()) {
+        state().update(|s| s.hover_tooltip = None);
+    }
 }
 
 pub fn lookup_definition_async(

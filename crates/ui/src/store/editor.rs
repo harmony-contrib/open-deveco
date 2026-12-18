@@ -365,6 +365,7 @@ pub fn select_file(index: usize) {
             s.editor_cursor_col = 1;
         }
         s.active_file_index = Some(index);
+        super::project::reveal_active_ancestors(s);
         let _ = services
             .lsp
             .open_document(&full_path, language, loaded_text.as_str());
@@ -394,6 +395,7 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
         }
     }
     if previous != s.active_file_index {
+        super::project::reveal_active_ancestors(s);
         s.outline.clear();
         s.diagnostics.clear();
         s.folding_ranges.clear();

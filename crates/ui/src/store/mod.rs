@@ -1,5 +1,6 @@
 //! NSH 响应式应用状态仓库（按领域拆分子模块）。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Mutex, OnceLock};
@@ -175,6 +176,7 @@ impl RightPanelTab {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectTreeNode {
+    pub root_path: Option<SharedString>,
     pub id: SharedString,
     pub name: SharedString,
     pub parent_id: Option<SharedString>,
@@ -259,7 +261,7 @@ pub(super) struct IdeState {
     welcome_notice: Option<SharedString>,
     project: ProjectInfo,
     tree_nodes: Vec<ProjectTreeNode>,
-    collapsed_dirs: Vec<SharedString>,
+    collapsed_dirs: HashSet<SharedString>,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
     active_file_index: Option<usize>,
@@ -292,8 +294,8 @@ pub(super) struct IdeState {
     selected_module: SharedString,
     selected_target: BuildTarget,
     devices: Vec<DeviceInfo>,
+    devices_refreshing: bool,
     selected_device_id: Option<String>,
-    device_summary: SharedString,
     hilog_entries: Vec<HiLogEntry>,
     hilog_running: bool,
     hilog_min_level: HiLogLevel,
@@ -460,24 +462,6 @@ impl Default for IdeState {
         }
         services.device.configure_toolchain(&toolchain);
 
-        let (devices, selected_device_id, device_summary): (
-            Vec<DeviceInfo>,
-            Option<String>,
-            SharedString,
-        ) = match services.device.list_devices() {
-            Ok(list) if !list.is_empty() => {
-                let first_online = list
-                    .iter()
-                    .find(|d| d.state == DeviceState::Online)
-                    .or_else(|| list.first())
-                    .map(|d| d.id.clone());
-                let summary = format_device_summary(&list, first_online.as_deref());
-                (list, first_online, summary)
-            }
-            Ok(_) => (Vec::new(), None, "No Device".into()),
-            Err(err) => (Vec::new(), None, format!("Device Err: {err}").into()),
-        };
-
         let ui_language = services
             .project
             .load_ui_locale()
@@ -524,7 +508,7 @@ impl Default for IdeState {
             welcome_notice: notice,
             project,
             tree_nodes: Vec::new(),
-            collapsed_dirs: Vec::new(),
+            collapsed_dirs: HashSet::new(),
             files: Vec::new(),
             open_tabs: Vec::new(),
             active_file_index: None,
@@ -556,9 +540,9 @@ impl Default for IdeState {
             maximized_bottom_tab: None,
             selected_module: "entry | default".into(),
             selected_target: BuildTarget::Hap,
-            devices,
-            selected_device_id,
-            device_summary,
+            devices: Vec::new(),
+            devices_refreshing: false,
+            selected_device_id: None,
             hilog_entries: Vec::new(),
             hilog_running: false,
             hilog_min_level: HiLogLevel::Debug,
@@ -621,26 +605,27 @@ impl Default for IdeState {
     }
 }
 
-pub(super) fn format_device_summary(
-    devices: &[DeviceInfo],
-    selected_id: Option<&str>,
-) -> SharedString {
-    if devices.is_empty() {
-        return nsh_core::t!("status.no_device").into();
-    }
-    if let Some(id) = selected_id
-        && let Some(dev) = devices.iter().find(|d| d.id == id)
-    {
-        return format!("{} ({})", dev.id, devices.len()).into();
-    }
-    format!("{} ({})", devices.len(), devices.len()).into()
-}
-
 pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
     RecentProject {
         name: rec.name.into(),
         path: rec.root.display().to_string().into(),
     }
+}
+
+pub(crate) fn dialog_open() -> bool {
+    state().with(|s| {
+        s.show_settings_modal
+            || s.show_new_project_modal
+            || s.show_clone_repo_modal
+            || s.show_new_entry_modal
+            || s.rename_target.is_some()
+            || s.delete_target_rel.is_some()
+            || s.show_rename_symbol_modal
+            || s.show_code_actions_modal
+            || s.show_workspace_symbol_modal
+            || s.local_history_modal.is_some()
+            || s.refactoring.is_some()
+    })
 }
 
 pub(super) fn state() -> Signal<IdeState> {

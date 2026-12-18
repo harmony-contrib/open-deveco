@@ -1,13 +1,62 @@
+use std::sync::Arc;
+
+use open_deveco_core::DeviceService;
+
 use crate::services::app_services;
 
 use super::*;
 
-pub fn refresh_devices() {
-    let services = app_services();
-    let toolchain = state().with(|s| s.toolchain.clone());
-    services.device.configure_toolchain(&toolchain);
+pub(crate) fn device_label(name: &str, id: &str) -> SharedString {
+    // HDC fallback names already include the target, e.g. "serial [USB]"
+    // or "Emulator (host:port)". Match whole IDs, not model substrings.
+    if name.is_empty() {
+        id.to_owned().into()
+    } else if id.is_empty() || name.split([' ', '[', ']', '(', ')']).any(|part| part == id) {
+        name.to_owned().into()
+    } else {
+        format!("{name} [{id}]").into()
+    }
+}
 
-    state().update(|s| match services.device.list_devices() {
+pub fn devices_refreshing() -> bool {
+    state().with(|s| s.devices_refreshing)
+}
+
+pub fn refresh_devices() {
+    discover_devices(app_services().device, true);
+}
+
+/// Hold the task at application scope: the menu or device window can close
+/// before HDC responds. A toolchain change invalidates the previous result.
+pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
+    if devices_refreshing() {
+        return;
+    }
+    state().update(|s| s.devices_refreshing = true);
+    crate::plugins::app_owner().run(|| {
+        spawn(async move {
+            loop {
+                let settings = state().with_untracked(|s| s.toolchain.clone());
+                let service = device.clone();
+                let result = blocking(move || service.list_devices())
+                    .await
+                    .map_err(|err| err.to_string())
+                    .and_then(|result| result.map_err(|err| err.to_string()));
+                if state().with_untracked(|s| s.toolchain != settings) {
+                    continue;
+                }
+                state().update(|s| {
+                    s.devices_refreshing = false;
+                    apply_devices(s, result, announce);
+                });
+                break;
+            }
+        });
+    });
+}
+
+fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, announce: bool) {
+    match result {
         Ok(list) if !list.is_empty() => {
             let keep = s
                 .selected_device_id
@@ -21,37 +70,41 @@ pub fn refresh_devices() {
                         .map(|d| d.id.clone())
                 });
             s.selected_device_id = keep.clone();
-            s.device_summary = format_device_summary(&list, keep.as_deref());
             s.devices = list;
-            s.status_message = StatusText::Custom(
-                format!(
-                    "{}{}",
-                    nsh_core::t!("status.devices_detected"),
-                    s.devices.len()
-                )
-                .into(),
-            );
+            if announce {
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}{}",
+                        nsh_core::t!("status.devices_detected"),
+                        s.devices.len()
+                    )
+                    .into(),
+                );
+            }
             push_log(s, format!("[hdc] Found {} device(s)", s.devices.len()));
         }
         Ok(_) => {
             s.devices.clear();
             s.selected_device_id = None;
-            s.device_summary = nsh_core::t!("status.no_device").into();
-            s.status_message = StatusText::Key("status.no_hdc_device");
+            if announce {
+                s.status_message = StatusText::Key("status.no_hdc_device");
+            }
             push_log(s, "[hdc] No connected device found");
         }
         Err(err) => {
-            s.status_message = StatusText::Custom(
-                format!(
-                    "{}: {}",
-                    nsh_core::t!("status.hdc_prefix"),
-                    format_err_detail(&err)
-                )
-                .into(),
-            );
+            if announce {
+                s.status_message = StatusText::Custom(
+                    format!(
+                        "{}: {}",
+                        nsh_core::t!("status.hdc_prefix"),
+                        format_err_detail(&err)
+                    )
+                    .into(),
+                );
+            }
             push_log(s, format!("[hdc] Device refresh failed: {err}"));
         }
-    });
+    }
 }
 
 pub fn devices() -> Vec<DeviceInfo> {
@@ -65,7 +118,6 @@ pub fn selected_device_id() -> Option<String> {
 pub fn select_device(device_id: String) {
     state().update(|s| {
         s.selected_device_id = Some(device_id.clone());
-        s.device_summary = format_device_summary(&s.devices, Some(&device_id));
         s.status_message = StatusText::Custom(
             format!("{}{device_id}", nsh_core::t!("status.target_device")).into(),
         );
@@ -204,4 +256,93 @@ pub fn focus_hilog_panel() {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::HiLog;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::EngineConfig;
+    use nsh_testing::Headless;
+    use open_deveco_core::CoreResult;
+    use std::{path::Path, sync::mpsc, time::Duration};
+
+    #[test]
+    fn device_labels_show_the_target_id_once() {
+        for (name, id, expected) in [
+            ("", "usb1", "usb1"),
+            ("usb1", "usb1", "usb1"),
+            ("usb1 [USB]", "usb1", "usb1 [USB]"),
+            (
+                "Emulator (127.0.0.1:5555)",
+                "127.0.0.1:5555",
+                "Emulator (127.0.0.1:5555)",
+            ),
+            ("Phone [usb1]", "usb1", "Phone [usb1]"),
+            ("Phone 12", "1", "Phone 12 [1]"),
+        ] {
+            assert_eq!(device_label(name, id).as_str(), expected);
+        }
+    }
+
+    struct DelayedDevice(Mutex<mpsc::Receiver<()>>);
+
+    impl DeviceService for DelayedDevice {
+        fn name(&self) -> &'static str {
+            "delayed"
+        }
+
+        fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
+            self.0
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            Ok(vec![DeviceInfo {
+                id: "test-device".into(),
+                name: "Phone".into(),
+                is_emulator: false,
+                state: DeviceState::Online,
+            }])
+        }
+
+        fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
+            unreachable!()
+        }
+    }
+
+    #[component]
+    fn DeviceHarness() -> impl IntoElement {
+        crate::i18n::init_i18n(LanguageOption::En);
+        let (finish, wait) = mpsc::channel();
+        let service = Arc::new(DelayedDevice(Mutex::new(wait)));
+        view()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(move || discover_devices(service.clone(), false))
+                    .child(text("Refresh")),
+            )
+            .child(when(devices_refreshing, move || {
+                let finish = finish.clone();
+                nsh_base::button()
+                    .on_press(move || finish.send(()).unwrap())
+                    .child(text("Complete"))
+            }))
+            .child(text(|| selected_device_id().unwrap_or_default()))
+    }
+
+    #[test]
+    fn device_refresh_accepts_input_while_waiting_and_coalesces_clicks() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(
+            nsh_testing::windowed_root::<DeviceHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("Refresh")?;
+        app.press("Refresh")?;
+        app.wait_for("Complete")?;
+        app.press("Refresh")?;
+        app.press("Complete")?;
+        app.wait_for("test-device")?;
+        app.wait_for_gone("Complete", Duration::from_secs(1))
+    }
 }

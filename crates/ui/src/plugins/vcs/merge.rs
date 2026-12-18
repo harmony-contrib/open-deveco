@@ -169,7 +169,7 @@ fn cancel() {
     }
 }
 
-fn active() -> bool {
+pub(crate) fn active() -> bool {
     global::<Window>()
         .with(|w| current(w) && matches!(w.result.as_deref(), Some(Response::MergeEditor(_))))
 }

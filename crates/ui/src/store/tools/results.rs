@@ -362,12 +362,10 @@ pub(crate) fn report_panel() -> impl IntoElement {
         }
         let replay = action.clone();
         let mut header = crate::panels::panel_toolbar()
-            .child(
-                text(SharedString::from(action.title.clone()))
-                    .truncate()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(crate::controls::tool_title(
+                store::BottomTab::Reports.icon(),
+                SharedString::from(action.title.clone()),
+            ))
             .child(view().flex_1());
         if let ToolReport::Changes { changes } = report {
             header = header.child(crate::plugins::vcs::report_actions(action, changes));

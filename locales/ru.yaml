@@ -45,6 +45,17 @@ diag:
   terminal: "Встроенный терминал (PTY)"
 
 menu:
+  edit: "Правка"
+  find_in_files: "Найти в файлах…"
+  new: "Создать"
+  recent: "Недавние проекты"
+  tool_windows: "Окна инструментов"
+  navigate: "Навигация"
+  references: "Найти ссылки"
+  refactor: "Рефакторинг"
+  window: "Окно"
+  open_projects: "Открытые проекты"
+  main: "Главное меню"
   settings: "Настройки…"
   file: "Файл"
   open_project: "Открыть проект..."
@@ -66,7 +77,6 @@ menu:
   sync_project: "Синхронизация (Sync Hvigor)"
   build_target: "Собрать цель"
   cycle_target: "Переключить формат (HAP/HSP)"
-  edit_configurations: "Редактировать конфигурацию... (зарезервировано)"
   run: "Запуск"
   run_entry: "Запустить 'entry'"
   debug_entry: "Отладка 'entry'"
@@ -127,6 +137,9 @@ terminal:
   select_all: "Выделить всё"
 
 explorer:
+  expand_all: "Развернуть всё"
+  options: "Параметры дерева проекта"
+  new_entry: "Создать файл или папку"
   hide_tool: "Скрыть окно инструмента"
   new_file: "Новый файл"
   new_folder: "Новая папка"
@@ -183,6 +196,13 @@ tab_menu:
   rename_file: "Переименовать файл…"
 
 modals:
+  choose_template: "Выберите шаблон проекта"
+  configure_project: "Настройте проект"
+  application: "Приложение"
+  atomic: "Атомарный сервис"
+  previous: "Назад"
+  next: "Далее"
+  template_search: "Поиск шаблонов"
   plugin_rename_preview: "Предпросмотр изменений"
   plugin_rename_apply: "Применить изменения"
   rename_title: "Переименовать файл"
@@ -222,6 +242,10 @@ modals:
   clone_url_placeholder: "https://gitcode.com/org/repo.git или git@..."
   clone_parent: "Родительский каталог"
   clone_dir_name: "Имя каталога"
+  clone_missing_url: "Введите URL репозитория"
+  clone_missing_parent: "Выберите родительский каталог"
+  clone_missing_name: "Не удалось определить имя каталога по URL репозитория. Укажите имя вручную."
+  clone_invalid_name: "Укажите корректное имя локального каталога"
   clone_start: "Клонировать"
   cloning: "Клонирование…"
   history_title: "Локальная история"
@@ -236,6 +260,7 @@ modals:
   close: "Закрыть"
 
 settings:
+  apply: "Применить"
   title: "Настройки"
   search: "Поиск настроек"
   no_results: "Настройки не найдены"
@@ -262,6 +287,8 @@ settings:
   not_detected: "Не найдено"
 
 panels:
+  device_name: "Устройство"
+  device_status: "Состояние"
   preview_title: "ArkUI Previewer (PLACEHOLDER-02)"
   start_preview: "Запустить превью"
   preview_stub_subtitle: "Заглушка холста превью"
@@ -335,7 +362,7 @@ panels:
   ohpm_scope_dev: "devDependencies"
   ohpm_scope_dyn: "dynamicDependencies"
   ohpm_manual_pkg_placeholder: "Имя пакета (напр. @ohos/axios)"
-  ohpm_manual_ver_placeholder: "Версия (напр. ^2.2.0 или latest)"
+  ohpm_manual_ver_placeholder: "Версия"
   ohpm_add_btn: "Добавить"
   ohpm_filter_installed: "Фильтр установленных зависимостей..."
   ohpm_open_manifest: "Открыть oh-package.json5"
@@ -379,7 +406,6 @@ status:
   no_hdc_device: "Подключённых устройств HDC не найдено"
   target_device: "Целевое устройство: "
   target_switched: "Формат сборки: "
-  edit_config_stub: "Редактирование конфигурации пока не реализовано"
   module_switched: "Модуль/цель: "
   hilog_streaming: "Поток HiLog: "
   hilog_stopped: "Сбор HiLog остановлен"

@@ -9,8 +9,9 @@ use crate::i18n::{tr, tr_string};
 use crate::store;
 
 pub fn rename_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::cancel_rename_tab);
     modal_layer(100).child(
-        modal_shell(390.0)
+        modal_shell(420.0)
             .child(
                 view()
                     .flex_col()
@@ -32,6 +33,8 @@ pub fn rename_modal() -> impl IntoElement {
             )
             .child(
                 text_field()
+                    .auto_focus(true)
+                    .on_submit(|_: &str| store::commit_rename_tab())
                     .w_full()
                     .h(px(32.0))
                     .value(store::rename_draft)
@@ -63,8 +66,9 @@ pub fn rename_modal() -> impl IntoElement {
 }
 
 pub fn new_entry_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::cancel_new_entry);
     modal_layer(110).child(
-        modal_shell(390.0)
+        modal_shell(420.0)
             .child(
                 view()
                     .flex_col()
@@ -98,6 +102,8 @@ pub fn new_entry_modal() -> impl IntoElement {
             )
             .child(
                 text_field()
+                    .auto_focus(true)
+                    .on_submit(|_: &str| store::commit_new_entry())
                     .w_full()
                     .h(px(32.0))
                     .value(store::new_entry_draft)
@@ -135,8 +141,9 @@ pub fn new_entry_modal() -> impl IntoElement {
 }
 
 pub fn delete_confirm_modal() -> impl IntoElement {
+    super::dismiss_on_escape(store::cancel_delete_entry);
     modal_layer(110).child(
-        modal_shell(390.0)
+        modal_shell(420.0)
             .child(
                 text(tr("modals.delete_title"))
                     .text_size(px(14.0))

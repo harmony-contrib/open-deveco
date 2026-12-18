@@ -9,8 +9,8 @@ use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
-    secondary_button, secondary_icon_button, section_header, text_field, version_badge,
+    language_choices, log_choices, lucide_icon, primary_button, secondary_button,
+    secondary_icon_button, section_header, text_field, version_badge,
 };
 use crate::i18n::{LanguageOption, tr, tr_string};
 use crate::icons::Lucide;
@@ -282,7 +282,7 @@ pub fn settings_window() -> impl IntoElement {
     tool_window(
         "open-deveco-preferences",
         WindowKind::Dialog,
-        (900.0, 630.0),
+        (940.0, 708.0),
         tr_string("settings.title"),
         store::show_settings_modal,
         store::set_settings_window_open,
@@ -291,6 +291,7 @@ pub fn settings_window() -> impl IntoElement {
 }
 
 fn settings_window_content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(store::close_settings_modal);
     view()
         .flex_1()
         .w_full()
@@ -299,7 +300,7 @@ fn settings_window_content() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .overflow_hidden()
-        .bg(|| theme().background)
+        .bg(|| theme().sidebar)
         .text_color(|| theme().foreground)
         .child(window_title_bar(
             Lucide::Settings,
@@ -347,7 +348,15 @@ fn page(body: impl IntoElement) -> impl IntoElement {
         .w_full()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .child(view().w_full().min_w(px(0.0)).flex_col().p_5().child(body))
+        .child(
+            view()
+                .w_full()
+                .min_w(px(0.0))
+                .flex_col()
+                .px_5()
+                .pb_4()
+                .child(body),
+        )
 }
 
 fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
@@ -509,14 +518,14 @@ fn settings_footer() -> impl IntoElement {
     view()
         .w_full()
         .flex_shrink_0()
-        .px_5()
-        .py_3()
+        .px_4()
+        .py_2p5()
         .flex_row()
         .items_center()
         .gap_3()
         .border_t_1()
         .border_color(|| theme().border)
-        .bg(|| theme().card)
+        .bg(|| theme().sidebar)
         .child(
             text(move || {
                 if store::settings_page() == SettingsPage::Toolchains {
@@ -538,19 +547,23 @@ fn settings_footer() -> impl IntoElement {
                 .flex_row()
                 .gap_2()
                 .items_center()
-                .child(secondary_button(
-                    tr("modals.cancel"),
-                    store::close_settings_modal,
-                ))
-                .child(primary_icon_button(
-                    Lucide::Check,
-                    tr("settings.save"),
-                    store::save_toolchain_modal,
-                ))
+                .child(
+                    secondary_button(tr("modals.cancel"), store::close_settings_modal)
+                        .min_w(px(72.)),
+                )
+                .child(
+                    secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
+                        .min_w(px(72.))
+                        .disabled(|| !store::toolchain_changed())
+                        .style_when(|| !store::toolchain_changed(), |s| s.opacity(0.48)),
+                )
+                .child(
+                    primary_button(tr("settings.save"), store::save_toolchain_modal).min_w(px(72.)),
+                )
         }))
         .child(when(
             move || !show_save(),
-            || primary_button(tr("modals.close"), store::close_settings_modal),
+            || primary_button(tr("modals.close"), store::close_settings_modal).min_w(px(72.)),
         ))
 }
 

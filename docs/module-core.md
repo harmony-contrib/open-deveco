@@ -37,6 +37,7 @@
 - `plugin_tools: Arc<dyn plugin::ToolService>` 负责列举和执行已授权的本机工具。无工具环境使用 `Arc::new(plugin::NoTools)`。
 - `syntax: Arc<dyn SyntaxService>` 通过[独立语法契约](../crates/core/src/syntax.rs)提供文件识别、UTF-8 字节区间着色和文档结构。插件使用 `plugin:<id>` 选择语法，`PluginService::grammar_bytes` 只按当前代号与语言 ID 取得共享字节。无界面的测试宿主可注入 `NoSyntax`。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
+- `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
 - `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区全文检索（`search_workspace_text`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_ohpm_install` / `drain_output` / `cancel_active`
 - `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`

@@ -9,7 +9,7 @@
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
 | [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 17 个产品模块）、依赖边界与约束 | 已完成 |
-| [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 4.1 经典界面、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
+| [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm` / `hvigorw` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog` 全链路闭环 | 已完成 |
 | [phase-4-lsp-lint-format.md](./phase-4-lsp-lint-format.md) | **Phase 4** | `oxc_parser`/`oxc_formatter`、`json5` 校验、Stdio JSON-RPC Sidecar 与编辑器补全/诊断/跳转 | 已完成 |

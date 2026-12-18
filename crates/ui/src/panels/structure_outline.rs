@@ -47,8 +47,13 @@ pub fn structure_outline_body() -> impl IntoElement {
                             .gap_2()
                             .rounded(px(4.0))
                             .hover(|st| st.bg(move || theme().sidebar_accent))
+                            .tooltip(nsh_base::tooltip().child(text(s.kind.clone())))
+                            .child(crate::controls::semantic_icon(
+                                crate::icons::outline_icon(&s.kind),
+                                15.,
+                            ))
                             .child(
-                                text(format!("{} {}", s.kind, s.name))
+                                text(s.name)
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()

@@ -45,6 +45,17 @@ diag:
   terminal: "內建終端機 (PTY)"
 
 menu:
+  edit: "編輯"
+  find_in_files: "在專案中尋找…"
+  new: "新增"
+  recent: "最近的專案"
+  tool_windows: "工具視窗"
+  navigate: "導覽"
+  references: "尋找參照"
+  refactor: "重構"
+  window: "視窗"
+  open_projects: "已開啟的專案"
+  main: "主選單"
   settings: "設定…"
   file: "檔案"
   open_project: "開啟專案..."
@@ -66,7 +77,6 @@ menu:
   sync_project: "同步工程 (Sync Hvigor)"
   build_target: "建置目前目標"
   cycle_target: "切換產物類型 (HAP/HSP)"
-  edit_configurations: "編輯設定...（預留）"
   run: "執行"
   run_entry: "執行 'entry'"
   debug_entry: "偵錯 'entry'"
@@ -127,6 +137,9 @@ terminal:
   select_all: "全選"
 
 explorer:
+  expand_all: "全部展開"
+  options: "專案檢視選項"
+  new_entry: "新增檔案或資料夾"
   hide_tool: "隱藏工具視窗"
   new_file: "新建檔案"
   new_folder: "新建資料夾"
@@ -183,6 +196,13 @@ tab_menu:
   rename_file: "重新命名檔案…"
 
 modals:
+  choose_template: "選擇專案範本"
+  configure_project: "設定專案"
+  application: "應用程式"
+  atomic: "元服務"
+  previous: "上一步"
+  next: "下一步"
+  template_search: "搜尋範本"
   plugin_rename_preview: "預覽變更"
   plugin_rename_apply: "套用變更"
   rename_title: "重新命名檔案"
@@ -222,6 +242,10 @@ modals:
   clone_url_placeholder: "https://gitcode.com/org/repo.git 或 git@..."
   clone_parent: "目標上層目錄"
   clone_dir_name: "本機目錄名稱"
+  clone_missing_url: "請輸入儲存庫 URL"
+  clone_missing_parent: "請選擇目標父目錄"
+  clone_missing_name: "無法從儲存庫 URL 推斷目錄名稱，請填寫本機目錄名稱"
+  clone_invalid_name: "請輸入有效的本機目錄名稱"
   clone_start: "開始複製"
   cloning: "正在複製…"
   history_title: "本機歷史記錄"
@@ -236,6 +260,7 @@ modals:
   close: "關閉"
 
 settings:
+  apply: "套用"
   title: "設定"
   search: "搜尋設定"
   no_results: "沒有符合的設定"
@@ -262,6 +287,8 @@ settings:
   not_detected: "未偵測到"
 
 panels:
+  device_name: "裝置名稱"
+  device_status: "狀態"
   preview_title: "ArkUI Previewer (PLACEHOLDER-02)"
   start_preview: "啟動預覽"
   preview_stub_subtitle: "預覽畫布佔位"
@@ -335,7 +362,7 @@ panels:
   ohpm_scope_dev: "devDependencies"
   ohpm_scope_dyn: "dynamicDependencies"
   ohpm_manual_pkg_placeholder: "套件名稱（如 @ohos/axios）"
-  ohpm_manual_ver_placeholder: "版本（如 ^2.2.0 或 latest）"
+  ohpm_manual_ver_placeholder: "版本"
   ohpm_add_btn: "新增"
   ohpm_filter_installed: "過濾已安裝依賴..."
   ohpm_open_manifest: "開啟 oh-package.json5"
@@ -379,7 +406,6 @@ status:
   no_hdc_device: "未偵測到已連線的 HDC 裝置"
   target_device: "目前目標裝置: "
   target_switched: "已切換產物類型: "
-  edit_config_stub: "執行設定編輯功能保留"
   module_switched: "已切換模組/目標: "
   hilog_streaming: "正在擷取 HiLog: "
   hilog_stopped: "已停止 HiLog 擷取"

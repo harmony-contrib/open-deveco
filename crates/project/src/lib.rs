@@ -77,6 +77,10 @@ impl ProjectService for ProjectManager {
         }
     }
 
+    fn project_template_hint(&self, root: &Path) -> Option<open_deveco_core::ProjectTemplateKind> {
+        scanner::project_template_hint(root)
+    }
+
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
         self.db.list_recent().inspect_err(|err| {
             log::error!("Failed to list recent projects from SQLite: {err}");
@@ -843,6 +847,18 @@ mod tests {
                 .join("entry/src/main/ets/pages/Index.ets")
                 .is_file()
         );
+
+        for (project, expected) in [
+            (&empty_info, ProjectTemplateKind::EmptyAbility),
+            (&atomic_info, ProjectTemplateKind::AtomicService),
+            (&cpp_info, ProjectTemplateKind::NativeCpp),
+            (&rs_info, ProjectTemplateKind::RustNative),
+            (&cj_info, ProjectTemplateKind::CangjieInterop),
+        ] {
+            assert_eq!(pm.project_template_hint(&project.root), Some(expected));
+        }
+        assert_eq!(pm.project_template_hint(&temp_root), None);
+        assert_eq!(pm.project_template_hint(&temp_root.join("missing")), None);
 
         // Generated templates integrate cleanly with scanner/ohpm APIs
         assert!(!pm.index_resources(&atomic_info.root).unwrap().is_empty());

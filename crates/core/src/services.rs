@@ -8,9 +8,10 @@ use crate::model::{
     FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
-    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange,
-    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
+    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
+    WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -140,6 +141,10 @@ pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>>;
+    /// Best-effort badge for a recent project, without opening or indexing it.
+    fn project_template_hint(&self, _root: &Path) -> Option<ProjectTemplateKind> {
+        None
+    }
     fn save_recent_project(&self, project: &ProjectInfo) -> CoreResult<()>;
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;

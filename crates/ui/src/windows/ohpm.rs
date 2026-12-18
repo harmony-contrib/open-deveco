@@ -201,7 +201,7 @@ pub fn ohpm_window() -> impl IntoElement {
     tool_window(
         "open-deveco-ohpm",
         WindowKind::Normal,
-        (920.0, 640.0),
+        (1024.0, 684.0),
         tr_string("tabs.ohpm"),
         store::show_ohpm_window,
         store::set_ohpm_window_open,
@@ -243,7 +243,7 @@ fn ohpm_window_content() -> impl IntoElement {
                         .child(
                             resizable_panel()
                                 .fixed(true)
-                                .size(px(360.0))
+                                .size(px(390.0))
                                 .size_range(px(280.0)..px(560.0))
                                 .child(ohpm_installed_column()),
                         ),
@@ -278,8 +278,9 @@ fn ohpm_top_toolbar() -> impl IntoElement {
         .px_3()
         .py_2()
         .flex_col()
-        .gap_2()
-        .bg(move || theme().card)
+        .gap_1p5()
+        .flex_shrink_0()
+        .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         // 第一行：模块切换条 + 打开清单 + 执行 ohpm install
@@ -404,9 +405,10 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(lucide_icon(Lucide::FileCode, 12.0, move || {
-                                color(theme().muted_foreground)
-                            }))
+                            .child(crate::controls::semantic_icon(
+                                crate::icons::file_icon_for_path("oh-package.json5", None),
+                                14.,
+                            ))
                             .child(
                                 text(move || -> SharedString {
                                     store::ohpm_active_module()
@@ -460,7 +462,7 @@ fn status_notice_banner() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1p5()
-                        .child(lucide_icon(Lucide::LoaderCircle, 13.0, move || {
+                        .child(crate::controls::spinner_icon(13.0, move || {
                             color(theme().ring)
                         }))
                         .child(
@@ -537,12 +539,13 @@ fn ohpm_online_column() -> impl IntoElement {
             view()
                 .w_full()
                 .min_w(px(0.0))
-                .p_3()
+                .px_3()
+                .py_2()
                 .flex_col()
                 .gap_2()
                 .border_b_1()
                 .border_color(move || theme().border)
-                .bg(move || theme().card)
+                .bg(move || theme().sidebar)
                 .child(section_header(
                     tr("panels.ohpm_online"),
                     Some(
@@ -577,6 +580,7 @@ fn ohpm_online_column() -> impl IntoElement {
                                             store::set_ohpm_search_query(val.to_owned());
                                             store::ohpm_search(false);
                                         })
+                                        .auto_focus(true)
                                         .placeholder(tr_string("panels.ohpm_search_placeholder")),
                                 )
                                 .child(when(
@@ -1167,7 +1171,7 @@ fn ohpm_pagination_bar() -> impl IntoElement {
                 .justify_center()
                 .gap_1()
                 .child(when(store::ohpm_busy, || {
-                    lucide_icon(Lucide::LoaderCircle, 11.5, move || color(theme().ring))
+                    crate::controls::spinner_icon(11.5, move || color(theme().ring))
                 }))
                 .child(
                     text(store::ohpm_page_summary)
@@ -1484,7 +1488,7 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                         })),
                 )
                 .child(icon_button(
-                    Lucide::FileCode,
+                    Lucide::FileBraces,
                     tr("panels.ohpm_open_manifest"),
                     || false,
                     open_active_manifest,

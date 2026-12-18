@@ -153,10 +153,12 @@ fn main() -> ExitCode {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
         platform::AppOptions {
-            title: "欢迎访问 Open-DevEco".to_owned(),
+            // NSH uses the host title in native About, Hide and Quit labels.
+            // The visible window sets its own localized title.
+            title: "Open-DevEco".to_owned(),
             app_id: APP_ID.to_owned(),
             size: (1160, 740),
-            appearance: Appearance::Dark,
+            appearance: Appearance::System,
             ..Default::default()
         },
     )
@@ -195,7 +197,7 @@ mod tests {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let manifest = include_str!("../nsh.json");
         assert!(manifest.contains("\"id\": \"com.opendeveco.desktop\""));
-        assert!(manifest.contains("\"appearance\": \"dark\""));
+        assert!(manifest.contains("\"appearance\": \"system\""));
 
         let mut icon_paths = BTreeSet::new();
         for segment in manifest.split('"') {

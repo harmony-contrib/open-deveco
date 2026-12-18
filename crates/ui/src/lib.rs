@@ -4,6 +4,7 @@
 //! - 仅依赖 `open-deveco-core` 抽象层与 `nsh-core` / `nsh-base` / `nsh-ghostty`，不直接绑定具体操作系统后端。
 //! - 桌面端由 `crates/desktop` 通过 `nsh-platform-*` 驱动；未来鸿蒙版可通过 `nsh-platform-harmonyos` 直接复用本 crate。
 
+mod app_menu;
 mod controls;
 mod editor;
 mod highlighter;
@@ -44,6 +45,7 @@ pub fn App() -> impl IntoElement {
     plugins::initialize();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
+    store::discover_devices(services::app_services().device, false);
     set_quit_mode(QuitMode::LastWindowClosed);
 
     let mut title_bar = TitleBarOptions::default();
@@ -62,12 +64,23 @@ pub fn App() -> impl IntoElement {
         .content(root_content)
 }
 
-fn root_content() -> impl IntoElement {
+/// Application commands remain available while typing in an editor, but
+/// must never reach the workspace behind a modal input.
+fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
     let options = nsh_core::element::KeyOptions {
         when: nsh_core::keymap::When::Always,
         ..Default::default()
     };
-    nsh_core::element::on_key_with("mod+,", options, |_| store::open_preferences());
+    nsh_core::element::on_key_with(key, options, move |_| {
+        if !modals::is_open() {
+            run();
+        }
+    });
+}
+
+fn root_content() -> impl IntoElement {
+    app_menu::install();
+    bind_main_shortcut("mod+,", store::open_preferences);
     view()
         .relative()
         .flex_1()
@@ -89,6 +102,7 @@ fn root_content() -> impl IntoElement {
         .child(windows::ohpm_window())
         .child(windows::device_window())
         .child(windows::settings_window())
+        .child(welcome::help_window())
         .child(plugins::vcs::merge::window())
         .child(plugins::plugin_window())
 }
@@ -175,6 +189,40 @@ mod tests {
         // Counting declared windows alone misses the platform's hidden host.
         app.press_window_close("main")?;
         assert!(app.window_ids()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn project_dialogs_keep_focus_and_reopen_on_the_first_step() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).expect("start desktop");
+        app.wait_for("新建项目")?;
+        // Cmd+O is registered only by the native menu.
+        app.on_pick_paths(vec![])?;
+        app.press_key("mod+o")?;
+        assert_eq!(app.screen().file_requests().len(), 1);
+        app.press("新建项目")?;
+        app.wait_for("选择项目模板")?;
+        app.press("下一步")?;
+        app.wait_for("配置项目")?;
+        app.press_key("mod+o")?;
+        assert_eq!(app.screen().file_requests().len(), 1);
+        app.press_key("mod+,")?;
+        assert_eq!(app.window_ids()?, ["main", "open-deveco-new-project"]);
+        app.press_key("escape")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press("新建项目")?;
+        app.wait_for("选择项目模板")?;
+        app.press("取消")?;
+        app.press("克隆仓库")?;
+        app.wait_for("从 Git 仓库克隆")?;
+        app.press_key("escape")?;
+        assert_eq!(app.window_ids()?, ["main"]);
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.press_key("escape")?;
+        assert_eq!(app.window_ids()?, ["main"]);
         Ok(())
     }
 
