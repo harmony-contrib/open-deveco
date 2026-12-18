@@ -35,12 +35,15 @@ output = (args.output_dir or target / ("debug" if args.profile == "dev" else "re
 
 
 def pinned_source():
-    source = build / ("oxk-zed-" + REV)
+    # Cargo caches can prune files inside a nested Git checkout. Keep the
+    # pinned tree in the runner's per-job directory when packaging in CI.
+    cache = Path(os.environ.get("ARKTS_LSP_SOURCE_CACHE", build))
+    source = cache / ("oxk-zed-" + REV)
     if not source.exists():
         if args.offline:
             cli.error("Pinned source is not cached. Supply --source PATH or omit --offline.")
-        build.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=build) as temp:
+        cache.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=cache) as temp:
             checkout = Path(temp) / "checkout"
             subprocess.run(["git", "init", "-q", str(checkout)], check=True)
             git = ["git", "-C", str(checkout)]

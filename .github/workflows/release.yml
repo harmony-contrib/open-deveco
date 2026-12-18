@@ -40,7 +40,9 @@ jobs:
       - uses: ./.github/actions/setup-desktop
       - name: Check native language server lockfile
         shell: bash
-        run: scripts/build-arkts-lsp.sh --check-locks
+        run: |
+          echo "ARKTS_LSP_SOURCE_CACHE=$RUNNER_TEMP/arkts-source" >> "$GITHUB_ENV"
+          ARKTS_LSP_SOURCE_CACHE="$RUNNER_TEMP/arkts-source" scripts/build-arkts-lsp.sh --check-locks
       - name: Build native desktop and language server
         shell: bash
         run: |
