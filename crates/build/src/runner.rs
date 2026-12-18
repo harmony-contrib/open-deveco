@@ -29,6 +29,8 @@ pub(crate) struct CommandOutput {
     pub timed_out: bool,
     pub cancelled: bool,
     pub lines: Vec<String>,
+    /// The final Arkdown summary on stdout, isolated from concurrent stderr.
+    pub outputs: Vec<String>,
     pub elapsed_ms: u64,
 }
 
@@ -189,11 +191,23 @@ pub(crate) fn run_streaming_command(
         let secrets = secrets.clone();
         thread::spawn(move || {
             let reader = BufReader::new(out);
+            let mut outputs = Vec::new();
+            let mut listing = false;
             for line in reader.lines().map_while(Result::ok) {
                 let line = redact(line, &secrets);
+                if crate::parser::output_header(&line) {
+                    listing = true;
+                    outputs.clear();
+                } else if !line.starts_with("  ") {
+                    listing = false;
+                }
+                if listing {
+                    outputs.push(line.clone());
+                }
                 push_stream_line(&stream, line.clone());
                 all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             }
+            outputs
         })
     });
 
@@ -264,11 +278,14 @@ pub(crate) fn run_streaming_command(
         }
     }
 
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
+    let outputs = stdout_handle
+        .map(thread::JoinHandle::join)
+        .transpose()
+        .map_err(|_| CoreError::ProcessFailed("Build stdout reader panicked".into()))?
+        .unwrap_or_default();
     if let Some(h) = stderr_handle {
-        let _ = h.join();
+        h.join()
+            .map_err(|_| CoreError::ProcessFailed("Build stderr reader panicked".into()))?;
     }
 
     let lines = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -277,6 +294,7 @@ pub(crate) fn run_streaming_command(
         timed_out,
         cancelled,
         lines,
+        outputs,
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
 }
@@ -309,6 +327,23 @@ pub(super) const LOCAL_SIGNING_REQUIRED: &str =
     "[sign] Arkdown could not decode the local signing credentials";
 
 fn redact(mut line: String, secrets: &[String]) -> String {
+    // Hvigor emits SGR even when piped. Normalize it before checking for
+    // credentials, so a color transition cannot split a sensitive word.
+    if line.contains("\x1b[") {
+        let mut fields = line.split("\x1b[");
+        let mut plain = String::from(fields.next().unwrap_or_default());
+        for field in fields {
+            let suffix =
+                field.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'));
+            if let Some(rest) = suffix.strip_prefix('m') {
+                plain.push_str(rest);
+            } else {
+                plain.push_str("\x1b[");
+                plain.push_str(field);
+            }
+        }
+        line = plain;
+    }
     // Classify before redaction. Never retain any part of a credential-bearing line.
     if line.trim().starts_with("error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters") {
         return LOCAL_SIGNING_REQUIRED.into();
@@ -321,4 +356,16 @@ fn redact(mut line: String, secrets: &[String]) -> String {
         line = line.replace(secret, "[redacted]")
     }
     line
+}
+
+#[test]
+fn normalizes_hvigor_colors_before_credential_filtering() {
+    assert_eq!(
+        redact("> hvigor \x1b[32mFinished\x1b[39m".into(), &[]),
+        "> hvigor Finished"
+    );
+    assert_eq!(
+        redact("storePass\x1b[1;31mword=hidden".into(), &[]),
+        "[sign] [redacted]"
+    );
 }

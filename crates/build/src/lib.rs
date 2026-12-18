@@ -8,6 +8,7 @@ mod build_runner;
 mod hot_reload;
 mod ohpm_rs;
 pub mod parser;
+mod release;
 mod reload;
 mod runner;
 mod service;
@@ -281,7 +282,8 @@ esac"#,
 out=entry/build/default/outputs/default/entry-unsigned.hap
 echo now > "$out"
 echo "Build outputs (1):"
-echo "  $out""#,
+echo "  $out"
+echo "Build outputs (0):" >&2"#,
         );
         let mut req = BuildRequest {
             workspace_root: root.clone(),
@@ -291,7 +293,9 @@ echo "  $out""#,
             },
             ..Default::default()
         };
-        assert!(!runner.run_build(&req).unwrap().artifact.unwrap().signed);
+        let report = runner.run_build(&req).unwrap();
+        assert!(!report.artifact.unwrap().signed);
+        assert!(report.logs.iter().any(|line| line == "Build outputs (0):"));
         req.sign = true;
         assert!(
             runner

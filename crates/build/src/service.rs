@@ -20,6 +20,18 @@ impl BuildRunner {
         commands: Vec<(PathBuf, Vec<String>)>,
         environment: &[(String, String)],
     ) -> CoreResult<BuildReport> {
+        self.execute_with_outputs(root, tools, commands, environment)
+            .map(|(report, _)| report)
+    }
+
+    fn execute_with_outputs(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        commands: Vec<(PathBuf, Vec<String>)>,
+        environment: &[(String, String)],
+    ) -> CoreResult<(BuildReport, Vec<String>)> {
+        let mut outputs = Vec::new();
         let started = Instant::now();
         let mut logs = Vec::new();
         let mut success = false;
@@ -69,22 +81,33 @@ impl BuildRunner {
                 result.elapsed_ms
             );
             logs.extend(result.lines);
+            outputs = result.outputs;
             if !success {
                 break;
             }
         }
-        Ok(BuildReport {
+        let report = BuildReport {
             reload_ready: false,
             success,
             diagnostics: parser::parse_diagnostics(root, &logs),
             logs,
             elapsed_ms: started.elapsed().as_millis() as u64,
             artifact: None,
-        })
+        };
+        Ok((report, outputs))
     }
 }
 
 impl BuildService for BuildRunner {
+    fn release(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        plans: &[open_deveco_core::ReleasePlan],
+    ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
+        self.publish_local(root, tools, plans)
+    }
+
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         Some(self)
     }
@@ -224,8 +247,12 @@ impl BuildService for BuildRunner {
             steps.push((program, args));
         }
         let started = SystemTime::now();
-        let mut report =
-            self.execute(&req.workspace_root, &req.toolchain, steps, &req.environment)?;
+        let (mut report, outputs) = self.execute_with_outputs(
+            &req.workspace_root,
+            &req.toolchain,
+            steps,
+            &req.environment,
+        )?;
         // Arkdown can package a valid HAP but fail to read a locally stored
         // signing password. Only recover this specific final-stage failure.
         if !report.success
@@ -259,7 +286,7 @@ impl BuildService for BuildRunner {
         if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
             return Ok(report);
         }
-        let path = parser::discover_artifact(&req, &report.logs, started).ok_or_else(|| {
+        let path = parser::discover_artifact(&req, &outputs, started).ok_or_else(|| {
             CoreError::ProcessFailed(format!(
                 "Arkdown did not report a .{} artifact in {}",
                 target.as_str(),

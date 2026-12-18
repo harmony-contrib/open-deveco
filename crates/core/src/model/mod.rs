@@ -3,7 +3,9 @@ pub use search::*;
 mod testing;
 pub use testing::*;
 mod build;
+mod release;
 mod signing;
+pub use release::*;
 pub use signing::{
     CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
 };

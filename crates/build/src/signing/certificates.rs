@@ -52,6 +52,10 @@ pub(super) fn certificate(bytes: &[u8]) -> CoreResult<CertificateInfo> {
 }
 
 pub(super) fn verify(path: &Path) -> CoreResult<SignatureVerification> {
+    verify_profile(path).map(|(verification, _)| verification)
+}
+
+pub(crate) fn verify_profile(path: &Path) -> CoreResult<(SignatureVerification, Value)> {
     let bytes = fs::read(path).map_err(io_error)?;
     let verified = ApplicationVerifier::new(&bytes)
         .verify(InputFormat::Zip)
@@ -65,6 +69,66 @@ pub(super) fn verify(path: &Path) -> CoreResult<SignatureVerification> {
         Err(_) => (profile, false),
     };
     let doc: Value = serde_json::from_slice(&content).map_err(|_| invalid("Invalid profile"))?;
+    check_profile(&doc, &certificate, signed)?;
+    Ok((
+        SignatureVerification {
+            package_sha256: Sha256::digest(&bytes).into(),
+            block_version: verified
+                .signing_block_version
+                .ok_or_else(|| invalid("Missing signing block"))?,
+            algorithm: verified
+                .algorithm
+                .ok_or_else(|| invalid("Missing signature algorithm"))?
+                .hvigor_name()
+                .into(),
+            certificate,
+            debug: doc["type"] == "debug",
+        },
+        doc,
+    ))
+}
+
+pub(crate) fn release_profile(
+    cfg: &SigningConfig,
+    bundle: &str,
+) -> CoreResult<(CertificateInfo, Value)> {
+    let cert = fs::read(
+        cfg.certpath
+            .as_ref()
+            .ok_or_else(|| invalid("Missing certificate"))?,
+    )
+    .map_err(io_error)?;
+    if SigningKey::cert_chain_from_bytes(&cert)
+        .map_err(crypto)?
+        .len()
+        < 2
+    {
+        return Err(invalid(
+            "Include the issuer in the distribution certificate chain",
+        ));
+    }
+    let identity = certificate(&cert)?;
+    let bytes = fs::read(
+        cfg.profile
+            .as_ref()
+            .ok_or_else(|| invalid("Missing release profile"))?,
+    )
+    .map_err(io_error)?;
+    let verified =
+        ProfileVerifier::verify(&bytes).map_err(|_| invalid("Invalid profile signature"))?;
+    let doc: Value =
+        serde_json::from_slice(&verified.content).map_err(|_| invalid("Invalid profile"))?;
+    if doc["type"] != "release" || bundle.is_empty() || doc["bundle-info"]["bundle-name"] != bundle
+    {
+        return Err(invalid(
+            "A signed release profile for this product bundle is required",
+        ));
+    }
+    check_profile(&doc, &identity, true)?;
+    Ok((identity, doc))
+}
+
+fn check_profile(doc: &Value, certificate: &CertificateInfo, signed: bool) -> CoreResult<()> {
     let debug = doc["type"] == "debug";
     let field = if debug {
         "development-certificate"
@@ -95,19 +159,7 @@ pub(super) fn verify(path: &Path) -> CoreResult<SignatureVerification> {
     if !debug && (!signed || doc["type"] != "release") {
         return Err(invalid("A signed release profile is required"));
     }
-    Ok(SignatureVerification {
-        package_sha256: Sha256::digest(&bytes).into(),
-        block_version: verified
-            .signing_block_version
-            .ok_or_else(|| invalid("Missing signing block"))?,
-        algorithm: verified
-            .algorithm
-            .ok_or_else(|| invalid("Missing signature algorithm"))?
-            .hvigor_name()
-            .into(),
-        certificate,
-        debug,
-    })
+    Ok(())
 }
 
 // Stage files alongside their destination with owner-only permissions. Never

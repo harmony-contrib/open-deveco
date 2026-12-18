@@ -188,3 +188,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 欢迎页数据
 
 `ProjectService` 通过 `load_welcome` 和 `save_welcome` 读写 `WelcomeSettings` 中的打开方式、外观、置顶和分组状态，通过 `project_directory_exists` 检查最近项目目录。`samples` 返回 `SampleProject` 元数据，`sample_readme` 按需读取说明，`clone_sample` 接收取消标记并返回可打开的工程根路径。
+
+## 发布服务
+
+工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。

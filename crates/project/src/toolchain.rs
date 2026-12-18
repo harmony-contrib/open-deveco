@@ -22,6 +22,16 @@ fn detect_toolchain_with_sdk(
     let mut hdc_path = None;
     if let Some(sdk) = sdk_path.as_deref() {
         let sdk_root = Path::new(sdk);
+        // Prefer the matching Studio distribution for automatic detection.
+        // PATH can contain an unconfigured package manager shim.
+        if let Some(installation) = sdk_root.parent() {
+            let tools = installation.join("tools");
+            let hvigor = tools.join("hvigor/bin");
+            if check_dir(&hvigor, &["hvigorw", "hvigorw.bat"]).is_some() {
+                extra_bins.push(hvigor);
+                extra_bins.push(tools.join("node/bin"));
+            }
+        }
         let roots = sdk_version_roots(sdk_root);
         for root in &roots {
             for dir in [
@@ -318,6 +328,28 @@ fn check_dir(dir: &Path, names: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_hvigor_and_node_from_the_sdk_installation_before_path() {
+        let base = tempfile::tempdir().unwrap();
+        let sdk = base.path().join("sdk");
+        std::fs::create_dir(&sdk).unwrap();
+        let tools = base.path().join("tools");
+        for file in ["hvigor/bin/hvigorw", "node/bin/node"] {
+            let path = tools.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, []).unwrap();
+        }
+        let found = detect_toolchain_with_sdk(Some(sdk.display().to_string()), None);
+        assert_eq!(
+            found.hvigorw_path,
+            Some(tools.join("hvigor/bin/hvigorw").display().to_string())
+        );
+        assert_eq!(
+            found.node_path,
+            Some(tools.join("node/bin/node").display().to_string())
+        );
+    }
 
     #[test]
     fn detects_versioned_sdk_hdc_ndk_and_previewer_paths() {

@@ -199,6 +199,7 @@ impl RightPanelTab {
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
             Self::Inspector => Lucide::ScanEye,
+            Self::Obfuscation => Lucide::Braces,
         }
     }
 }
@@ -337,6 +338,7 @@ mod tests {
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Inspector,
+                    RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),
             )

@@ -160,3 +160,8 @@
 
 - [x] [工程窗口](docs/module-ui.md)支持独立工程会话、最近项目分组与置顶、路径重定位和快速偏好设置。
 - [x] [示例库](docs/module-project.md)支持分类查找、刷新索引、阅读说明及克隆打开。
+
+### 发布打包与混淆（[#37](https://github.com/harmony-contrib/open-deveco/issues/37)）
+
+- [x] [ArkGuard 配置](docs/module-project.md#arkguard-规则)支持按模块编辑、验证规则文件并保留其他构建模式。
+- [x] [多产品发布](docs/module-build.md#多产品-release-归档)支持签名、包结构与权限校验、映射归档和 FaultLog 反解。

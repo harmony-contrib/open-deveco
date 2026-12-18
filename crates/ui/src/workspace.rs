@@ -255,6 +255,12 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
                     .disabled(store::build_busy)
                     .into_element(),
+                menu_action(tr("release.title"), crate::windows::signing::open_release)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("release.helper"), crate::windows::signing::open_rules)
+                    .disabled(store::build_busy)
+                    .into_element(),
                 menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
                     .disabled(store::build_busy)
                     .into_element(),
@@ -1434,12 +1440,19 @@ fn auxiliary_tools() -> View {
                     store::toggle_right_panel,
                 )),
         )
-        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-            view().w_full().p_3().flex_col().child(when(
-                move || store::active_right_tab() == RightPanelTab::Inspector,
-                inspector_body,
-            )),
-        ))
+        .child(
+            when(
+                || store::active_right_tab() == RightPanelTab::Inspector,
+                || {
+                    scroll()
+                        .flex_1()
+                        .w_full()
+                        .min_h(px(0.0))
+                        .child(view().w_full().p_3().flex_col().child(inspector_body()))
+                },
+            )
+            .otherwise(crate::windows::signing::rules_panel),
+        )
 }
 
 fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
@@ -1465,6 +1478,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
+        .child(right(RightPanelTab::Obfuscation))
         .child(
             view()
                 .w(px(20.0))

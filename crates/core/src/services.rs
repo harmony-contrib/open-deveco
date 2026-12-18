@@ -230,6 +230,24 @@ pub trait ProjectService: Send + Sync {
     fn save_preferences(&self, _prefs: &crate::IdePreferences) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("IDE preferences"))
     }
+    fn obfuscation(
+        &self,
+        _root: &Path,
+        _module: &str,
+        _file: usize,
+    ) -> CoreResult<crate::Obfuscation> {
+        Err(crate::CoreError::NotImplemented("ArkGuard"))
+    }
+    fn save_obfuscation(
+        &self,
+        _root: &Path,
+        _draft: &crate::Obfuscation,
+    ) -> CoreResult<crate::Obfuscation> {
+        Err(crate::CoreError::NotImplemented("ArkGuard"))
+    }
+    fn release_plan(&self, _root: &Path, _product: &str) -> CoreResult<crate::ReleasePlan> {
+        Err(crate::CoreError::NotImplemented("Release"))
+    }
     fn project_structure(&self, _root: &Path) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
     }
@@ -523,6 +541,14 @@ pub trait SigningProvider: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn release(
+        &self,
+        _root: &Path,
+        _tools: &crate::ToolchainSettings,
+        _plans: &[crate::ReleasePlan],
+    ) -> CoreResult<Vec<crate::ReleaseArchive>> {
+        Err(crate::CoreError::NotImplemented("Release"))
+    }
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         None
     }

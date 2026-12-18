@@ -3,6 +3,7 @@
 mod changes;
 mod detect;
 pub(crate) mod files;
+pub(crate) mod obfuscation;
 mod outline;
 pub(crate) mod resource_edit;
 mod resources;

@@ -180,6 +180,7 @@ impl BottomTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     DeviceFiles,
+    Obfuscation,
     Previewer,
     Inspector,
 }
@@ -190,6 +191,7 @@ impl RightPanelTab {
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
+            Self::Obfuscation => "release.helper",
         }
     }
 
