@@ -1291,6 +1291,7 @@ mod tests {
         let repo = temp_root.join("repo");
         fs::create_dir_all(repo.join("entry/src")).unwrap();
         run_git_test_cmd(&repo, &["init", "-b", "main"]);
+        run_git_test_cmd(&repo, &["config", "core.autocrlf", "false"]);
         run_git_test_cmd(&repo, &["config", "user.name", "OpenDevEco Test"]);
         run_git_test_cmd(&repo, &["config", "user.email", "test@opendeveco.local"]);
         assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));

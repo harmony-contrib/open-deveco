@@ -75,8 +75,9 @@ fn main() -> CoreResult<()> {
         _ => {}
     }
     let root = std::env::temp_dir().join(format!("ode-builtin-{}", std::process::id()));
-    let sdk = root.join("sdk/default/openharmony");
-    let hms = root.join("sdk/default/hms");
+    let default_sdk = root.join("sdk").join("default");
+    let sdk = default_sdk.join("openharmony");
+    let hms = default_sdk.join("hms");
     let binaries = sdk.join("native/llvm/bin");
     std::fs::create_dir_all(&binaries).unwrap();
     std::fs::create_dir_all(sdk.join("ets")).unwrap();
