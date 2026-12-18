@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **21** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
@@ -13,7 +13,7 @@
 | **macOS** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
 | **Windows** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
 | **Linux** | GPUI Fast（`nsh-platform-gpui`） | `crates/desktop` | 已支持 |
-| **HarmonyOS** | `nsh-platform-harmonyos` | `crates/harmonyos` | 规划中（Phase 7） |
+| **HarmonyOS** | `nsh-platform-harmonyos` | `crates/harmonyos` | [实验性 ARM64 宿主](docs/module-harmonyos.md) |
 
 ---
 
@@ -95,7 +95,7 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 20 个独立模块
+└── crates/                       # 按功能域隔离的 21 个独立模块
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主
     ├── core/                     # 领域模型、CoreError、服务抽象和插件协议（core::plugin）
@@ -115,6 +115,7 @@ open-deveco/
     ├── log/                      # 三级文件日志（Info/Warning/Error）与轮转管理
     ├── preview/                  # ArkUI 结构化预览与 SDK 实时交互
     ├── profiler/                 # 采样生命周期、.cpuprofile 热点聚合与 FaultLog 摘要解析
+    ├── harmonyos/                # ArkUI 宿主、沙箱服务与 ArkTS 工程模板
     └── desktop/                  # 桌面版宿主入口（macOS / Windows / Linux，基于 nsh-platform-gpui）
 ```
 

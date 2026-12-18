@@ -25,6 +25,7 @@ use watcher::WorkspaceWatcher;
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
+    project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
 
@@ -36,17 +37,21 @@ impl Default for ProjectManager {
 
 impl ProjectManager {
     pub fn new() -> Self {
-        Self {
-            db: ProjectDb::new(default_db_path()),
-            watcher: WorkspaceWatcher::new(),
-        }
+        Self::with_db_path(default_db_path())
     }
 
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db: ProjectDb::new(db_path),
+            project_directory: None,
             watcher: WorkspaceWatcher::new(),
         }
+    }
+
+    /// Use a local project directory as the starting point for the host's folder browser.
+    pub fn with_project_directory(mut self, path: PathBuf) -> Self {
+        self.project_directory = Some(path);
+        self
     }
 
     pub fn db_path(&self) -> &Path {
@@ -57,6 +62,27 @@ impl ProjectManager {
 impl ProjectService for ProjectManager {
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
+    }
+
+    fn project_directory(&self) -> Option<&Path> {
+        self.project_directory.as_deref()
+    }
+
+    fn child_directories(&self, parent: &Path) -> CoreResult<Vec<PathBuf>> {
+        if !parent.is_absolute() {
+            return Err(CoreError::InvalidInput(parent.display().to_string()));
+        }
+        let io_error =
+            |err: std::io::Error| CoreError::Internal(format!("{}: {err}", parent.display()));
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(parent).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            if entry.file_type().map_err(io_error)?.is_dir() {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {

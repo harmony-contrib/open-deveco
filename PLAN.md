@@ -1,6 +1,6 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 20 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 21 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
 
@@ -134,7 +134,7 @@
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
    - [GitHub Actions](.github/workflows/ci.yml) 已为 PR 和 `main` 推送启用全仓格式检查及 Windows / macOS / Linux 三端 Clippy 检查。
    - [#21](https://github.com/harmony-contrib/open-deveco/issues/21) 继续跟踪三端无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）和安装包发布。
-   - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
+   - [#24](https://github.com/harmony-contrib/open-deveco/issues/24) [鸿蒙宿主](docs/module-harmonyos.md) 在 ArkUI 表面复用欢迎页与工作区，提供应用内代码分析、编辑和预览。设备桥接、终端与远程构建另行接入。
 
 ---
 

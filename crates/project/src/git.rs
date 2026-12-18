@@ -72,6 +72,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    if cfg!(target_env = "ohos") {
+        return Err(CoreError::NotImplemented("git CLI"));
+    }
     let mut cmd = Command::new("git");
     if limit.is_some() {
         // Never let the IDE's own environment redirect a user-selected

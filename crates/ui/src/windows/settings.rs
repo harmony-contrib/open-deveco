@@ -711,7 +711,7 @@ fn sdk_progress_banner() -> impl IntoElement {
                         .child(
                             text(move || {
                                 let Some(p) = store::sdk_progress() else {
-                                    return SharedString::from(nsh_core::t!("status.sdk_busy"));
+                                    return SharedString::from(nsh_core::t!("modals.sdk_busy"));
                                 };
                                 let stage = match p.stage {
                                     open_deveco_core::SdkDownloadStage::Queued => "queued",

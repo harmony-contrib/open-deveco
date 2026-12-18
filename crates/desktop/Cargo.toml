@@ -14,7 +14,7 @@ nsh-core.workspace = true
 nsh-platform-gpui.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
 open-deveco-log.workspace = true
-open-deveco-ui.workspace = true
+open-deveco-ui = { workspace = true, features = ["terminal"] }
 open-deveco-lsp.workspace = true
 open-deveco-syntax.workspace = true
 open-deveco-cj.workspace = true

@@ -6,6 +6,10 @@
 
 ---
 
+## 工程目录选择
+
+`ProjectService::project_directory()` 默认返回 `None`，UI 沿用系统文件选择器。在需要应用内目录选择器的宿主中，服务返回起始目录，并实现 `child_directories(&Path)` 供用户逐级浏览。选择目录后继续复用工程检测与文件树加载流程。
+
 ## 工作区代码检查
 
 `LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。

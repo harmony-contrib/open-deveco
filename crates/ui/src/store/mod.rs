@@ -39,6 +39,7 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+#[cfg(feature = "terminal")]
 pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
