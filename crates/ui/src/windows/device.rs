@@ -1,7 +1,8 @@
 //! 独立设备管理窗口，提供在线目标切换、HiLog 和本地模拟器管理。
 
 mod local;
-use crate::store::emulator;
+mod tools;
+
 use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
@@ -14,6 +15,18 @@ use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
+
+pub(crate) fn open_files() {
+    store::open_device_window();
+    tools::select(tools::Tab::Files);
+}
+pub(crate) fn open_mirror() {
+    store::open_device_window();
+    tools::select(tools::Tab::Mirror);
+}
+pub(crate) fn clear_tools() {
+    tools::close();
+}
 
 pub fn device_window() -> impl IntoElement {
     tool_window(
@@ -47,13 +60,13 @@ fn device_window_content() -> impl IntoElement {
             None,
         ))
         .child(local::tabs())
-        .child(when(|| !emulator::local(), online))
-        .child(when(emulator::local, local::list))
+        .child(tools::content())
         .child(local::dialog())
 }
 
 fn online() -> impl IntoElement {
     view()
+        .child(tools::network())
         .flex_1()
         .min_h(px(0.))
         .w_full()

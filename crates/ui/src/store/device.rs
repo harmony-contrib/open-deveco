@@ -148,6 +148,7 @@ pub fn hilog_filter() -> String {
 
 pub fn set_hilog_filter(filter: String) {
     state().update(|s| s.hilog_filter = filter);
+    super::hilog::compile();
 }
 
 pub fn clear_hilog() {
@@ -155,82 +156,11 @@ pub fn clear_hilog() {
 }
 
 pub fn filtered_hilog_entries() -> Vec<HiLogEntry> {
-    state().with(|s| {
-        let min_lvl = s.hilog_min_level;
-        let query = s.hilog_filter.trim().to_ascii_lowercase();
-        s.hilog_entries
-            .iter()
-            .filter(|entry| {
-                if (entry.level as u8) < (min_lvl as u8) {
-                    return false;
-                }
-                if query.is_empty() {
-                    return true;
-                }
-                entry.tag.to_ascii_lowercase().contains(&query)
-                    || entry.domain.to_ascii_lowercase().contains(&query)
-                    || entry.message.to_ascii_lowercase().contains(&query)
-                    || entry.pid.to_string().contains(&query)
-            })
-            .cloned()
-            .collect()
-    })
+    super::hilog::filtered()
 }
 
 pub fn toggle_hilog() {
-    let services = app_services();
-    let (running, dev_id, toolchain) = state().with(|s| {
-        (
-            s.hilog_running,
-            s.selected_device_id.clone().unwrap_or_default(),
-            s.toolchain.clone(),
-        )
-    });
-    if running {
-        let _ = services.device.stop_hilog();
-        state().update(|s| {
-            s.hilog_running = false;
-            s.status_message = StatusText::Key("status.hilog_stopped");
-        });
-        return;
-    }
-
-    services.device.configure_toolchain(&toolchain);
-    match services.device.start_hilog(&dev_id, None) {
-        Ok(()) => {
-            state().update(|s| {
-                s.hilog_running = true;
-                s.show_bottom_panel = true;
-                s.active_bottom_tab = BottomTab::HiLog;
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}{}",
-                        nsh_core::t!("status.hilog_streaming"),
-                        if dev_id.is_empty() {
-                            "default"
-                        } else {
-                            &dev_id
-                        }
-                    )
-                    .into(),
-                );
-            });
-        }
-        Err(err) => {
-            state().update(|s| {
-                s.hilog_running = false;
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}: {}",
-                        nsh_core::t!("status.hilog_prefix"),
-                        format_err_detail(&err)
-                    )
-                    .into(),
-                );
-                push_log(s, format!("[hilog] Start failed: {err}"));
-            });
-        }
-    }
+    super::hilog::set_running(!hilog_running());
 }
 
 pub fn show_device_window() -> bool {
@@ -252,6 +182,7 @@ pub fn set_device_window_open(open: bool) {
         emulator::refresh(false);
     } else {
         emulator::dismiss();
+        crate::windows::device::clear_tools();
     }
     state().update(|s| s.show_device_window = open);
 }

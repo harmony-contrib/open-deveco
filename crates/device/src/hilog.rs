@@ -76,10 +76,16 @@ pub fn parse_hilog_line(raw: &str) -> Option<HiLogEntry> {
     })
 }
 
+#[derive(Default)]
+struct Queue {
+    generation: u64,
+    entries: VecDeque<HiLogEntry>,
+}
+
 /// 后台 HiLog 流采集器。
 pub struct HiLogStream {
     child: Mutex<Option<Child>>,
-    entries: Arc<Mutex<VecDeque<HiLogEntry>>>,
+    queue: Arc<Mutex<Queue>>,
 }
 
 impl std::fmt::Debug for HiLogStream {
@@ -98,7 +104,7 @@ impl HiLogStream {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
-            entries: Arc::new(Mutex::new(VecDeque::with_capacity(256))),
+            queue: Arc::default(),
         }
     }
 
@@ -108,11 +114,9 @@ impl HiLogStream {
         device_id: &str,
         pid_or_tag: Option<&str>,
     ) -> CoreResult<()> {
-        self.stop()?;
-        let hdc = resolve_hdc(toolchain)?;
-
         let mut args = Vec::new();
         if !device_id.trim().is_empty() {
+            crate::debug::device(device_id)?;
             args.push("-t".to_owned());
             args.push(device_id.trim().to_owned());
         }
@@ -122,11 +126,23 @@ impl HiLogStream {
                 args.push("-P".to_owned());
                 args.push(filter.to_owned());
             } else {
+                if filter.starts_with('-')
+                    || !filter
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "._-@".contains(c))
+                {
+                    return Err(CoreError::InvalidInput("Invalid HiLog tag".into()));
+                }
                 args.push("-T".to_owned());
                 args.push(filter.to_owned());
             }
         }
 
+        let hdc = resolve_hdc(toolchain)?;
+        // Serialize concurrent start/stop requests from deployment and the
+        // panel. A previous reader may still have buffered lines at EOF.
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        Self::terminate(&mut slot);
         let mut child = Command::new(&hdc)
             .args(&args)
             .stdout(Stdio::piped())
@@ -139,40 +155,60 @@ impl HiLogStream {
                 ))
             })?;
 
+        if let Some(stderr) = child.stderr.take() {
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    log::warn!("hdc hilog: {line}");
+                }
+            });
+        }
         if let Some(stdout) = child.stdout.take() {
-            let queue = Arc::clone(&self.entries);
+            let queue = Arc::clone(&self.queue);
+            let generation = {
+                let mut state = queue.lock().unwrap_or_else(|e| e.into_inner());
+                state.entries.clear();
+                state.generation += 1;
+                state.generation
+            };
             thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     if let Some(entry) = parse_hilog_line(&line) {
                         let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.len() >= MAX_HILOG_ENTRIES {
-                            guard.pop_front();
+                        if guard.generation != generation {
+                            break;
                         }
-                        guard.push_back(entry);
+                        if guard.entries.len() >= MAX_HILOG_ENTRIES {
+                            guard.entries.pop_front();
+                        }
+                        guard.entries.push_back(entry);
                     }
                 }
             });
         }
 
-        *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        *slot = Some(child);
         log::info!("Started HiLog stream for device '{device_id}'");
         Ok(())
     }
 
     pub fn drain(&self) -> Vec<HiLogEntry> {
-        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        guard.drain(..).collect()
+        let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        guard.entries.drain(..).collect()
     }
 
     pub fn stop(&self) -> CoreResult<()> {
         let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        Self::terminate(&mut guard);
+        Ok(())
+    }
+
+    fn terminate(guard: &mut Option<Child>) {
         if let Some(mut child) = guard.take() {
             let _ = child.kill();
             let _ = child.wait();
             log::info!("Stopped HiLog stream");
         }
-        Ok(())
     }
 }
 

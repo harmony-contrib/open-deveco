@@ -456,6 +456,8 @@ pub(crate) fn install() {
                 action("menu.sdk_settings", store::open_toolchain_settings),
                 action("plugins.title", plugins::open_manager),
                 action("menu.open_device_manager", store::open_device_window),
+                action("device_tools.files", crate::windows::device::open_files),
+                action("device_tools.mirror", crate::windows::device::open_mirror),
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {

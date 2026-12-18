@@ -27,6 +27,7 @@ mod editor;
 pub(crate) mod emulator;
 mod execution;
 pub(crate) mod git;
+pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;

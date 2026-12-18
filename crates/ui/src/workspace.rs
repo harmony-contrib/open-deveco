@@ -380,6 +380,13 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings).into_element(),
                 menu_action(tr("menu.open_device_manager"), store::open_device_window)
                     .into_element(),
+                menu_action(tr("device_tools.files"), crate::windows::device::open_files)
+                    .into_element(),
+                menu_action(
+                    tr("device_tools.mirror"),
+                    crate::windows::device::open_mirror,
+                )
+                .into_element(),
                 menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                 menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
                 menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),

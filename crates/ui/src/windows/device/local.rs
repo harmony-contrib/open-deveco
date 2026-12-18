@@ -30,12 +30,12 @@ fn heading(key: &'static str) -> impl IntoElement {
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
 }
-fn tab(key: &'static str, local: bool) -> impl IntoElement {
-    let selected = move || model::local() == local;
+fn tab(key: &'static str, which: tools::Tab) -> impl IntoElement {
+    let selected = move || tools::tab() == which;
     button()
         .test_id(key)
         .selected(selected)
-        .on_press(move || model::select_local(local))
+        .on_press(move || tools::select(which))
         .h(px(36.))
         .items_center()
         .justify_center()
@@ -68,8 +68,12 @@ pub(super) fn tabs() -> impl IntoElement {
         .px_3()
         .border_b_1()
         .border_color(|| theme().border)
-        .child(tab("emulator.online", false))
-        .child(tab("emulator.local", true))
+        .flex_wrap()
+        .child(tab("emulator.online", tools::Tab::Online))
+        .child(tab("emulator.local", tools::Tab::Local))
+        .child(tab("device_tools.files", tools::Tab::Files))
+        .child(tab("device_tools.apps", tools::Tab::Applications))
+        .child(tab("device_tools.mirror", tools::Tab::Mirror))
 }
 
 fn status(status: Status) -> &'static str {
