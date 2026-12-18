@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use open_deveco_core::{
@@ -44,7 +45,11 @@ pub fn scan_installed_versions(sdk_root: &Path) -> CoreResult<Vec<SdkInstalledVe
     collect_installed_versions(sdk_root, 0, &mut versions)?;
     let mut seen = BTreeSet::new();
     versions.retain(|v| seen.insert(v.root.clone()));
-    versions.sort_by(|a, b| a.api_version.cmp(&b.api_version).then_with(|| a.root.cmp(&b.root)));
+    versions.sort_by(|a, b| {
+        a.api_version
+            .cmp(&b.api_version)
+            .then_with(|| a.root.cmp(&b.root))
+    });
     Ok(versions)
 }
 
@@ -87,7 +92,9 @@ fn collect_installed_versions(
 }
 
 fn normalize_api_version(raw: &str) -> String {
-    let cleaned = raw.trim().trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
     cleaned.replace(['_', ' ', '-'], "")
 }
 
@@ -198,7 +205,12 @@ pub fn fetch_packages(
         .unwrap_or(DEFAULT_SDK_MIRROR);
     validate_http_url(raw)?;
     let agent = build_agent(proxy_url)?;
-    if raw.split(['?', '#']).next().unwrap_or(raw).ends_with(".json") {
+    if raw
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(raw)
+        .ends_with(".json")
+    {
         fetch_json_manifest(&agent, raw, sdk_root, installed)
     } else {
         fetch_mirror_packages(&agent, raw, sdk_root)
@@ -280,8 +292,13 @@ fn fetch_mirror_packages(
         .into_iter()
         .filter_map(|href| {
             let path = href.split(['?', '#']).next()?.trim();
-            let name = path.strip_prefix("./").unwrap_or(path).trim_end_matches('/');
-            if name.is_empty() || name.contains('/') || !name.starts_with(|c: char| c.is_ascii_digit())
+            let name = path
+                .strip_prefix("./")
+                .unwrap_or(path)
+                .trim_end_matches('/');
+            if name.is_empty()
+                || name.contains('/')
+                || !name.starts_with(|c: char| c.is_ascii_digit())
             {
                 return None;
             }
@@ -311,8 +328,7 @@ fn fetch_mirror_packages(
                         chunk
                             .into_iter()
                             .map(|version| {
-                                let result =
-                                    find_mirror_archive(&agent, &base, &version, archives);
+                                let result = find_mirror_archive(&agent, &base, &version, archives);
                                 (version, result)
                             })
                             .collect::<Vec<_>>()
@@ -494,9 +510,7 @@ fn mirror_api_version(version: &str) -> String {
         None
     };
     mapped.map(str::to_owned).unwrap_or_else(|| {
-        let base = v
-            .trim_end_matches("-Release")
-            .trim_end_matches("-LTS");
+        let base = v.trim_end_matches("-Release").trim_end_matches("-LTS");
         format!("API{base}")
     })
 }
@@ -556,7 +570,8 @@ fn parse_manifest(
     })?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let api_version = first_str(item, &["api_version", "apiVersion", "api"]).unwrap_or_default();
+        let api_version =
+            first_str(item, &["api_version", "apiVersion", "api"]).unwrap_or_default();
         let raw_component = first_str(item, &["component", "kind", "type"]).unwrap_or_default();
         let component = SdkComponentKind::from_id(&raw_component).ok_or_else(|| {
             CoreError::InvalidInput(format!(
@@ -593,11 +608,7 @@ fn parse_manifest(
             url,
             installed,
             installed_path,
-            disk_size_bytes: if installed {
-                dir_size(&target_root)
-            } else {
-                0
-            },
+            disk_size_bytes: if installed { dir_size(&target_root) } else { 0 },
         });
     }
     Ok(out)
@@ -622,11 +633,7 @@ fn first_str(item: &Value, keys: &[&str]) -> Option<String> {
     })
 }
 
-fn sdk_install_target(
-    sdk_root: &Path,
-    api_version: &str,
-    component: &SdkComponentKind,
-) -> PathBuf {
+fn sdk_install_target(sdk_root: &Path, api_version: &str, component: &SdkComponentKind) -> PathBuf {
     let version_dir = if api_version.trim().is_empty() {
         "API-latest".to_owned()
     } else {
@@ -692,9 +699,6 @@ pub fn install_packages(
     })?;
     let agent = build_agent(proxy_url)?;
     for pkg in packages {
-        if cancelled() {
-            return Err(cancelled_err());
-        }
         progress(SdkDownloadProgress {
             package_name: pkg.name.clone(),
             downloaded_bytes: 0,
@@ -702,48 +706,122 @@ pub fn install_packages(
             stage: SdkDownloadStage::Queued,
             message: None,
         });
-        let cache_file = staging.join(safe_cache_filename(&pkg.name, &pkg.version));
-        download_to_cache(
-            &agent,
-            pkg,
-            &cache_file,
-            progress,
-            cancelled,
-        )?;
-        if cancelled() {
-            return Err(cancelled_err());
+    }
+    let next = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let workers = packages.len().clamp(1, 2);
+    let mut first_error: Option<CoreError> = None;
+    let staging_ref = &staging;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let agent = agent.clone();
+                let next = &next;
+                let abort = &abort;
+                scope.spawn(move || -> CoreResult<()> {
+                    loop {
+                        if cancelled() || abort.load(Ordering::Acquire) {
+                            return if cancelled() {
+                                Err(cancelled_err())
+                            } else {
+                                Ok(())
+                            };
+                        }
+                        let index = next.fetch_add(1, Ordering::AcqRel);
+                        let Some(pkg) = packages.get(index) else {
+                            break;
+                        };
+                        let result = install_one_package(
+                            &agent,
+                            sdk_root,
+                            staging_ref,
+                            pkg,
+                            progress,
+                            cancelled,
+                        );
+                        if let Err(error) = result {
+                            abort.store(true, Ordering::Release);
+                            return Err(error);
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    abort.store(true, Ordering::Release);
+                }
+                Err(_) => {
+                    abort.store(true, Ordering::Release);
+                    if first_error.is_none() {
+                        first_error =
+                            Some(CoreError::Internal("SDK install worker panicked".into()));
+                    }
+                }
+            }
         }
-        progress(SdkDownloadProgress {
-            package_name: pkg.name.clone(),
-            downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
-            total_bytes: pkg.size_bytes,
-            stage: SdkDownloadStage::Verifying,
-            message: None,
-        });
-        verify_sha256(&cache_file, &pkg.sha256)?;
-        if cancelled() {
-            return Err(cancelled_err());
-        }
-        progress(SdkDownloadProgress {
-            package_name: pkg.name.clone(),
-            downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
-            total_bytes: pkg.size_bytes,
-            stage: SdkDownloadStage::Extracting,
-            message: None,
-        });
-        let target = sdk_install_target(sdk_root, &pkg.api_version, &pkg.component);
-        safe_extract_archive(&cache_file, &target)?;
-        let _ = fs::remove_file(&cache_file);
-        progress(SdkDownloadProgress {
-            package_name: pkg.name.clone(),
-            downloaded_bytes: pkg.size_bytes,
-            total_bytes: pkg.size_bytes,
-            stage: SdkDownloadStage::Completed,
-            message: None,
-        });
+    });
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    if cancelled() {
+        return Err(cancelled_err());
     }
     let _ = fs::remove_dir(&staging);
     scan_installed_versions(sdk_root)
+}
+
+fn install_one_package(
+    agent: &ureq::Agent,
+    sdk_root: &Path,
+    staging: &Path,
+    pkg: &SdkPackageInfo,
+    progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+    cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> CoreResult<()> {
+    if cancelled() {
+        return Err(cancelled_err());
+    }
+    let cache_file = staging.join(safe_cache_filename(&pkg.name, &pkg.version));
+    download_to_cache(agent, pkg, &cache_file, progress, cancelled)?;
+    if cancelled() {
+        return Err(cancelled_err());
+    }
+    progress(SdkDownloadProgress {
+        package_name: pkg.name.clone(),
+        downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
+        total_bytes: pkg.size_bytes,
+        stage: SdkDownloadStage::Verifying,
+        message: None,
+    });
+    verify_sha256(&cache_file, &pkg.sha256)?;
+    if cancelled() {
+        return Err(cancelled_err());
+    }
+    progress(SdkDownloadProgress {
+        package_name: pkg.name.clone(),
+        downloaded_bytes: cache_file.metadata().map(|m| m.len()).unwrap_or(0),
+        total_bytes: pkg.size_bytes,
+        stage: SdkDownloadStage::Extracting,
+        message: None,
+    });
+    let target = sdk_install_target(sdk_root, &pkg.api_version, &pkg.component);
+    safe_extract_archive(&cache_file, &target)?;
+    let _ = fs::remove_file(&cache_file);
+    progress(SdkDownloadProgress {
+        package_name: pkg.name.clone(),
+        downloaded_bytes: pkg.size_bytes,
+        total_bytes: pkg.size_bytes,
+        stage: SdkDownloadStage::Completed,
+        message: None,
+    });
+    Ok(())
 }
 
 fn safe_cache_filename(name: &str, version: &str) -> String {
@@ -1047,8 +1125,9 @@ fn extract_tar_gz_inner(archive: &Path, staging: &Path, target_dir: &Path) -> Co
 }
 
 fn collect_zip_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
-    let entries = fs::read_dir(dir)
-        .map_err(|err| CoreError::Internal(format!("failed to read dir {}: {err}", dir.display())))?;
+    let entries = fs::read_dir(dir).map_err(|err| {
+        CoreError::Internal(format!("failed to read dir {}: {err}", dir.display()))
+    })?;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -1172,7 +1251,9 @@ pub fn uninstall_sdk_package(
         // 兼容 `<sdk>/default/openharmony/<API>` 等嵌套布局
         let mut alt = None;
         for nested in ["default/openharmony", "default", "openharmony", "hms"] {
-            let candidate = sdk_root.join(nested).join(normalize_api_version(api_version));
+            let candidate = sdk_root
+                .join(nested)
+                .join(normalize_api_version(api_version));
             if candidate.is_dir() {
                 alt = Some(candidate);
                 break;
@@ -1279,6 +1360,7 @@ fn safe_child(root: &Path, name: &str) -> CoreResult<PathBuf> {
 pub const CONFIG_KEY_INSTALL_DIR: &str = "sdk.install_dir";
 pub const CONFIG_KEY_MIRROR: &str = "sdk.mirror_url";
 pub const CONFIG_KEY_PROXY: &str = "sdk.proxy_url";
+pub const CONFIG_KEY_ACTIVE_VERSION: &str = "sdk.active_version";
 
 #[cfg(test)]
 mod tests {
@@ -1493,7 +1575,10 @@ mod tests {
         let root = temp_dir("download");
         let zip_bytes = make_zip(&[
             ("ets/oh-uni-package.json", b"{\"apiVersion\":\"14\"}"),
-            ("ets/build-tools/ets-loader/loader.js", b"module.exports={};"),
+            (
+                "ets/build-tools/ets-loader/loader.js",
+                b"module.exports={};",
+            ),
         ]);
         let hash = sha256_hex(&zip_bytes);
         // 固定端口不可预知：MockServer 支持把 /manifest 中 url 留空由客户端补全的能力，
@@ -1524,8 +1609,7 @@ mod tests {
         let progress_log = Mutex::new(Vec::new());
         let progress = |p: SdkDownloadProgress| progress_log.lock().unwrap().push(p.stage);
         let installed =
-            install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false)
-                .unwrap();
+            install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false).unwrap();
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].api_version, "API14");
         assert!(installed[0].components.contains(&SdkComponentKind::Ets));
@@ -1549,8 +1633,7 @@ mod tests {
         )
         .unwrap();
         let installed2 =
-            install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false)
-                .unwrap();
+            install_packages(&root, &packages, Some(&mirror), None, &progress, &|| false).unwrap();
         assert_eq!(installed2.len(), 1);
         assert!(
             server
@@ -1595,8 +1678,7 @@ mod tests {
         assert!(matches!(err, CoreError::ProcessFailed(_)), "{err:?}");
 
         let cancelled_err =
-            install_packages(&root, &packages, Some(&mirror), None, &|_| {}, &|| true)
-                .unwrap_err();
+            install_packages(&root, &packages, Some(&mirror), None, &|_| {}, &|| true).unwrap_err();
         assert!(matches!(cancelled_err, CoreError::ProcessFailed(_)));
         let _ = fs::remove_dir_all(&root);
     }
@@ -1608,21 +1690,30 @@ mod tests {
             (
                 "ohos-sdk/linux/ets-linux-x64-5.0.2-Release.zip",
                 &make_zip(&[
-                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"linux"}"#),
+                    (
+                        "ets/oh-uni-package.json",
+                        br#"{"apiVersion":"14","platform":"linux"}"#,
+                    ),
                     ("toolchains/hdc", b"#!/bin/sh\n"),
                 ]),
             ),
             (
                 "ohos-sdk/windows/ets-windows-x64-5.0.2-Release.zip",
                 &make_zip(&[
-                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"windows"}"#),
+                    (
+                        "ets/oh-uni-package.json",
+                        br#"{"apiVersion":"14","platform":"windows"}"#,
+                    ),
                     ("toolchains/hdc.exe", b"hdc"),
                 ]),
             ),
             (
                 "ohos-sdk/macos/ets-macos-x64-5.0.2-Release.zip",
                 &make_zip(&[
-                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"macos"}"#),
+                    (
+                        "ets/oh-uni-package.json",
+                        br#"{"apiVersion":"14","platform":"macos"}"#,
+                    ),
                     ("toolchains/hdc", b"hdc-mac"),
                 ]),
             ),
@@ -1639,11 +1730,7 @@ mod tests {
                 format!("{hash}\n").into_bytes(),
                 200,
             ),
-            (
-                format!("/5.0.2-Release/{archive}"),
-                tar_bytes.clone(),
-                200,
-            ),
+            (format!("/5.0.2-Release/{archive}"), tar_bytes.clone(), 200),
         ]);
         let base = server.url("/").trim_end_matches('/').to_owned();
         let packages = fetch_packages(&root, Some(&base), None, &[]).unwrap();
@@ -1665,8 +1752,7 @@ mod tests {
                 .components
                 .contains(&SdkComponentKind::Toolchains)
         );
-        let manifest =
-            fs::read_to_string(root.join("API14/ets/oh-uni-package.json")).unwrap();
+        let manifest = fs::read_to_string(root.join("API14/ets/oh-uni-package.json")).unwrap();
         assert!(
             manifest.contains(&format!("\"platform\":\"{}\"", mirror_platform_label())),
             "{manifest}"

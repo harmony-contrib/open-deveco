@@ -667,7 +667,9 @@ fn sdk_progress_banner() -> impl IntoElement {
                                 };
                                 let stage = match p.stage {
                                     open_deveco_core::SdkDownloadStage::Queued => "queued",
-                                    open_deveco_core::SdkDownloadStage::Downloading => "downloading",
+                                    open_deveco_core::SdkDownloadStage::Downloading => {
+                                        "downloading"
+                                    }
                                     open_deveco_core::SdkDownloadStage::Verifying => "verifying",
                                     open_deveco_core::SdkDownloadStage::Extracting => "extracting",
                                     open_deveco_core::SdkDownloadStage::Completed => "completed",
@@ -725,12 +727,11 @@ fn sdk_installed_group() -> impl IntoElement {
             },
         ))
         .child(
-            view()
-                .w_full()
-                .flex_col()
-                .gap_1p5()
-                .children(store::sdk_installed().into_iter().enumerate().map(
-                    |(_idx, version)| {
+            view().w_full().flex_col().gap_1p5().children(
+                store::sdk_installed()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(_idx, version)| {
                         let api = version.api_version.clone();
                         let components: Vec<String> = version
                             .components
@@ -772,13 +773,61 @@ fn sdk_installed_group() -> impl IntoElement {
                                         .text_color(move || theme().muted_foreground),
                                     ),
                             )
-                            .child(secondary_icon_button(
-                                Lucide::Trash,
-                                tr("settings.sdk_uninstall"),
-                                move || store::uninstall_sdk_version(api.clone()),
-                            ))
-                    },
-                )),
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(when(
+                                        {
+                                            let api = api.clone();
+                                            move || {
+                                                store::sdk_active_version().is_some_and(|active| {
+                                                    active.eq_ignore_ascii_case(&api)
+                                                })
+                                            }
+                                        },
+                                        || {
+                                            text(tr("settings.sdk_active"))
+                                                .text_size(px(11.5))
+                                                .text_color(|| crate::theme::SUCCESS)
+                                        },
+                                    ))
+                                    .child(when(
+                                        {
+                                            let api = api.clone();
+                                            move || {
+                                                !store::sdk_active_version().is_some_and(|active| {
+                                                    active.eq_ignore_ascii_case(&api)
+                                                })
+                                            }
+                                        },
+                                        {
+                                            let api = api.clone();
+                                            move || {
+                                                secondary_icon_button(
+                                                    Lucide::Check,
+                                                    tr("settings.sdk_set_active"),
+                                                    {
+                                                        let api = api.clone();
+                                                        move || {
+                                                            store::set_active_sdk_version(
+                                                                api.clone(),
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    ))
+                                    .child(secondary_icon_button(
+                                        Lucide::Trash,
+                                        tr("settings.sdk_uninstall"),
+                                        move || store::uninstall_sdk_version(api.clone()),
+                                    )),
+                            )
+                    }),
+            ),
         )
 }
 
@@ -834,79 +883,107 @@ fn sdk_packages_group() -> impl IntoElement {
             view()
                 .w_full()
                 .flex_col()
-                .gap_1p5()
-                .children(store::sdk_packages().into_iter().enumerate().map(
-                    |(idx, pkg)| {
-                        let name = pkg.name.clone();
-                        let selected = store::sdk_is_selected(&name);
-                        let label = format!(
-                            "{} · {} · {} · {} · {}",
-                            pkg.api_version,
-                            pkg.component.label(),
-                            pkg.version,
-                            pkg.platform,
-                            pkg.size_bytes
-                        );
-                        let status = if pkg.installed {
-                            nsh_core::t!("settings.sdk_installed").to_owned()
-                        } else {
-                            nsh_core::t!("settings.sdk_not_installed").to_owned()
-                        };
-                        let _ = idx;
-                        nsh_base::button()
-                            .selected(selected)
-                            .on_press(move || store::toggle_sdk_selected(name.clone()))
-                            .w_full()
-                            .min_w(px(0.0))
-                            .px_2p5()
-                            .py_2()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .rounded(move || theme().radius)
-                            .bg(move || {
-                                if selected {
-                                    theme().accent
-                                } else {
-                                    theme().card
-                                }
-                            })
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        text(SharedString::from(pkg.name.clone()))
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(
-                                        text(SharedString::from(label))
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                text(SharedString::from(status))
-                                    .text_size(px(11.5))
-                                    .text_color(move || {
-                                        if pkg.installed {
-                                            crate::theme::SUCCESS
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    }),
-                            )
-                    },
-                )),
+                .gap_2p5()
+                .children(sdk_package_groups().into_iter().map(|(api, packages)| {
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            text(SharedString::from(api))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .children(packages.into_iter().map(sdk_package_row))
+                })),
+        )
+}
+
+fn sdk_package_groups() -> Vec<(String, Vec<open_deveco_core::SdkPackageInfo>)> {
+    let mut groups: std::collections::BTreeMap<String, Vec<open_deveco_core::SdkPackageInfo>> =
+        std::collections::BTreeMap::new();
+    for pkg in store::sdk_packages() {
+        groups.entry(pkg.api_version.clone()).or_default().push(pkg);
+    }
+    let mut out: Vec<_> = groups.into_iter().collect();
+    out.reverse();
+    out
+}
+
+fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
+    let name = pkg.name.clone();
+    let selected = store::sdk_is_selected(&name);
+    let component_label = if pkg.component == open_deveco_core::SdkComponentKind::Bundle {
+        open_deveco_core::SdkComponentKind::ALL
+            .iter()
+            .map(|component| component.label())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    } else {
+        pkg.component.label().to_owned()
+    };
+    let label = format!(
+        "{} · {} · {} · {} B",
+        component_label, pkg.version, pkg.platform, pkg.size_bytes
+    );
+    let status = if pkg.installed {
+        nsh_core::t!("settings.sdk_installed").to_owned()
+    } else {
+        nsh_core::t!("settings.sdk_not_installed").to_owned()
+    };
+    nsh_base::button()
+        .selected(selected)
+        .on_press(move || store::toggle_sdk_selected(name.clone()))
+        .w_full()
+        .min_w(px(0.0))
+        .px_2p5()
+        .py_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .rounded(move || theme().radius)
+        .bg(move || {
+            if selected {
+                theme().accent
+            } else {
+                theme().card
+            }
+        })
+        .border_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    text(SharedString::from(pkg.name.clone()))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    text(SharedString::from(label))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(
+            text(SharedString::from(status))
+                .text_size(px(11.5))
+                .text_color(move || {
+                    if pkg.installed {
+                        crate::theme::SUCCESS
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
         )
 }
 

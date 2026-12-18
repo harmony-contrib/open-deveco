@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use open_deveco_core::{
     CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig, OhpmDepScope,
     OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion,
-    SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -438,7 +438,6 @@ impl ProjectService for ProjectManager {
     }
 }
 
-
 impl open_deveco_core::SdkService for ProjectManager {
     fn name(&self) -> &'static str {
         "sdk-manager(scan+download+verify+extract)"
@@ -467,7 +466,9 @@ impl open_deveco_core::SdkService for ProjectManager {
         progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
         cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> CoreResult<Vec<SdkInstalledVersion>> {
-        sdk_manager::install_packages(sdk_root, packages, mirror_url, proxy_url, progress, cancelled)
+        sdk_manager::install_packages(
+            sdk_root, packages, mirror_url, proxy_url, progress, cancelled,
+        )
     }
 
     fn uninstall_sdk_package(
@@ -481,19 +482,30 @@ impl open_deveco_core::SdkService for ProjectManager {
 
     fn load_sdk_manager_config(&self) -> CoreResult<SdkManagerConfig> {
         Ok(SdkManagerConfig {
-            install_dir: self.db.load_setting_pub(sdk_manager::CONFIG_KEY_INSTALL_DIR)?,
+            install_dir: self
+                .db
+                .load_setting_pub(sdk_manager::CONFIG_KEY_INSTALL_DIR)?,
             mirror_url: self.db.load_setting_pub(sdk_manager::CONFIG_KEY_MIRROR)?,
             proxy_url: self.db.load_setting_pub(sdk_manager::CONFIG_KEY_PROXY)?,
+            active_version: self
+                .db
+                .load_setting_pub(sdk_manager::CONFIG_KEY_ACTIVE_VERSION)?,
         })
     }
 
     fn save_sdk_manager_config(&self, config: &SdkManagerConfig) -> CoreResult<()> {
-        self.db
-            .save_setting_pub(sdk_manager::CONFIG_KEY_INSTALL_DIR, config.install_dir.as_deref())?;
+        self.db.save_setting_pub(
+            sdk_manager::CONFIG_KEY_INSTALL_DIR,
+            config.install_dir.as_deref(),
+        )?;
         self.db
             .save_setting_pub(sdk_manager::CONFIG_KEY_MIRROR, config.mirror_url.as_deref())?;
         self.db
-            .save_setting_pub(sdk_manager::CONFIG_KEY_PROXY, config.proxy_url.as_deref())
+            .save_setting_pub(sdk_manager::CONFIG_KEY_PROXY, config.proxy_url.as_deref())?;
+        self.db.save_setting_pub(
+            sdk_manager::CONFIG_KEY_ACTIVE_VERSION,
+            config.active_version.as_deref(),
+        )
     }
 
     fn cancel_sdk_task(&self) -> CoreResult<()> {
@@ -745,7 +757,8 @@ mod tests {
         let api = sdk_root.join("API12");
         fs::create_dir_all(api.join("ets")).unwrap();
         fs::create_dir_all(api.join("toolchains")).unwrap();
-        let scanned = open_deveco_core::SdkService::scan_installed_versions(&pm, &sdk_root).unwrap();
+        let scanned =
+            open_deveco_core::SdkService::scan_installed_versions(&pm, &sdk_root).unwrap();
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].api_version, "API12");
 
@@ -753,6 +766,7 @@ mod tests {
             install_dir: Some(sdk_root.display().to_string()),
             mirror_url: Some("https://example.com/sdk-manifest.json".into()),
             proxy_url: Some("http://127.0.0.1:7890".into()),
+            active_version: Some("API12".into()),
         };
         open_deveco_core::SdkService::save_sdk_manager_config(&pm, &config).unwrap();
         let loaded = open_deveco_core::SdkService::load_sdk_manager_config(&pm).unwrap();

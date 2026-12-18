@@ -104,6 +104,28 @@ impl ArkPreviewService {
 
     /// 探测 `toolchain.sdk_path` 下是否存在 `rich_previewer` 或 `lite_previewer`。
     pub fn detect_previewer(toolchain: &ToolchainSettings) -> Option<PathBuf> {
+        if let Some(explicit) = toolchain
+            .previewer_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let path = Path::new(explicit);
+            if path.is_file() {
+                return Some(path.to_path_buf());
+            }
+            for name in [
+                "rich_previewer",
+                "rich_previewer.exe",
+                "lite_previewer",
+                "lite_previewer.exe",
+            ] {
+                let candidate = path.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
         let sdk = toolchain
             .sdk_path
             .as_deref()

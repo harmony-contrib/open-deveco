@@ -40,9 +40,9 @@ pub use editor::*;
 pub(crate) use lsp::refactor;
 pub use lsp::*;
 pub use ohpm::*;
+pub(crate) use plugin::{plugin_file, split_file_index};
 #[cfg(test)]
 pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
-pub(crate) use plugin::{plugin_file, split_file_index};
 pub use project::*;
 pub(crate) use requests::{cancel_annotations, request_annotations};
 pub use sdk::*;
@@ -368,6 +368,7 @@ pub(super) struct IdeState {
     sdk_notice: Option<SharedString>,
     sdk_mirror_url: String,
     sdk_proxy_url: String,
+    sdk_active_version: Option<String>,
 }
 
 pub(super) enum BuildJobKind {
@@ -452,7 +453,9 @@ impl Default for IdeState {
             || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
             || toolchain.node_path.is_none()
-            || toolchain.java_home.is_none())
+            || toolchain.java_home.is_none()
+            || toolchain.ndk_path.is_none()
+            || toolchain.previewer_path.is_none())
             && let Ok(detected) = services.project.detect_toolchain_settings()
         {
             if toolchain.sdk_path.is_none() {
@@ -472,6 +475,12 @@ impl Default for IdeState {
             }
             if toolchain.java_home.is_none() {
                 toolchain.java_home = detected.java_home;
+            }
+            if toolchain.ndk_path.is_none() {
+                toolchain.ndk_path = detected.ndk_path;
+            }
+            if toolchain.previewer_path.is_none() {
+                toolchain.previewer_path = detected.previewer_path;
             }
         }
         services.device.configure_toolchain(&toolchain);
@@ -626,6 +635,7 @@ impl Default for IdeState {
             sdk_notice: None,
             sdk_mirror_url: String::new(),
             sdk_proxy_url: String::new(),
+            sdk_active_version: None,
         }
     }
 }

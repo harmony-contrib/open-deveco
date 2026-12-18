@@ -132,6 +132,14 @@ pub(crate) fn start_arkts(
 
 pub fn find_clangd_binary(toolchain: &ToolchainSettings) -> Option<(PathBuf, Vec<String>)> {
     let mut directories = Vec::new();
+    if let Some(ndk) = toolchain
+        .ndk_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        directories.push(Path::new(ndk).join("llvm/bin"));
+    }
     if let Some(sdk) = sdk_directories(toolchain) {
         for dir in [
             "native",

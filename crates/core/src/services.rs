@@ -566,7 +566,6 @@ pub trait LanguageToolchainService: Send + Sync {
     }
 }
 
-
 /// SDK Manager 抽象接口（由 `crates/project` 的 `sdk_manager` 实现）。
 pub trait SdkService: Send + Sync {
     fn name(&self) -> &'static str;

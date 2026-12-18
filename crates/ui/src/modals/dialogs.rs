@@ -1823,12 +1823,7 @@ mod tests {
         ) -> CoreResult<Vec<SdkInstalledVersion>> {
             self.scan_installed_versions(root)
         }
-        fn uninstall_sdk_package(
-            &self,
-            _: &Path,
-            _: &str,
-            _: Option<&str>,
-        ) -> CoreResult<()> {
+        fn uninstall_sdk_package(&self, _: &Path, _: &str, _: Option<&str>) -> CoreResult<()> {
             Ok(())
         }
     }

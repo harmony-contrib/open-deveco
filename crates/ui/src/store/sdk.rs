@@ -1,11 +1,11 @@
 //! SDK Manager 状态仓库：本地版本扫描、在线清单、勾选安装、实时进度与取消、
 //! 工程缺失 SDK 提示与安装后工具链联动。
 
+use open_deveco_core::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, OnceLock};
-use open_deveco_core::*;
 
 use crate::services::app_services;
 
@@ -68,6 +68,10 @@ pub fn set_sdk_proxy_url(url: String) {
     state().update(|s| s.sdk_proxy_url = url);
 }
 
+pub fn sdk_active_version() -> Option<String> {
+    state().with(|s| s.sdk_active_version.clone())
+}
+
 pub fn sdk_root() -> PathBuf {
     state().with(|s| {
         s.toolchain_draft
@@ -81,7 +85,7 @@ pub fn sdk_root() -> PathBuf {
 
 fn persist_sdk_config() {
     let services = app_services();
-    let (mirror, proxy, root) = state().with(|s| {
+    let (mirror, proxy, root, active) = state().with(|s| {
         (
             s.sdk_mirror_url.trim().to_owned(),
             s.sdk_proxy_url.trim().to_owned(),
@@ -89,12 +93,14 @@ fn persist_sdk_config() {
                 .sdk_path
                 .clone()
                 .or_else(|| s.toolchain.sdk_path.clone()),
+            s.sdk_active_version.clone(),
         )
     });
     let config = SdkManagerConfig {
         install_dir: root,
         mirror_url: (!mirror.is_empty()).then_some(mirror),
         proxy_url: (!proxy.is_empty()).then_some(proxy),
+        active_version: active,
     };
     let _ = services.sdk.save_sdk_manager_config(&config);
 }
@@ -111,6 +117,7 @@ pub fn open_sdk_manager() {
             }
             s.sdk_mirror_url = config.mirror_url.unwrap_or_default();
             s.sdk_proxy_url = config.proxy_url.unwrap_or_default();
+            s.sdk_active_version = config.active_version;
         });
     }
     refresh_sdk_installed();
@@ -123,8 +130,15 @@ pub fn refresh_sdk_installed() {
     let root = sdk_root();
     match services.sdk.scan_installed_versions(&root) {
         Ok(installed) => {
+            let active = state().with(|s| s.sdk_active_version.clone());
+            let active = active.filter(|version| {
+                installed
+                    .iter()
+                    .any(|item| item.api_version.eq_ignore_ascii_case(version))
+            });
             state().update(|s| {
                 s.sdk_installed = installed;
+                s.sdk_active_version = active;
                 s.sdk_busy = false;
                 s.sdk_notice = None;
                 s.status_message = StatusText::Key("status.sdk_scanned");
@@ -358,12 +372,113 @@ fn extract_api_number(raw: &str) -> Option<String> {
     (!digits.is_empty()).then_some(digits)
 }
 
-/// 安装完成后刷新工具链（sdk/hdc 等自动回填并同步 Device/LSP）。
-fn apply_installed_toolchain() {
+/// 切换当前使用的已安装 API 版本，并回填 HDC / Previewer / NDK 路径到工具链。
+pub fn set_active_sdk_version(api_version: String) {
+    let Some(version) = sdk_installed()
+        .into_iter()
+        .find(|item| item.api_version.eq_ignore_ascii_case(&api_version))
+    else {
+        return;
+    };
     let services = app_services();
     let root = sdk_root();
+    state().update(|s| s.sdk_active_version = Some(version.api_version.clone()));
+    persist_sdk_config();
     let mut toolchain = state().with(|s| s.toolchain.clone());
-    if toolchain.sdk_path.is_none() {
+    apply_version_paths(&mut toolchain, &root, &version);
+    let _ = services.project.save_toolchain_settings(&toolchain);
+    services.device.configure_toolchain(&toolchain);
+    let workspace_root = state().with(|s| s.project.root.clone());
+    services
+        .lsp
+        .configure_workspace(&workspace_root, &toolchain);
+    state().update(|s| {
+        s.toolchain = toolchain.clone();
+        s.toolchain_draft = toolchain;
+        s.status_message = StatusText::Custom(
+            format!(
+                "{} {}",
+                nsh_core::t!("status.sdk_activated"),
+                version.api_version
+            )
+            .into(),
+        );
+    });
+}
+
+fn apply_version_paths(
+    toolchain: &mut ToolchainSettings,
+    root: &std::path::Path,
+    version: &SdkInstalledVersion,
+) {
+    toolchain.sdk_path = Some(root.display().to_string());
+    let hdc_names: &[&str] = if cfg!(target_os = "windows") {
+        &["hdc.exe", "hdc"]
+    } else {
+        &["hdc", "hdc.exe"]
+    };
+    let toolchains_dir = version.root.join("toolchains");
+    for name in hdc_names {
+        let candidate = toolchains_dir.join(name);
+        if candidate.is_file() {
+            toolchain.hdc_path = Some(candidate.display().to_string());
+            break;
+        }
+    }
+    for rel in ["previewer", "previewer/common/bin", "ide/tools/previewer"] {
+        let candidate = version.root.join(rel);
+        if candidate.is_dir() {
+            toolchain.previewer_path = Some(candidate.display().to_string());
+            break;
+        }
+    }
+    for rel in ["native", "default/openharmony/native"] {
+        let candidate = version.root.join(rel);
+        if candidate.is_dir() {
+            toolchain.ndk_path = Some(candidate.display().to_string());
+            break;
+        }
+    }
+}
+
+fn api_level(api_version: &str) -> u32 {
+    let digits: String = api_version
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// 安装完成后刷新工具链（SDK 根目录及当前版本的 hdc/previewer/NDK 路径）并同步 Device/LSP。
+fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
+    let services = app_services();
+    let root = sdk_root();
+    let active = state()
+        .with(|s| s.sdk_active_version.clone())
+        .filter(|active| {
+            installed
+                .iter()
+                .any(|version| version.api_version.eq_ignore_ascii_case(active))
+        })
+        .or_else(|| {
+            installed
+                .iter()
+                .max_by_key(|version| api_level(&version.api_version))
+                .map(|version| version.api_version.clone())
+        });
+    if let Some(active) = active.as_deref() {
+        state().update(|s| s.sdk_active_version = Some(active.to_owned()));
+        persist_sdk_config();
+    }
+    let mut toolchain = state().with(|s| s.toolchain.clone());
+    if let Some(version) = active.as_deref().and_then(|active| {
+        installed
+            .iter()
+            .find(|version| version.api_version.eq_ignore_ascii_case(active))
+    }) {
+        apply_version_paths(&mut toolchain, &root, version);
+    } else if toolchain.sdk_path.is_none() {
         toolchain.sdk_path = Some(root.display().to_string());
     }
     if let Ok(detected) = services.project.detect_toolchain_settings() {
@@ -385,11 +500,19 @@ fn apply_installed_toolchain() {
         if toolchain.java_home.is_none() {
             toolchain.java_home = detected.java_home;
         }
+        if toolchain.ndk_path.is_none() {
+            toolchain.ndk_path = detected.ndk_path;
+        }
+        if toolchain.previewer_path.is_none() {
+            toolchain.previewer_path = detected.previewer_path;
+        }
     }
     let _ = services.project.save_toolchain_settings(&toolchain);
     services.device.configure_toolchain(&toolchain);
     let workspace_root = state().with(|s| s.project.root.clone());
-    services.lsp.configure_workspace(&workspace_root, &toolchain);
+    services
+        .lsp
+        .configure_workspace(&workspace_root, &toolchain);
     state().update(|s| {
         s.toolchain = toolchain.clone();
         s.toolchain_draft = toolchain;
@@ -458,7 +581,7 @@ pub fn poll_sdk_events() {
                     s.sdk_selected.clear();
                     s.status_message = StatusText::Key("status.sdk_install_done");
                 });
-                apply_installed_toolchain();
+                apply_installed_toolchain(&sdk_installed());
                 check_current_project_sdk();
             }
             Err(err) => {

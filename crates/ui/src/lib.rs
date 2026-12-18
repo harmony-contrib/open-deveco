@@ -109,9 +109,9 @@ fn root_content() -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use std::sync::Arc;
 
     use super::*;
 
@@ -255,7 +255,9 @@ mod tests {
     #[component]
     fn TypingHighlightProbe() -> impl IntoElement {
         let mut services = crate::services::app_services();
-        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(services.plugins.clone()));
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
         crate::services::set_app_services(services);
         crate::highlighter::register_ide_languages();
         crate::theme::apply_ide_theme();
@@ -264,9 +266,7 @@ mod tests {
         crate::store::seed_plugin_editor_arkts(
             "import { common } from \"@kit.AbilityKit\";\nimport { KeyboardAvoidMode } from \"@kit.ArkUI\";\n",
         );
-        view()
-            .size_full()
-            .child(crate::editor::editor_pane())
+        view().size_full().child(crate::editor::editor_pane())
     }
 
     #[test]
@@ -279,10 +279,8 @@ mod tests {
         app.wait_for("text:/KeyboardAvoidMode/")
             .map_err(|e| e.to_string())?;
         let editor_label = "label:代码编辑器";
-        app.type_text(editor_label, "")
-            .map_err(|e| e.to_string())?;
-        app.press_key("ctrl+home")
-            .map_err(|e| e.to_string())?;
+        app.type_text(editor_label, "").map_err(|e| e.to_string())?;
+        app.press_key("ctrl+home").map_err(|e| e.to_string())?;
         let inserted = "import { AbilityResult } from '@ohos.app.ability.common';\n";
         for ch in inserted.chars() {
             let mut buf = [0u8; 4];

@@ -1209,9 +1209,11 @@ fn status_bar() -> impl IntoElement {
                             .gap_1()
                             .rounded(px(3.0))
                             .hover(|s| s.bg(move || theme().accent))
-                            .child(lucide_icon(Lucide::TriangleExclamationPoint, 11.5, move || {
-                                color(crate::theme::WARNING)
-                            }))
+                            .child(lucide_icon(
+                                Lucide::TriangleExclamationPoint,
+                                11.5,
+                                move || color(crate::theme::WARNING),
+                            ))
                             .child(
                                 text(move || store::sdk_notice().unwrap_or_default())
                                     .max_w(px(240.0))
@@ -1337,6 +1339,8 @@ mod tests {
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1060.0), px(720.0));
         let mut app = Headless::start(config).expect("start sdk settings");
+        app.wait_for("主菜单")?;
+        app.press("主菜单")?;
         app.wait_for("文件")?;
         app.press("文件")?;
         app.press("SDK 管理...")?;

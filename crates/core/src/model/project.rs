@@ -64,6 +64,8 @@ pub struct ToolchainSettings {
     pub hdc_path: Option<String>,
     pub node_path: Option<String>,
     pub java_home: Option<String>,
+    pub ndk_path: Option<String>,
+    pub previewer_path: Option<String>,
 }
 
 /// 持久化在本地数据库中的最近项目记录。
@@ -239,7 +241,6 @@ pub struct OhpmSearchResult {
     pub rows: Vec<OhpmRegistryPackage>,
 }
 
-
 /// OpenHarmony SDK 组件类别（对应 DevEco Studio SDK Manager 分组）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SdkComponentKind {
@@ -283,7 +284,7 @@ impl SdkComponentKind {
             Self::Toolchains => "Toolchains",
             Self::Previewer => "Previewer",
             Self::Cangjie => "Cangjie",
-            Self::Bundle => "OpenHarmony SDK",
+            Self::Bundle => "OpenHarmony SDK (all components)",
         }
     }
 
@@ -368,6 +369,8 @@ pub struct SdkManagerConfig {
     pub install_dir: Option<String>,
     pub mirror_url: Option<String>,
     pub proxy_url: Option<String>,
+    /// 当前选中的已安装 API 版本（用于工具链/HDC/NDK/Previewer 路径切换）。
+    pub active_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

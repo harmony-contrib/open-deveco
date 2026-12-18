@@ -28,6 +28,6 @@ pub use project::{
     LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
     ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
-    SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };

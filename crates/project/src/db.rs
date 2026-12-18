@@ -171,6 +171,8 @@ impl ProjectDb {
                 "toolchain.hdc_path" => settings.hdc_path = clean,
                 "toolchain.node_path" => settings.node_path = clean,
                 "toolchain.java_home" => settings.java_home = clean,
+                "toolchain.ndk_path" => settings.ndk_path = clean,
+                "toolchain.previewer_path" => settings.previewer_path = clean,
                 _ => {}
             }
         }
@@ -186,6 +188,8 @@ impl ProjectDb {
             ("toolchain.hdc_path", &settings.hdc_path),
             ("toolchain.node_path", &settings.node_path),
             ("toolchain.java_home", &settings.java_home),
+            ("toolchain.ndk_path", &settings.ndk_path),
+            ("toolchain.previewer_path", &settings.previewer_path),
         ];
         for (key, value) in pairs {
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {

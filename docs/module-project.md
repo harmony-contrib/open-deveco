@@ -43,9 +43,10 @@
 - **SDK Manager（`sdk_manager.rs`）**：
   - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；
   - `fetch_packages` 默认访问 `https://repo.huaweicloud.com/openharmony/os` 目录索引，并行探测 `-Release`/`-LTS` 版本目录下的 `ohos-sdk-windows_linux-public.tar.gz`（macOS 为 `ohos-sdk-mac-public.tar.gz`）与 `.sha256` 生成整包条目（`SdkComponentKind::Bundle`）；传入以 `.json` 结尾的地址时仍兼容 JSON 清单（`packages` / `items` 数组）并解析相对 URL；
-  - `install_packages` 将文件缓存到 `<sdk_root>/.sdk-downloads`，以 `Range` 续传，校验 SHA-256 后安全解压：整包 `.tar.gz` 解出当前平台组件 `.zip` 并安装到 `<sdk_root>/<APIxx>`，单组件 `.zip` 仍安装到 `<sdk_root>/<APIxx>/<component>`；逐条检查绝对路径/`..`/符号链接/空条目与解压总量上限，保留可执行权限位并在完成后删除缓存；
-  - `uninstall_sdk_package` 支持按组件或整个 API 版本目录卸载；配置通过 SQLite `settings` 表键 `sdk.install_dir` / `sdk.mirror_url` / `sdk.proxy_url` 持久化；
-  - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消。
+  - `install_packages` 将文件缓存到 `<sdk_root>/.sdk-downloads`，以最多 2 个并发工作线程下载（失败或取消时中止其余任务），`Range` 续传，校验 SHA-256 后安全解压：整包 `.tar.gz` 解出当前平台组件 `.zip` 并安装到 `<sdk_root>/<APIxx>`，单组件 `.zip` 仍安装到 `<sdk_root>/<APIxx>/<component>`；逐条检查绝对路径/`..`/符号链接/空条目与解压总量上限，保留可执行权限位并在完成后删除缓存；
+  - `uninstall_sdk_package` 支持按组件或整个 API 版本目录卸载；配置通过 SQLite `settings` 表键 `sdk.install_dir` / `sdk.mirror_url` / `sdk.proxy_url` / `sdk.active_version` 持久化；
+  - `detect_toolchain_settings` 递归扫描 SDK 根目录下的 `API*` 版本（优先最新版本），自动回填 `hdc`、`ndk_path`、`previewer_path` 以及 `toolchains` 搜索路径；`ToolchainSettings` 持久化新增 `ndk_path` / `previewer_path`；
+  - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消、版本化 SDK 工具链探测。
 
 - **测试命令**：`cargo test -p open-deveco-project -j 1`
 

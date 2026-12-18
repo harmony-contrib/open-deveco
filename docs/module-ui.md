@@ -45,7 +45,7 @@
 
 [设置窗口](../crates/ui/src/windows/settings.rs) 可从 macOS 应用菜单、窗口内文件菜单、齿轮或 `Mod+,` 打开。左侧筛选外观与行为、插件、SDK 与工具链、SDK 管理和日志，右侧面板独立滚动。工具链页的「应用」保留当前窗口，取消只放弃未应用的修改。语言和主题即时生效，插件设置在保存或重置后生效。
 
-**SDK Manager 页签**：`SDK 管理` 页由 [store/sdk.rs](../crates/ui/src/store/sdk.rs) 驱动，提供 SDK 根目录选择、镜像源根地址（留空默认华为云 OpenHarmony 镜像目录，也可填 JSON 清单地址）、可选 HTTP 代理、已安装 API 版本与组件/磁盘占用列表（支持卸载）、在线整包/组件包勾选列表（默认安装全部缺失项）、实时下载/校验/解压进度条与取消按钮；安装完成后自动回填 SDK/HDC 等工具链并同步 `DeviceService` / `LspService`。打开工程时会扫描本地已安装版本，若 `build-profile.json5` 的 `compileSdkVersion` 对应版本缺失，在状态栏显示提示并点击直达 SDK Manager。文件菜单的「SDK 管理…」与 macOS 应用菜单的「SDK 管理…」直达该页；工具菜单的「SDK 与工具链设置…」打开工具链路径页。
+**SDK Manager 页签**：`SDK 管理` 页由 [store/sdk.rs](../crates/ui/src/store/sdk.rs) 驱动，提供 SDK 根目录选择、镜像源根地址（留空默认华为云 OpenHarmony 镜像目录，也可填 JSON 清单地址）、可选 HTTP 代理、已安装 API 版本与组件/磁盘占用列表（支持「设为当前版本」切换及卸载）、按 API 版本分组的在线包勾选列表（默认安装全部缺失项）、实时下载/校验/解压进度条与取消按钮；安装或切换当前版本后自动回填 SDK 根目录及该版本的 HDC / Previewer / NDK 路径并同步 `DeviceService` / `LspService`。打开工程时会扫描本地已安装版本，若 `build-profile.json5` 的 `compileSdkVersion` 对应版本缺失，在状态栏显示提示并点击直达 SDK Manager。文件菜单的「SDK 管理…」与 macOS 应用菜单的「SDK 管理…」直达该页；工具菜单的「SDK 与工具链设置…」打开工具链路径页。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 共用 30 px 居中标题栏。设备管理用单行列表显示连接状态和当前目标。OHPM 在顶部切换模块和依赖作用域，左右两栏分别用于检索与管理依赖。学习与诊断在独立窗口中展示，保留当前工程和编辑器。
 
