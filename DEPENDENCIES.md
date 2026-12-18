@@ -112,7 +112,7 @@
 
 | 组件 | 所需工具 / 库 | 来源 | 职责 | 集成方式 |
 | :--- | :--- | :--- | :--- | :--- |
-| **SDK 下载与版本管理** | `ohosvscode/sdk-downloader`（或 Rust 自研下载器） | `ohosvscode` | 断点续传下载 OpenHarmony SDK、API 版本切换、`ets.sdkPath` 管理 | OpenHarmony SDK 可开源获取；当前支持本地自动探测与路径浏览校验，**内置下载器与 HarmonyOS NEXT 闭源 SDK 见第 4 节** |
+| **SDK 下载与版本管理** | 自研 Rust `sdk_manager`（`ureq` 3 + `sha2` + `zip` + `tar` + `flate2`）参考 `ohosvscode/sdk-downloader` | 自研 / `ohosvscode` | 本地多 API 版本/组件扫描、华为云镜像版本目录与 `.sha256` 探测（兼容自定义 JSON 清单）、Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 整包与嵌套组件防路径穿越安全解压、卸载与工具链回填 | **已集成**（`crates/project/src/sdk_manager.rs` + `crates/ui` SDK Manager 页签）；HarmonyOS NEXT 闭源 SDK 仅支持指向本机已有 DevEco Studio SDK 目录 |
 | **构建任务编排** | @ohos-rs/arkdown | richerfu/arkdown | 通过 CLI 独立进程执行 check、build 和 clean | 已集成 |
 | **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Arkdown 内部自动调用） | SDK 自带二进制 |

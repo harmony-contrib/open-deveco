@@ -51,6 +51,7 @@ pub enum SettingsPage {
     Appearance,
     Plugins,
     Toolchains,
+    Sdk,
     Logging,
 }
 
@@ -78,6 +79,10 @@ pub fn open_plugin_settings() {
 
 pub fn open_toolchain_settings() {
     select_settings_page(SettingsPage::Toolchains);
+}
+
+pub fn open_sdk_settings() {
+    super::sdk::open_sdk_manager();
 }
 
 pub fn toolchain_changed() -> bool {

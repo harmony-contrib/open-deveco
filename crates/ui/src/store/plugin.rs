@@ -32,3 +32,14 @@ pub(crate) fn seed_plugin_editor() {
         s.active_file_index = Some(0);
     });
 }
+
+#[cfg(test)]
+pub(crate) fn seed_plugin_editor_arkts(content: &str) {
+    seed_plugin_editor();
+    let content: nsh_core::prelude::SharedString = content.to_owned().into();
+    state().update(move |s| {
+        if let Some(file) = s.files.first_mut() {
+            file.content = Some(content);
+        }
+    });
+}

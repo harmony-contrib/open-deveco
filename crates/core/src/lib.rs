@@ -32,16 +32,17 @@ pub use model::{
     PreviewInputEvent, PreviewNode, PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState,
     PreviewTarget, PreviewUpdate, ProductSigning, ProfileHotspot, ProfileReport, ProfileSampleKind,
     ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    RunConfiguration, RunConfigurations, Sanitizer, SignatureHelp, SignatureInfo,
-    SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint, TextEdit,
-    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
+    RunConfiguration, RunConfigurations, Sanitizer, SdkComponentKind, SdkDownloadProgress,
+    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
+    SignatureInfo, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
+    TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
     WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, LanguageToolchainService, LogService,
-    LspService, PreviewService, ProfilerService, ProjectService, RemoteSigner, SigningProvider,
-    TerminalService,
+    LspService, PreviewService, ProfilerService, ProjectService, RemoteSigner, SdkService,
+    SigningProvider, TerminalService,
 };
 
 #[cfg(all(test, feature = "ide"))]

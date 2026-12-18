@@ -128,6 +128,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.new_project"), store::create_project_stub).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
+                menu_action(tr("menu.sdk_manager"), store::open_sdk_settings).into_element(),
                 menu_action(
                     tr("signing.structure"),
                     crate::windows::signing::open_structure,
@@ -1412,6 +1413,34 @@ fn status_bar() -> impl IntoElement {
                                 ),
                         ),
                 )
+                .child(when(
+                    move || store::sdk_notice().is_some(),
+                    || {
+                        nsh_base::button()
+                            .on_press(store::open_sdk_manager)
+                            .h(px(18.0))
+                            .px_1p5()
+                            .flex_shrink_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .rounded(px(3.0))
+                            .hover(|s| s.bg(move || theme().accent))
+                            .child(lucide_icon(
+                                Lucide::TriangleExclamationPoint,
+                                11.5,
+                                move || color(crate::theme::WARNING),
+                            ))
+                            .child(
+                                text(move || store::sdk_notice().unwrap_or_default())
+                                    .max_w(px(240.0))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().foreground),
+                            )
+                    },
+                ))
                 .child(crate::plugins::command_menu("statusBar"))
                 .child(when(
                     || store::build_busy() || store::devices_refreshing(),
@@ -1518,6 +1547,24 @@ mod tests {
         app.clear("id:settings-search")?;
         app.press("日志")?;
         app.wait_for("日志文件记录等级")?;
+        app.press("关闭")?;
+        app.wait_for_gone("id:settings-search", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn file_menu_opens_sdk_settings_page() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SettingsHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1060.0), px(720.0));
+        let mut app = Headless::start(config).expect("start sdk settings");
+        app.wait_for("主菜单")?;
+        app.press("主菜单")?;
+        app.wait_for("文件")?;
+        app.press("文件")?;
+        app.press("SDK 管理...")?;
+        app.wait_for("SDK 来源与安装目录")?;
+        app.wait_for("SDK 根目录")?;
+        app.wait_for("拉取在线清单")?;
         app.press("关闭")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
     }
