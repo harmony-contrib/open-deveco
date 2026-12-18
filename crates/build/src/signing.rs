@@ -2,33 +2,80 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use hapsigner::{FileSigningMaterial, HapSigner, InputFormat, SignOptions, SigningAlgorithm};
-use open_deveco_core::{BuildArtifact, BuildTarget, CoreError, CoreResult, SigningConfig};
+use open_deveco_core::{
+    BuildArtifact, BuildTarget, CertificateInfo, CoreError, CoreResult, KeyRequest, RemoteSigner,
+    SignatureVerification, SigningConfig, SigningProvider, SigningSettings,
+};
 use serde_json::Value;
 
+use crate::BuildRunner;
 use crate::runner::push_stream_line;
+mod certificates;
+mod config;
+pub(crate) use config::module_target;
+mod edit;
+mod vault;
+
+fn invalid(reason: &str) -> CoreError {
+    CoreError::InvalidInput(reason.to_owned())
+}
+fn io_error(e: std::io::Error) -> CoreError {
+    CoreError::ProcessFailed(e.to_string())
+}
+
+impl BuildRunner {
+    fn signing_dir(&self) -> CoreResult<PathBuf> {
+        #[cfg(test)]
+        if let Some(dir) = &self.signing_dir {
+            return Ok(dir.clone());
+        }
+        dirs::data_local_dir()
+            .map(|dir| dir.join("open-deveco/signing"))
+            .ok_or_else(|| invalid("Missing local data directory"))
+    }
+}
+
+impl SigningProvider for BuildRunner {
+    fn settings(&self, root: &Path) -> CoreResult<SigningSettings> {
+        config::read(root, &self.signing_dir()?)
+    }
+    fn save(&self, root: &Path, settings: &SigningSettings) -> CoreResult<SigningSettings> {
+        config::save(root, &self.signing_dir()?, settings)
+    }
+    fn generate_key_and_csr(&self, request: &KeyRequest) -> CoreResult<()> {
+        certificates::generate(request)
+    }
+    fn generate_debug(&self, name: &str, bundle: &str) -> CoreResult<SigningConfig> {
+        let dir = self.signing_dir()?;
+        vault::directory(&dir)?;
+        certificates::debug(&dir, name, bundle)
+    }
+    fn certificate(&self, path: &Path) -> CoreResult<CertificateInfo> {
+        certificates::certificate(&fs::read(path).map_err(io_error)?)
+    }
+    fn verify(&self, path: &Path) -> CoreResult<SignatureVerification> {
+        certificates::verify(path)
+    }
+    fn remote(&self) -> Option<&dyn RemoteSigner> {
+        self.remote.as_deref()
+    }
+}
 
 /// 解析工程根目录 `build-profile.json5` 中的 `app.signingConfigs` 配置列表。
 pub fn parse_signing_configs(workspace_root: &Path) -> CoreResult<Vec<SigningConfig>> {
-    signing_configs(&read_profile(workspace_root)?, workspace_root)
-}
-
-fn read_profile(workspace_root: &Path) -> CoreResult<Value> {
     let profile_path = workspace_root.join("build-profile.json5");
     let raw = fs::read_to_string(&profile_path).map_err(|err| {
         CoreError::InvalidInput(format!("cannot read {}: {err}", profile_path.display()))
     })?;
-    let val: Value = json5::from_str(&raw).map_err(|err| {
-        CoreError::InvalidInput(format!("failed to parse {}: {err}", profile_path.display()))
-    })?;
-
-    Ok(val)
+    let val: Value = json5::from_str(&raw).map_err(|_| invalid("Invalid build-profile.json5"))?;
+    configs(workspace_root, &val)
 }
 
-fn signing_configs(val: &Value, workspace_root: &Path) -> CoreResult<Vec<SigningConfig>> {
+fn configs(workspace_root: &Path, val: &Value) -> CoreResult<Vec<SigningConfig>> {
     let mut out = Vec::new();
     let Some(arr) = val
         .get("app")
@@ -42,7 +89,8 @@ fn signing_configs(val: &Value, workspace_root: &Path) -> CoreResult<Vec<Signing
         let name = item
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("default")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| invalid("Missing signing config name"))?
             .to_owned();
         let material_type = item
             .get("type")
@@ -66,7 +114,6 @@ fn signing_configs(val: &Value, workspace_root: &Path) -> CoreResult<Vec<Signing
             material?
                 .get(key)?
                 .as_str()
-                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
         };
@@ -109,108 +156,142 @@ pub(crate) fn signed_output_path(unsigned_path: &Path) -> PathBuf {
         .join(signed_name)
 }
 
-fn detect_profile_signed(profile_path: &Path) -> bool {
-    match fs::read(profile_path) {
-        Ok(bytes) => {
-            let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
-            first != Some(b'{')
-        }
-        Err(_) => true,
+fn detect_profile_signed(profile_path: &Path) -> CoreResult<bool> {
+    let bytes = fs::read(profile_path).map_err(io_error)?;
+    Ok(bytes.iter().find(|b| !b.is_ascii_whitespace()).copied() != Some(b'{'))
+}
+
+struct AgcSigner {
+    remote: Arc<dyn RemoteSigner>,
+    alias: String,
+}
+
+impl hapsigner::ExternalSigner for AgcSigner {
+    fn certificates(&self) -> Result<Vec<Vec<u8>>, hapsigner::SignError> {
+        self.remote
+            .certificates(&self.alias)
+            .map_err(|_| hapsigner::SignError::Config("AGC certificate unavailable".into()))
+    }
+    fn sign(
+        &self,
+        der: &[u8],
+        algorithm: SigningAlgorithm,
+    ) -> Result<Vec<u8>, hapsigner::SignError> {
+        self.remote
+            .sign(&self.alias, der, algorithm.hvigor_name())
+            .map_err(|_| hapsigner::SignError::Config("AGC signing failed".into()))
     }
 }
 
-/// 使用内置 `hapsigner` 对 `.hap` / `.hsp` / `.app` 产物执行纯 Rust 本地签名（无需 JRE / `hap-sign-tool.jar`）。
-pub(crate) fn sign_artifact(
-    workspace_root: &Path,
-    unsigned_path: &Path,
-    target: BuildTarget,
-    product: &str,
-    stream_buf: &Arc<Mutex<Vec<String>>>,
-    cancel_flag: &Arc<AtomicBool>,
-) -> CoreResult<BuildArtifact> {
-    if cancel_flag.load(Ordering::SeqCst) {
-        return Err(CoreError::ProcessFailed("signing cancelled".to_owned()));
+impl BuildRunner {
+    pub(crate) fn product_config(&self, root: &Path, product: &str) -> CoreResult<SigningConfig> {
+        config::selected(&self.settings(root)?, product)
     }
 
-    let profile = read_profile(workspace_root)?;
-    let configs = signing_configs(&profile, workspace_root)?;
-    let name = profile
-        .pointer("/app/products")
-        .and_then(Value::as_array)
-        .and_then(|products| products.iter().find(|p| p["name"] == product))
-        .and_then(|p| p["signingConfig"].as_str())
-        .unwrap_or(product);
-    let cfg = configs
-        .into_iter()
-        .find(|cfg| cfg.name == name)
-        .ok_or_else(|| {
-            CoreError::InvalidInput(format!(
-                "missing signingConfig '{name}' for product '{product}'"
-            ))
+    pub(crate) fn sign_artifact(
+        &self,
+        cfg: SigningConfig,
+        unsigned_path: &Path,
+        target: BuildTarget,
+    ) -> CoreResult<BuildArtifact> {
+        if self.cancel_flag.load(Ordering::SeqCst) {
+            return Err(CoreError::ProcessFailed("signing cancelled".into()));
+        }
+
+        let profile_path = cfg.profile.ok_or_else(|| {
+            CoreError::InvalidInput(format!("signingConfig '{}' is missing profile", cfg.name))
+        })?;
+        let certificate_path = cfg.certpath.ok_or_else(|| {
+            CoreError::InvalidInput(format!("signingConfig '{}' is missing certpath", cfg.name))
+        })?;
+        let key_alias = cfg.key_alias.ok_or_else(|| {
+            CoreError::InvalidInput(format!("signingConfig '{}' is missing keyAlias", cfg.name))
         })?;
 
-    let keystore_path = cfg.store_file.ok_or_else(|| {
-        CoreError::InvalidInput(format!("signingConfig '{}' is missing storeFile", cfg.name))
-    })?;
-    let profile_path = cfg.profile.ok_or_else(|| {
-        CoreError::InvalidInput(format!("signingConfig '{}' is missing profile", cfg.name))
-    })?;
-    let certificate_path = cfg.certpath.ok_or_else(|| {
-        CoreError::InvalidInput(format!("signingConfig '{}' is missing certpath", cfg.name))
-    })?;
-    let key_alias = cfg.key_alias.ok_or_else(|| {
-        CoreError::InvalidInput(format!("signingConfig '{}' is missing keyAlias", cfg.name))
-    })?;
+        let store_password = cfg.store_password.unwrap_or_default();
+        let key_password = cfg.key_password.unwrap_or_else(|| store_password.clone());
+        let alg_name = cfg.sign_alg.as_deref().unwrap_or("SHA256withECDSA");
+        let algorithm: SigningAlgorithm = alg_name.parse().map_err(|err| {
+            CoreError::InvalidInput(format!("unsupported signing algorithm '{alg_name}': {err}"))
+        })?;
 
-    let store_password = cfg.store_password.unwrap_or_default();
-    let key_password = cfg.key_password.unwrap_or_else(|| store_password.clone());
-    let alg_name = cfg.sign_alg.as_deref().unwrap_or("SHA256withECDSA");
-    let algorithm: SigningAlgorithm = alg_name.parse().map_err(|err| {
-        CoreError::InvalidInput(format!("unsupported signing algorithm '{alg_name}': {err}"))
-    })?;
+        let profile_signed = detect_profile_signed(&profile_path)?;
+        let out_file = signed_output_path(unsigned_path);
 
-    let profile_signed = detect_profile_signed(&profile_path);
-    let out_file = signed_output_path(unsigned_path);
+        push_stream_line(
+            &self.stream_output,
+            format!(
+                "[sign] Signing {} via hapsigner ({}) -> {}",
+                unsigned_path.display(),
+                algorithm.hvigor_name(),
+                out_file.display()
+            ),
+        );
 
-    push_stream_line(
-        stream_buf,
-        format!(
-            "[sign] Signing {} via hapsigner ({}) -> {}",
-            unsigned_path.display(),
-            algorithm.hvigor_name(),
-            out_file.display()
-        ),
-    );
+        let expected = self.certificate(&certificate_path)?;
+        if !expected.valid_now {
+            return Err(invalid("Signing certificate is not currently valid"));
+        }
+        let loaded = if let Some(alias) = key_alias.strip_prefix("agc:") {
+            let remote = self.remote.clone().ok_or_else(|| {
+                invalid("Install an AGC RemoteSigner in the desktop host or select local signing")
+            })?;
+            hapsigner::SigningMaterial::from_external(
+                Arc::new(AgcSigner {
+                    remote,
+                    alias: alias.into(),
+                }),
+                fs::read(profile_path).map_err(io_error)?,
+                true,
+                algorithm,
+            )
+        } else {
+            let keystore_path = cfg.store_file.ok_or_else(|| invalid("Missing storeFile"))?;
+            let material = FileSigningMaterial {
+                keystore_path,
+                profile_path,
+                certificate_path,
+                key_alias: key_alias.into_boxed_str(),
+                store_password: store_password.into_boxed_str(),
+                key_password: key_password.into_boxed_str(),
+                profile_signed,
+                algorithm,
+            };
 
-    let material = FileSigningMaterial {
-        keystore_path,
-        profile_path,
-        certificate_path,
-        key_alias: key_alias.into_boxed_str(),
-        store_password: store_password.into_boxed_str(),
-        key_password: key_password.into_boxed_str(),
-        profile_signed,
-        algorithm,
-    };
+            material.load()
+        }
+        .map_err(|_| {
+            invalid("Cannot load signing material. Check certificate, profile, alias and passwords")
+        })?;
+        let signer = HapSigner::new(loaded, SignOptions::default());
+        let tmp = tempfile::NamedTempFile::new_in(
+            out_file
+                .parent()
+                .ok_or_else(|| invalid("Missing output path"))?,
+        )
+        .map_err(io_error)?;
+        signer
+            .sign_application_file(unsigned_path, tmp.path(), InputFormat::Zip)
+            .map_err(|_| invalid("Application signing failed"))?;
+        if self.verify(tmp.path())?.certificate.sha256 != expected.sha256 {
+            return Err(invalid("Unexpected application signer"));
+        }
+        if self.cancel_flag.load(Ordering::SeqCst) {
+            return Err(CoreError::ProcessFailed("signing cancelled".into()));
+        }
+        tmp.persist(&out_file).map_err(|e| io_error(e.error))?;
 
-    let loaded = material.load().map_err(|err| {
-        CoreError::ProcessFailed(format!("hapsigner failed to load signing material: {err}"))
-    })?;
-    let signer = HapSigner::new(loaded, SignOptions::default());
-    signer
-        .sign_application_file(unsigned_path, &out_file, InputFormat::Zip)
-        .map_err(|err| CoreError::ProcessFailed(format!("hapsigner signing failed: {err}")))?;
+        push_stream_line(
+            &self.stream_output,
+            format!("[sign] Signed artifact ready: {}", out_file.display()),
+        );
 
-    push_stream_line(
-        stream_buf,
-        format!("[sign] Signed artifact ready: {}", out_file.display()),
-    );
-
-    Ok(BuildArtifact {
-        target,
-        output_path: out_file,
-        signed: true,
-    })
+        Ok(BuildArtifact {
+            target,
+            output_path: out_file,
+            signed: true,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +489,7 @@ mod tests {
             root.join("build-profile.json5"),
             r#"{
               "app": {
+                "products": [{"name":"default","signingConfig":"default"}],
                 "signingConfigs": [
                   {
                     "name": "default",
@@ -430,17 +512,14 @@ mod tests {
         let unsigned_hap = root.join("entry-default-unsigned.hap");
         fs::write(&unsigned_hap, tiny_stored_hap()).unwrap();
 
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let signed = sign_artifact(
-            &root,
-            &unsigned_hap,
-            BuildTarget::Hap,
-            "default",
-            &logs,
-            &cancel,
-        )
-        .expect("pure-Rust hapsigner should sign HAP cleanly");
+        let runner = BuildRunner::new();
+        let signed = runner
+            .sign_artifact(
+                runner.product_config(&root, "default").unwrap(),
+                &unsigned_hap,
+                BuildTarget::Hap,
+            )
+            .expect("pure-Rust hapsigner should sign HAP cleanly");
 
         assert!(signed.signed);
         assert!(signed.output_path.is_file());
@@ -451,5 +530,284 @@ mod tests {
         assert_eq!(verification.signing_block_version, Some(3));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn debug_suite_round_trip_preserves_product_bindings_and_private_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let runner = BuildRunner {
+            signing_dir: Some(root.join("private")),
+            ..Default::default()
+        };
+        let path = root.join("build-profile.json5");
+        fs::write(
+            &path,
+            r#"{
+          // retain { quotes ' and commas,
+          app: {products: [
+            {name:'dev', bundleName:'org.example.dev', /* keep */},
+            {name:'prod', bundleName:'org.example.prod',signingConfig:'release'},
+          ], signingConfigs: [
+            {name:'release',material:{keyAlias:'untouched',unknown:"/*x*/"}},
+          ]}, modules:[{name:'entry'}],
+        }"#,
+        )
+        .unwrap();
+        let mut settings = runner.settings(root).unwrap();
+        let debug = runner.generate_debug("test", "org.example.dev").unwrap();
+        let password = debug.store_password.clone().unwrap();
+        let fingerprint = runner
+            .certificate(debug.certpath.as_deref().unwrap())
+            .unwrap()
+            .sha256;
+        assert!(!format!("{debug:?}").contains(&password));
+        settings.configs.push(debug);
+        settings.products[0].config = Some("test".into());
+        settings.products[0].sign_on_build = true;
+        let mut saved = runner.save(root, &settings).unwrap();
+        assert!(runner.save(root, &settings).is_err());
+        let raw = fs::read_to_string(&path).unwrap();
+        for keep in [
+            "// retain { quotes ' and commas,",
+            "/* keep */",
+            "unknown:\"/*x*/\"",
+            "modules:[{name:'entry'}]",
+        ] {
+            assert!(raw.contains(keep))
+        }
+        assert!(!raw.contains(&password));
+        assert!(runner.settings(root).unwrap().products[0].sign_on_build);
+        assert!(runner.product_config(root, "missing").is_err());
+        assert_eq!(runner.product_config(root, "prod").unwrap().name, "release");
+        for (target, ext) in [
+            (BuildTarget::Hap, "hap"),
+            (BuildTarget::Hsp, "hsp"),
+            (BuildTarget::App, "app"),
+        ] {
+            let archive = root.join(format!("dev-unsigned.{ext}"));
+            fs::write(&archive, tiny_stored_hap()).unwrap();
+            let signed = runner
+                .sign_artifact(
+                    runner.product_config(root, "dev").unwrap(),
+                    &archive,
+                    target,
+                )
+                .unwrap();
+            let report = runner.verify(&signed.output_path).unwrap();
+            assert_eq!(report.certificate.sha256, fingerprint);
+            assert!(report.debug && report.certificate.valid_now);
+            assert_eq!(report.block_version, 3);
+            let mut bytes = fs::read(&signed.output_path).unwrap();
+            bytes[34] ^= 1;
+            fs::write(&signed.output_path, bytes).unwrap();
+            assert!(runner.verify(&signed.output_path).is_err());
+        }
+        saved.configs.pop();
+        saved.products[0].config = None;
+        saved.products[0].sign_on_build = false;
+        runner.save(root, &saved).unwrap();
+        assert!(runner.product_config(root, "dev").is_err());
+        assert_eq!(runner.settings(root).unwrap().configs.len(), 1);
+    }
+
+    #[test]
+    fn creates_key_and_reuses_it_for_csr_without_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = BuildRunner::new();
+        let mut request = KeyRequest {
+            store: dir.path().join("app.p12"),
+            alias: "entry".into(),
+            store_password: "abcd5678".into(),
+            subject: "C=CN,CN=Entry".into(),
+            years: 25,
+            csr: dir.path().join("app.csr"),
+            ..Default::default()
+        };
+        runner.generate_key_and_csr(&request).unwrap();
+        let bytes = fs::read(&request.store).unwrap();
+        use x509_cert::der::{Decode, pem::decode_vec};
+        let (_, der) = decode_vec(&fs::read(&request.csr).unwrap()).unwrap();
+        let csr = x509_cert::request::CertReq::from_der(&der).unwrap();
+        let key =
+            hapsigner::SigningKey::from_pkcs12(&bytes, "abcd5678", "entry", "abcd5678").unwrap();
+        let issuer = IssuingKey::from_pkcs8_der(&key.private_key_der).unwrap();
+        assert_eq!(
+            csr.info.public_key,
+            public_key_from_der(&issuer.public_key_der().unwrap()).unwrap()
+        );
+        assert!(runner.generate_key_and_csr(&request).is_err());
+        request.existing = true;
+        request.csr = dir.path().join("new.csr");
+        runner.generate_key_and_csr(&request).unwrap();
+        assert_eq!(fs::read(&request.store).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builds_use_distinct_product_signers_and_redact_both_streams() {
+        use open_deveco_core::{BuildRequest, BuildService};
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let runner = BuildRunner {
+            signing_dir: Some(root.join("private")),
+            ..Default::default()
+        };
+        fs::write(root.join("build-profile.json5"),r#"{app:{
+          products:[{name:'one',signingConfig:'debug'}, {name:'two',signingConfig:'release'}],
+          signingConfigs:[{name:'legacy',material:{storePassword:'testStore123',keyPassword:'testKey987'}}]
+        },modules:[{name:'entry',targets:[{name:'custom',applyToProducts:['two']}]}]}"#).unwrap();
+        let mut settings = runner.settings(root).unwrap();
+        for name in ["debug", "release"] {
+            settings
+                .configs
+                .push(runner.generate_debug(name, "org.test.example").unwrap());
+        }
+        runner.save(root, &settings).unwrap();
+        let wrapper = root.join("arkdown");
+        fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+case "$*" in
+  *"--product one --build-target-name default"*"--module entry"*) output=one/outputs/default ;;
+  *"--product two --build-target-name custom"*"--module entry"*) output=two/outputs/custom ;;
+  *) exit 1 ;;
+esac
+echo "Build outputs (1):"
+echo "  entry/build/$output/entry-unsigned.hap"
+echo 'legacy testStore123'
+echo 'testKey987' >&2
+echo 'storePassword=otherSecret'
+echo 'KEYPASSWORD = differentSecret' >&2
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut fingerprints = std::collections::HashSet::new();
+        for (product, index) in [("one", 1), ("two", 2)] {
+            let dir =
+                root.join("entry/build")
+                    .join(product)
+                    .join("outputs")
+                    .join(if product == "one" {
+                        "default"
+                    } else {
+                        "custom"
+                    });
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("entry-unsigned.hap"), tiny_stored_hap()).unwrap();
+            fs::write(dir.join("entry-signed.hap"), b"stale").unwrap();
+            let request = BuildRequest {
+                workspace_root: root.to_owned(),
+                product_name: product.into(),
+                toolchain: open_deveco_core::ToolchainSettings {
+                    arkdown_path: Some(wrapper.display().to_string()),
+                    ..Default::default()
+                },
+                sign: true,
+                ..Default::default()
+            };
+            let report = runner.run_build(&request).unwrap();
+            let artifact = report.artifact.unwrap();
+            assert!(report.success && artifact.signed && artifact.output_path.starts_with(&dir));
+            let info = runner.verify(&artifact.output_path).unwrap();
+            let cfg = &settings.configs[index];
+            assert_eq!(
+                runner.certificate(cfg.certpath.as_ref().unwrap()).unwrap(),
+                info.certificate
+            );
+            fingerprints.insert(info.certificate.sha256);
+            let logs = format!(
+                "{:?}{:?}{:?}",
+                report.logs,
+                report.diagnostics,
+                runner.drain_output()
+            );
+            for secret in [
+                "testStore123",
+                "testKey987",
+                "otherSecret",
+                "differentSecret",
+                cfg.store_password.as_deref().unwrap(),
+            ] {
+                assert!(!logs.contains(secret));
+            }
+            fs::remove_file(cfg.store_file.as_ref().unwrap()).unwrap();
+            assert!(runner.run_build(&request).is_err());
+        }
+        assert_eq!(fingerprints.len(), 2);
+    }
+
+    #[test]
+    fn external_signer_uses_authenticated_attributes_and_no_local_store() {
+        use ring::{
+            rand::SystemRandom,
+            signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair},
+        };
+        struct Adapter {
+            key: EcdsaKeyPair,
+            chain: Vec<Vec<u8>>,
+        }
+        impl RemoteSigner for Adapter {
+            fn certificates(&self, alias: &str) -> CoreResult<Vec<Vec<u8>>> {
+                assert_eq!(alias, "remote");
+                Ok(self.chain.clone())
+            }
+            fn sign(&self, alias: &str, attributes: &[u8], algorithm: &str) -> CoreResult<Vec<u8>> {
+                assert_eq!(alias, "remote");
+                assert_eq!(algorithm, "SHA256withECDSA");
+                Ok(self
+                    .key
+                    .sign(&SystemRandom::new(), attributes)
+                    .unwrap()
+                    .as_ref()
+                    .to_vec())
+            }
+            fn provision(&self, _: &str, _: &str, _: &str) -> CoreResult<SigningConfig> {
+                unreachable!()
+            }
+            fn distribute(&self, _: &str, _: &Path) -> CoreResult<()> {
+                unreachable!()
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let runner = BuildRunner {
+            signing_dir: Some(temp.path().join("private")),
+            ..Default::default()
+        };
+        let mut cfg = runner.generate_debug("cloud", "org.test.example").unwrap();
+        let password = cfg.store_password.take().unwrap();
+        cfg.key_password = None;
+        let key = hapsigner::SigningKey::from_pkcs12(
+            &fs::read(cfg.store_file.take().unwrap()).unwrap(),
+            &password,
+            "debugKey",
+            &password,
+        )
+        .unwrap();
+        let adapter = Adapter {
+            key: EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_ASN1_SIGNING,
+                &key.private_key_der,
+                &SystemRandom::new(),
+            )
+            .unwrap(),
+            chain: key.cert_chain.clone(),
+        };
+        cfg.key_alias = Some("agc:remote".into());
+        let input = temp.path().join("demo-unsigned.hap");
+        fs::write(&input, tiny_stored_hap()).unwrap();
+        assert!(
+            runner
+                .sign_artifact(cfg.clone(), &input, BuildTarget::Hap)
+                .unwrap_err()
+                .to_string()
+                .contains("AGC")
+        );
+        let runner = runner.with_remote_signer(Arc::new(adapter));
+        let artifact = runner.sign_artifact(cfg, &input, BuildTarget::Hap).unwrap();
+        assert!(runner.verify(&artifact.output_path).unwrap().debug);
     }
 }

@@ -201,8 +201,8 @@ pub struct BuildArtifact {
     pub signed: bool,
 }
 
-/// `build-profile.json5` 中的签名配置项（用于 `hap-sign-tool.jar` 本地签名）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// `build-profile.json5` 中的签名配置项。
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SigningConfig {
     pub name: String,
     pub material_type: Option<String>,

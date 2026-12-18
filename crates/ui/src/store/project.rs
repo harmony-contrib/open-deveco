@@ -264,10 +264,29 @@ fn open_folders(paths: Vec<PathBuf>) {
         Err(_) => Vec::new(),
     };
 
+    let signing = services.build.signing_provider().and_then(|provider| {
+        match provider.settings(&project.root) {
+            Ok(settings) => Some(settings),
+            Err(err) => {
+                initial_log.push_str(&format!("\n[sign] {err}"));
+                None
+            }
+        }
+    });
+    crate::windows::signing::close();
+    let defaults = || {
+        let mut profiles = configurations::defaults(&project);
+        if let Some(settings) = &signing {
+            for profile in &mut profiles.items {
+                configurations::choose_product(&project, profile, &settings.selected_product);
+            }
+        }
+        profiles
+    };
     let (profiles, profile_error) = match services.project.load_run_configurations(&project.root) {
         Ok(Some(configs)) => (configs, None),
-        Ok(None) => (configurations::defaults(&project), None),
-        Err(e) => (configurations::defaults(&project), Some(e)),
+        Ok(None) => (defaults(), None),
+        Err(e) => (defaults(), Some(e)),
     };
 
     let resources = services
@@ -335,6 +354,9 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.preview_watched = watch_err.is_none();
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
+        s.signing_products = signing
+            .map(|settings| settings.products)
+            .unwrap_or_default();
         s.profiles = profiles;
         s.profile_editor = None;
         if let Some(err) = profile_error {
@@ -573,6 +595,7 @@ pub fn close_clone_repo_modal() {
 }
 
 fn release_workspace_documents(services: &AppServices) {
+    crate::windows::signing::close();
     if super::build_busy() {
         super::cancel_active_build();
     }

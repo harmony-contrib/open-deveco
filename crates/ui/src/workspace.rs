@@ -128,6 +128,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.new_project"), store::create_project_stub).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
+                menu_action(
+                    tr("signing.structure"),
+                    crate::windows::signing::open_structure,
+                )
+                .into_element(),
                 menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                 menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                 crate::plugins::main_menu("menu.file"),
@@ -207,6 +212,14 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     }),
                 )
                 .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_divider().into_element(),
                 menu_action(tr("run_config.clean"), store::clean)
                     .disabled(store::build_busy)
                     .into_element(),
@@ -585,6 +598,11 @@ fn menu_bar_row() -> impl IntoElement {
                             .items_center()
                             .gap_1()
                             .child(separator())
+                            .child(toolbar_action(
+                                Lucide::FolderCog,
+                                "signing.structure",
+                                crate::windows::signing::open_structure,
+                            ))
                             .child(toolbar_action(
                                 Lucide::Search,
                                 "menu.workspace_symbol",

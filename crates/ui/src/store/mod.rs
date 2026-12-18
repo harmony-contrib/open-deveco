@@ -19,7 +19,7 @@ use crate::services::app_services;
 
 mod build;
 pub(crate) mod configurations;
-pub(crate) use configurations::selected_module_label;
+pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
 mod device;
 mod editor;
@@ -296,6 +296,7 @@ pub(super) struct IdeState {
     show_right_panel: bool,
     show_bottom_panel: bool,
     maximized_bottom_tab: Option<BottomTab>,
+    signing_products: Vec<open_deveco_core::ProductSigning>,
     profiles: RunConfigurations,
     profile_editor: Option<configurations::Editor>,
     devices: Vec<DeviceInfo>,
@@ -446,6 +447,8 @@ impl Default for IdeState {
             .unwrap_or_default();
         if (toolchain.sdk_path.is_none()
             || toolchain.arkdown_path.is_none()
+            || toolchain.ohpm_path.is_none()
+            || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
             || toolchain.node_path.is_none()
             || toolchain.java_home.is_none())
@@ -456,6 +459,12 @@ impl Default for IdeState {
             }
             if toolchain.arkdown_path.is_none() {
                 toolchain.arkdown_path = detected.arkdown_path;
+            }
+            if toolchain.ohpm_path.is_none() {
+                toolchain.ohpm_path = detected.ohpm_path;
+            }
+            if toolchain.hvigorw_path.is_none() {
+                toolchain.hvigorw_path = detected.hvigorw_path;
             }
             if toolchain.hdc_path.is_none() {
                 toolchain.hdc_path = detected.hdc_path;
@@ -546,6 +555,7 @@ impl Default for IdeState {
             show_right_panel: false,
             show_bottom_panel: false,
             maximized_bottom_tab: None,
+            signing_products: Vec::new(),
             profiles,
             profile_editor: None,
             devices: Vec::new(),

@@ -105,6 +105,61 @@ pub(super) fn active(s: &IdeState) -> &RunConfiguration {
     &s.profiles.items[s.profiles.active]
 }
 
+pub(crate) fn active_product() -> String {
+    state().with(|s| active(s).product_name.clone())
+}
+
+fn product(s: &IdeState) -> Option<&open_deveco_core::ProductSigning> {
+    s.signing_products
+        .iter()
+        .find(|p| p.name == active(s).product_name)
+}
+
+pub(super) fn active_bundle(s: &IdeState) -> String {
+    product(s)
+        .filter(|p| !p.bundle.is_empty())
+        .map(|p| p.bundle.clone())
+        .or_else(|| s.project.bundle_name.clone())
+        .unwrap_or_default()
+}
+
+// A product selected in Project Structure must still support the profile's module.
+pub(super) fn choose_product(project: &ProjectInfo, profile: &mut RunConfiguration, name: &str) {
+    if profile.product_name == name || !project.products.iter().any(|p| p == name) {
+        return;
+    }
+    let Some(module) = project
+        .modules
+        .iter()
+        .find(|m| m.name == profile.module_name)
+    else {
+        return;
+    };
+    let targets = targets_for(module, name);
+    if let Some(first) = targets.first() {
+        if !targets.contains(&profile.target_name) {
+            profile.target_name.clone_from(first);
+        }
+        profile.product_name = name.to_owned();
+    }
+}
+
+pub(crate) fn apply_signing(settings: &open_deveco_core::SigningSettings) {
+    state().update(|s| s.signing_products.clone_from(&settings.products));
+    let profiles = state().with(|s| {
+        let mut profiles = s.profiles.clone();
+        choose_product(
+            &s.project,
+            &mut profiles.items[profiles.active],
+            &settings.selected_product,
+        );
+        (profiles != s.profiles).then_some(profiles)
+    });
+    if let Some(profiles) = profiles {
+        persist(profiles);
+    }
+}
+
 pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     let c = active(s);
     BuildRequest {
@@ -120,7 +175,7 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         target_name: c.target_name.clone(),
         target: Some(c.target),
         build_mode: c.build_mode.clone(),
-        sign: c.sign && c.target != BuildTarget::Har,
+        sign: c.sign || product(s).is_some_and(|p| p.sign_on_build),
         extra_args: c.extra_args.clone(),
         toolchain: s.toolchain.clone(),
         package_registry: super::ohpm::registry(s),
@@ -489,7 +544,7 @@ pub(crate) fn deployable_modules() -> Vec<String> {
 /// starting any build. A module must belong to the selected product.
 pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, String> {
     let c = active(s);
-    let base = request(
+    let mut base = request(
         s,
         if c.clean_before_build {
             BuildTask::Rebuild
@@ -497,6 +552,8 @@ pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, Str
             BuildTask::Build
         },
     );
+    // Every HAP or HSP sent to HDC must pass the product signing checks.
+    base.sign = true;
     let mut requests = vec![base.clone()];
     let mut selected = vec![c.module_name.clone()];
     if c.multi_deploy {
@@ -552,4 +609,49 @@ pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, Str
 
 pub(crate) fn show_error(error: String) {
     edit(|e, _| e.error = Some(error));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_a_signing_product_keeps_the_build_target_and_launch_bundle_in_sync() {
+        let mut s = IdeState::default();
+        s.project.products = vec!["default".into(), "pro".into(), "other".into()];
+        s.project.bundle_name = Some("org.example.app".into());
+        s.project.modules.push(ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "entry".into(),
+            targets: vec!["default".into(), "lite".into()],
+            target_products: [
+                ("default".into(), vec!["default".into()]),
+                ("lite".into(), vec!["pro".into()]),
+            ]
+            .into(),
+            abilities: vec![],
+            device_types: vec![],
+            compile_sdk_version: None,
+            compatible_sdk_version: None,
+        });
+        s.profiles = defaults(&s.project);
+        s.signing_products.push(open_deveco_core::ProductSigning {
+            name: "pro".into(),
+            bundle: "org.example.pro".into(),
+            sign_on_build: true,
+            ..Default::default()
+        });
+        assert!(!request(&s, BuildTask::Build).sign);
+        assert!(deployment_requests(&s).unwrap()[0].sign);
+        assert_eq!(active_bundle(&s), "org.example.app");
+        choose_product(&s.project, &mut s.profiles.items[0], "pro");
+        let req = request(&s, BuildTask::Build);
+        assert_eq!(req.product_name, "pro");
+        assert_eq!(req.target_name, "lite");
+        assert!(req.sign);
+        assert_eq!(active_bundle(&s), "org.example.pro");
+        choose_product(&s.project, &mut s.profiles.items[0], "other");
+        assert_eq!(active(&s).product_name, "pro");
+    }
 }

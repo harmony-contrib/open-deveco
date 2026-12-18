@@ -21,7 +21,7 @@ pub(super) fn deploy(debug: bool) {
             configurations::request(s, BuildTask::Build),
             configurations::active(s).clone(),
             s.selected_device_id.clone().unwrap_or_default(),
-            s.project.bundle_name.clone().unwrap_or_default(),
+            configurations::active_bundle(s),
             s.breakpoints.clone(),
         )
     });

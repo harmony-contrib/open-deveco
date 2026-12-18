@@ -165,8 +165,15 @@ pub(crate) fn run_streaming_command(
         }
     }
 
+    // Redact before fan-out to live output, report logs and diagnostics.
+    let secrets: Vec<_> = crate::signing::parse_signing_configs(&spec.cwd)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|c| [c.store_password, c.key_password])
+        .flatten()
+        .collect();
     let header = format!("$ {} {}", spec.program.display(), spec.args.join(" "));
-    push_stream_line(stream_buf, header);
+    push_stream_line(stream_buf, redact(header, &secrets));
 
     let mut child = cmd.spawn().map_err(|err| {
         CoreError::ProcessFailed(format!("failed to spawn {}: {err}", spec.program.display()))
@@ -177,9 +184,11 @@ pub(crate) fn run_streaming_command(
     let stdout_handle = child.stdout.take().map(|out| {
         let stream = Arc::clone(stream_buf);
         let all = Arc::clone(&collected);
+        let secrets = secrets.clone();
         thread::spawn(move || {
             let reader = BufReader::new(out);
             for line in reader.lines().map_while(Result::ok) {
+                let line = redact(line, &secrets);
                 push_stream_line(&stream, line.clone());
                 all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             }
@@ -189,9 +198,11 @@ pub(crate) fn run_streaming_command(
     let stderr_handle = child.stderr.take().map(|err_pipe| {
         let stream = Arc::clone(stream_buf);
         let all = Arc::clone(&collected);
+        let secrets = secrets.clone();
         thread::spawn(move || {
             let reader = BufReader::new(err_pipe);
             for line in reader.lines().map_while(Result::ok) {
+                let line = redact(line, &secrets);
                 push_stream_line(&stream, line.clone());
                 all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             }
@@ -276,4 +287,15 @@ fn terminate(child: &mut std::process::Child) {
     if let Err(err) = child.wait() {
         log::warn!("Failed to reap build process: {err}");
     }
+}
+
+fn redact(mut line: String, secrets: &[String]) -> String {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("password") {
+        return "[sign] [redacted]".into();
+    }
+    for secret in secrets {
+        line = line.replace(secret, "[redacted]")
+    }
+    line
 }

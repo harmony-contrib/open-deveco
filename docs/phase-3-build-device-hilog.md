@@ -15,7 +15,7 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
    ├─► BuildRunner (crates/build)
    │      ├─ ohpm-core → arkdown check / build (hap|hsp|har|app) / clean (后台线程流式输出)
    │      ├─ parser::parse_diagnostics  ──► 底部 Problems 面板（点击跳转文件）
-   │      └─ signing::sign_artifact     ──► hapsigner 本地签名
+   │      └─ BuildRunner::sign_artifact ──► hapsigner 签名与验签
    │
    └─► DeviceManager (crates/device)  [Run 成功产包后自动衔接]
           ├─ hdc::install_packages       ──► hdc -t <id> install -r <signed.hap>
@@ -33,7 +33,7 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
 2. **构建与签名（[../crates/build/](../crates/build/)）**：
    - `runner.rs` 封装流式 `stdout`/`stderr` 读取、超时控制与取消信号，并注入 `DEVECO_SDK_HOME`、`OHOS_SDK_HOME`、`JAVA_HOME` 及工具链 `PATH`。
    - `parser.rs` 识别 ArkTS / Arkdown / TypeScript 的 `File: <path>:<line>:<col>` 与 `<path>(line,col): error TS...` 格式并检索 `.hap`/`.hsp`/`.har`/`.app` 产物。
-   - `signing.rs` 解析 `build-profile.json5` `app.signingConfigs`，根据所选产品绑定的配置执行纯 Rust 本地签名。
+   - `SigningProvider` 按产品读取签名配置，调用 `hapsigner` 生成密钥、签名和验签。宿主可注入 `RemoteSigner` 处理远端申请与分发。
 3. **HDC 与 HiLog（[../crates/device/](../crates/device/)）**：
    - `hdc.rs` 解析 `hdc list targets -v` 的 `Online` / `Offline` / `Unauthorized` 与模拟器目标，安装、端口转发与 Ability 拉起均校验 `[Fail]` / `Failure` / `error:` 文本输出。
    - `hilog.rs` 解析标准 `MM-DD HH:MM:SS.mmm PID TID LEVEL DOMAIN/TAG: MESSAGE` 格式，后台队列上限 2000 条防止内存膨胀。

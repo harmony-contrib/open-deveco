@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use open_deveco_core::{
     BuildArtifact, BuildReport, BuildRequest, BuildService, BuildTarget, BuildTask, CoreError,
-    CoreResult, OhpmOperation, ToolchainSettings,
+    CoreResult, OhpmOperation, SigningProvider, ToolchainSettings,
 };
 
 use crate::runner::{
@@ -81,6 +81,10 @@ impl BuildRunner {
 }
 
 impl BuildService for BuildRunner {
+    fn signing_provider(&self) -> Option<&dyn SigningProvider> {
+        Some(self)
+    }
+
     fn name(&self) -> &'static str {
         "build-runner(ohpm-core+arkdown+sign)"
     }
@@ -155,13 +159,24 @@ impl BuildService for BuildRunner {
         for (name, fallback) in [
             (&mut req.module_name, "entry"),
             (&mut req.product_name, "default"),
-            (&mut req.target_name, "default"),
         ] {
             if name.is_empty() {
                 *name = fallback.into();
             }
         }
         let target = req.target.unwrap_or_default();
+        if req.target_name.is_empty() {
+            req.target_name = if target == BuildTarget::App || req.task == BuildTask::Clean {
+                "default".into()
+            } else {
+                signing::module_target(&req.workspace_root, &req.module_name, &req.product_name)?
+            };
+        }
+        let config = (req.sign
+            && target != BuildTarget::Har
+            && matches!(req.task, BuildTask::Build | BuildTask::Rebuild))
+        .then(|| self.product_config(&req.workspace_root, &req.product_name))
+        .transpose()?;
         let program =
             Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
         let mut steps = Vec::new();
@@ -195,26 +210,28 @@ impl BuildService for BuildRunner {
             ))
         })?;
         let signed = parser::signed(&path);
-        report.artifact = Some(if req.sign && !signed && target != BuildTarget::Har {
-            if target == BuildTarget::App {
-                return Err(CoreError::ProcessFailed(
-                    "APP signing requires an Arkdown product signingConfig".into(),
-                ));
+        report.artifact = Some(match config {
+            Some(cfg) if !signed => self.sign_artifact(cfg, &path, target)?,
+            Some(cfg) => {
+                let expected = self.certificate(
+                    cfg.certpath
+                        .as_deref()
+                        .ok_or_else(|| CoreError::InvalidInput("Missing certpath".into()))?,
+                )?;
+                if self.verify(&path)?.certificate.sha256 != expected.sha256 {
+                    return Err(CoreError::InvalidInput("Unexpected product signer".into()));
+                }
+                BuildArtifact {
+                    target,
+                    output_path: path,
+                    signed: true,
+                }
             }
-            signing::sign_artifact(
-                &req.workspace_root,
-                &path,
+            None => BuildArtifact {
                 target,
-                &req.product_name,
-                &self.stream_output,
-                &self.cancel_flag,
-            )?
-        } else {
-            BuildArtifact {
-                target,
+                signed: signed && self.verify(&path).is_ok(),
                 output_path: path,
-                signed,
-            }
+            },
         });
         Ok(report)
     }

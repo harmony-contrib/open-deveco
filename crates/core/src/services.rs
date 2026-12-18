@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use crate::error::CoreResult;
 use crate::model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
-    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic,
-    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
-    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
+    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
+    CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo,
+    Diagnostic, FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
+    KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmSearchResult, OutlineSymbol,
     PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
     ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, RunConfigurations, SignatureHelp, SourceBreakpoint, TextPosition, TextRange,
-    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    ResourceEntry, RunConfigurations, SignatureHelp, SignatureVerification, SigningConfig,
+    SigningSettings, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, UiInspectorNode,
+    WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -333,8 +334,34 @@ pub trait ProjectService: Send + Sync {
     }
 }
 
+/// An optional host adapter owns AGC authentication, provisioning and transport.
+/// Only public certificates and signed attributes cross the signing boundary.
+pub trait RemoteSigner: Send + Sync {
+    fn provision(&self, team: &str, bundle: &str, name: &str) -> CoreResult<SigningConfig>;
+    fn certificates(&self, alias: &str) -> CoreResult<Vec<Vec<u8>>>;
+    fn sign(&self, alias: &str, attributes_der: &[u8], algorithm: &str) -> CoreResult<Vec<u8>>;
+    fn distribute(&self, team: &str, app: &Path) -> CoreResult<()>;
+}
+
+/// Project signing configuration and the key / certificate wizard.
+pub trait SigningProvider: Send + Sync {
+    fn settings(&self, root: &Path) -> CoreResult<SigningSettings>;
+    fn save(&self, root: &Path, settings: &SigningSettings) -> CoreResult<SigningSettings>;
+    fn generate_key_and_csr(&self, request: &KeyRequest) -> CoreResult<()>;
+    fn generate_debug(&self, name: &str, bundle: &str) -> CoreResult<SigningConfig>;
+    fn certificate(&self, path: &Path) -> CoreResult<CertificateInfo>;
+    fn verify(&self, path: &Path) -> CoreResult<SignatureVerification>;
+    fn remote(&self) -> Option<&dyn RemoteSigner> {
+        None
+    }
+}
+
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn signing_provider(&self) -> Option<&dyn SigningProvider> {
+        None
+    }
+
     fn name(&self) -> &'static str;
     fn sync_project(&self, workspace_root: &Path) -> CoreResult<()>;
     fn build(

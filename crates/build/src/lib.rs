@@ -268,7 +268,11 @@ esac"#,
         let dir = root.join("entry/build/default/outputs/default");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("entry-signed.hap"), "old").unwrap();
-        fs::write(root.join("build-profile.json5"), "{}").unwrap();
+        fs::write(
+            root.join("build-profile.json5"),
+            "{app:{products:[{name:'default'}]}}",
+        )
+        .unwrap();
         let tool = script(
             &root,
             "arkdown",
@@ -293,8 +297,9 @@ echo "  $out""#,
                 .run_build(&req)
                 .unwrap_err()
                 .to_string()
-                .contains("signingConfig")
+                .contains("Assign a signing config")
         );
+        req.sign = false;
         script(&root, "arkdown", "echo 'Build outputs (0):'");
         assert!(runner.run_build(&req).is_err());
         fs::remove_dir_all(root).unwrap();

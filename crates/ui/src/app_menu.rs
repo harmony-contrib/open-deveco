@@ -89,6 +89,7 @@ fn file(workspace: bool, document: bool) -> Item {
     if workspace {
         items.extend([
             action("vcs.attach", store::attach_folders),
+            action("signing.structure", crate::windows::signing::open_structure),
             Item::separator(),
             action_if(document, "menu.save_file", store::save_active_file).shortcut("mod+s"),
             action_if(document, "editor.close_tab", store::close_active_tab).shortcut("ctrl+f4"),
@@ -185,6 +186,18 @@ fn build_menu(busy: bool) -> Item {
                 })
             }),
         ),
+        Item::separator(),
+        action_if(
+            !busy,
+            "signing.wizard",
+            crate::windows::signing::open_wizard,
+        ),
+        action_if(
+            !busy,
+            "signing.upload",
+            crate::windows::signing::open_upload,
+        ),
+        Item::separator(),
         action_if(!busy, "run_config.clean", store::clean),
         action_if(!busy, "run_config.rebuild", store::rebuild),
         Item::separator(),

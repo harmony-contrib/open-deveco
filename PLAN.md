@@ -48,7 +48,7 @@
 
 ### Phase 3：构建、签名与设备/日志全链路闭环（已完成）
 
-- **构建与签名流水线（`crates/build`）**：统一流式命令执行器（超时/取消）、内置 `ohpm-core` 安装、Arkdown 检查和构建、诊断提取。本地签名已由 `hap-sign-tool.jar` 演进为纯 Rust 零 JRE 的 `hapsigner`（`harmony-contrib/hapsigner-rs`，支持 V2/V3 与 `fs-verity`，并预留 `ExternalSigner` 对接 AGC 云签名 `PLACEHOLDER-06`）。
+- **构建与签名流水线（`crates/build`）**：统一流式命令执行器（超时/取消）、内置 `ohpm-core` 安装、Arkdown 检查和构建、诊断提取。本地签名已由 `hap-sign-tool.jar` 演进为纯 Rust 零 JRE 的 `hapsigner`（`harmony-contrib/hapsigner-rs`，支持 V2/V3 与 `fs-verity`，按产品绑定签名配置，支持图形化密钥和 CSR 向导、OpenHarmony 调试套件、验签与 `ExternalSigner` 回调）。
 - **设备通信与 HiLog（`crates/device`）**：`hdc` CLI 封装（设备枚举、端口转发、安装、`aa start`、`pidof`）与 `HiLogStream` 实时过滤着色。
 
 ---
@@ -110,7 +110,7 @@
 3. **测试与代码质量体系**：
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
-   - 基于 `hapsigner::ExternalSigner` 接入 AGC 自动签名与多 Target App Pack 打包；
+   - 通过宿主注入的 `RemoteSigner` 接入实际 AGC 账号、自动申请与分发服务，完善多 Target App Pack 打包；
    - 基于 `harmony-contrib/ohos-qemu` 实现本地 OpenHarmony 模拟器镜像下载、创建、启停管理与设备文件浏览器（Device File Explorer）。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。

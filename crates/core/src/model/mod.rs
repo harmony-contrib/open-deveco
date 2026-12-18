@@ -1,4 +1,8 @@
 mod build;
+mod signing;
+pub use signing::{
+    CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
+};
 mod debug;
 mod device;
 mod event;
