@@ -1,0 +1,662 @@
+//! Hypium tool window and editor CodeLens actions.
+use crate::{
+    controls::{icon_button, lucide_icon, text_field},
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    store::{
+        self,
+        testing::{self, tree},
+    },
+};
+use nsh_base::{button, editor::EditorBlock, h_resizable, resizable_panel, theme};
+use nsh_core::{LineHeight, prelude::*};
+use open_deveco_core::{
+    TestId, TestKind, TestStatus,
+    plugin::{CoverageCount, CoverageSummary},
+};
+use std::{collections::BTreeSet, path::PathBuf};
+
+fn row() -> View {
+    view().flex_row().items_center().min_w(px(0.)).gap_1()
+}
+fn pane() -> View {
+    view()
+        .flex_col()
+        .size_full()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .text_color(|| theme().foreground)
+}
+fn disabled() -> bool {
+    !testing::can_run()
+}
+fn actions(id: TestId) -> View {
+    let mut actions = row();
+    if id.kind == TestKind::OhosInstrumentTest {
+        let target = id.clone();
+        actions = actions.child(
+            icon_button(
+                Lucide::Bug,
+                tr("plugin_tools.debug_case"),
+                || false,
+                move || testing::debug(target.clone()),
+            )
+            .disabled(disabled),
+        );
+    }
+    actions.child(
+        icon_button(
+            Lucide::Play,
+            tr("plugin_tools.run_case"),
+            || false,
+            move || testing::run(id.clone()),
+        )
+        .disabled(disabled),
+    )
+}
+fn status_key(status: TestStatus) -> &'static str {
+    match status {
+        TestStatus::Running => "testing.running",
+        TestStatus::Failed => "testing.failed",
+        TestStatus::Passed => "plugin_tools.passed",
+        TestStatus::Skipped => "plugin_tools.skipped",
+    }
+}
+fn status_color(status: TestStatus) -> AdaptiveColor {
+    match status {
+        TestStatus::Passed => crate::theme::SUCCESS,
+        TestStatus::Failed => theme().destructive,
+        TestStatus::Running => theme().primary,
+        TestStatus::Skipped => theme().muted_foreground,
+    }
+}
+
+fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
+    super::panel_toolbar()
+        .child(
+            row()
+                .child(super::panel_title(store::BottomTab::Tests))
+                .child(
+                    icon_button(
+                        Lucide::Play,
+                        tr("testing.run_all"),
+                        || false,
+                        testing::run_all,
+                    )
+                    .disabled(disabled)
+                    .test_id("hypium.run"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::RotateCcw,
+                        tr("testing.rerun"),
+                        || false,
+                        testing::rerun_failed,
+                    )
+                    .disabled(|| !testing::can_rerun())
+                    .test_id("hypium.rerun"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Square,
+                        tr("testing.stop"),
+                        || false,
+                        store::cancel_active_build,
+                    )
+                    .disabled(|| !testing::running()),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChartNoAxesColumn,
+                        tr("testing.with_coverage"),
+                        || false,
+                        testing::run_coverage,
+                    )
+                    .disabled(|| !testing::can_cover())
+                    .test_id("hypium.cover"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::RefreshCw,
+                        tr("testing.refresh"),
+                        || false,
+                        testing::refresh,
+                    )
+                    .disabled(testing::running),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Funnel,
+                        tr("testing.failures"),
+                        move || failures.get(),
+                        move || failures.update(|v| *v = !*v),
+                    )
+                    .test_id("hypium.filter"),
+                )
+                .child(
+                    text_field()
+                        .w(px(148.))
+                        .placeholder(tr_string("testing.search"))
+                        .value(move || query.get())
+                        .on_change(move |s: &str| query.set(s.into()))
+                        .test_id("hypium.search"),
+                ),
+        )
+        .child(
+            row()
+                .child(dynamic(|| {
+                    let mut counts = row().gap_2();
+                    for status in [TestStatus::Passed, TestStatus::Failed, TestStatus::Skipped] {
+                        let n = tree()
+                            .with(|s| s.results.values().filter(|r| r.status == status).count());
+                        counts = counts.child(
+                            text(SharedString::from(format!(
+                                "{} {n}",
+                                nsh_core::t!(status_key(status))
+                            )))
+                            .text_size(px(12.))
+                            .text_color(move || status_color(status)),
+                        );
+                    }
+                    counts
+                }))
+                .child(super::hide_tool()),
+        )
+}
+
+fn source(path: PathBuf, line: u32, column: u32) {
+    store::open_diagnostic_location(store::current_project_root().join(path), line, column);
+}
+
+fn tree_view(query: Signal<String>, failures: Signal<bool>) -> impl IntoElement {
+    let folded = signal(BTreeSet::<TestId>::new());
+    pane().child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
+        let filter = query.get().to_lowercase();
+        let failed = failures.get();
+        tree().with(|t| {
+            let mut list = view().flex_col().w_full().p_1();
+            let mut shown = 0;
+            let mut last = None;
+            for suite in &t.suites {
+                let matched = suite.name.to_lowercase().contains(&filter)
+                    || suite.module.to_lowercase().contains(&filter);
+                let cases = suite
+                    .cases
+                    .iter()
+                    .filter(|c| {
+                        (matched || c.name.to_lowercase().contains(&filter))
+                            && (!failed
+                                || t.results
+                                    .get(&suite.id(Some(c)))
+                                    .is_some_and(|r| r.status == TestStatus::Failed))
+                    })
+                    .collect::<Vec<_>>();
+                if cases.is_empty() && (!matched || failed || !suite.cases.is_empty()) {
+                    continue;
+                }
+                shown += 1;
+                let group = (&suite.module, suite.kind);
+                if last != Some(group) {
+                    last = Some(group);
+                    let key = if suite.kind == TestKind::LocalTest {
+                        "testing.local"
+                    } else {
+                        "testing.instrument"
+                    };
+                    let module = suite.module.clone();
+                    let kind = suite.kind;
+                    list = list.child(
+                        row()
+                            .h(px(26.))
+                            .pl_2()
+                            .w_full()
+                            .child(
+                                text(SharedString::from(format!(
+                                    "{} · {}",
+                                    suite.module,
+                                    nsh_core::t!(key)
+                                )))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .truncate()
+                                .text_color(|| theme().muted_foreground),
+                            )
+                            .child(
+                                icon_button(
+                                    Lucide::Play,
+                                    tr("testing.run_group"),
+                                    || false,
+                                    move || testing::run_group(module.clone(), kind),
+                                )
+                                .disabled(disabled),
+                            ),
+                    );
+                }
+                let id = suite.id(None);
+                let toggle = id.clone();
+                let collapsed = folded.with(|set| set.contains(&id));
+                let file = suite.file.clone();
+                let line = suite.line;
+                list = list.child(
+                    row()
+                        .w_full()
+                        .h(px(26.))
+                        .child(
+                            button()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h_full()
+                                .flex_row()
+                                .gap_1()
+                                .items_center()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().secondary))
+                                .on_press(move || {
+                                    folded.update(|set| {
+                                        if !set.remove(&toggle) {
+                                            set.insert(toggle.clone());
+                                        }
+                                    })
+                                })
+                                .child(lucide_icon(
+                                    if collapsed {
+                                        Lucide::ChevronRight
+                                    } else {
+                                        Lucide::ChevronDown
+                                    },
+                                    14.,
+                                    || color(theme().muted_foreground),
+                                ))
+                                .child(
+                                    text(SharedString::from(suite.name.clone()))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(icon_button(
+                            Lucide::Crosshair,
+                            tr("testing.source"),
+                            || false,
+                            move || source(file.clone(), line, 1),
+                        ))
+                        .child(actions(id)),
+                );
+                if collapsed {
+                    continue;
+                }
+                for case in cases {
+                    let id = suite.id(Some(case));
+                    let select = id.clone();
+                    let result = t.results.get(&id);
+                    let selected = t.selected.as_ref() == Some(&id);
+                    let status = result.map(|r| r.status);
+                    let icon = match status {
+                        Some(TestStatus::Passed) => Lucide::CircleCheck,
+                        Some(TestStatus::Failed) => Lucide::CircleX,
+                        Some(TestStatus::Running) => Lucide::LoaderCircle,
+                        Some(TestStatus::Skipped) => Lucide::CircleMinus,
+                        None => Lucide::Circle,
+                    };
+                    let mut item = button()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex_1()
+                        .flex_row()
+                        .gap_1p5()
+                        .items_center()
+                        .rounded(px(4.))
+                        .style_when(selected, |v| v.bg(|| theme().accent))
+                        .hover(|v| v.bg(|| theme().secondary))
+                        .on_press(move || {
+                            tree().update(|t| {
+                                t.selected = Some(select.clone());
+                                t.show_coverage = false;
+                            })
+                        })
+                        .child(lucide_icon(icon, 13., move || {
+                            color(
+                                status
+                                    .map(status_color)
+                                    .unwrap_or_else(|| theme().muted_foreground),
+                            )
+                        }))
+                        .child(
+                            text(SharedString::from(case.name.clone()))
+                                .text_size(px(12.))
+                                .truncate()
+                                .flex_1(),
+                        );
+                    if let Some(ms) = result.and_then(|r| r.duration_ms) {
+                        item = item.child(
+                            text(SharedString::from(format!("{ms} ms")))
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        );
+                    }
+                    list = list.child(
+                        row()
+                            .pl_5()
+                            .h(px(26.))
+                            .w_full()
+                            .child(item)
+                            .child(actions(id)),
+                    );
+                }
+            }
+            if shown == 0 {
+                list = list.child(
+                    text(tr(if t.scanning {
+                        "testing.scanning"
+                    } else if t.suites.is_empty() {
+                        "testing.empty"
+                    } else {
+                        "testing.no_match"
+                    }))
+                    .p_3()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                );
+            }
+            list
+        })
+    })))
+}
+
+fn rate(n: CoverageCount) -> SharedString {
+    if n.total == 0 {
+        return "—".into();
+    }
+    format!(
+        "{:.1}% ({}/{})",
+        100. * n.covered as f64 / n.total as f64,
+        n.covered,
+        n.total
+    )
+    .into()
+}
+fn summary(name: SharedString, lines: SharedString, branches: SharedString) -> View {
+    row()
+        .h(px(27.))
+        .w_full()
+        .px_2()
+        .child(text(name).flex_1().truncate().text_size(px(12.)))
+        .child(text(lines).w(px(122.)).text_size(px(12.)))
+        .child(text(branches).w(px(122.)).text_size(px(12.)))
+}
+
+fn details() -> View {
+    tree().with(details_for)
+}
+fn details_for(t: &testing::Tree) -> View {
+    let mut view = view().w_full().flex_col().p_2().gap_1();
+    if t.show_coverage {
+        let totals = CoverageSummary::of(&t.coverage);
+        view = view
+            .child(summary(
+                nsh_core::t!("coverage.file").into(),
+                nsh_core::t!("coverage.lines").into(),
+                nsh_core::t!("coverage.branches").into(),
+            ))
+            .child(
+                summary(
+                    nsh_core::t!("testing.total").into(),
+                    rate(totals.lines),
+                    rate(totals.branches),
+                )
+                .bg(|| theme().secondary),
+            );
+        for file in &t.coverage {
+            let path = PathBuf::from(&file.path);
+            let line = file.target_line().unwrap_or(1);
+            let counts = file.summary();
+            view = view.child(
+                button()
+                    .w_full()
+                    .hover(|s| s.bg(|| theme().secondary))
+                    .on_press(move || source(path.clone(), line, 1))
+                    .child(summary(
+                        file.path.clone().into(),
+                        rate(counts.lines),
+                        rate(counts.branches),
+                    )),
+            );
+        }
+        return view;
+    }
+    if let Some(id) = &t.selected
+        && let Some(suite) = t
+            .suites
+            .iter()
+            .find(|s| s.kind == id.kind && s.module == id.module && s.name == id.suite)
+    {
+        let result = t.results.get(id);
+        let line = suite
+            .cases
+            .iter()
+            .find(|c| Some(&c.name) == id.case.as_ref())
+            .map_or(suite.line, |c| c.line);
+        let (path, row, col) = result
+            .and_then(|r| r.location.clone())
+            .unwrap_or_else(|| (suite.file.clone(), line, 1));
+        let link = format!("{}:{row}:{col}", path.display());
+        view = view
+            .child(
+                text(SharedString::from(format!(
+                    "{} › {}",
+                    id.suite,
+                    id.case.as_deref().unwrap_or_default()
+                )))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.)),
+            )
+            .child(
+                button()
+                    .on_press(move || source(path.clone(), row, col))
+                    .test_id("hypium.source")
+                    .child(
+                        text(SharedString::from(link))
+                            .text_color(|| theme().primary)
+                            .text_size(px(12.))
+                            .underline(),
+                    ),
+            );
+        if let Some(r) = result {
+            let status = r.status;
+            view = view.child(
+                text(tr(status_key(status)))
+                    .text_size(px(12.))
+                    .text_color(move || status_color(status)),
+            );
+            if !r.message.is_empty() {
+                view = view.child(
+                    text(SharedString::from(r.message.clone()))
+                        .text_size(px(12.))
+                        .line_height(LineHeight::Normal),
+                );
+            }
+        }
+        return view;
+    }
+    let logs = testing::logs();
+    if logs.is_empty() {
+        view.child(
+            text(tr("testing.hint"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        )
+    } else {
+        view.child(
+            text(SharedString::from(logs))
+                .text_size(px(12.))
+                .line_height(LineHeight::Normal),
+        )
+    }
+}
+
+pub(crate) fn panel() -> impl IntoElement {
+    let query = signal(String::new());
+    let failures = signal(false);
+    let right = pane()
+        .child(
+            row()
+                .h(px(30.))
+                .px_2()
+                .child(
+                    button()
+                        .px_2()
+                        .rounded(px(4.))
+                        .h(px(24.))
+                        .justify_center()
+                        .style_when(
+                            || tree().with(|s| !s.show_coverage),
+                            |s| s.bg(|| theme().accent),
+                        )
+                        .on_press(|| {
+                            tree().update(|t| {
+                                t.selected = None;
+                                t.show_coverage = false;
+                            })
+                        })
+                        .child(text(tr("debugger.console")).text_size(px(12.))),
+                )
+                .child(
+                    button()
+                        .px_2()
+                        .rounded(px(4.))
+                        .h(px(24.))
+                        .justify_center()
+                        .style_when(
+                            || tree().with(|s| s.show_coverage),
+                            |s| s.bg(|| theme().accent),
+                        )
+                        .test_id("hypium.coverage")
+                        .disabled(|| tree().with(|s| s.coverage.is_empty()))
+                        .on_press(|| tree().update(|t| t.show_coverage = true))
+                        .child(text(tr("testing.coverage")).text_size(px(12.))),
+                )
+                .child(when(
+                    || tree().with(|t| t.cancelled),
+                    || text(tr("testing.cancelled")).text_size(px(12.)),
+                ))
+                .child(when(testing::running, || {
+                    text(tr("testing.running")).text_size(px(12.))
+                })),
+        )
+        .child(scroll().flex_1().min_h(px(0.)).child(dynamic(details)));
+    pane()
+        .flex_1()
+        .child(toolbar(query, failures))
+        .child(when(
+            || tree().with(|t| !t.error.is_empty()),
+            || super::error_banner(|| tree().with(|t| t.error.clone().into())),
+        ))
+        .child(
+            view().w_full().min_h(px(0.)).flex_1().child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .min_size(px(208.))
+                            .child(tree_view(query, failures)),
+                    )
+                    .child(resizable_panel().min_size(px(236.)).child(right)),
+            ),
+        )
+}
+
+pub(crate) fn lenses(split: bool) -> Vec<EditorBlock> {
+    let index = if split {
+        store::split_file_index()
+    } else {
+        store::active_file_index()
+    };
+    let Some(file) = index.and_then(store::plugin_file) else {
+        return vec![];
+    };
+    if file.dirty || !file.path.ends_with(".test.ets") {
+        return vec![];
+    }
+    let path = std::path::Path::new(file.path.as_str());
+    tree().with(|t| {
+        let mut out = vec![];
+        for (i, suite) in t.suites.iter().enumerate().filter(|(_, s)| s.file == path) {
+            let id = format!("hypium:{}:{i}", t.generation);
+            out.push(EditorBlock::above(
+                id.clone(),
+                suite.line.saturating_sub(1),
+                px(22.),
+            ));
+            out.extend(suite.cases.iter().enumerate().map(|(j, c)| {
+                EditorBlock::above(format!("{id}:{j}"), c.line.saturating_sub(1), px(22.))
+            }));
+        }
+        out
+    })
+}
+
+fn lens_target(block: &EditorBlock) -> Option<TestId> {
+    let mut parts = block.id.strip_prefix("hypium:")?.split(':');
+    let generation = parts.next()?.parse::<u64>().ok()?;
+    let index = parts.next()?.parse::<usize>().ok()?;
+    tree().with(|t| {
+        if generation != t.generation {
+            return None;
+        }
+        let suite = t.suites.get(index)?;
+        let case = match parts.next() {
+            Some(i) => Some(suite.cases.get(i.parse::<usize>().ok()?)?),
+            None => None,
+        };
+        Some(suite.id(case))
+    })
+}
+
+pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
+    let Some(id) = lens_target(block) else {
+        return view().into_element();
+    };
+    let name = id.case.as_ref().unwrap_or(&id.suite).clone();
+    let debug_id = id.clone();
+    let mut lens = row().size_full().pl_2().child(
+        button()
+            .h(px(21.))
+            .flex_row()
+            .gap_1()
+            .items_center()
+            .disabled(disabled)
+            .on_press(move || testing::run(id.clone()))
+            .child(lucide_icon(Lucide::Play, 12., || {
+                color(crate::theme::SUCCESS)
+            }))
+            .child(
+                text(SharedString::from(format!(
+                    "{} {name}",
+                    nsh_core::t!("plugin_tools.run_case")
+                )))
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+            ),
+    );
+    if debug_id.kind == TestKind::OhosInstrumentTest {
+        lens = lens.child(
+            button()
+                .h(px(21.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .disabled(disabled)
+                .on_press(move || testing::debug(debug_id.clone()))
+                .child(lucide_icon(Lucide::Bug, 12., || {
+                    color(crate::theme::SUCCESS)
+                }))
+                .child(
+                    text(tr("plugin_tools.debug_case"))
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+    }
+    lens.into_element()
+}

@@ -13,6 +13,7 @@ members = [
     "crates/build",
     "crates/device",
     "crates/dap",
+    "crates/test",
     "crates/log",
     "crates/preview",
     "crates/profiler",
@@ -44,10 +45,12 @@ open-deveco-cpp = { path = "crates/cpp" }
 open-deveco-project = { path = "crates/project" }
 open-deveco-build = { path = "crates/build" }
 open-deveco-device = { path = "crates/device" }
+open-deveco-test = { path = "crates/test" }
 open-deveco-dap = { path = "crates/dap" }
 open-deveco-preview = { path = "crates/preview" }
 open-deveco-profiler = { path = "crates/profiler" }
 
+roxmltree = "0.21"
 log = "0.4"
 dirs = "6.0"
 json5 = "1.3"

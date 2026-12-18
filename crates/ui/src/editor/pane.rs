@@ -357,6 +357,7 @@ fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
+    let hypium = store::testing::decorations(false);
     let debug_marks = computed(|| (store::active_points(), store::active_debug_paused_line()));
     let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
@@ -420,14 +421,25 @@ fn primary_editor_view() -> impl IntoElement {
                 .decorations(move || {
                     let (breakpoints, paused_line) = debug_marks.get();
                     let mut decorations = coverage.get();
+                    decorations.extend(hypium.get());
                     decorations.extend(to_editor_decorations(breakpoints, paused_line));
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
                     decorations.extend(store::git::decorations(false));
                     decorations
                 })
-                .blocks(plugins::annotations::blocks)
-                .render_block(plugins::annotations::render)
+                .blocks(|| {
+                    let mut blocks = plugins::annotations::blocks();
+                    blocks.extend(crate::panels::testing::lenses(false));
+                    blocks
+                })
+                .render_block(|block| {
+                    if block.id.starts_with("hypium:") {
+                        crate::panels::testing::render_lens(block)
+                    } else {
+                        plugins::annotations::render(block)
+                    }
+                })
                 .fold_ranges(move || {
                     Some(
                         store::active_folding_ranges()
@@ -620,6 +632,7 @@ fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
+    let hypium = store::testing::decorations(true);
     view()
         .flex_1()
         .w_full()
@@ -677,10 +690,13 @@ fn split_editor_view() -> impl IntoElement {
                 .component_ref(&editor_ref)
                 .decorations(move || {
                     let mut decorations = coverage.get();
+                    decorations.extend(hypium.get());
                     decorations.extend(store::git::decorations(true));
                     decorations.extend(syntax.get());
                     decorations
                 })
+                .blocks(|| crate::panels::testing::lenses(true))
+                .render_block(crate::panels::testing::render_lens)
                 .on_focus(|| EditorTarget::Split.focused())
                 .on_context_menu(|event: &EditorContextMenuEvent| {
                     plugins::editor_menu(EditorTarget::Split, event);

@@ -23,6 +23,7 @@ open-deveco-cpp.workspace = true
 open-deveco-project.workspace = true
 open-deveco-build.workspace = true
 open-deveco-device.workspace = true
+open-deveco-test.workspace = true
 open-deveco-dap.workspace = true
 open-deveco-preview.workspace = true
 open-deveco-profiler.workspace = true

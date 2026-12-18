@@ -1,0 +1,19 @@
+[package]
+name = "open-deveco-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+open-deveco-core = { workspace = true, features = ["ide"] }
+tree-sitter.workspace = true
+tree-sitter-arkts.workspace = true
+serde_json.workspace = true
+json5.workspace = true
+roxmltree.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

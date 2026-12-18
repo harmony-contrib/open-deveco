@@ -16,6 +16,7 @@ static APP_SERVICES: RwLock<Option<AppServices>> = RwLock::new(None);
 /// 后端服务状态快照（可用于无头检查与测试）。
 #[derive(Debug, Clone)]
 pub struct WorkspaceShellState {
+    pub test_backend: &'static str,
     pub lsp_backend: &'static str,
     pub project_backend: &'static str,
     pub build_backend: &'static str,
@@ -33,6 +34,7 @@ pub struct WorkspaceShellState {
 impl WorkspaceShellState {
     pub fn from_services(services: &AppServices) -> Self {
         Self {
+            test_backend: services.tests.name(),
             lsp_backend: services.lsp.name(),
             project_backend: services.project.name(),
             build_backend: services.build.name(),
@@ -342,6 +344,23 @@ impl LanguageToolchainService for FallbackLangStub {
     }
 }
 
+impl open_deveco_core::TestService for FallbackStub {
+    fn name(&self) -> &'static str {
+        "unavailable"
+    }
+    fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<open_deveco_core::TestSuite>> {
+        Ok(Vec::new())
+    }
+    fn run(
+        &self,
+        _: &open_deveco_core::TestRunRequest,
+        _: &std::sync::atomic::AtomicBool,
+        _: &mut dyn FnMut(open_deveco_core::TestEvent),
+    ) -> CoreResult<open_deveco_core::TestRunReport> {
+        Err(CoreError::NotImplemented("Hypium"))
+    }
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
@@ -350,6 +369,7 @@ fn fallback_services() -> AppServices {
         syntax: Arc::new(open_deveco_core::NoSyntax),
         lsp: stub.clone(),
         project: stub.clone(),
+        tests: stub.clone(),
         sdk: stub.clone(),
         build: stub.clone(),
         device: stub.clone(),

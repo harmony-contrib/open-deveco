@@ -157,6 +157,17 @@ impl BuildService for BuildRunner {
         Ok(report)
     }
 
+    fn sign_hap(
+        &self,
+        root: &std::path::Path,
+        product: &str,
+        unsigned: &std::path::Path,
+    ) -> CoreResult<BuildArtifact> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let cfg = self.product_config(root, product)?;
+        self.sign_artifact(cfg, unsigned, BuildTarget::Hap)
+    }
+
     fn run_reloadable(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         crate::reload::baseline(self, req)
     }

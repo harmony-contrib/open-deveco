@@ -65,7 +65,7 @@ pub struct ToolchainSettings {
     pub arkdown_path: Option<String>,
     /// Optional ohpm-rs executable for standalone Rust native builds only.
     pub ohpm_path: Option<String>,
-    /// Optional SDK PreviewBuild wrapper for Stage previews only.
+    /// Optional Hvigor wrapper for Stage previews and Hypium tests.
     pub hvigorw_path: Option<String>,
     pub disable_build_cache: bool,
     pub build_jobs: Option<std::num::NonZeroU16>,

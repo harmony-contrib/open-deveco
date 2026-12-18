@@ -212,6 +212,7 @@ impl BottomTab {
             Self::References => Lucide::Link,
             Self::Git => Lucide::GitGraph,
             Self::Reports => Lucide::ListChecks,
+            Self::Tests => Lucide::FlaskConical,
         }
     }
 }

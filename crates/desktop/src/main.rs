@@ -83,14 +83,20 @@ fn assemble_services() -> AppServices {
         [cj.clone(), rs.clone(), cpp.clone()],
     );
     let sdk: Arc<dyn SdkService> = project.clone();
+    let build = Arc::new(BuildRunner::new());
     AppServices {
+        tests: Arc::new(open_deveco_test::HypiumRunner::new(
+            build.clone(),
+            device.clone(),
+            dap.clone(),
+        )),
         plugins,
         syntax,
         plugin_tools,
         lsp,
         project,
         sdk,
-        build: Arc::new(BuildRunner::new()),
+        build,
         device,
         dap,
         preview: Arc::new(ArkPreviewService::new()),
@@ -137,6 +143,7 @@ fn main() -> ExitCode {
                 );
                 println!("  lsp      : {}", state.lsp_backend);
                 println!("  project  : {}", state.project_backend);
+                println!("  tests    : {}", state.test_backend);
                 println!("  build    : {}", state.build_backend);
                 println!("  device   : {}", state.device_backend);
                 println!("  dap      : {}", state.dap_backend);

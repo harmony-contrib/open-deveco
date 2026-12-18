@@ -16,6 +16,7 @@ pub(crate) enum Activity {
     Native(LanguageBuildAction),
     Run,
     Debug,
+    Tests,
 }
 
 #[derive(Clone)]
@@ -28,6 +29,9 @@ pub(super) struct Job {
 pub(super) struct Cancellation(Arc<AtomicBool>);
 
 impl Cancellation {
+    pub(super) fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
     pub(super) fn requested(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -92,6 +96,7 @@ pub(crate) fn progress_label() -> SharedString {
         "status.build_cancelling"
     } else {
         match activity() {
+            Some(Activity::Tests) => "testing.running",
             Some(Activity::Sync) => "status.syncing",
             Some(Activity::Packages) => "status.package_progress",
             Some(Activity::Run) => "status.run_progress",
@@ -123,7 +128,7 @@ pub fn cancel_active_build() {
         }
         s.status_message = StatusText::Key("status.build_cancelling");
     });
-    if !matches!(activity(), Some(Activity::Native(_)))
+    if !matches!(activity(), Some(Activity::Native(_) | Activity::Tests))
         && let Err(e) = app_services().build.cancel_active()
     {
         state().update(|s| push_log(s, format!("[build] {e}")));
@@ -210,7 +215,7 @@ pub(crate) fn can_stop_debugging() -> bool {
 }
 
 pub(crate) fn stop_debugging() {
-    if activity() == Some(Activity::Debug) {
+    if activity() == Some(Activity::Debug) || super::testing::debugging() {
         cancel_active_build()
     } else if debug_active() {
         super::debug_stop()
