@@ -1,5 +1,7 @@
 # Open-DevEco
 
+[![CI](https://github.com/harmony-contrib/open-deveco/actions/workflows/ci.yml/badge.svg)](https://github.com/harmony-contrib/open-deveco/actions/workflows/ci.yml)
+
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
 > **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
@@ -52,7 +54,21 @@
 
 在「文件 → 设置… → 插件」选择本地插件目录。也可从欢迎页点击「插件」，或按 `Mod+,` 打开设置。可先安装无需编译的 [Sea Glass 主题](examples/plugins/sea-glass)，也可以按[插件作者指南](docs/module-plugin-sdk.md)运行 [Demo Tools](examples/plugins/demo-tools)，体验自定义语言、工程索引、跨文件重命名、可编辑视图、测试树、主题、图标和右键操作。各项验收步骤及限制见[本地插件能力验收](docs/phase-7-platform.md#本地插件能力验收)。详见[插件宿主](docs/module-plugin.md)与[扩展协议](docs/module-core.md#4-插件协议)。
 
+## 桌面版下载
+
+从 [GitHub Releases](https://github.com/harmony-contrib/open-deveco/releases) 选择与系统、处理器匹配的安装包。下载同一版本的 `SHA256SUMS.txt`，核对其中的文件名和 SHA-256 摘要后再安装。
+
+| 系统 | 安装与启动 | 计算摘要 |
+| --- | --- | --- |
+| macOS（Apple Silicon 或 Intel） | 选择 `arm64` 或 `x86_64` 的 DMG，将应用拖到“应用程序”。也可解压 `.app.zip` | `shasum -a 256 <文件名>` |
+| Windows x64 | 运行 MSI，或解压 ZIP 后启动 `open-deveco.exe` | PowerShell `Get-FileHash <文件名> -Algorithm SHA256` |
+| Linux x86_64 | 安装 DEB，或给 AppImage 添加执行权限后启动。也可解压 `.tar.gz` 并运行 `./Open-DevEco/open-deveco` | `sha256sum <文件名>` |
+
+安装包包含原生 ArkTS 语言服务、四语言资源与许可文件。开发用的 HarmonyOS SDK、NDK 和设备工具需要另行配置。构建依赖及签名方式见[桌面发布说明](docs/module-desktop.md#桌面安装包)。
+
 ## 快速开始（Quick Start）
+
+从源码构建时，macOS 需要 Xcode Command Line Tools，Windows 需要 MSVC C++ 构建工具与 Windows SDK，Linux 需要 Fontconfig、Wayland、X11、XCB、xkbcommon 和 Vulkan 开发包。可参考 [CI 环境准备步骤](.github/actions/setup-desktop/action.yml)。
 
 内置终端使用 `nsh-ghostty`。Linux 和 Windows MSVC 默认从源码构建 `libghostty-vt`，请将 Zig 0.17.0 加入 `PATH`。macOS 默认下载并校验官方预编译库。离线构建时可用 `GHOSTTY_RELEASE_DIR` 指向已下载的发行归档目录。
 
