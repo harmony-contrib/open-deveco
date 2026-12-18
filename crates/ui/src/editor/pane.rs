@@ -203,13 +203,25 @@ pub fn editor_pane() -> impl IntoElement {
         .child(when(
             move || store::active_file_index().is_some(),
             || {
+                let extent = signal((0_f32, 0_f32));
                 view()
                     .flex_1()
                     .w_full()
                     .min_w(px(0.0))
                     .min_h(px(0.0))
+                    .on_layout(move |b: &Bounds<Points>| {
+                        extent.set((b.size.width.0, b.size.height.0))
+                    })
                     .child(
                         resizable_panel_group()
+                            .on_resize(|sizes: &Vec<Points>| {
+                                if let [a, b] = sizes.as_slice()
+                                    && a.0 > 0.
+                                    && b.0 > 0.
+                                {
+                                    store::session::resized(|s| s.split = Some(a.0 / (a.0 + b.0)));
+                                }
+                            })
                             .axis(move || {
                                 if store::split_mode() == Some(SplitDirection::Right) {
                                     Axis::Horizontal
@@ -222,6 +234,16 @@ pub fn editor_pane() -> impl IntoElement {
                             )
                             .child(
                                 resizable_panel()
+                                    .size(move || {
+                                        let direction = store::split_mode()?;
+                                        let ratio = store::session::sizes().split?;
+                                        let total = if direction == SplitDirection::Right {
+                                            extent.get().0
+                                        } else {
+                                            extent.get().1
+                                        };
+                                        (total > 0.).then(|| px((total - 1.) * ratio))
+                                    })
                                     .min_size(px(140.0))
                                     .child(plugins::editor_workspace(primary_editor_view())),
                             )

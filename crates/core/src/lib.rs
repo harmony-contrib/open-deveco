@@ -11,6 +11,12 @@ pub mod model;
 #[cfg(feature = "ide")]
 pub mod services;
 #[cfg(feature = "ide")]
+mod workbench;
+#[cfg(feature = "ide")]
+pub use workbench::{
+    KeymapPreset, KeymapSettings, WorkspacePanel, WorkspaceSession, WorkspaceSplit, WorkspaceTab,
+};
+#[cfg(feature = "ide")]
 mod syntax;
 #[cfg(feature = "ide")]
 pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};

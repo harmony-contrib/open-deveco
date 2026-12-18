@@ -91,6 +91,12 @@
 
 配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。
 
+## 工作区会话和键盘映射
+
+[ProjectDb](../crates/project/src/db.rs) 在打开 SQLite 数据库时创建 `workspace_sessions` 表，以规范化工程根目录 `workspace_root` 为主键，单次写入替换该工程的 JSON 快照 `snapshot`。已有数据库按需补表。首次打开返回 `None`，与用户关闭了所有标签后保存的空会话区分。
+
+`settings` 表中的 `workbench.keymap` 保存全局键位预设和各预设下的自定义绑定，切换工程时沿用当前预设。加载和保存都经过 [ProjectService](../crates/core/src/services.rs)，读写或反序列化失败时向调用方返回错误。
+
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。

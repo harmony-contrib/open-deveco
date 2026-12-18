@@ -36,6 +36,7 @@
 
 - **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义后端服务（`ProjectService`、`TestService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **NSH 0.10.0 UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
+  - [#20](https://github.com/harmony-contrib/open-deveco/issues/20) [随处搜索与命令面板](docs/module-ui.md) 共用命令表，支持切换键位预设、自定义快捷键和冲突检测，并通过 [SQLite 会话](docs/module-project.md) 恢复工程标签、光标、分屏和工具区布局。
   - [#42](https://github.com/harmony-contrib/open-deveco/issues/42) [工作区布局与图标](docs/module-ui.md)采用单行自适应工具栏和底部路径，文件树与标签页共用图标映射，工具面板统一标题与加载动画。欢迎页在后台识别五类内置工程模板。macOS 系统菜单接入已有命令，新建向导、克隆仓库、设置和设备管理等窗口统一布局与交互。
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
   - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。

@@ -26,8 +26,16 @@ fn command(label: String, enabled: bool, run: impl Fn() + 'static) -> Item {
     }
 }
 
+fn with_shortcut(item: Item, key: &str) -> Item {
+    if let Some(key) = crate::workbench::shortcut(key) {
+        item.shortcut(&key)
+    } else {
+        item
+    }
+}
+
 fn action_if(enabled: bool, key: &'static str, run: impl Fn() + 'static) -> Item {
-    command(tr_string(key)(), enabled, run)
+    with_shortcut(command(tr_string(key)(), enabled, run), key)
 }
 
 fn action(key: &'static str, run: impl Fn() + 'static) -> Item {
@@ -44,7 +52,7 @@ fn application() -> Item {
         [
             Item::role(Role::About),
             Item::separator(),
-            action("menu.settings", store::open_preferences).shortcut("mod+,"),
+            action("menu.settings", store::open_preferences),
             Item::separator(),
             Item::role(Role::Hide),
             Item::role(Role::HideOthers),
@@ -79,7 +87,7 @@ fn file(workspace: bool, document: bool) -> Item {
     }
     let mut items = vec![
         menu("menu.new", new),
-        action("menu.open_project", store::open_project_dialog).shortcut("mod+o"),
+        action("menu.open_project", store::open_project_dialog),
     ];
     let recent = store::other_recent_projects();
     if !recent.is_empty() {
@@ -97,8 +105,8 @@ fn file(workspace: bool, document: bool) -> Item {
             action("vcs.attach", store::attach_folders),
             action("signing.structure", crate::windows::signing::open_structure),
             Item::separator(),
-            action_if(document, "menu.save_file", store::save_active_file).shortcut("mod+s"),
-            action_if(document, "editor.close_tab", store::close_active_tab).shortcut("ctrl+f4"),
+            action_if(document, "menu.save_file", store::save_active_file),
+            action_if(document, "editor.close_tab", store::close_active_tab),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
@@ -119,22 +127,19 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
-            action("lookup.find", || crate::editor::find::open(false)).shortcut("mod+f"),
-            action("lookup.replace", || crate::editor::find::open(true)).shortcut("ctrl+h"),
-            action("menu.find_in_files", crate::workspace::find_in_files).shortcut("mod+shift+f"),
-            action("lookup.files", crate::workspace::replace_in_files).shortcut("mod+shift+r"),
+            action("lookup.find", || crate::editor::find::open(false)),
+            action("lookup.replace", || crate::editor::find::open(true)),
+            action("menu.find_in_files", crate::workspace::find_in_files),
+            action("lookup.files", crate::workspace::replace_in_files),
         ]);
     }
     menu("menu.edit", items)
 }
 
 fn view_menu() -> Item {
-    let mut items = vec![
-        action("tabs.project", || {
-            store::select_left_stripe_tab(LeftToolTab::Project)
-        })
-        .shortcut("mod+1"),
-    ];
+    let mut items = vec![action("tabs.project", || {
+        store::select_left_stripe_tab(LeftToolTab::Project)
+    })];
     for tab in [
         LeftToolTab::Structure,
         LeftToolTab::Resource,
@@ -157,12 +162,9 @@ fn view_menu() -> Item {
             store::select_bottom_stripe_tab(tab)
         }));
     }
-    items.push(
-        action("tabs.terminal", || {
-            store::select_bottom_stripe_tab(BottomTab::Terminal)
-        })
-        .shortcut("alt+f12"),
-    );
+    items.push(action("tabs.terminal", || {
+        store::select_bottom_stripe_tab(BottomTab::Terminal)
+    }));
     items.push(Item::separator());
     for tab in [
         RightPanelTab::Previewer,
@@ -247,8 +249,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             document,
             "modals.rename_symbol_title",
             store::begin_rename_symbol_at_cursor,
-        )
-        .shortcut("f2"),
+        ),
         action_if(document, "tab_menu.rename_file", || {
             if let Some(idx) = store::active_file_index() {
                 store::begin_rename_tab(idx);
@@ -258,31 +259,40 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }
-    let run_item = |key, run: fn()| command(store::run_action_label(key).to_string(), !busy, run);
+    let run_item = |key, run: fn()| {
+        with_shortcut(
+            command(store::run_action_label(key).to_string(), !busy, run),
+            key,
+        )
+    };
     [
         view_menu(),
         menu(
             "menu.navigate",
             [
+                action("workbench.everywhere", plugins::open_everywhere),
+                action("workbench.commands", plugins::open_palette),
+                action_if(
+                    document,
+                    "workbench.definition",
+                    crate::workbench::definition,
+                ),
                 action(
                     "modals.workspace_symbol_title",
                     store::open_workspace_symbol_modal,
-                )
-                .shortcut("ctrl+shift+o"),
+                ),
                 action_if(document, "explorer.locate_file", store::locate_active_file),
                 action_if(
                     document,
                     "menu.references",
                     store::find_references_at_cursor,
-                )
-                .shortcut("shift+f12"),
+                ),
             ],
         ),
         menu(
             "menu.code",
             [
-                action_if(document, "menu.code_format", store::format_active_file)
-                    .shortcut("ctrl+alt+l"),
+                action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
                 action_if(document, "inspection.fix", store::inspection::fix_current),
@@ -299,10 +309,13 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             "menu.run",
             [
                 run_item("toolbar.run", store::trigger_run),
-                command(
-                    store::run_action_label("toolbar.debug").to_string(),
-                    !busy && !store::debug_active(),
-                    store::trigger_debug,
+                with_shortcut(
+                    command(
+                        store::run_action_label("toolbar.debug").to_string(),
+                        !busy && !store::debug_active(),
+                        store::trigger_debug,
+                    ),
+                    "toolbar.debug",
                 ),
                 menu(
                     "debugger.actions",
@@ -412,7 +425,7 @@ pub(crate) fn install() {
         (
             // NSH applies a locale change after the settings event. Track
             // the language used by t! so menu titles update in that frame.
-            nsh_core::element::locale(),
+            (nsh_core::element::locale(), crate::workbench::settings()),
             workspace,
             workspace && store::active_file_index().is_some(),
             (
@@ -459,17 +472,13 @@ pub(crate) fn install() {
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
-                tools.extend([
-                    action("menu.open_ohpm", store::open_ohpm_window),
-                    action("plugins.commands", plugins::open_palette).shortcut("mod+shift+p"),
-                ]);
+                tools.push(action("menu.open_ohpm", store::open_ohpm_window));
             }
             bar.push(menu("menu.tools", tools).disabled(blocked));
             if workspace {
-                let mut items =
-                    vec![action("vcs.open", plugins::vcs::graph::toggle).shortcut("mod+9")];
+                let mut items = vec![action("vcs.open", plugins::vcs::graph::toggle)];
                 if git {
-                    items.push(action("vcs.commit_tab", plugins::vcs::open).shortcut("mod+k"));
+                    items.push(action("vcs.commit_tab", plugins::vcs::open));
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }

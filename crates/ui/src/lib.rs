@@ -18,6 +18,7 @@ mod store;
 mod theme;
 mod welcome;
 mod windows;
+mod workbench;
 mod workspace;
 
 use nsh_base::theme;
@@ -49,6 +50,7 @@ pub fn App() -> impl IntoElement {
     store::emulator::refresh(false);
     let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
     nsh_core::element::desktop::on_app_quit(|| async {
+        store::session::save();
         if let Some(service) = services::app_services().device.emulators() {
             service.shutdown();
         }
@@ -87,7 +89,7 @@ fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
 
 fn root_content() -> impl IntoElement {
     app_menu::install();
-    bind_main_shortcut("mod+,", store::open_preferences);
+
     view()
         .relative()
         .flex_1()
@@ -98,7 +100,10 @@ fn root_content() -> impl IntoElement {
         .bg(move || theme().background)
         .child(when(
             move || store::current_screen() == AppScreen::Welcome,
-            welcome::welcome_screen,
+            || {
+                workbench::bind(true);
+                welcome::welcome_screen()
+            },
         ))
         .child(when(
             move || store::current_screen() == AppScreen::Workspace,

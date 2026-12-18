@@ -42,31 +42,18 @@ fn open_search(replace: bool) {
 
 /// 构建 DevEco Studio 工作区布局。
 pub fn workspace_shell() -> impl IntoElement {
-    use crate::bind_main_shortcut as bind;
-    bind("ctrl+f4", store::close_active_tab);
-    bind("mod+s", store::save_active_file);
-    bind("ctrl+alt+l", store::format_active_file);
-    bind("shift+f12", store::find_references_at_cursor);
-    bind("f2", store::begin_rename_symbol_at_cursor);
-    bind("ctrl+shift+o", store::open_workspace_symbol_modal);
-    crate::editor::find::bind();
-    bind("mod+shift+f", find_in_files);
-    bind("mod+shift+r", replace_in_files);
-    bind("ctrl+shift+h", replace_in_files);
-    bind("mod+1", || {
-        store::select_left_stripe_tab(LeftToolTab::Project)
-    });
-    bind("mod+9", crate::plugins::vcs::graph::toggle);
-    bind("mod+k", crate::plugins::vcs::open);
-    bind("alt+f12", || {
-        store::select_bottom_stripe_tab(BottomTab::Terminal)
-    });
     store::git::watch();
     crate::plugins::bind_shortcuts();
+    let shift = signal(crate::workbench::DoubleShift::default());
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
     view()
+        .on_key_down(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
+        .on_key_up(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
+        .on_mouse_move(move |e: &nsh_core::MouseEvent| {
+            crate::workbench::modifiers(shift, e.modifiers, e.pressed_button.is_some())
+        })
         .relative()
         .flex_1()
         .w_full()
@@ -201,10 +188,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
                 menu_action(tr("menu.code_format"), store::format_active_file).into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.find_references"), store::find_references_at_cursor)
-                    .into_element(),
+                menu_action(tr("menu.references"), store::find_references_at_cursor).into_element(),
                 menu_action(
-                    tr("menu.rename_symbol"),
+                    tr("modals.rename_symbol_title"),
                     store::begin_rename_symbol_at_cursor,
                 )
                 .into_element(),
@@ -225,12 +211,17 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 })
                 .into_element(),
                 menu_action(
-                    tr("menu.show_code_actions"),
+                    tr("modals.code_actions_title"),
                     store::request_code_actions_at_cursor,
                 )
                 .into_element(),
+                menu_action(tr("workbench.everywhere"), crate::plugins::open_everywhere)
+                    .into_element(),
+                menu_action(tr("workbench.commands"), crate::plugins::open_palette).into_element(),
+                menu_action(tr("workbench.definition"), crate::workbench::definition)
+                    .into_element(),
                 menu_action(
-                    tr("menu.workspace_symbol"),
+                    tr("modals.workspace_symbol_title"),
                     store::open_workspace_symbol_modal,
                 )
                 .into_element(),
@@ -371,7 +362,6 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.tools",
             vec![
                 menu_action(tr("plugins.title"), crate::plugins::open_manager).into_element(),
-                menu_action(tr("plugins.commands"), crate::plugins::open_palette).into_element(),
                 menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
                 menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
                     .into_element(),
@@ -701,8 +691,8 @@ fn menu_bar_row() -> impl IntoElement {
                             ))
                             .child(toolbar_action(
                                 Lucide::Search,
-                                "menu.workspace_symbol",
-                                store::open_workspace_symbol_modal,
+                                "workbench.everywhere",
+                                crate::plugins::open_everywhere,
                             ))
                             .child(toolbar_action(
                                 Lucide::Settings,
@@ -1160,7 +1150,10 @@ fn work_area() -> impl IntoElement {
                         resizable_panel()
                             .fixed(|| !store::bottom_panel_maximized())
                             .visible(store::show_bottom_panel)
-                            .size(px(232.))
+                            .size(|| px(store::session::sizes().bottom.unwrap_or(232.)))
+                            .on_resize(|v: &Points| {
+                                store::session::resized(|s| s.bottom = Some(v.0))
+                            })
                             .min_size(px(140.))
                             .child(bottom_dock().element_ref(&dock)),
                     ),
@@ -1205,7 +1198,16 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                             resizable_panel()
                                 .visible(store::show_left_sidebar)
                                 .fixed(true)
-                                .size(move || project_width.get().or(Some(px(252.))))
+                                .size(move || {
+                                    store::session::sizes()
+                                        .left
+                                        .map(px)
+                                        .or(project_width.get())
+                                        .or(Some(px(252.)))
+                                })
+                                .on_resize(|v: &Points| {
+                                    store::session::resized(|s| s.left = Some(v.0))
+                                })
                                 .min_size(px(210.0))
                                 .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
                                 .child(left_explorer_panel().element_ref(&left)),
@@ -1220,8 +1222,14 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
+                                .on_resize(|v: &Points| {
+                                    store::session::resized(|s| s.right = Some(v.0))
+                                })
                                 .size(move || {
-                                    if store::active_right_tab() == RightPanelTab::Previewer {
+                                    if let Some(width) = store::session::sizes().right {
+                                        px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Previewer
+                                    {
                                         preview_width.get()
                                     } else {
                                         px(300.)

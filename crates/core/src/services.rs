@@ -192,6 +192,23 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    fn load_keymap(&self) -> CoreResult<crate::KeymapSettings> {
+        Ok(crate::KeymapSettings::default())
+    }
+    fn save_keymap(&self, _settings: &crate::KeymapSettings) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save_keymap"))
+    }
+    fn load_workspace_session(&self, _root: &Path) -> CoreResult<Option<crate::WorkspaceSession>> {
+        Ok(None)
+    }
+    fn save_workspace_session(
+        &self,
+        _root: &Path,
+        _session: &crate::WorkspaceSession,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save_workspace_session"))
+    }
+
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;
     fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()>;
     fn load_log_level(&self) -> CoreResult<Option<String>>;

@@ -47,17 +47,6 @@ pub(crate) fn open(replace: bool) {
         }
     });
 }
-pub(crate) fn bind() {
-    use crate::bind_main_shortcut as key;
-    key("mod+f", || open(false));
-    key("ctrl+h", || open(true));
-    key("mod+r", || open(true));
-    if nsh_core::element::apple_keys() {
-        key("ctrl+f", || open(false));
-        key("ctrl+r", || open(true));
-    }
-}
-
 // The focused macOS editor normally consumes Ctrl+H as Backspace and
 // Ctrl+F as cursor movement. Leave other controls' own bindings alone.
 pub(super) fn source_focus() -> Signal<bool> {
@@ -65,17 +54,23 @@ pub(super) fn source_focus() -> Signal<bool> {
     if nsh_core::element::apple_keys() {
         effect(move || {
             if focused.get() {
-                for (key, replacing) in [("ctrl+h", true), ("ctrl+f", false)] {
+                for (action, key, stroke) in crate::workbench::bindings() {
+                    if !["ctrl+h", "ctrl+f"]
+                        .iter()
+                        .any(|k| nsh_core::keymap::Keystroke::parse_with(k, true) == Ok(stroke))
+                    {
+                        continue;
+                    }
                     nsh_core::element::on_key_with(
-                        key,
+                        &key,
                         nsh_core::element::KeyOptions {
                             when: nsh_core::keymap::When::Always,
                             over_focused: nsh_core::keymap::OverFocused::Always,
                             ..Default::default()
                         },
                         move |_| {
-                            if !crate::modals::is_open() {
-                                open(replacing)
+                            if !crate::modals::is_open() && (action.enabled)() {
+                                (action.run)()
                             }
                         },
                     );
@@ -290,7 +285,7 @@ mod tests {
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor_arkts("fox fox fox");
-        bind();
+        crate::workbench::bind(false);
         view()
             .size_full()
             .flex_col()

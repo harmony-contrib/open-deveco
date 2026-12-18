@@ -10,12 +10,15 @@ mod events;
 pub(crate) use events::{build_finished, build_started, debug_event, saved};
 mod form;
 mod manager;
+mod search;
 mod settings;
 mod tools;
 pub(crate) mod vcs;
 pub(super) use tools::{main_menu, native_tools};
 
-pub(super) use commands::{bind_shortcuts, command_menu, menu_items, open_palette};
+pub(super) use commands::{
+    bind_shortcuts, command_menu, menu_items, open_everywhere, open_palette,
+};
 pub(super) use contributions::{file_icon, tool_windows};
 pub(super) use controller::{
     app_owner, background_task, catalog, initialize, open_manager, workspace_changed,
@@ -24,3 +27,7 @@ pub(super) use custom_editor::{editor_workspace, show_source};
 pub(super) use editor::{EditorTarget, Target, editor_menu, refactor_range, source_open};
 pub(super) use manager::{dialog_open, plugin_window};
 pub(super) use settings::{settings_plugins, settings_themes};
+
+pub(crate) fn everywhere_open() -> bool {
+    controller::ui_state().with_untracked(|s| matches!(s.page, Some(controller::Page::Everywhere)))
+}

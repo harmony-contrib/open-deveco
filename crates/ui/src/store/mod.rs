@@ -36,6 +36,7 @@ mod project;
 mod requests;
 pub(crate) mod scaffold;
 mod sdk;
+pub(crate) mod session;
 mod settings;
 pub(crate) mod terminal;
 pub(crate) mod testing;
@@ -281,6 +282,7 @@ pub(super) struct IdeState {
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
     active_file_index: Option<usize>,
+    sizes: session::Sizes,
     split_mode: Option<SplitDirection>,
     split_file_index: Option<usize>,
     rename_target: Option<usize>,
@@ -561,6 +563,7 @@ impl Default for IdeState {
             files: Vec::new(),
             open_tabs: Vec::new(),
             active_file_index: None,
+            sizes: session::Sizes::default(),
             split_mode: None,
             split_file_index: None,
             rename_target: None,

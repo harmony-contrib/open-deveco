@@ -49,6 +49,7 @@ pub fn set_log_level(level: LogRecordLevel) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
     Appearance,
+    Keymap,
     Plugins,
     Toolchains,
     Sdk,

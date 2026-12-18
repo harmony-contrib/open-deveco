@@ -5,10 +5,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use open_deveco_core::{
-    CoreError, CoreResult, LocalHistoryEntry, ProjectInfo, RecentProjectRecord, RunConfigurations,
-    ToolchainSettings,
+    CoreError, CoreResult, KeymapSettings, LocalHistoryEntry, ProjectInfo, RecentProjectRecord,
+    RunConfigurations, ToolchainSettings, WorkspaceSession,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 const MAX_LOCAL_HISTORY_PER_FILE: usize = 50;
 
@@ -56,6 +56,10 @@ impl ProjectDb {
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workspace_sessions (
+                workspace_root TEXT PRIMARY KEY,
+                snapshot TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS local_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -322,6 +326,58 @@ impl ProjectDb {
             .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
         save_shared(root, profiles, previous.as_ref())?;
         self.save_setting(&key, Some(&data))
+    }
+
+    pub(crate) fn load_keymap(&self) -> CoreResult<KeymapSettings> {
+        self.load_setting("workbench.keymap")?
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|e| CoreError::InvalidInput(format!("invalid keymap: {e}")))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    pub(crate) fn save_keymap(&self, settings: &KeymapSettings) -> CoreResult<()> {
+        let json =
+            serde_json::to_string(settings).map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.save_setting("workbench.keymap", Some(&json))
+    }
+
+    pub(crate) fn load_workspace_session(
+        &self,
+        root: &Path,
+    ) -> CoreResult<Option<WorkspaceSession>> {
+        self.open_conn()?
+            .query_row(
+                "SELECT snapshot FROM workspace_sessions WHERE workspace_root = ?1",
+                params![normalize_workspace_key(root)],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Internal(format!("load workspace session: {e}")))?
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|e| CoreError::InvalidInput(format!("invalid workspace session: {e}")))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn save_workspace_session(
+        &self,
+        root: &Path,
+        session: &WorkspaceSession,
+    ) -> CoreResult<()> {
+        let json =
+            serde_json::to_string(session).map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.open_conn()?
+            .execute(
+                "INSERT INTO workspace_sessions (workspace_root,snapshot) VALUES (?1,?2)
+             ON CONFLICT(workspace_root) DO UPDATE SET snapshot=excluded.snapshot",
+                params![normalize_workspace_key(root), json],
+            )
+            .map_err(|e| CoreError::Internal(format!("save workspace session: {e}")))?;
+        Ok(())
     }
 
     pub fn load_ui_locale(&self) -> CoreResult<Option<String>> {
