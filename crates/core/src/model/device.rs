@@ -1,3 +1,36 @@
+/// A direct child of a directory. Symbolic links are never expanded automatically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: String,
+    pub permissions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceFilePreview {
+    Text(String),
+    Png(Vec<u8>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceScreen {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Coordinates refer to device pixels in the current orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceInput {
+    Tap(u32, u32),
+    Swipe { from: (u32, u32), to: (u32, u32) },
+    Back,
+    Home,
+}
+
 /// HiLog 日志等级（D/I/W/E/F）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum HiLogLevel {

@@ -40,7 +40,7 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
    - `hilog.rs` 解析标准 `MM-DD HH:MM:SS.mmm PID TID LEVEL DOMAIN/TAG: MESSAGE` 格式，后台队列上限 2000 条防止内存膨胀。
 4. **UI 异步联动（[../crates/ui/src/store/](../crates/ui/src/store/mod.rs) & [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs)）**：
    - 构建任务全部在工作线程执行，UI 通过 `120ms` `poll_runtime_streams` 定时器实时消费构建日志、完成状态与 HiLog 流，不阻塞界面渲染。
-   - 底部 `Build` 新增「停止 / 清空日志」，`Problems` 支持点击报错跳转文件，`HiLog` 支持启停/等级过滤（`All/I/W/E/F`）/关键字过滤/清空，右侧 `Device` 支持多设备切换目标。
+   - 底部 `Build` 新增「停止 / 清空日志」，`Problems` 支持点击报错跳转文件，`HiLog` 支持启停、日志级别、当前应用进程跟踪、关键字或正则、Domain 与 Tag 过滤、导出、清空和点击堆栈跳转。[设备管理](module-device.md)支持多设备切换、无线连接、文件与应用管理、截屏、投屏控制与 GIF 录制。
 
 ## 运行配置与依赖
 

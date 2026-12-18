@@ -355,10 +355,7 @@ pub(super) fn deploy(debug: bool) {
                         cancel.check().map_err(|e| e.to_string())?;
                         let session = start(&services, settings).map_err(|e| e.to_string());
                         if session.is_ok() {
-                            started_hilog = services
-                                .device
-                                .start_hilog(&device_id, Some(&pid.to_string()))
-                                .is_ok();
+                            started_hilog = services.device.start_hilog(&device_id, None).is_ok();
                         }
                         debug_session = Some(session);
                     } else {

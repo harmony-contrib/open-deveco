@@ -380,6 +380,13 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings).into_element(),
                 menu_action(tr("menu.open_device_manager"), store::open_device_window)
                     .into_element(),
+                menu_action(tr("device_tools.files"), crate::windows::device::open_files)
+                    .into_element(),
+                menu_action(
+                    tr("device_tools.mirror"),
+                    crate::windows::device::open_mirror,
+                )
+                .into_element(),
                 menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                 menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
                 menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),
@@ -1221,7 +1228,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .visible(store::show_right_panel)
                                 .fixed(true)
                                 .size(move || {
-                                    if store::active_right_tab() == RightPanelTab::Previewer {
+                                    if matches!(
+                                        store::active_right_tab(),
+                                        RightPanelTab::Previewer | RightPanelTab::DeviceFiles
+                                    ) {
                                         preview_width.get()
                                     } else {
                                         px(300.)
@@ -1276,6 +1286,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .child(dock_button(dock, BottomTab::Tests))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
+        .child(dock_button(dock, BottomTab::ScreenMirroring))
         .child(dock_button(dock, BottomTab::HiLog))
         .child(dock_button(dock, BottomTab::Terminal))
         .child(dock_button(dock, BottomTab::Problems))
@@ -1321,6 +1332,10 @@ fn bottom_dock() -> View {
             problems_panel,
         ))
         .child(when(
+            crate::windows::device::mirror_visible,
+            crate::windows::device::mirror_panel,
+        ))
+        .child(when(
             move || store::active_bottom_tab() == BottomTab::HiLog,
             hilog_panel,
         ))
@@ -1348,14 +1363,25 @@ fn bottom_dock() -> View {
         ))
 }
 
-/// 右侧辅助栏（Previewer / Inspector / Profiler）。
+/// 右侧辅助栏。
 fn right_auxiliary_panel() -> View {
     view().w_full().h_full().flex_col().child(
         when(
             || store::active_right_tab() == RightPanelTab::Previewer,
             || when(store::show_right_panel, previewer_body),
         )
-        .otherwise(auxiliary_tools),
+        .otherwise(|| {
+            when(
+                || store::active_right_tab() == RightPanelTab::DeviceFiles,
+                || {
+                    when(
+                        crate::windows::device::files_visible,
+                        crate::windows::device::files_panel,
+                    )
+                },
+            )
+            .otherwise(auxiliary_tools)
+        }),
     )
 }
 
@@ -1430,6 +1456,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
         .child(right(RightPanelTab::Profiler))

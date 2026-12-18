@@ -194,6 +194,7 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
             Self::Inspector => Lucide::ScanEye,
             Self::Profiler => Lucide::Gauge,
@@ -206,6 +207,7 @@ impl BottomTab {
         match self {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
+            Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
@@ -330,6 +332,7 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Profiler,
                     RightPanelTab::Inspector,
