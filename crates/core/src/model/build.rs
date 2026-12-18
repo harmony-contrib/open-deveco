@@ -1,14 +1,196 @@
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use super::lsp::Diagnostic;
 use super::project::ToolchainSettings;
 
 /// 构建目标类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildTarget {
+    #[default]
     Hap,
     Hsp,
+    Har,
     App,
+}
+
+impl BuildTarget {
+    pub const ALL: [Self; 4] = [Self::Hap, Self::Hsp, Self::Har, Self::App];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hap => "hap",
+            Self::Hsp => "hsp",
+            Self::Har => "har",
+            Self::App => "app",
+        }
+    }
+}
+
+/// Lifecycle and output kind are independent so rebuild retains the chosen artifact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BuildTask {
+    #[default]
+    Build,
+    Clean,
+    Rebuild,
+    HotReload,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuildMode {
+    #[default]
+    Debug,
+    Release,
+    Custom(String),
+}
+
+impl BuildMode {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+            Self::Custom(mode) => mode,
+        }
+    }
+}
+
+impl From<&str> for BuildMode {
+    fn from(mode: &str) -> Self {
+        match mode {
+            "debug" => Self::Debug,
+            "release" => Self::Release,
+            name => Self::Custom(name.to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Deployment {
+    #[default]
+    InstallAndLaunch,
+    InstallOnly,
+    LaunchOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunConfiguration {
+    pub name: String,
+    pub module_name: String,
+    pub product_name: String,
+    pub target_name: String,
+    pub build_mode: BuildMode,
+    pub target: BuildTarget,
+    pub sign: bool,
+    pub extra_args: Vec<String>,
+    pub deployment: Deployment,
+    pub replace: bool,
+    pub auto_dependencies: bool,
+    pub auto_webview: bool,
+    pub multi_deploy: bool,
+    pub deploy_modules: Vec<String>,
+    pub install_args: Vec<String>,
+    pub specified_ability: bool,
+    pub store_as_file: bool,
+    pub allow_multiple: bool,
+    pub multi_thread_check: bool,
+    pub enhanced_error: bool,
+    pub debugger: DebuggerType,
+    pub symbol_directories: Vec<String>,
+    pub show_globals: bool,
+    pub lldb_log_packets: bool,
+    pub lldb_port: u16,
+    pub environment: Vec<(String, String)>,
+    pub activate_output: bool,
+    pub sync_before_build: bool,
+    pub clean_before_build: bool,
+    pub sanitizer: Option<Sanitizer>,
+    pub black_coverage: bool,
+    pub binxo: bool,
+    pub ability_name: String,
+    pub launch_args: Vec<String>,
+}
+
+impl Default for RunConfiguration {
+    fn default() -> Self {
+        Self {
+            name: "entry".into(),
+            module_name: "entry".into(),
+            product_name: "default".into(),
+            target_name: "default".into(),
+            build_mode: BuildMode::Debug,
+            target: BuildTarget::Hap,
+            sign: false,
+            extra_args: Vec::new(),
+            deployment: Deployment::InstallAndLaunch,
+            replace: true,
+            auto_dependencies: true,
+            auto_webview: false,
+            multi_deploy: false,
+            deploy_modules: Vec::new(),
+            install_args: Vec::new(),
+            specified_ability: false,
+            store_as_file: false,
+            allow_multiple: false,
+            multi_thread_check: false,
+            enhanced_error: false,
+            debugger: DebuggerType::Auto,
+            symbol_directories: Vec::new(),
+            show_globals: true,
+            lldb_log_packets: false,
+            lldb_port: 1234,
+            environment: Vec::new(),
+            activate_output: true,
+            sync_before_build: false,
+            clean_before_build: false,
+            sanitizer: None,
+            black_coverage: false,
+            binxo: false,
+            ability_name: "EntryAbility".into(),
+            launch_args: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DebuggerType {
+    #[default]
+    Auto,
+    ArkTs,
+    Native,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sanitizer {
+    Address,
+    Thread,
+    Undefined,
+    HardwareAddress,
+}
+
+/// A project's profiles and active selection are saved together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunConfigurations {
+    pub items: Vec<RunConfiguration>,
+    pub active: usize,
+}
+
+impl RunConfigurations {
+    pub fn validate(&self) -> crate::CoreResult<()> {
+        let mut names = std::collections::HashSet::new();
+        if self.active >= self.items.len()
+            || self
+                .items
+                .iter()
+                .any(|c| c.name.trim().is_empty() || !names.insert(c.name.trim()))
+        {
+            return Err(crate::CoreError::InvalidInput(
+                "missing active configuration or duplicate/empty name".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// 构建产出信息。
@@ -40,8 +222,19 @@ pub struct BuildRequest {
     pub module_name: String,
     pub product_name: String,
     pub target: Option<BuildTarget>,
+    pub task: BuildTask,
+    /// Resolved module srcPath, which may differ from the logical name.
+    pub module_root: Option<PathBuf>,
+    pub target_name: String,
+    pub build_mode: BuildMode,
+    pub extra_args: Vec<String>,
     pub sign: bool,
     pub toolchain: ToolchainSettings,
+    pub package_registry: Option<String>,
+    pub environment: Vec<(String, String)>,
+    pub sanitizer: Option<Sanitizer>,
+    pub black_coverage: bool,
+    pub binxo: bool,
 }
 
 /// 同步或构建流水线执行结果报告。

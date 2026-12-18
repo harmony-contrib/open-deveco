@@ -59,7 +59,14 @@ fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModule
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
+    let local_dependency_roots = dependencies
+        .iter()
+        .chain(&dynamic_dependencies)
+        .filter_map(|(_, spec)| spec.strip_prefix("file:"))
+        .filter_map(|rel| package_dir.join(rel).canonicalize().ok())
+        .collect();
     Some(OhpmModuleDeps {
+        local_dependency_roots,
         module_name: pkg_name,
         oh_package_path: path.to_path_buf(),
         package_dir,

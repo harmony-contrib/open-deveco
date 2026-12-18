@@ -95,6 +95,8 @@ impl ProjectService for FallbackStub {
             root: root.to_path_buf(),
             bundle_name: Some("com.opendeveco.sample".into()),
             modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
         })
     }
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
@@ -209,10 +211,10 @@ impl BuildService for FallbackStub {
         "fallback-build"
     }
     fn sync_project(&self, _: &Path) -> CoreResult<()> {
-        Err(CoreError::NotImplemented("hvigorw sync"))
+        Err(CoreError::NotImplemented("arkdown sync"))
     }
     fn build(&self, _: &Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
-        Err(CoreError::NotImplemented("hvigorw build"))
+        Err(CoreError::NotImplemented("arkdown build"))
     }
 }
 

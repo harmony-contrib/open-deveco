@@ -27,42 +27,66 @@ pub fn debug_panel() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        .child(icon_button(
-                            Lucide::Play,
-                            tr("panels.debug_continue"),
-                            || false,
-                            store::debug_continue,
-                        ))
-                        .child(icon_button(
-                            Lucide::Pause,
-                            tr("panels.debug_pause"),
-                            || false,
-                            store::debug_pause,
-                        ))
-                        .child(icon_button(
-                            Lucide::StepForward,
-                            tr("panels.debug_step_over"),
-                            || false,
-                            store::debug_step_over,
-                        ))
-                        .child(icon_button(
-                            Lucide::ArrowDownToLine,
-                            tr("panels.debug_step_into"),
-                            || false,
-                            store::debug_step_into,
-                        ))
-                        .child(icon_button(
-                            Lucide::ArrowUpFromLine,
-                            tr("panels.debug_step_out"),
-                            || false,
-                            store::debug_step_out,
-                        ))
-                        .child(icon_button(
-                            Lucide::Square,
-                            tr("panels.debug_stop"),
-                            || false,
-                            store::debug_stop,
-                        ))
+                        .child(
+                            icon_button(
+                                Lucide::Play,
+                                tr("panels.debug_continue"),
+                                || false,
+                                store::debug_continue,
+                            )
+                            .disabled(|| !store::can_resume())
+                            .style_when(|| !store::can_resume(), |s| s.opacity(0.38)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::Pause,
+                                tr("panels.debug_pause"),
+                                || false,
+                                store::debug_pause,
+                            )
+                            .disabled(|| !store::can_pause())
+                            .style_when(|| !store::can_pause(), |s| s.opacity(0.38)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::StepForward,
+                                tr("panels.debug_step_over"),
+                                || false,
+                                store::debug_step_over,
+                            )
+                            .disabled(|| !store::can_resume())
+                            .style_when(|| !store::can_resume(), |s| s.opacity(0.38)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ArrowDownToLine,
+                                tr("panels.debug_step_into"),
+                                || false,
+                                store::debug_step_into,
+                            )
+                            .disabled(|| !store::can_resume())
+                            .style_when(|| !store::can_resume(), |s| s.opacity(0.38)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ArrowUpFromLine,
+                                tr("panels.debug_step_out"),
+                                || false,
+                                store::debug_step_out,
+                            )
+                            .disabled(|| !store::can_resume())
+                            .style_when(|| !store::can_resume(), |s| s.opacity(0.38)),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::Square,
+                                tr("panels.debug_stop"),
+                                || false,
+                                store::stop_debugging,
+                            )
+                            .disabled(|| !store::can_stop_debugging())
+                            .style_when(|| !store::can_stop_debugging(), |s| s.opacity(0.38)),
+                        )
                         .child(
                             text(move || -> SharedString {
                                 match store::debug_snapshot() {
@@ -74,15 +98,30 @@ pub fn debug_panel() -> impl IntoElement {
                                             DebugBackendKind::Plugin => "plugin-dap",
                                         };
                                         let state = match snap.status {
-                                            DebugSessionStatus::Starting => "Starting".to_owned(),
-                                            DebugSessionStatus::Running => "Running".to_owned(),
-                                            DebugSessionStatus::Paused { reason, .. } => {
-                                                format!("Paused ({reason})")
+                                            DebugSessionStatus::Starting => {
+                                                nsh_core::t!("status.debug_progress").to_string()
                                             }
-                                            DebugSessionStatus::Stopped => "Stopped".to_owned(),
-                                            DebugSessionStatus::Error(e) => format!("Error: {e}"),
+                                            DebugSessionStatus::Running => {
+                                                nsh_core::t!("status.debug_running").to_string()
+                                            }
+                                            DebugSessionStatus::Paused { reason, .. } => {
+                                                format!(
+                                                    "{} ({reason})",
+                                                    nsh_core::t!("status.debug_paused")
+                                                )
+                                            }
+                                            DebugSessionStatus::Stopped => {
+                                                nsh_core::t!("status.debug_stopped").to_string()
+                                            }
+                                            DebugSessionStatus::Error(e) => format!(
+                                                "{} · {e}",
+                                                nsh_core::t!("status.debug_failed")
+                                            ),
                                         };
                                         format!("[{backend}] {state}").into()
+                                    }
+                                    None if store::activity() == Some(store::Activity::Debug) => {
+                                        store::progress_label()
                                     }
                                     None => nsh_core::t!("panels.debug_idle").into(),
                                 }

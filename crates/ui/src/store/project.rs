@@ -274,15 +274,20 @@ fn open_folders(paths: Vec<PathBuf>) {
         }
     });
     crate::windows::signing::close();
-    let module_label: SharedString = project
-        .modules
-        .first()
-        .map(|m| {
-            let target = m.targets.first().map(String::as_str).unwrap_or("default");
-            format!("{} | {}", m.name, target)
-        })
-        .unwrap_or_else(|| "entry | default".to_owned())
-        .into();
+    let defaults = || {
+        let mut profiles = configurations::defaults(&project);
+        if let Some(settings) = &signing {
+            for profile in &mut profiles.items {
+                configurations::choose_product(&project, profile, &settings.selected_product);
+            }
+        }
+        profiles
+    };
+    let (profiles, profile_error) = match services.project.load_run_configurations(&project.root) {
+        Ok(Some(configs)) => (configs, None),
+        Ok(None) => (defaults(), None),
+        Err(e) => (defaults(), Some(e)),
+    };
 
     let resources = services
         .project
@@ -349,14 +354,13 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.preview_watched = watch_err.is_none();
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
-        s.selected_module = module_label;
-        s.products.clear();
-        s.product = "default".into();
-        if let Some(settings) = signing
-            && !settings.products.is_empty()
-        {
-            s.product = settings.selected_product;
-            s.products = settings.products;
+        s.signing_products = signing
+            .map(|settings| settings.products)
+            .unwrap_or_default();
+        s.profiles = profiles;
+        s.profile_editor = None;
+        if let Some(err) = profile_error {
+            push_log(s, format!("[configurations] {err}"));
         }
         s.screen = AppScreen::Workspace;
         s.welcome_notice = db_err
@@ -592,6 +596,13 @@ pub fn close_clone_repo_modal() {
 }
 
 fn release_workspace_documents(services: &AppServices) {
+    crate::windows::signing::close();
+    if super::build_busy() {
+        super::cancel_active_build();
+    }
+    if super::debug_active() && super::activity() != Some(super::Activity::Debug) {
+        super::debug_stop();
+    }
     super::requests::cancel_all();
     state().update(|s| {
         if s.screen != AppScreen::Workspace {
@@ -624,7 +635,6 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
-    crate::windows::signing::close();
     let services = app_services();
     release_workspace_documents(&services);
     if let Err(error) = services.lsp.shutdown() {
@@ -731,34 +741,6 @@ pub fn locate_active_file() {
                 format!("{}{}", nsh_core::t!("status.located_file"), file.path).into(),
             );
         }
-    });
-}
-
-pub fn module_choices() -> Vec<SharedString> {
-    state().with(|s| {
-        let mut choices = Vec::new();
-        for m in &s.project.modules {
-            if m.targets.is_empty() {
-                choices.push(format!("{} | default", m.name).into());
-            } else {
-                for t in &m.targets {
-                    choices.push(format!("{} | {t}", m.name).into());
-                }
-            }
-        }
-        if choices.is_empty() {
-            choices.push("entry | default".into());
-        }
-        choices
-    })
-}
-
-pub fn select_module_choice(label: SharedString) {
-    state().update(|s| {
-        s.selected_module = label.clone();
-        s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.module_switched"), label).into(),
-        );
     });
 }
 

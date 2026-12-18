@@ -1,4 +1,4 @@
-//! Native builds share the workspace output bar and stop button with Hvigor.
+//! Native builds share the workspace output bar and stop button with Arkdown.
 //! Each run owns a channel. Dropping it on workspace close invalidates late events.
 use super::*;
 use open_deveco_core::{
@@ -74,24 +74,15 @@ enum Event {
 
 #[derive(Clone)]
 pub(super) struct Job {
-    cancel: Arc<AtomicBool>,
+    pub(super) action: LanguageBuildAction,
+    pub(super) cancel: Arc<AtomicBool>,
     events: Arc<Mutex<Receiver<Event>>>,
     language: LanguageId,
-}
-
-pub(super) fn cancel() -> bool {
-    state().with(|s| {
-        s.native_job.as_ref().is_some_and(|job| {
-            job.cancel.store(true, Ordering::Release);
-            true
-        })
-    })
 }
 
 pub(super) fn reset(s: &mut IdeState) {
     if let Some(job) = s.native_job.take() {
         job.cancel.store(true, Ordering::Release);
-        s.build_busy = false;
     }
     s.native_projects.clear();
     s.native_diagnostics.clear();
@@ -106,7 +97,7 @@ pub(crate) fn start(project: &NativeProject, action: LanguageBuildAction) {
         _ => return,
     };
     let Some(settings) = state().with(|s| {
-        (!s.build_busy && s.native_projects.contains(project)).then(|| s.toolchain.clone())
+        (s.activity().is_none() && s.native_projects.contains(project)).then(|| s.toolchain.clone())
     }) else {
         return;
     };
@@ -114,8 +105,8 @@ pub(crate) fn start(project: &NativeProject, action: LanguageBuildAction) {
     let (tx, rx) = mpsc::sync_channel(512);
     let root = project.root.clone();
     state().update(|s| {
-        s.build_busy = true;
         s.native_job = Some(Job {
+            action,
             cancel: cancel.clone(),
             events: Arc::new(Mutex::new(rx)),
             language: project.language,
@@ -171,7 +162,10 @@ pub(super) fn poll() {
         return;
     }
     if let Some(result) = &finished {
-        crate::plugins::build_finished(result.as_ref().is_ok_and(|r| r.success), false);
+        crate::plugins::build_finished(
+            !job.cancel.load(Ordering::Acquire) && result.as_ref().is_ok_and(|r| r.success),
+            false,
+        );
         if job.language == LanguageId::Cpp && result.is_ok() {
             prepare(true);
         }
@@ -182,7 +176,6 @@ pub(super) fn poll() {
         }
         let Some(result) = finished else { return };
         s.native_job = None;
-        s.build_busy = false;
         let success = result.as_ref().is_ok_and(|r| r.success);
         s.status_message = StatusText::Key(if job.cancel.load(Ordering::Acquire) {
             "status.build_cancelled"
@@ -225,8 +218,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         state().update(|s| {
             s.screen = AppScreen::Workspace;
-            s.build_busy = true;
             s.native_job = Some(Job {
+                action: LanguageBuildAction::Build,
                 cancel: Default::default(),
                 events: Arc::new(Mutex::new(rx)),
                 language: LanguageId::Rust,
@@ -239,7 +232,11 @@ mod tests {
                     .on_press(move || {
                         tx.send(Event::Line("Compiling demo".into())).unwrap();
                         poll();
-                        assert!(build_busy());
+                        assert_eq!(
+                            activity(),
+                            Some(Activity::Native(LanguageBuildAction::Build))
+                        );
+                        assert!(can_cancel());
                         assert_eq!(output_logs().last().unwrap().as_str(), "Compiling demo");
                         let d = Diagnostic {
                             file: "active.ets".into(),
@@ -262,12 +259,40 @@ mod tests {
                     })
                     .child(text("Finish build")),
             )
+            .child(
+                nsh_base::button()
+                    .on_press(move || {
+                        assert!(can_cancel());
+                        cancel_active_build();
+                        assert!(build_busy());
+                        assert!(cancelling());
+                        assert!(!can_cancel());
+                        assert!(state().with(|s| {
+                            s.native_job
+                                .as_ref()
+                                .unwrap()
+                                .cancel
+                                .load(Ordering::Acquire)
+                        }));
+                    })
+                    .child(text("Cancel build")),
+            )
             .child(text(|| {
                 diagnostics()
                     .first()
                     .map(|d| d.message.clone())
                     .unwrap_or_default()
             }))
+    }
+
+    #[test]
+    fn cancellation_reaches_the_native_child_and_waits_for_completion() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            NativeScreen,
+        >()))
+        .expect("native build");
+        ui.wait_for("Cancel build")?;
+        ui.press("Cancel build")
     }
 
     #[test]

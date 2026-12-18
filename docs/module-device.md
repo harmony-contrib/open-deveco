@@ -29,3 +29,9 @@
   - 可在 `hdc.rs` 下引入 `hdc_rs` 原生协议客户端作为 `hdc` CLI 的同级传输后端；
   - 预留设备文件浏览器（Device File Explorer）与 OpenHarmony QEMU 模拟器完整生命周期管理（可结合 [`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib) 开源镜像方案与 `@arkts/image-manager`）。
 - **测试命令**：`cargo test -p open-deveco-device -j 1`
+
+## 运行配置
+
+`install_packages` 将主 HAP 和附加 HAP/HSP 组成一条安装命令。`[-r]` 由保留应用数据选项控制，额外支持 `-s`、`-g`、`-w` 和 `-u`。启动参数逐项引用。单实例重新运行只对本次 IDE 启动且 PID 未变的同一设备、同一包生效。允许多个实例时保留旧进程，实际启动方式取决于设备和应用声明。
+
+启用自动 WebView 调试后，在启动后两分钟内仅匹配当前应用进程的调试套接字。映射成功后构建输出显示本地端口。原生调试需先在设备侧提供附加到目标进程的 lldb-server。

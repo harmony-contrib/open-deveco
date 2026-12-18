@@ -26,7 +26,7 @@
   - 存储于跨平台应用数据目录 `<data_local_dir>/open-deveco/open-deveco.db`。
   - `recent_projects` 表保存历史打开/导入的项目列表；`settings` 表保存 `toolchain.*`、`ui.locale` 与 `log.level`。
 - **SDK 与命令行工具探测（[../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs)）**：
-  - 自动探测 `DEVECO_SDK_HOME` / `OHOS_SDK_HOME` / 常见安装路径、`JAVA_HOME` 及 `ohpm` / `hvigorw` / `hdc` / `node`，并接入欢迎页「SDK 与工具链设置」弹窗。
+  - 自动探测 `DEVECO_SDK_HOME` / `OHOS_SDK_HOME` / 常见安装路径、`JAVA_HOME` 及 `arkdown` / `hdc` / `node`，并接入欢迎页「SDK 与工具链设置」弹窗。
 
 ---
 

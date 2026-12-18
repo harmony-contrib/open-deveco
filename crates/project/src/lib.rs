@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use open_deveco_core::{
     CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig, OhpmDepScope,
     OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
+    SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };
 
 use db::{ProjectDb, default_db_path};
@@ -177,6 +177,14 @@ impl ProjectService for ProjectManager {
 
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
         scanner::extract_outline(file_path, content)
+    }
+
+    fn load_run_configurations(&self, root: &Path) -> CoreResult<Option<RunConfigurations>> {
+        self.db.load_run_configurations(root)
+    }
+
+    fn save_run_configurations(&self, root: &Path, profiles: &RunConfigurations) -> CoreResult<()> {
+        self.db.save_run_configurations(root, profiles)
     }
 
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
@@ -853,6 +861,18 @@ mod tests {
         assert!(
             empty_info
                 .root
+                .join("AppScope/resources/base/media/app_icon.svg")
+                .is_file()
+        );
+        assert!(!empty_info.root.join("hvigorfile.ts").exists());
+        assert!(
+            fs::read_to_string(empty_info.root.join("entry/src/main/module.json5"))
+                .unwrap()
+                .contains("startWindowIcon")
+        );
+        assert!(
+            empty_info
+                .root
                 .join("entry/src/main/ets/pages/Index.ets")
                 .is_file()
         );
@@ -1195,5 +1215,98 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_root);
+    }
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+    use open_deveco_core::{BuildMode, BuildTarget, Deployment, ModuleKind, RunConfiguration};
+    use std::fs;
+
+    #[test]
+    fn reads_product_constraints_and_restores_profiles_per_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("libs/base/src/main")).unwrap();
+        fs::write(root.join("build-profile.json5"),r#"{
+            app:{products:[{name:'free'},{name:'pro'}],buildModeSet:[{name:'test'}]},
+            modules:[{name:'foundation',srcPath:'./libs/base',targets:[{name:'lite',applyToProducts:['free']}]}]
+        }"#).unwrap();
+        fs::write(
+            root.join("libs/base/build-profile.json5"),
+            "{targets:[{name:'lite'},{name:'ohosTest'}]}",
+        )
+        .unwrap();
+        fs::write(
+            root.join("libs/base/src/main/module.json5"),
+            "{module:{type:'shared'}}",
+        )
+        .unwrap();
+        let db = root.join("app.db");
+        let manager = ProjectManager::with_db_path(db.clone());
+        let p = manager.detect_project(root).unwrap();
+        assert_eq!(p.products, ["free", "pro"]);
+        assert_eq!(p.build_modes, ["debug", "release", "test"]);
+        let module = &p.modules[0];
+        assert_eq!(module.kind, ModuleKind::Hsp);
+        assert_eq!(module.root, p.root.join("libs/base"));
+        assert_eq!(module.targets, ["lite", "ohosTest"]);
+        assert_eq!(module.target_products["lite"], ["free"]);
+        let mut saved = RunConfigurations {
+            items: vec![
+                RunConfiguration::default(),
+                RunConfiguration {
+                    name: "free lite".into(),
+                    store_as_file: true,
+                    environment: vec![("LOCAL".into(), "only-on-host".into())],
+                    module_name: module.name.clone(),
+                    product_name: "free".into(),
+                    target_name: "lite".into(),
+                    target: BuildTarget::Hsp,
+                    build_mode: BuildMode::Custom("test".into()),
+                    deployment: Deployment::InstallOnly,
+                    extra_args: vec!["--coverage".into()],
+                    launch_args: vec!["--ps".into(), "key".into(), "hello world".into()],
+                    sign: true,
+                    replace: false,
+                    ..Default::default()
+                },
+            ],
+            active: 1,
+        };
+        manager.save_run_configurations(root, &saved).unwrap();
+        let tools = ToolchainSettings {
+            arkdown_path: Some("/tools/arkdown".into()),
+            ohpm_path: Some("/tools/ohpm-rs".into()),
+            hvigorw_path: Some("/tools/hvigorw".into()),
+            disable_build_cache: true,
+            build_jobs: std::num::NonZeroU16::new(4),
+            ..Default::default()
+        };
+        manager.save_toolchain_settings(&tools).unwrap();
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.load_toolchain_settings().unwrap(), tools);
+        assert_eq!(
+            reopened.load_run_configurations(root).unwrap(),
+            Some(saved.clone())
+        );
+        assert!(
+            reopened
+                .load_run_configurations(&root.join("other"))
+                .unwrap()
+                .is_none()
+        );
+        let file = root.join(".run/open-deveco.json");
+        let json = std::fs::read_to_string(&file).unwrap();
+        assert!(!json.contains("only-on-host"));
+        let shared: RunConfigurations = serde_json::from_str(&json).unwrap();
+        assert_eq!(shared.items.len(), 1);
+        assert_eq!(shared.items[0].name, "free lite");
+        saved.items[1].store_as_file = false;
+        reopened.save_run_configurations(root, &saved).unwrap();
+        assert!(!file.exists());
+        saved.active = 2;
+        assert!(reopened.save_run_configurations(root, &saved).is_err());
     }
 }

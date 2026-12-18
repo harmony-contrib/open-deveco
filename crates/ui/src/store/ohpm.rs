@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc;
 
-use open_deveco_core::OhpmDepScope;
+use open_deveco_core::{OhpmDepScope, OhpmOperation};
 
 use crate::services::app_services;
 
@@ -129,111 +129,43 @@ pub fn ohpm_prev_page() {
 }
 
 pub fn ohpm_install_or_update_scoped(scope: OhpmDepScope, pkg_name: String, version_input: String) {
-    let services = app_services();
-    let (busy, module_opt, toolchain) = state().with(|s| {
-        let mod_opt = s
-            .ohpm_modules
-            .get(s.ohpm_selected_module)
-            .or_else(|| s.ohpm_modules.first())
-            .cloned();
-        (s.ohpm_busy, mod_opt, s.toolchain.clone())
-    });
-    if busy {
-        return;
-    }
-    let Some(module) = module_opt else {
-        state().update(|s| {
-            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into());
-        });
-        return;
-    };
-    let pkg_trimmed = pkg_name.trim().to_owned();
-    if pkg_trimmed.is_empty() {
-        return;
-    }
-    let raw_ver = version_input.trim();
-    let ver_spec = if raw_ver.is_empty() {
-        "latest".to_owned()
-    } else if raw_ver.starts_with('^')
-        || raw_ver.starts_with('~')
-        || raw_ver.starts_with('>')
-        || raw_ver.starts_with('<')
-        || raw_ver.starts_with('=')
-    {
-        raw_ver.to_owned()
+    let version = version_input.trim();
+    let version = if version.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("^{version}")
     } else {
-        format!("^{raw_ver}")
+        version.to_owned()
     };
-    match services.project.update_ohpm_dependency_scoped(
-        &module.oh_package_path,
+    package_operation(OhpmOperation::Add {
         scope,
-        &pkg_trimmed,
-        Some(&ver_spec),
-    ) {
-        Ok(pkg_dir) => {
-            sync_open_file_from_disk(&module.oh_package_path);
-            refresh_ohpm_modules();
-            state().update(|s| {
-                s.ohpm_busy = true;
-                s.ohpm_notice = Some(
-                    format!(
-                        "{}{pkg_trimmed}@{ver_spec} ({})",
-                        nsh_core::t!("status.ohpm_installing"),
-                        scope.short_label()
-                    )
-                    .into(),
-                );
-                s.status_message = StatusText::Custom(
-                    format!("{}{pkg_trimmed}", nsh_core::t!("status.ohpm_installing")).into(),
-                );
-            });
-            spawn_ohpm_install_job(pkg_trimmed, pkg_dir, toolchain);
-        }
-        Err(err) => {
-            state().update(|s| s.ohpm_notice = Some(format!("{err}").into()));
-        }
-    }
+        name: pkg_name.trim().to_owned(),
+        version,
+    });
 }
 
 pub fn ohpm_remove_dependency_scoped(scope: OhpmDepScope, pkg_name: String) {
-    let services = app_services();
-    let (busy, module_opt, toolchain) = state().with(|s| {
-        let mod_opt = s
-            .ohpm_modules
-            .get(s.ohpm_selected_module)
-            .or_else(|| s.ohpm_modules.first())
-            .cloned();
-        (s.ohpm_busy, mod_opt, s.toolchain.clone())
-    });
-    if busy {
-        return;
-    }
-    let Some(module) = module_opt else {
-        return;
-    };
-    match services.project.update_ohpm_dependency_scoped(
-        &module.oh_package_path,
-        scope,
-        &pkg_name,
-        None,
-    ) {
-        Ok(pkg_dir) => {
-            sync_open_file_from_disk(&module.oh_package_path);
-            refresh_ohpm_modules();
+    // ohpm-core removes a package across all maps. Never remove another scope silently.
+    if let Some(module) = ohpm_active_module() {
+        let other_scope = [
+            (OhpmDepScope::Dependencies, &module.dependencies),
+            (OhpmDepScope::DevDependencies, &module.dev_dependencies),
+            (
+                OhpmDepScope::DynamicDependencies,
+                &module.dynamic_dependencies,
+            ),
+        ]
+        .iter()
+        .any(|(k, deps)| *k != scope && deps.iter().any(|(name, _)| name == &pkg_name));
+        if other_scope {
             state().update(|s| {
-                s.ohpm_busy = true;
-                s.ohpm_notice =
-                    Some(format!("{}{pkg_name}", nsh_core::t!("status.ohpm_installing")).into());
+                s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_duplicate_scope").into())
             });
-            spawn_ohpm_install_job(pkg_name, pkg_dir, toolchain);
-        }
-        Err(err) => {
-            state().update(|s| s.ohpm_notice = Some(format!("{err}").into()));
+            return;
         }
     }
+    package_operation(OhpmOperation::Remove { name: pkg_name });
 }
 
-fn sync_open_file_from_disk(path: &Path) {
+pub(super) fn sync_open_file_from_disk(path: &Path) {
     let services = app_services();
     let Ok(disk_text) = services.project.read_project_file(path) else {
         return;
@@ -247,6 +179,9 @@ fn sync_open_file_from_disk(path: &Path) {
                     .unwrap_or_else(|_| f.full_path.clone())
                     == canon
         }) {
+            if entry.dirty {
+                return;
+            }
             entry.content = Some(disk_text.clone().into());
             entry.dirty = false;
             let _ = services
@@ -329,53 +264,61 @@ pub fn ohpm_search(next_page: bool) {
     });
 }
 
-pub(super) fn spawn_ohpm_install_job(
-    pkg_name: String,
-    package_dir: PathBuf,
-    toolchain: ToolchainSettings,
-) {
+pub fn ohpm_run_install_active() {
+    package_operation(OhpmOperation::Install)
+}
+
+pub fn ohpm_update_active() {
+    package_operation(OhpmOperation::Update)
+}
+
+pub(super) fn registry(s: &IdeState) -> Option<String> {
+    let host = s.ohpm_custom_host.trim();
+    (s.ohpm_use_custom_host && !host.is_empty()).then(|| host.to_owned())
+}
+
+fn package_operation(op: OhpmOperation) {
+    if ohpm_busy() || build_busy() {
+        return;
+    }
+    let Some(module) = ohpm_active_module() else {
+        state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into()));
+        return;
+    };
+    let manifest = module.oh_package_path;
+    if state().with(|s| s.files.iter().any(|f| f.full_path == manifest && f.dirty)) {
+        state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_dirty").into()));
+        return;
+    }
+    let pkg_name = match &op {
+        OhpmOperation::Add { name, .. } | OhpmOperation::Remove { name } => name.clone(),
+        _ => module.module_name,
+    };
+    if pkg_name.is_empty() {
+        return;
+    }
+    let host = state().with(registry);
+    state().update(|s| {
+        s.ohpm_busy = true;
+        s.job = Some(execution::Job::new(Activity::Packages));
+        let msg = format!("{}{}", nsh_core::t!("status.ohpm_installing"), pkg_name);
+        s.ohpm_notice = Some(msg.clone().into());
+        s.status_message = StatusText::Custom(msg.into());
+    });
     let services = app_services();
     let (tx, rx) = mpsc::channel();
     *ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
         let report = services
             .build
-            .run_ohpm_install(&package_dir, &toolchain)
+            .run_ohpm_rs(&module.package_dir, &op, host.as_deref())
             .map_err(|e| e.to_string());
-        let _ = tx.send(OhpmOpOutcome { pkg_name, report });
-    });
-}
-
-pub fn ohpm_run_install_active() {
-    let (busy, module_opt, toolchain) = state().with(|s| {
-        let mod_opt = s
-            .ohpm_modules
-            .get(s.ohpm_selected_module)
-            .or_else(|| s.ohpm_modules.first())
-            .cloned();
-        (s.ohpm_busy, mod_opt, s.toolchain.clone())
-    });
-    if busy {
-        return;
-    }
-    let Some(module) = module_opt else {
-        state().update(|s| {
-            s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into());
+        let _ = tx.send(OhpmOpOutcome {
+            pkg_name,
+            manifest,
+            report,
         });
-        return;
-    };
-    state().update(|s| {
-        s.ohpm_busy = true;
-        s.ohpm_notice = Some(
-            format!(
-                "{}{}",
-                nsh_core::t!("status.ohpm_installing"),
-                module.module_name
-            )
-            .into(),
-        );
     });
-    spawn_ohpm_install_job(module.module_name, module.package_dir, toolchain);
 }
 
 pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {

@@ -21,7 +21,7 @@
 | [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 5 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区全文检索（`search_workspace_text`，跳过缓存、符号链接与二进制文件） |
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
-| [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、`ohpm`/`ohpm-rs`、`hvigorw`、`hdc`、`node` |
+| [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
 | [../crates/project/src/ohpm.rs](../crates/project/src/ohpm.rs) | 多模块 `oh-package.json5` 扫描与按 `OhpmDepScope`（`dependencies` / `devDependencies` / `dynamicDependencies`）增删改、官方/自建 OHPM 在线仓库搜索分页（参考 `dove-ohos/ohpm_dashboard`） |
 | [../crates/project/src/git.rs](../crates/project/src/git.rs) | 系统 `git` CLI 安全封装（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`），含命令超时、URL/Commit 参数注入防护与工作区边界校验 |
@@ -71,3 +71,9 @@
 支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
 
 运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
+
+## 工程变体和运行配置
+
+读取工程的 products、buildModeSet、模块 srcPath、targets 和 applyToProducts。共享库模块按 HSP 处理。读取清单时解析 file 依赖路径，供多包部署匹配本地 HSP。
+
+配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。

@@ -1,0 +1,602 @@
+//! Project-owned Run/Debug Configurations dialog.
+mod pages;
+
+use nsh_base::{button, theme, title_bar};
+use nsh_core::{desktop::WindowKind, prelude::*};
+use open_deveco_core::{BuildTarget, Deployment};
+
+use crate::controls::{
+    field_frame, icon_button, lucide_icon, menu_action, option_checkbox, popup_menu,
+    primary_button, secondary_button, secondary_icon_button, text_field,
+};
+use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
+use crate::store::{
+    self,
+    configurations::{self as profiles, Field},
+};
+
+pub(crate) fn window() -> impl IntoElement {
+    super::tool_window(
+        "run-configurations",
+        WindowKind::Dialog,
+        (872., 680.),
+        tr_string("run_config.title"),
+        profiles::is_open,
+        |open| {
+            if !open {
+                profiles::close()
+            }
+        },
+        content,
+    )
+}
+
+fn content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(profiles::close);
+    view()
+        .w_full()
+        .h_full()
+        .flex_col()
+        .min_h(px(0.))
+        .bg(|| theme().sidebar)
+        .text_color(|| theme().foreground)
+        .child({
+            let area = computed(nsh_core::element::desktop::title_bar);
+            title_bar()
+                .w_full()
+                .h(px(30.))
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .flex_1()
+                        .pl(move || area.get().right)
+                        .pr(move || area.get().left)
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            text(tr("run_config.title"))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.)),
+                        ),
+                )
+        })
+        .child(view().w_full().h(px(1.)).bg(|| theme().border))
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .child(sidebar())
+                .child(details()),
+        )
+        .child(when(
+            || profiles::error().is_some(),
+            || {
+                text(|| profiles::error().unwrap_or_default())
+                    .px_4()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+        .child(footer())
+}
+
+fn details() -> impl IntoElement {
+    let selected = signal(0usize);
+    let tabs = [
+        "run_config.general",
+        "run_config.debugger",
+        "run_config.multi",
+        "run_config.diagnostics",
+    ];
+    view()
+        .flex_col()
+        .h_full()
+        .min_w(px(0.))
+        .flex_1()
+        .child(
+            view()
+                .w_full()
+                .px_4()
+                .pt_3()
+                .pb_1()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(text(tr("run_config.name")).text_size(px(13.)))
+                .child(
+                    text_field()
+                        .test_id("configuration-name")
+                        .flex_1()
+                        .min_w(px(60.))
+                        .max_w(px(232.))
+                        .h(px(28.))
+                        .value(|| profiles::draft().config.name)
+                        .on_change(|v: &str| profiles::update(|d| d.config.name = v.into())),
+                )
+                .child(option_checkbox(
+                    "run_config.multiple",
+                    || profiles::draft().config.allow_multiple,
+                    |v| profiles::update(|d| d.config.allow_multiple = v),
+                ))
+                .child(option_checkbox(
+                    "run_config.share",
+                    || profiles::draft().config.store_as_file,
+                    |v| profiles::update(|d| d.config.store_as_file = v),
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_shrink_0()
+                .px_3()
+                .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .children(tabs.into_iter().enumerate().map(move |(index, key)| {
+                    let current = move || selected.get() == index;
+                    button()
+                        .test_id(key)
+                        .selected(current)
+                        .on_press(move || selected.set(index))
+                        .h(px(36.))
+                        .px_2p5()
+                        .items_center()
+                        .justify_center()
+                        .border_b(px(2.))
+                        .border_color(move || {
+                            if current() {
+                                theme().ring
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
+                        .child(
+                            text(tr(key))
+                                .text_size(px(13.))
+                                .text_color(|| theme().foreground),
+                        )
+                        .into_element()
+                })),
+        )
+        .child(when(move || selected.get() == 0, || page(pages::general())))
+        .child(when(
+            move || selected.get() == 1,
+            || page(pages::debugger()),
+        ))
+        .child(when(move || selected.get() == 2, || page(pages::multi())))
+        .child(when(
+            move || selected.get() == 3,
+            || page(pages::diagnostics()),
+        ))
+}
+
+fn page(body: impl IntoElement) -> impl IntoElement {
+    scroll()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .child(view().w_full().px_4().py_3().child(body))
+}
+
+fn form() -> View {
+    view().w_full().flex_col().gap_2p5()
+}
+
+fn sidebar() -> impl IntoElement {
+    let expanded = signal(true);
+    let hot = signal(false);
+    let rows = computed(profiles::rows);
+    view()
+        .w(px(200.))
+        .h_full()
+        .flex_col()
+        .flex_shrink_0()
+        .border_r_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .gap_0p5()
+                .items_center()
+                .px_1()
+                .h(px(29.))
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(icon_button(
+                    Lucide::Plus,
+                    tr("run_config.new"),
+                    || false,
+                    || profiles::add(false),
+                ))
+                .child(
+                    icon_button(
+                        Lucide::Minus,
+                        tr("run_config.remove"),
+                        || false,
+                        profiles::remove,
+                    )
+                    .disabled(move || rows.get().1.len() < 2)
+                    .style_when(move || rows.get().1.len() < 2, |s| s.opacity(0.4)),
+                )
+                .child(icon_button(
+                    Lucide::Copy,
+                    tr("run_config.copy"),
+                    || false,
+                    || profiles::add(true),
+                ))
+                .child(icon_button(
+                    Lucide::ListOrdered,
+                    tr("run_config.sort"),
+                    || false,
+                    profiles::sort_rows,
+                )),
+        )
+        .child(
+            button()
+                .on_press(move || expanded.set(!expanded.get()))
+                .w_full()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap_1()
+                .px_2()
+                .h(px(26.))
+                .child(
+                    when(
+                        move || expanded.get(),
+                        || lucide_icon(Lucide::ChevronDown, 13., || color(theme().foreground)),
+                    )
+                    .otherwise(|| {
+                        lucide_icon(Lucide::ChevronRight, 13., || color(theme().foreground))
+                    }),
+                )
+                .child(lucide_icon(Lucide::Blocks, 15., || color(theme().ring)))
+                .child(
+                    text(tr("run_config.group"))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.)).w_full().child(
+                view()
+                    .w_full()
+                    .px_1()
+                    .flex_col()
+                    .child(each(
+                        move || {
+                            if expanded.get() {
+                                rows.get().1.into_iter().enumerate().collect::<Vec<_>>()
+                            } else {
+                                vec![]
+                            }
+                        },
+                        |(i, _)| *i,
+                        move |item, _| {
+                            let i = item.get_untracked().0;
+                            let selected = move || rows.get().0 == i;
+                            button()
+                                .selected(selected)
+                                .on_press(move || profiles::select(i))
+                                .w_full()
+                                .h(px(24.))
+                                .flex_row()
+                                .items_center()
+                                .justify_start()
+                                .gap_2()
+                                .pl(px(36.))
+                                .pr_2()
+                                .rounded(px(4.))
+                                .bg(move || {
+                                    if selected() {
+                                        theme().ring.opacity(0.19)
+                                    } else {
+                                        AdaptiveColor::TRANSPARENT
+                                    }
+                                })
+                                .hover(move |s| {
+                                    s.bg(move || {
+                                        theme().ring.opacity(if selected() { 0.22 } else { 0.08 })
+                                    })
+                                })
+                                .child(lucide_icon(Lucide::Blocks, 15., move || {
+                                    color(theme().ring)
+                                }))
+                                .child(
+                                    text(move || item.get().1)
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(move || theme().foreground),
+                                )
+                        },
+                    ))
+                    .child(
+                        button()
+                            .on_press(move || hot.set(!hot.get()))
+                            .w_full()
+                            .h(px(26.))
+                            .px_1()
+                            .flex_row()
+                            .items_center()
+                            .justify_start()
+                            .gap_1()
+                            .child(lucide_icon(
+                                move || {
+                                    if hot.get() {
+                                        Lucide::ChevronDown
+                                    } else {
+                                        Lucide::ChevronRight
+                                    }
+                                },
+                                13.,
+                                || color(theme().foreground),
+                            ))
+                            .child(lucide_icon(Lucide::RefreshCw, 15., || color(theme().ring)))
+                            .child(
+                                text(tr("run_config.hot_reload"))
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(when(
+                        move || hot.get(),
+                        || {
+                            let unavailable = || {
+                                let c = profiles::draft().config;
+                                store::build_busy()
+                                    || c.target != BuildTarget::Hap
+                                    || c.build_mode != open_deveco_core::BuildMode::Debug
+                            };
+                            button()
+                                .h(px(26.))
+                                .w_full()
+                                .pl(px(36.))
+                                .flex_row()
+                                .items_center()
+                                .justify_start()
+                                .gap_1()
+                                .disabled(unavailable)
+                                .style_when(unavailable, |s| s.opacity(0.5))
+                                .tooltip(nsh_base::tooltip().child(text(tr("run_config.hot_tip"))))
+                                .on_press(|| {
+                                    if profiles::apply(true) {
+                                        store::hot_reload()
+                                    }
+                                })
+                                .child(lucide_icon(Lucide::Play, 14., || color(theme().ring)))
+                                .child(text(tr("run_config.hot_start")).text_size(px(13.)))
+                        },
+                    )),
+            ),
+        )
+}
+
+fn section(key: &'static str) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pt_1()
+        .child(
+            text(tr(key))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.)),
+        )
+        .child(view().flex_1().h(px(1.)).bg(|| theme().border))
+}
+
+fn row(key: &'static str, content: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .gap_3()
+        .child(
+            view()
+                .w(px(122.))
+                .flex_shrink_0()
+                .items_end()
+                .child(text(tr(key)).text_size(px(13.))),
+        )
+        .child(view().min_w(px(0.)).flex_1().child(content))
+}
+
+fn indented(content: impl IntoElement) -> View {
+    view().pl(px(22.)).w_full().items_start().child(content)
+}
+
+fn trigger(key: &'static str, label: impl Fn() -> String + 'static) -> View {
+    field_frame()
+        .w(px(248.))
+        .h(px(28.))
+        .accessible(true)
+        .label(tr(key))
+        .test_id(key)
+        .hover(|s| s.border_color(|| theme().ring))
+        .child(
+            text(label)
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 14., || {
+            color(theme().muted_foreground)
+        }))
+}
+
+fn picker(key: &'static str, field: Field) -> View {
+    let options = computed(move || profiles::options(field));
+    let label = move || {
+        let c = profiles::draft().config;
+        match field {
+            Field::Module => c.module_name,
+            Field::Product => c.product_name,
+            Field::Target => c.target_name,
+            Field::Mode => c.build_mode.as_str().into(),
+            Field::Ability => c.ability_name,
+        }
+    };
+    row(
+        key,
+        popup_menu()
+            .trigger(trigger(key, label))
+            .child(dynamic(move || {
+                options
+                    .get()
+                    .into_iter()
+                    .map(|v| {
+                        menu_action(v.clone(), move || profiles::set(field, &v)).into_element()
+                    })
+                    .collect::<Vec<_>>()
+            })),
+    )
+}
+
+fn artifact_picker() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .children(BuildTarget::ALL.map(|target| {
+            crate::controls::scope_chip(
+                target.as_str().to_uppercase(),
+                move || profiles::draft().config.target == target,
+                move || profiles::update(|d| d.config.target = target),
+            )
+            .into_element()
+        }))
+}
+
+fn footer() -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(|| theme().border)
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .child(when(
+            || profiles::draft().config.target == BuildTarget::Hap,
+            || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        secondary_icon_button(Lucide::Play, tr("toolbar.run"), || {
+                            if profiles::apply(true) {
+                                store::trigger_run()
+                            }
+                        })
+                        .disabled(store::build_busy),
+                    )
+                    .child(
+                        popup_menu()
+                            .trigger(
+                                view()
+                                    .h(px(28.))
+                                    .px_1()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                                        color(theme().foreground)
+                                    })),
+                            )
+                            .child(
+                                menu_action(tr("toolbar.debug"), || {
+                                    if profiles::apply(true) {
+                                        store::trigger_debug()
+                                    }
+                                })
+                                .disabled(|| store::build_busy() || store::debug_active()),
+                            ),
+                    )
+            },
+        ))
+        .child(secondary_button(tr("modals.cancel"), profiles::close))
+        .child(
+            secondary_button(tr("settings.apply"), || {
+                profiles::apply(false);
+            })
+            .test_id("apply-profile")
+            .disabled(|| !profiles::changed())
+            .style_when(|| !profiles::changed(), |s| s.opacity(0.5)),
+        )
+        .child(
+            primary_button(tr("modals.ok"), || {
+                profiles::apply(true);
+            })
+            .min_w(px(72.)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::LanguageOption;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    use std::time::Duration;
+
+    #[component]
+    fn ConfigurationHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view()
+            .flex_col()
+            .child(primary_button("Open", profiles::open))
+            .child(window())
+    }
+
+    #[test]
+    fn dialog_keeps_unsaved_edits_local_and_escape_discards_them() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConfigurationHarness>());
+        config.viewport = Size::new(px(1024.), px(710.));
+        let mut app = Headless::start(config).expect("configurations");
+        app.wait_for("Open")?;
+        app.press("Open")?;
+        app.wait_for("运行/调试配置")?;
+        app.press("复制配置")?;
+        app.wait_for("entry (2)")?;
+        app.press("id:run_config.debugger")?;
+        app.wait_for("调试类型")?;
+        app.press("id:run_config.multi")?;
+        app.wait_for("部署多个 HAP/HSP 包")?;
+        app.press("id:run_config.diagnostics")?;
+        app.wait_for("Ark 运行时检查")?;
+        app.press("id:run_config.general")?;
+        app.wait_for("HAR")?;
+        app.press("HAR")?;
+        app.wait_for_gone("安装选项", Duration::from_secs(1))?;
+        app.press("HAP")?;
+        app.wait_for("启动选项")?;
+        app.clear("id:configuration-name")?;
+        app.type_text("id:configuration-name", "entry")?;
+        app.press("id:apply-profile")?;
+        app.wait_for("配置名称不能为空或重复。")?;
+        app.press("移除配置")?;
+        app.press("新建配置")?;
+        app.wait_for("entry (2)")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:configuration-name", Duration::from_secs(1))?;
+        app.wait_for("Open")?;
+        app.press("Open")?;
+        app.wait_for("运行/调试配置")?;
+        app.wait_for_gone("entry (2)", Duration::from_secs(1))
+    }
+}

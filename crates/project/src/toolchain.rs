@@ -76,16 +76,21 @@ fn detect_toolchain_with_sdk(
 
     ToolchainSettings {
         sdk_path,
-        ohpm_path: find_executable(
-            &["ohpm", "ohpm.bat", "ohpm.cmd", "ohpm-rs", "ohpm-rs.exe"],
+        arkdown_path: find_executable(
+            &["arkdown", "arkdown.exe", "arkdown.cmd", "arkdown.bat"],
             &extra_bins,
         ),
-        hvigorw_path: find_executable(&["hvigorw", "hvigorw.bat", "hvigorw.cmd"], &extra_bins),
+        ohpm_path: find_executable(
+            &["ohpm-rs", "ohpm-rs.exe", "ohpmrs", "ohpmrs.exe"],
+            &extra_bins,
+        ),
+        hvigorw_path: find_executable(&["hvigorw", "hvigorw.bat"], &extra_bins),
         hdc_path: hdc_path.or_else(|| find_executable(&["hdc", "hdc.exe"], &extra_bins)),
         node_path: find_executable(&["node", "node.exe"], &extra_bins),
         java_home,
         ndk_path,
         previewer_path,
+        ..Default::default()
     }
 }
 
@@ -181,6 +186,7 @@ fn detect_sdk_path() -> Option<String> {
     }
 
     for candidate in [
+        "/Applications/DevEco-Studio.app/Contents/sdk",
         "/opt/devecostudio/sdk",
         "/opt/DevEco-Studio/sdk",
         "/opt/deveco-studio/sdk",

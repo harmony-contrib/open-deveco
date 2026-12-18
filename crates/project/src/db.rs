@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use open_deveco_core::{
-    CoreError, CoreResult, LocalHistoryEntry, ProjectInfo, RecentProjectRecord, ToolchainSettings,
+    CoreError, CoreResult, LocalHistoryEntry, ProjectInfo, RecentProjectRecord, RunConfigurations,
+    ToolchainSettings,
 };
 use rusqlite::{Connection, params};
 
@@ -166,8 +167,17 @@ impl ProjectDb {
             let clean = (!value.trim().is_empty()).then_some(value);
             match key.as_str() {
                 "toolchain.sdk_path" => settings.sdk_path = clean,
+                "toolchain.arkdown_path" => settings.arkdown_path = clean,
                 "toolchain.ohpm_path" => settings.ohpm_path = clean,
                 "toolchain.hvigorw_path" => settings.hvigorw_path = clean,
+                "toolchain.disable_build_cache" => {
+                    settings.disable_build_cache = clean.as_deref() == Some("true")
+                }
+                "toolchain.build_jobs" => {
+                    settings.build_jobs = clean.map(|s| s.parse()).transpose().map_err(|err| {
+                        CoreError::InvalidInput(format!("invalid build parallelism: {err}"))
+                    })?
+                }
                 "toolchain.hdc_path" => settings.hdc_path = clean,
                 "toolchain.node_path" => settings.node_path = clean,
                 "toolchain.java_home" => settings.java_home = clean,
@@ -181,8 +191,13 @@ impl ProjectDb {
 
     pub fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         let conn = self.open_conn()?;
+        let jobs = settings.build_jobs.map(|n| n.to_string());
+        let disable_cache = settings.disable_build_cache.then(|| "true".to_owned());
         let pairs = [
+            ("toolchain.disable_build_cache", &disable_cache),
+            ("toolchain.build_jobs", &jobs),
             ("toolchain.sdk_path", &settings.sdk_path),
+            ("toolchain.arkdown_path", &settings.arkdown_path),
             ("toolchain.ohpm_path", &settings.ohpm_path),
             ("toolchain.hvigorw_path", &settings.hvigorw_path),
             ("toolchain.hdc_path", &settings.hdc_path),
@@ -262,6 +277,51 @@ impl ProjectDb {
             }
         }
         Ok(())
+    }
+
+    pub fn load_run_configurations(&self, root: &Path) -> CoreResult<Option<RunConfigurations>> {
+        let key = format!("run.configurations:{}", root.display());
+        let Some(raw) = self.load_setting(&key)? else {
+            let file = root.join(".run/open-deveco.json");
+            if !file.is_file() {
+                return Ok(None);
+            }
+            let mut shared: RunConfigurations =
+                serde_json::from_slice(&fs::read(&file).map_err(profile_io)?)
+                    .map_err(|e| CoreError::InvalidInput(format!("{}: {e}", file.display())))?;
+            shared.validate()?;
+            for profile in &mut shared.items {
+                // Never import host paths, environment overrides or executable
+                // plug-in options from a cloned project.
+                profile.environment.clear();
+                profile.symbol_directories.clear();
+                profile.extra_args.clear();
+                profile.store_as_file = true;
+            }
+            return Ok(Some(shared));
+        };
+        let profiles: RunConfigurations = serde_json::from_str(&raw)
+            .map_err(|e| CoreError::InvalidInput(format!("invalid run configurations: {e}")))?;
+        profiles.validate()?;
+        Ok(Some(profiles))
+    }
+
+    pub fn save_run_configurations(
+        &self,
+        root: &Path,
+        profiles: &RunConfigurations,
+    ) -> CoreResult<()> {
+        profiles.validate()?;
+        let data =
+            serde_json::to_string(profiles).map_err(|e| CoreError::Internal(e.to_string()))?;
+        let key = format!("run.configurations:{}", root.display());
+        let previous = self
+            .load_setting(&key)?
+            .map(|raw| serde_json::from_str::<RunConfigurations>(&raw))
+            .transpose()
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        save_shared(root, profiles, previous.as_ref())?;
+        self.save_setting(&key, Some(&data))
     }
 
     pub fn load_ui_locale(&self) -> CoreResult<Option<String>> {
@@ -434,4 +494,56 @@ fn current_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn profile_io(e: std::io::Error) -> CoreError {
+    CoreError::Internal(format!(".run/open-deveco.json: {e}"))
+}
+
+fn save_shared(
+    root: &Path,
+    all: &RunConfigurations,
+    old: Option<&RunConfigurations>,
+) -> CoreResult<()> {
+    use std::io::Write;
+    let items = all
+        .items
+        .iter()
+        .filter(|c| c.store_as_file)
+        .cloned()
+        .map(|mut c| {
+            c.environment.clear();
+            c.symbol_directories.clear();
+            c.extra_args.clear();
+            c
+        })
+        .collect::<Vec<_>>();
+    let previously_shared = old.is_some_and(|p| p.items.iter().any(|c| c.store_as_file));
+    if items.is_empty() && !previously_shared {
+        return Ok(());
+    }
+    let dir = root.join(".run");
+    let file = dir.join("open-deveco.json");
+    if dir.is_symlink() || file.is_symlink() {
+        return Err(CoreError::InvalidInput(
+            "Cannot store profiles through a symbolic link".into(),
+        ));
+    }
+    if items.is_empty() {
+        if file.exists() {
+            fs::remove_file(file).map_err(profile_io)?;
+        }
+        return Ok(());
+    }
+    let active = items
+        .iter()
+        .position(|c| c.name == all.items[all.active].name)
+        .unwrap_or(0);
+    let data = serde_json::to_vec_pretty(&RunConfigurations { items, active })
+        .map_err(|e| CoreError::Internal(e.to_string()))?;
+    fs::create_dir_all(&dir).map_err(profile_io)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(profile_io)?;
+    temp.write_all(&data).map_err(profile_io)?;
+    temp.persist(file).map_err(|e| profile_io(e.error))?;
+    Ok(())
 }
