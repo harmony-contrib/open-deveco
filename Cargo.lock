@@ -5247,6 +5247,9 @@ version = "0.1.0"
 dependencies = [
  "log",
  "open-deveco-core",
+ "open-deveco-toolchain",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5263,6 +5266,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "open-deveco-core",
+ "open-deveco-toolchain",
+ "tempfile",
 ]
 
 [[package]]
@@ -5411,6 +5416,10 @@ version = "0.1.0"
 dependencies = [
  "log",
  "open-deveco-core",
+ "open-deveco-toolchain",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5437,6 +5446,15 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
+]
+
+[[package]]
+name = "open-deveco-toolchain"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "open-deveco-core",
+ "tempfile",
 ]
 
 [[package]]

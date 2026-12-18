@@ -69,12 +69,19 @@ fn assemble_services() -> AppServices {
     }
 
     let dap = Arc::new(DapManager::new());
+    let cj = Arc::new(CangjieManager::new());
+    let rs = Arc::new(RustOhosManager::new());
+    let cpp = Arc::new(CppNdkManager::new());
     let plugins::Services {
         plugins,
         lsp,
         syntax,
         plugin_tools,
-    } = plugins::assemble(dap.clone(), project.clone());
+    } = plugins::assemble(
+        dap.clone(),
+        project.clone(),
+        [cj.clone(), rs.clone(), cpp.clone()],
+    );
     AppServices {
         plugins,
         syntax,
@@ -88,9 +95,9 @@ fn assemble_services() -> AppServices {
         profiler: Arc::new(ArkProfilerService::new()),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
-        cj: Arc::new(CangjieManager::new()),
-        rs: Arc::new(RustOhosManager::new()),
-        cpp: Arc::new(CppNdkManager::new()),
+        cj,
+        rs,
+        cpp,
     }
 }
 
@@ -123,7 +130,7 @@ fn main() -> ExitCode {
                     catalog.plugins.len()
                 );
                 println!(
-                    "  syntax   : {} Tree-sitter languages",
+                    "  syntax   : {} built-in highlighting modes",
                     services.syntax.languages().len()
                 );
                 println!("  lsp      : {}", state.lsp_backend);
@@ -183,7 +190,7 @@ mod tests {
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");
-        assert_eq!(state.rs_backend, "rs-manager(ohrs+cargo+rust-analyzer)");
+        assert_eq!(state.rs_backend, "rs-manager(ohpm-rs+cargo+rust-analyzer)");
         assert_eq!(state.cpp_backend, "cpp-manager(cmake+clangd+lldb)");
         assert_eq!(state.preview_backend, "preview-service(arkui-ast+rich)");
         assert_eq!(

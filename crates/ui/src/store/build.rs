@@ -55,7 +55,9 @@ pub fn clear_output_logs() {
 }
 
 pub fn cancel_active_build() {
-    let _ = app_services().build.cancel_active();
+    if !native::cancel() {
+        let _ = app_services().build.cancel_active();
+    }
     state().update(|s| {
         s.status_message = StatusText::Key("status.build_cancelling");
     });
@@ -80,7 +82,13 @@ pub fn output_logs() -> Vec<SharedString> {
 }
 
 pub fn diagnostics() -> Vec<Diagnostic> {
-    state().with(|s| s.diagnostics.clone())
+    state().with(|s| {
+        s.native_diagnostics
+            .iter()
+            .chain(&s.diagnostics)
+            .cloned()
+            .collect()
+    })
 }
 
 pub fn preview_state_label() -> SharedString {
@@ -324,6 +332,7 @@ pub(super) fn allocate_free_local_port() -> u16 {
 
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
+    native::poll();
     let services = app_services();
     let streamed = services.build.drain_output();
     let hilogs = services.device.drain_hilog();
@@ -356,6 +365,9 @@ pub fn poll_runtime_streams() {
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
         crate::plugins::build_finished(success, failed);
+        if outcome.report.is_ok() {
+            native::prepare(true);
+        }
     }
     let ohpm_search_done = {
         let mut guard = ohpm_search_rx_slot()

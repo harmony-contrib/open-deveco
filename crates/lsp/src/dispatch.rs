@@ -40,6 +40,8 @@ impl Dispatch<'_> {
         let native = match self.kind {
             LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Json5 => Adapter::Arkts,
             LanguageId::Cpp => Adapter::Clangd,
+            LanguageId::Rust => Adapter::Rust,
+            LanguageId::Cangjie => Adapter::Cangjie,
             _ => return true,
         };
         self.registry.native(self.path, self.kind).contains(&native)

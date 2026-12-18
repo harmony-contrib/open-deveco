@@ -28,7 +28,7 @@
 | 模块类别 | 仓库 / 包名 | 来源 | 能力与在 `open-deveco` 中的定位 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过 `oxc_*` (`OHOS 1526b2c9`) 落地本地解析/格式化/Lint，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
-| **用户侧 Rust-ArkTS 模板参考（非 IDE 本体依赖）** | `ohos-rs/ohos-rs`（`ohrs` CLI、`napi-ohos` 等）、`ohos-rs/example` | `ohos-rs` / `richerfu` | Fork 自 `napi-rs`，供**鸿蒙应用开发者**使用 Rust 编写 `.so` 原生模块并暴露给 ArkTS | 已用于 `crates/rs` 探测与 `ProjectTemplateKind::RustNative` 模板脚手架，非 IDE 自身运行依赖 |
+| **用户侧 Rust-ArkTS 模板参考** | `napi-ohos`、`napi-derive-ohos` | `ohos-rs` | 鸿蒙应用通过 Rust 编写动态库并暴露给 ArkTS | 仅用于用户侧模板，IDE 通过外部 `ohpm-rs build` 生成产物 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有适用于桌面宿主机的 `hdc`、LSP Wrapper、脚手架等独立仓库 | **`[占位 / 待核验]`** |
 
 ### 2.1 来自 `github.com/harmony-contrib` 的核心补充与备份库
@@ -56,11 +56,12 @@
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
+| **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
 | **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
 | **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
 | **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以用户指定的 Ed25519 公钥验证离线发布包 |
-| **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 17 种语言模式，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
+| **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 17 种 Tree-sitter 模式和 2 种 TextMate 词法模式，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
 | **TextMate 规则** | `onig` 6.5.3（MIT）、`onig_sys` 69.9.3 与 Oniguruma（BSD-2-Clause） | [rust-onig](https://github.com/rust-onig/rust-onig) | 仅用于插件显式声明的 JSON 规则和内联正则，支持环视与反向引用 |
 | **插件 SDK 与协议测试** | `wit-bindgen` 0.57、`wat` 1（两者均可选 MIT） | [WIT](https://github.com/bytecodealliance/wit-bindgen)、[wasm-tools](https://github.com/bytecodealliance/wasm-tools) | 仅 Wasm 客体使用绑定生成，WAT 仅用于测试 |
 | **清单、安装与校验** | `toml` 1.2、`semver` 1、`sha2` 0.10、`tempfile` 3（MIT OR Apache-2.0） | crates.io | 清单解析、版本校验、内容摘要、暂存与原子替换。协议沿用 Serde 与 serde_json |
@@ -88,9 +89,9 @@
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT，本地验证 0.10.0） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
 | **JSON5 配置校验** | `json5` + 自研规则校验（可选升级 `jsonschema`） | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` | **基础校验已集成**（多 API 版本完整 Schema 可持续补全） |
-| **C / C++ (Native NDK)** | `clangd`（随 OpenHarmony NDK 提供）+ `compile_commands.json` 探测 | LLVM / OHOS NDK | C++ 代码补全、跳转、诊断；工具链探测已独立拆分至 `crates/cpp` | **探测与 Sidecar 入口已集成** |
-| **仓颉 (Cangjie)（可选）** | `cangjie_tools` (`cjc`, `cjpm`, `LSPServer`, `cjfmt`) | OpenHarmony `third_party_cangjie_tools` | 仓颉工具链探测与 `cjpm.toml` 识别已独立拆分至 `crates/cj` | **骨架已集成 / LSP 深度接入规划中** |
-| **Rust 鸿蒙原生（可选）** | `ohrs` / `cargo-ohos` / `rust-analyzer` | `ohos-rs` / Rust 生态 | 工具链探测与 `Cargo.toml` 识别已独立拆分至 `crates/rs` | **骨架已集成 / 深度构建调试规划中** |
+| **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
+| **仓颉 (Cangjie)（可选）** | `cjc`、`cjpm`、`LSPServer`、`cjfmt` | Cangjie SDK | 通过外部命令构建、测试、格式化和提供语言服务 | **已集成** |
+| **Rust 鸿蒙原生（可选）** | [ohpm-rs 0.7.0](https://github.com/harmony-contrib/ohpm-rs/releases/tag/ohpm-cli-v0.7.0)、`rustfmt`、`rust-analyzer` | harmony-contrib、Rust | 外部 CLI 构建、格式化和语言服务，禁止链接 ohpm-core 和 ohpm-native | **已集成** |
 | **IDE 侧 LSP 客户端** | 自研 JSON-RPC 2.0 Stdio 客户端（`crates/lsp/src/jsonrpc.rs`） | 自研 | 驱动多语言 LSP 进程（`Content-Length` 帧）、文档同步、补全、Hover、跳转与诊断分发 | **已集成** |
 
 ---

@@ -23,6 +23,7 @@ mod device;
 mod editor;
 pub(crate) mod git;
 mod lsp;
+pub(crate) mod native;
 mod ohpm;
 mod plugin;
 mod project;
@@ -303,6 +304,9 @@ pub(super) struct IdeState {
     build_busy: bool,
     status_message: StatusText,
     output_logs: Vec<SharedString>,
+    native_projects: Vec<native::NativeProject>,
+    native_job: Option<native::Job>,
+    native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
     pending_jump: Option<(u32, u32)>,
     breakpoints: Vec<SourceBreakpoint>,
@@ -550,6 +554,9 @@ impl Default for IdeState {
             build_busy: false,
             status_message: StatusText::Key("status.ready"),
             output_logs,
+            native_projects: Vec::new(),
+            native_job: None,
+            native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
             pending_jump: None,
             breakpoints: Vec::new(),

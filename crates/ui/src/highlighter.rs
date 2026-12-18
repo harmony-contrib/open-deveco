@@ -56,7 +56,22 @@ static JSON5_LANGUAGE: EditorLanguage = EditorLanguage::new("JSON5")
     .block_comment("/*", "*/")
     .tab_size(2);
 
+static CANGJIE_LANGUAGE: EditorLanguage = EditorLanguage::new("Cangjie")
+    .extensions(&["cj"])
+    .line_comment("//")
+    .block_comment("/*", "*/")
+    .brackets(&[('(', ')'), ('[', ']'), ('{', '}')])
+    .word_chars("@")
+    .tab_size(4);
+static CMAKE_LANGUAGE: EditorLanguage = EditorLanguage::new("CMake")
+    .extensions(&["cmake"])
+    .line_comment("#")
+    .block_comment("#[[", "]]")
+    .tab_size(2);
+
 pub(crate) fn register_ide_languages() {
+    register_language(&CANGJIE_LANGUAGE);
+    register_language(&CMAKE_LANGUAGE);
     register_language(&ARKTS_LANGUAGE);
     register_language(&JSON5_LANGUAGE);
     Overlay::initialize();

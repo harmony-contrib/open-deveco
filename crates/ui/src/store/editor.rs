@@ -963,8 +963,9 @@ pub fn active_file_diagnostics() -> Vec<Diagnostic> {
         let Some(file) = s.files.get(idx) else {
             return Vec::new();
         };
-        s.diagnostics
+        s.native_diagnostics
             .iter()
+            .chain(&s.diagnostics)
             .filter(|d| d.file == file.full_path || d.file.ends_with(file.path.as_str()))
             .cloned()
             .collect()

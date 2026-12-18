@@ -49,9 +49,11 @@
   - `open_session(&self, cwd: &Path, shell: Option<&Path>, cols: u16, rows: u16) -> CoreResult<u64>` 在指定目录启动会话。传入 `None` 使用默认 Shell。
   - `drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>` 返回原始字节。空数组表示暂时无输出，`None` 表示所有尾部数据已读完且会话结束。
 - `log: Arc<dyn LogService>` — 日志记录等级切换、目录查询与文件日志读写
-- `cj: Arc<dyn LanguageToolchainService>` — 仓颉（`open-deveco-cj`）工具链探测与命令预览
-- `rs: Arc<dyn LanguageToolchainService>` — 鸿蒙 Rust（`open-deveco-rs`）工具链探测与命令预览
-- `cpp: Arc<dyn LanguageToolchainService>` — C/C++ Native NDK（`open-deveco-cpp`）工具链探测与命令预览
+- `cj: Arc<dyn LanguageToolchainService>` — 仓颉（`open-deveco-cj`）工具链探测、构建和格式化
+- `rs: Arc<dyn LanguageToolchainService>` — 鸿蒙 Rust（`open-deveco-rs`）工具链探测、构建和格式化
+- `cpp: Arc<dyn LanguageToolchainService>` — C/C++ Native NDK（`open-deveco-cpp`）工具链探测、构建和格式化
+
+`LanguageBuildRequest` 传递子工程目录、工具链设置、取消标志与逐行回调。`LanguageToolchainService::run` 接受 `LanguageBuildAction`，`run_build` 和 `run_clean` 为快捷入口。`LanguageBuildReport` 保留成功标志、诊断与产物。`format_file` 处理内存文本，`detect_bindings` 与 `generate_bindings` 分别检查和生成互操作文件。默认实现对未支持的操作返回 `NotImplemented`，检测不到绑定时返回空列表。
 
 ### 2.2 Phase 6 新增核心 DTO（`model/`）
 

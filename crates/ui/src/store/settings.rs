@@ -185,6 +185,7 @@ fn persist_toolchain(close: bool) {
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
+            native::prepare(false);
             state().update(|s| {
                 s.toolchain = draft;
                 s.show_settings_modal = !close;

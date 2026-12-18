@@ -8,7 +8,7 @@
 
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
-| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 17 个产品模块）、依赖边界与约束 | 已完成 |
+| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 18 个产品模块）、依赖边界与约束 | 已完成 |
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm` / `hvigorw` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog` 全链路闭环 | 已完成 |
@@ -23,7 +23,7 @@
 
 [ArkTS 原生服务构建、安装与 macOS 打包](arkts-server.md)
 
-## 二、模块协作文档（按 Workspace Crate 划分，共 17 个产品模块）
+## 二、模块协作文档（按 Workspace Crate 划分，共 18 个产品模块）
 
 > **模块隔离红线**（详见 [../AGENTS.md](../AGENTS.md)）：
 > - `crates/core` 不得依赖任何业务模块；
@@ -42,10 +42,11 @@
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
-| [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | `oxc_parser`/`oxc_formatter`、JSON5 校验与 `arkts-lsp`/`clangd` JSON-RPC 客户端 | 核心可用 |
-| [module-cj.md](./module-cj.md) | `open-deveco-cj` | 仓颉（`cjc` / `cjpm` / `LSPServer`）工具链探测、`cjpm.toml` 识别与互操作适配 | 骨架可用 |
-| [module-rs.md](./module-rs.md) | `open-deveco-rs` | 鸿蒙 Rust 工具链（`ohrs` / `cargo-ohos` / `rust-analyzer`）与 `Cargo.toml` 识别 | 骨架可用 |
-| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | C/C++ Native NDK（`clang++` / `cmake` / `clangd`）与 `compile_commands.json` 识别 | 骨架可用 |
+| [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | `oxc_parser`/`oxc_formatter`、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
+| [module-toolchain.md](./module-toolchain.md) | `open-deveco-toolchain` | 公共进程执行、取消、诊断定位和文件发现 | 已集成 |
+| [module-cj.md](./module-cj.md) | `open-deveco-cj` | cjpm 构建、测试、清理、互操作识别与 cjfmt | 已集成 |
+| [module-rs.md](./module-rs.md) | `open-deveco-rs` | ohpm-rs 原生构建、NAPI 产物与 rustfmt | 已集成 |
+| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 构建、编译数据库与 clang-format | 已集成 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
 | [module-preview.md](./module-preview.md) | `open-deveco-preview` | ArkUI 声明式 AST 结构化预览引擎与 SDK `rich_previewer` / `lite_previewer` 探测 | 核心可用（像素帧流待深化） |
 | [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | CPU/Heap/Trace 采集状态机、V8/ArkCompiler `.cpuprofile` 热点聚合与 FaultLog 摘要解析 | 核心可用（Heap/Trace 待深化） |

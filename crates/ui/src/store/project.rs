@@ -305,6 +305,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
+        s.native_projects = native::index(&files);
         s.files = files;
         s.open_tabs = open_tabs;
         s.active_file_index = active_file_index;
@@ -359,6 +360,7 @@ fn open_folders(paths: Vec<PathBuf>) {
             push_log(s, format!("[sqlite] Saved recent project: {root_display}"));
         }
     });
+    native::prepare(false);
     super::lsp::update_plugin_inventory();
 }
 
@@ -591,6 +593,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.workspace_symbol_results.clear();
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
+        native::reset(s);
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;
@@ -928,6 +931,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
         s.tree_nodes = tree_nodes;
+        s.native_projects = native::index(&new_files);
         s.files = new_files;
         if s.plugin_undo
             .as_mut()
@@ -948,6 +952,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         s.reference_results.clear();
         push_log(s, log_owned);
     });
+    native::prepare(false);
     super::lsp::update_plugin_inventory();
 }
 
