@@ -212,6 +212,24 @@ pub fn request_completions_async(
     );
 }
 
+// Hover only identifiers and dotted access. Never evaluate calls or assignments.
+fn hover_name(text: &str, line: u32, column: u32) -> Option<&str> {
+    let line = text.lines().nth(line as usize)?;
+    let at = line.char_indices().nth(column as usize)?.0;
+    let ident = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
+    if !ident(line[at..].chars().next()?) {
+        return None;
+    }
+    let start = line[..at]
+        .trim_end_matches(|ch| ident(ch) || ch == '.')
+        .len();
+    let end = line.len() - line[at..].trim_start_matches(ident).len();
+    let name = &line[start..end];
+    name.split('.')
+        .all(|part| part.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '$')))
+        .then_some(name)
+}
+
 pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32, page_y: f32) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
@@ -221,14 +239,49 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
         .map(|d| d.trim().to_owned())
         .filter(|d| !d.is_empty())
         .collect();
-    query_document(
+    let context = state().with(|s| {
+        let snap = s.debug_snapshot.as_ref()?;
+        Some((
+            snap.session_id.clone(),
+            snap.selected_frame_id?,
+            snap.revision,
+        ))
+    });
+    let debug = context.clone();
+    request(
         Query::Hover,
+        app_services(),
         &path,
         &text,
-        move |lsp, path, text| lsp.hover(path, text, TextPosition { line, column }),
+        move |services, path, text, _| {
+            let value = debug.and_then(|(id, frame, _)| {
+                let expr = hover_name(text, line, column)?;
+                services
+                    .dap
+                    .hover(&id, frame, expr)
+                    .ok()
+                    .map(|value| format!("{expr} = {value}"))
+            });
+            let info = services
+                .lsp
+                .hover(path, text, TextPosition { line, column })
+                .ok()
+                .flatten();
+            Ok((value, info))
+        },
         move |result| {
-            let info = result.ok().flatten();
+            let Ok((value, info)) = result else { return };
             let mut parts = diagnostics;
+            if let Some((id, _, revision)) = context
+                && let Some(value) = value
+                && state().with_untracked(|s| {
+                    s.debug_snapshot
+                        .as_ref()
+                        .is_some_and(|snap| snap.session_id == id && snap.revision == revision)
+                })
+            {
+                parts.insert(0, value);
+            }
             if let Some(hover) = &info {
                 let hover_text = hover.contents.trim();
                 if !hover_text.is_empty() && !parts.iter().any(|p| p == hover_text) {

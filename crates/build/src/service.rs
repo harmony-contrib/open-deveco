@@ -13,7 +13,7 @@ use crate::runner::{
 use crate::{BuildRunner, arkdown, parser, signing};
 
 impl BuildRunner {
-    fn execute(
+    pub(super) fn execute(
         &self,
         root: &Path,
         tools: &ToolchainSettings,
@@ -40,6 +40,8 @@ impl BuildRunner {
                 extra_env.push((key.clone(), value.clone()));
             }
             let watching = args.ends_with(&["--action".to_owned(), "hot-reload-build".to_owned()]);
+            let initial_compile_only =
+                args.ends_with(&["--action".into(), "hot-reload-compile".into()]);
             let timeout = Duration::from_secs(if watching {
                 3600
             } else if args.first().is_some_and(|a| a == "build") {
@@ -55,6 +57,7 @@ impl BuildRunner {
                     extra_env,
                     extra_path_dirs,
                     timeout,
+                    initial_compile_only,
                 },
                 &self.stream_output,
                 &self.cancel_flag,
@@ -71,6 +74,7 @@ impl BuildRunner {
             }
         }
         Ok(BuildReport {
+            reload_ready: false,
             success,
             diagnostics: parser::parse_diagnostics(root, &logs),
             logs,
@@ -153,6 +157,18 @@ impl BuildService for BuildRunner {
         Ok(report)
     }
 
+    fn run_reloadable(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        crate::reload::baseline(self, req)
+    }
+
+    fn build_patch(
+        &self,
+        req: &BuildRequest,
+        installed: &Path,
+    ) -> CoreResult<open_deveco_core::HotReloadPatch> {
+        crate::reload::patch(self, req, installed)
+    }
+
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
         let mut req = req.clone();
@@ -199,6 +215,36 @@ impl BuildService for BuildRunner {
         let started = SystemTime::now();
         let mut report =
             self.execute(&req.workspace_root, &req.toolchain, steps, &req.environment)?;
+        // Arkdown can package a valid HAP but fail to read a locally stored
+        // signing password. Only recover this specific final-stage failure.
+        if !report.success
+            && let Some(cfg) = config.as_ref()
+            && target == BuildTarget::Hap
+            && report
+                .logs
+                .iter()
+                .any(|line| line.contains("hap packaging completed"))
+            && report
+                .logs
+                .iter()
+                .any(|line| line == crate::runner::LOCAL_SIGNING_REQUIRED)
+            && !self.cancel_flag.load(Ordering::SeqCst)
+        {
+            let mut unsigned = req.clone();
+            unsigned.sign = false;
+            if let Some(path) = parser::discover_artifact(&unsigned, &[], started)
+                && !parser::signed(&path)
+            {
+                let cfg = cfg.clone();
+                report.artifact = Some(self.sign_artifact(cfg, &path, target)?);
+                report.success = true;
+                crate::runner::push_stream_line(
+                    &self.stream_output,
+                    "[sign] Signed the packaged HAP with the local product identity.",
+                );
+                return Ok(report);
+            }
+        }
         if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
             return Ok(report);
         }

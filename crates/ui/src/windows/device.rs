@@ -1,5 +1,7 @@
-//! 独立设备管理窗口（HDC 设备枚举、状态查看、目标切换与 HiLog 快捷联动）。
+//! 独立设备管理窗口，提供在线目标切换、HiLog 和本地模拟器管理。
 
+mod local;
+use crate::store::emulator;
 use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
@@ -17,7 +19,7 @@ pub fn device_window() -> impl IntoElement {
     tool_window(
         "open-deveco-device-manager",
         WindowKind::Normal,
-        (820.0, 520.0),
+        (960.0, 620.0),
         tr_string_title(),
         store::show_device_window,
         store::set_device_window_open,
@@ -44,6 +46,18 @@ fn device_window_content() -> impl IntoElement {
             tr("panels.device_title"),
             None,
         ))
+        .child(local::tabs())
+        .child(when(|| !emulator::local(), online))
+        .child(when(emulator::local, local::list))
+        .child(local::dialog())
+}
+
+fn online() -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .flex_col()
         .child(
             view()
                 .w_full()
@@ -176,6 +190,7 @@ fn device_window_content() -> impl IntoElement {
                             };
                             nsh_base::button()
                                 .selected(selected)
+                                .disabled(move || item.get().state != DeviceState::Online)
                                 .on_press(move || store::select_device(id.clone()))
                                 .w_full()
                                 .h(px(40.))

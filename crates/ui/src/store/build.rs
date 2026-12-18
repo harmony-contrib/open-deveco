@@ -29,6 +29,12 @@ pub fn status_message() -> SharedString {
     if build_busy() {
         return progress_label();
     }
+    if let Some(message) = state().with(|s| match &s.status_message {
+        StatusText::DebugNotice(text) => Some(text.clone()),
+        _ => None,
+    }) {
+        return message;
+    }
     match debug_controls() {
         DebugControls::Running => nsh_core::t!("status.debug_running").into(),
         DebugControls::Paused => nsh_core::t!("status.debug_paused").into(),
@@ -130,6 +136,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
     };
     state().update(|s| {
         s.job = Some(execution::Job::new(Activity::Build(task)));
+        // A rebuild can replace the HAP or the symbol table backing this deployment.
+        if task != BuildTask::HotReload {
+            s.reload = None;
+        }
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = match task {
@@ -317,14 +327,42 @@ pub fn poll_runtime_streams() {
             }
         }
         if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
-            for line in &snap.console_lines {
-                let shared: SharedString = line.clone().into();
-                if !s.debug_console_logs.contains(&shared) {
-                    s.debug_console_logs.push(shared);
+            let previous = s
+                .debug_snapshot
+                .as_ref()
+                .map(|s| s.console_lines.as_slice())
+                .unwrap_or_default();
+            let offset = if snap.console_lines.starts_with(previous) {
+                previous.len()
+            } else {
+                (1..=previous.len().min(snap.console_lines.len()))
+                    .rev()
+                    .find(|&n| previous.ends_with(&snap.console_lines[..n]))
+                    .unwrap_or_default()
+            };
+            s.debug_console_logs.extend(
+                snap.console_lines[offset..]
+                    .iter()
+                    .cloned()
+                    .map(SharedString::from),
+            );
+            let overflow = s.debug_console_logs.len().saturating_sub(1000);
+            s.debug_console_logs.drain(..overflow);
+            if s.debug_snapshot
+                .as_ref()
+                .is_none_or(|old| old.revision != snap.revision)
+            {
+                s.hover_tooltip = None;
+                if matches!(s.status_message, StatusText::DebugNotice(_)) {
+                    s.status_message = StatusText::Key("status.ready");
                 }
             }
             if matches!(snap.status, DebugSessionStatus::Paused { .. }) {
-                if let Some(top) = snap.frames.first() {
+                if let Some(top) = snap
+                    .frames
+                    .iter()
+                    .find(|f| Some(f.id) == snap.selected_frame_id)
+                {
                     let loc = (top.file.clone(), top.line);
                     if s.last_paused_location.as_ref() != Some(&loc) {
                         s.last_paused_location = Some(loc);
@@ -478,49 +516,67 @@ pub fn poll_runtime_streams() {
                             device_id,
                             bundle_name,
                             ability_name,
-                            module_name,
-                        } => {
-                            let _ = (device_id, module_name);
-                            match outcome.deploy_note {
-                                Some(Ok(msg)) => {
-                                    s.status_message = StatusText::Custom(msg.clone().into());
-                                    push_log(s, format!("[run] {msg}"));
-                                    if outcome.started_hilog {
-                                        s.hilog_running = true;
-                                        s.active_bottom_tab = BottomTab::HiLog;
-                                    }
-                                }
-                                Some(Err(err)) => {
-                                    s.status_message =
-                                        StatusText::Custom(format_err_detail(&err).into());
-                                    push_log(s, format!("[run] {err}"));
-                                }
-                                None => {
-                                    s.status_message = StatusText::Custom(
-                                        format!(
-                                            "{}{bundle_name}/{ability_name}",
-                                            nsh_core::t!("status.run_aborted")
-                                        )
-                                        .into(),
-                                    );
-                                    if !s.diagnostics.is_empty() {
-                                        s.active_bottom_tab = BottomTab::Problems;
-                                    }
+                            request,
+                        } => match outcome.deploy_note {
+                            Some(Ok(msg)) => {
+                                s.reload = rep
+                                    .artifact
+                                    .filter(|a| rep.reload_ready && a.target == BuildTarget::Hap)
+                                    .map(|a| ReloadTarget {
+                                        device_id,
+                                        request,
+                                        bundle: bundle_name.clone(),
+                                        debug: false,
+                                        installed: a.output_path,
+                                    });
+                                s.status_message = StatusText::Custom(msg.clone().into());
+                                push_log(s, format!("[run] {msg}"));
+                                if outcome.started_hilog {
+                                    s.hilog_running = true;
+                                    s.active_bottom_tab = BottomTab::HiLog;
                                 }
                             }
-                        }
+                            Some(Err(err)) => {
+                                s.status_message =
+                                    StatusText::Custom(format_err_detail(&err).into());
+                                push_log(s, format!("[run] {err}"));
+                            }
+                            None => {
+                                s.status_message = StatusText::Custom(
+                                    format!(
+                                        "{}{bundle_name}/{ability_name}",
+                                        nsh_core::t!("status.run_aborted")
+                                    )
+                                    .into(),
+                                );
+                                if !s.diagnostics.is_empty() {
+                                    s.active_bottom_tab = BottomTab::Problems;
+                                }
+                            }
+                        },
                         BuildJobKind::Debug {
                             device_id,
                             bundle_name,
                             ability_name,
-                            module_name,
+                            request,
                         } => {
-                            let _ = (device_id, module_name);
                             if outcome.started_hilog {
                                 s.hilog_running = true;
                             }
                             match outcome.debug_session {
                                 Some(Ok(snap)) => {
+                                    s.reload = rep
+                                        .artifact
+                                        .filter(|a| {
+                                            rep.reload_ready && a.target == BuildTarget::Hap
+                                        })
+                                        .map(|a| ReloadTarget {
+                                            device_id,
+                                            request,
+                                            bundle: bundle_name.clone(),
+                                            debug: true,
+                                            installed: a.output_path,
+                                        });
                                     for line in &snap.console_lines {
                                         s.debug_console_logs.push(line.clone().into());
                                     }
@@ -658,4 +714,107 @@ pub fn preview_revision() -> u64 {
 
 pub fn bump_preview_revision() {
     state().update(|s| s.preview_revision = s.preview_revision.wrapping_add(1));
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ReloadTarget {
+    device_id: String,
+    request: BuildRequest,
+    bundle: String,
+    installed: PathBuf,
+    debug: bool,
+}
+
+pub(crate) fn can_reload() -> bool {
+    state().with(|s| {
+        s.activity().is_none()
+            && s.reload.as_ref().is_some_and(|d| {
+                let profile = configurations::active(s);
+                s.project.root == d.request.workspace_root
+                    && s.selected_device_id.as_ref() == Some(&d.device_id)
+                    && profile.product_name == d.request.product_name
+                    && profile.module_name == d.request.module_name
+                    && profile.target_name == d.request.target_name
+                    && profile.build_mode == BuildMode::Debug
+                    && profile.target == BuildTarget::Hap
+                    && configurations::active_bundle(s) == d.bundle
+                    && (!d.debug || s.live_session_id().is_some())
+            })
+    })
+}
+
+pub(crate) fn apply_changes() {
+    if !can_reload() {
+        return;
+    }
+    let Some(deploy) = state().with_untracked(|s| s.reload.clone()) else {
+        return;
+    };
+    if state().with_untracked(|s| s.active_file_index.is_some_and(|i| s.files[i].dirty)) {
+        save_active_file();
+    }
+    if state().with_untracked(|s| s.files.iter().any(|f| f.dirty)) {
+        state().update(|s| {
+            s.status_message = StatusText::DebugNotice(nsh_core::t!("debugger.save_first").into())
+        });
+        return;
+    }
+    let job = execution::Job::new(Activity::Build(BuildTask::HotReload));
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.status_message = StatusText::Key("debugger.applying");
+    });
+    let session = deploy.debug.then(live_session_id).flatten();
+    let services = app_services();
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let outcome = blocking(move || {
+                let req = &deploy.request;
+                services.device.configure_toolchain(&req.toolchain);
+                let pid = services
+                    .device
+                    .resolve_pid(&deploy.device_id, &deploy.bundle)?
+                    .ok_or_else(|| CoreError::ProcessFailed("No running target".into()))?;
+                cancel.check()?;
+                let patch = services.build.build_patch(req, &deploy.installed)?;
+                if services
+                    .device
+                    .resolve_pid(&deploy.device_id, &deploy.bundle)?
+                    != Some(pid)
+                {
+                    return Err(CoreError::ProcessFailed(
+                        "Target changed during build".into(),
+                    ));
+                }
+                cancel.check()?;
+                services
+                    .device
+                    .apply_patch(&deploy.device_id, &patch.package)?;
+                if let (Some(id), Some(map)) = (session, patch.source_map) {
+                    services.dap.update_source_map(&id, &map)?;
+                }
+                Ok::<(), CoreError>(())
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v.map_err(|e| e.to_string()));
+            state().update(|s| {
+                s.job = None;
+                s.status_message = match outcome {
+                    Ok(()) => {
+                        let text = nsh_core::t!("debugger.applied");
+                        push_log(s, text.clone());
+                        s.debug_console_logs.push(text.clone().into());
+                        StatusText::DebugNotice(text.into())
+                    }
+                    Err(e) => {
+                        push_log(s, format!("[quickfix] {e}"));
+                        s.debug_console_logs.push(e.clone().into());
+                        StatusText::DebugNotice(e.into())
+                    }
+                };
+            });
+        });
+    });
 }

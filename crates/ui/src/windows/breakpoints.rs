@@ -1,0 +1,656 @@
+//! Run → View Breakpoints. Edits stay local until Done.
+use super::{tool_window, window_title_bar};
+use crate::{
+    controls::{
+        icon_button, lucide_icon, menu_action, primary_button, text_field, with_context_menu,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::{desktop::WindowKind, prelude::*};
+use open_deveco_core::{ExceptionBreakpoints as Exceptions, SourceBreakpoint as Point};
+
+#[derive(Default, Clone)]
+struct Draft {
+    open: bool,
+    points: Vec<Point>,
+    selected: Option<usize>,
+    exceptions: Exceptions,
+    caught: bool,
+    grouped: bool,
+    collapsed: std::collections::BTreeSet<std::path::PathBuf>,
+    hide_exceptions: bool,
+}
+
+fn draft() -> Signal<Draft> {
+    global::<Draft>()
+}
+pub(crate) fn is_open() -> bool {
+    draft().with(|s| s.open)
+}
+fn close() {
+    draft().set(Draft::default());
+}
+
+fn start(point: Option<Point>) {
+    let mut points = store::all_breakpoints();
+    let selected = point.map(|p| {
+        points
+            .iter()
+            .position(|v| p.file == v.file && p.line == v.line)
+            .unwrap_or_else(|| {
+                points.push(p);
+                points.len() - 1
+            })
+    });
+    let exceptions = store::exceptions();
+    draft().set(Draft {
+        open: true,
+        points,
+        selected,
+        exceptions,
+        caught: exceptions == Exceptions::All,
+        grouped: true,
+        ..Default::default()
+    });
+}
+pub(crate) fn open() {
+    start(None)
+}
+pub(crate) fn edit(bp: Point) {
+    start(Some(bp))
+}
+fn invalid() -> bool {
+    draft().with(|s| {
+        s.points.iter().any(|p| {
+            p.hit_condition
+                .as_ref()
+                .is_some_and(|n| !n.trim().parse::<u64>().is_ok_and(|count| count > 0))
+        })
+    })
+}
+fn done() {
+    if invalid() {
+        return;
+    }
+    let (points, mode) = draft().with_untracked(|s| (s.points.clone(), s.exceptions));
+    store::update_breakpoints(points, mode);
+    close();
+}
+
+pub(crate) fn toggle() {
+    store::toggle_breakpoint_at_line(store::editor_cursor_pos().0.saturating_sub(1));
+}
+pub(crate) fn toggle_enabled() {
+    let Some(point) = store::line_breakpoint(store::editor_cursor_pos().0.saturating_sub(1)) else {
+        return;
+    };
+    let mut items = store::all_breakpoints();
+    if let Some(p) = items
+        .iter_mut()
+        .find(|p| p.file == point.file && p.line == point.line)
+    {
+        p.enabled = !p.enabled;
+        store::update_breakpoints(items, store::exceptions())
+    }
+}
+
+fn add() {
+    if let Some(p) = store::line_breakpoint(store::editor_cursor_pos().0.saturating_sub(1)) {
+        draft().update(|s| {
+            let index = s
+                .points
+                .iter()
+                .position(|v| p.file == v.file && p.line == v.line)
+                .unwrap_or_else(|| {
+                    s.points.push(p);
+                    s.points.len() - 1
+                });
+            s.selected = Some(index);
+        });
+    }
+}
+fn remove() {
+    draft().update(|s| {
+        if let Some(i) = s.selected.take() {
+            s.points.remove(i);
+        }
+    })
+}
+
+fn check(
+    label: &'static str,
+    get: impl Fn() -> bool + Copy + 'static,
+    change: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(tr(label))
+        .on_press(change)
+        .selected(get)
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .py_1()
+        .child(lucide_icon(
+            move || {
+                if get() {
+                    Lucide::SquareCheck
+                } else {
+                    Lucide::Square
+                }
+            },
+            15.,
+            move || {
+                color(if get() {
+                    theme().ring
+                } else {
+                    theme().muted_foreground
+                })
+            },
+        ))
+        .child(text(tr(label)).text_size(px(13.)))
+}
+
+fn row() -> View {
+    view().flex_row().items_center().gap_1p5().min_w(px(0.))
+}
+fn toggle_exceptions() {
+    draft().update(|s| {
+        s.exceptions = if s.exceptions != Exceptions::None {
+            Exceptions::None
+        } else if s.caught {
+            Exceptions::All
+        } else {
+            Exceptions::Uncaught
+        };
+    });
+}
+
+fn group_row(
+    name: SharedString,
+    icon: Lucide,
+    collapsed: impl Fn() -> bool + Copy + 'static,
+    expand: impl Fn() + 'static,
+    enabled: impl Fn() -> bool + 'static,
+    toggle: impl Fn() + 'static,
+) -> impl IntoElement {
+    let checked = computed(enabled);
+    row()
+        .w_full()
+        .h(px(23.))
+        .child(
+            button()
+                .accessibility_label(name.clone())
+                .on_press(expand)
+                .child(lucide_icon(
+                    move || {
+                        if collapsed() {
+                            Lucide::ChevronRight
+                        } else {
+                            Lucide::ChevronDown
+                        }
+                    },
+                    14.,
+                    || color(theme().muted_foreground),
+                )),
+        )
+        .child(
+            button()
+                .accessibility_label(tr("debugger.enabled"))
+                .selected(move || checked.get())
+                .on_press(toggle)
+                .child(lucide_icon(
+                    move || {
+                        if checked.get() {
+                            Lucide::SquareCheck
+                        } else {
+                            Lucide::Square
+                        }
+                    },
+                    14.,
+                    || color(theme().muted_foreground),
+                )),
+        )
+        .child(lucide_icon(icon, 14., || color(theme().destructive)))
+        .child(
+            text(name)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.5))
+                .min_w(px(0.))
+                .truncate(),
+        )
+}
+
+fn file_group(path: std::path::PathBuf, name: String, collapsed: bool) -> impl IntoElement {
+    let file = path.clone();
+    let bulk = path.clone();
+    group_row(
+        name.into(),
+        Lucide::CircleDot,
+        move || collapsed,
+        move || {
+            draft().update(|s| {
+                if !s.collapsed.remove(&path) {
+                    s.collapsed.insert(path.clone());
+                }
+            })
+        },
+        move || {
+            draft().with(|s| {
+                s.points
+                    .iter()
+                    .filter(|p| p.file == file)
+                    .all(|p| p.enabled)
+            })
+        },
+        move || {
+            draft().update(|s| {
+                let enabled = s.points.iter().any(|p| p.file == bulk && !p.enabled);
+                for p in s.points.iter_mut().filter(|p| p.file == bulk) {
+                    p.enabled = enabled;
+                }
+            })
+        },
+    )
+}
+
+fn list() -> impl IntoElement {
+    let rows = computed(|| {
+        draft().with(|s| {
+            let mut points = s
+                .points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (i, p.file.clone(), p.line))
+                .collect::<Vec<_>>();
+            if s.grouped {
+                points.sort_by_key(|(_, file, line)| (file.clone(), *line))
+            }
+            (points, s.grouped, s.collapsed.clone())
+        })
+    });
+    view()
+        .w(px(288.))
+        .h_full()
+        .flex_col()
+        .gap_1()
+        .child(
+            row()
+                .child(
+                    icon_button(Lucide::Plus, tr("debugger.add_point"), || false, add)
+                        .disabled(|| store::active_file_index().is_none()),
+                )
+                .child(
+                    icon_button(Lucide::Minus, tr("debugger.remove"), || false, remove)
+                        .disabled(|| draft().with(|s| s.selected.is_none())),
+                )
+                .child(icon_button(
+                    Lucide::ListChecks,
+                    tr("debugger.group"),
+                    || draft().with(|s| s.grouped),
+                    || draft().update(|s| s.grouped = !s.grouped),
+                )),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    view()
+                        .flex_col()
+                        .w_full()
+                        .p_1()
+                        .child(group_row(
+                            tr("debugger.exceptions")(),
+                            Lucide::Zap,
+                            || draft().with(|s| s.hide_exceptions),
+                            || draft().update(|s| s.hide_exceptions = !s.hide_exceptions),
+                            || draft().with(|s| s.exceptions != Exceptions::None),
+                            toggle_exceptions,
+                        ))
+                        .child(when(
+                            || draft().with(|s| !s.hide_exceptions),
+                            || {
+                                row()
+                                    .pl(px(36.))
+                                    .rounded(px(4.))
+                                    .style_when(
+                                        || draft().with(|s| s.selected.is_none()),
+                                        |v| v.bg(|| theme().accent),
+                                    )
+                                    .child(
+                                        button()
+                                            .accessibility_label(tr("debugger.enabled"))
+                                            .on_press(toggle_exceptions)
+                                            .child(lucide_icon(
+                                                || {
+                                                    if draft()
+                                                        .with(|s| s.exceptions != Exceptions::None)
+                                                    {
+                                                        Lucide::SquareCheck
+                                                    } else {
+                                                        Lucide::Square
+                                                    }
+                                                },
+                                                15.,
+                                                || color(theme().muted_foreground),
+                                            )),
+                                    )
+                                    .child(lucide_icon(Lucide::Zap, 14., || {
+                                        color(theme().destructive)
+                                    }))
+                                    .child(
+                                        button()
+                                            .flex_1()
+                                            .h(px(24.))
+                                            .justify_center()
+                                            .on_press(|| draft().update(|s| s.selected = None))
+                                            .child(
+                                                text(tr("debugger.on_exception"))
+                                                    .text_size(px(13.)),
+                                            ),
+                                    )
+                            },
+                        ))
+                        .child(dynamic(move || {
+                            let (items, grouped, collapsed) = rows.get();
+                            let mut list = view().flex_col().w_full();
+                            let mut last = None;
+                            for (i, path, line) in items {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                if grouped {
+                                    let hidden = collapsed.contains(&path);
+                                    if last.as_ref() != Some(&path) {
+                                        list = list.child(file_group(
+                                            path.clone(),
+                                            name.clone(),
+                                            hidden,
+                                        ));
+                                        last = Some(path.clone());
+                                    }
+                                    if hidden {
+                                        continue;
+                                    }
+                                }
+                                let select = move || draft().update(|s| s.selected = Some(i));
+                                let enabled = move || {
+                                    draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled))
+                                };
+                                let toggle = move || {
+                                    draft().update(|s| {
+                                        if let Some(p) = s.points.get_mut(i) {
+                                            p.enabled = !p.enabled;
+                                        }
+                                    })
+                                };
+                                let item = row()
+                                    .pl(px(36.))
+                                    .rounded(px(4.))
+                                    .style_when(
+                                        move || draft().with(|s| s.selected == Some(i)),
+                                        |v| v.bg(|| theme().accent),
+                                    )
+                                    .child(
+                                        button()
+                                            .accessibility_label(tr("debugger.enabled"))
+                                            .on_press(toggle)
+                                            .selected(enabled)
+                                            .child(lucide_icon(
+                                                move || {
+                                                    if enabled() {
+                                                        Lucide::SquareCheck
+                                                    } else {
+                                                        Lucide::Square
+                                                    }
+                                                },
+                                                15.,
+                                                || color(theme().muted_foreground),
+                                            )),
+                                    )
+                                    .child(
+                                        button()
+                                            .min_w(px(0.))
+                                            .flex_1()
+                                            .on_press(select)
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(lucide_icon(Lucide::CircleDot, 13., move || {
+                                                color(if enabled() {
+                                                    theme().destructive
+                                                } else {
+                                                    theme().muted_foreground
+                                                })
+                                            }))
+                                            .child(
+                                                text(format!("{name}:{line}"))
+                                                    .truncate()
+                                                    .text_size(px(13.)),
+                                            ),
+                                    );
+                                list = list.child(with_context_menu(
+                                    item,
+                                    [
+                                        menu_action(tr("debugger.edit"), select).into_element(),
+                                        menu_action(tr("debugger.toggle"), toggle).into_element(),
+                                    ],
+                                ));
+                            }
+                            list
+                        })),
+                ),
+        )
+}
+
+fn field(label: &'static str, access: fn(&mut Point) -> &mut Option<String>) -> impl IntoElement {
+    row()
+        .w_full()
+        .child(text(tr(label)).w(px(135.)).text_size(px(13.)))
+        .child(
+            text_field()
+                .test_id(label)
+                .label(tr(label))
+                .min_w(px(0.))
+                .flex_1()
+                .value(move || {
+                    draft().with(|s| {
+                        s.selected
+                            .and_then(|i| s.points.get(i))
+                            .cloned()
+                            .and_then(|mut p| access(&mut p).take())
+                            .unwrap_or_default()
+                    })
+                })
+                .on_change(move |v: &str| {
+                    draft().update(|s| {
+                        if let Some(i) = s.selected {
+                            *access(&mut s.points[i]) =
+                                (!v.trim().is_empty()).then(|| v.to_owned());
+                        }
+                    })
+                }),
+        )
+}
+
+fn options() -> impl IntoElement {
+    let selected = computed(|| draft().with(|s| s.selected));
+    dynamic(move || {
+        let mut body = view().w_full().min_w(px(0.)).flex_col().gap_3();
+        if let Some(i) = selected.get() {
+            body = body
+                .child(
+                    text(move || {
+                        draft().with(|s| {
+                            s.points
+                                .get(i)
+                                .map(|p| format!("{}:{}", p.file.display(), p.line))
+                                .unwrap_or_default()
+                        })
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .text_size(px(14.)),
+                )
+                .child(check(
+                    "debugger.enabled",
+                    move || draft().with(|s| s.points.get(i).is_some_and(|p| p.enabled)),
+                    move || draft().update(|s| s.points[i].enabled = !s.points[i].enabled),
+                ))
+                .child(field("debugger.condition", |p| &mut p.condition))
+                .child(field("debugger.hits", |p| &mut p.hit_condition))
+                .child(field("debugger.log", |p| &mut p.log_message))
+                .child(
+                    text(tr("debugger.log_hint"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(when(invalid, || {
+                    text(tr("debugger.invalid")).text_color(|| theme().destructive)
+                }));
+        } else {
+            body = body
+                .child(
+                    text(tr("debugger.on_exception"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.)),
+                )
+                .child(check(
+                    "debugger.enabled",
+                    || draft().with(|s| s.exceptions != Exceptions::None),
+                    toggle_exceptions,
+                ))
+                .child(text(tr("debugger.suspend")).text_size(px(13.)))
+                .child(check(
+                    "debugger.uncaught",
+                    || draft().with(|s| s.exceptions != Exceptions::None),
+                    toggle_exceptions,
+                ))
+                .child(check(
+                    "debugger.caught",
+                    || draft().with(|s| s.exceptions == Exceptions::All),
+                    || {
+                        draft().update(|s| {
+                            s.caught = s.exceptions != Exceptions::All;
+                            s.exceptions = if s.caught {
+                                Exceptions::All
+                            } else {
+                                Exceptions::Uncaught
+                            };
+                        })
+                    },
+                ));
+        }
+        body
+    })
+}
+
+pub(crate) fn window() -> impl IntoElement {
+    tool_window(
+        "breakpoints",
+        WindowKind::Dialog,
+        (948., 520.),
+        tr_string("debugger.title"),
+        is_open,
+        |show| {
+            if !show {
+                close()
+            }
+        },
+        || {
+            crate::modals::dismiss_on_escape(close);
+            view()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .bg(|| theme().sidebar)
+                .text_color(|| theme().foreground)
+                .child(window_title_bar(
+                    Lucide::CircleDot,
+                    tr("debugger.title"),
+                    None,
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .gap_3()
+                        .px_3()
+                        .pt_2()
+                        .child(list())
+                        .child(view().flex_1().min_w(px(0.)).py_1().child(options())),
+                )
+                .child(
+                    row().w_full().p_3().justify_end().child(
+                        primary_button(tr("debugger.done"), done)
+                            .test_id("debugger.done")
+                            .disabled(invalid),
+                    ),
+                )
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::ZhCn);
+        view()
+            .child(primary_button(tr("debugger.edit"), || {
+                edit(Point {
+                    file: "Index.ets".into(),
+                    line: 8,
+                    ..Default::default()
+                })
+            }))
+            .child(primary_button(tr("debugger.view"), open))
+            .child(text(|| -> SharedString {
+                store::all_breakpoints()
+                    .first()
+                    .and_then(|p| p.condition.clone())
+                    .unwrap_or_default()
+                    .into()
+            }))
+            .child(text(|| format!("{:?}", store::exceptions())))
+            .child(window())
+    }
+    #[test]
+    fn edit_validate_and_reopen_breakpoints() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(740.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("编辑断点…")?;
+        app.press("编辑断点…")?;
+        app.wait_for("id:debugger.condition")?;
+        app.type_text("id:debugger.condition", "count > 5")?;
+        app.type_text("id:debugger.hits", "0")?;
+        app.wait_for("命中次数应为正整数。")?;
+        app.type_text("id:debugger.hits", "2")?;
+        app.press("id:debugger.done")?;
+        app.wait_for("count > 5")?;
+        app.press("查看断点…")?;
+        app.wait_for("未捕获的异常")?;
+        app.press("未捕获的异常")?;
+        app.press("id:debugger.done")?;
+        app.wait_for("Uncaught")?;
+        app.press("查看断点…")?;
+        app.wait_for("同时在已捕获的异常处暂停")?;
+        app.press("同时在已捕获的异常处暂停")?;
+        app.press("id:debugger.done")?;
+        app.wait_for("All")?;
+        Ok(())
+    }
+}

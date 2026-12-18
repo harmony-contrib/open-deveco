@@ -35,6 +35,7 @@ Phase 3 打通了从工具链配置到设备运行与日志查看的完整闭环
    - `parser.rs` 识别 ArkTS / Arkdown / TypeScript 的 `File: <path>:<line>:<col>` 与 `<path>(line,col): error TS...` 格式并检索 `.hap`/`.hsp`/`.har`/`.app` 产物。
    - `SigningProvider` 按产品读取签名配置，调用 `hapsigner` 生成密钥、签名和验签。宿主可注入 `RemoteSigner` 处理远端申请与分发。
 3. **HDC 与 HiLog（[../crates/device/](../crates/device/)）**：
+   - [本地模拟器](module-device.md)在虚拟机启动后调用 `hdc tconn`，确认目标在线后刷新工具栏。安装、运行、调试与日志沿用同一设备选择。
    - `hdc.rs` 解析 `hdc list targets -v` 的 `Online` / `Offline` / `Unauthorized` 与模拟器目标，安装、端口转发与 Ability 拉起均校验 `[Fail]` / `Failure` / `error:` 文本输出。
    - `hilog.rs` 解析标准 `MM-DD HH:MM:SS.mmm PID TID LEVEL DOMAIN/TAG: MESSAGE` 格式，后台队列上限 2000 条防止内存膨胀。
 4. **UI 异步联动（[../crates/ui/src/store/](../crates/ui/src/store/mod.rs) & [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs)）**：

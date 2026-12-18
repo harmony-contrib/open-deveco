@@ -36,13 +36,16 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
     crate::plugins::app_owner().run(|| {
         spawn(async move {
             loop {
-                let settings = state().with_untracked(|s| s.toolchain.clone());
+                let (settings, revision) =
+                    state().with_untracked(|s| (s.toolchain.clone(), s.emulator_revision));
                 let service = device.clone();
                 let result = blocking(move || service.list_devices())
                     .await
                     .map_err(|err| err.to_string())
                     .and_then(|result| result.map_err(|err| err.to_string()));
-                if state().with_untracked(|s| s.toolchain != settings) {
+                if state()
+                    .with_untracked(|s| s.toolchain != settings || s.emulator_revision != revision)
+                {
                     continue;
                 }
                 state().update(|s| {
@@ -58,18 +61,20 @@ pub(crate) fn discover_devices(device: Arc<dyn DeviceService>, announce: bool) {
 fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, announce: bool) {
     match result {
         Ok(list) if !list.is_empty() => {
-            let keep = s
-                .selected_device_id
-                .as_deref()
-                .filter(|id| list.iter().any(|d| d.id == *id))
-                .map(ToOwned::to_owned)
+            let online = |id: &String| {
+                list.iter()
+                    .any(|d| d.id == *id && d.state == DeviceState::Online)
+            };
+            s.selected_device_id = s
+                .pending_emulator
+                .take()
+                .filter(online)
+                .or_else(|| s.selected_device_id.take().filter(online))
                 .or_else(|| {
                     list.iter()
                         .find(|d| d.state == DeviceState::Online)
-                        .or_else(|| list.first())
                         .map(|d| d.id.clone())
                 });
-            s.selected_device_id = keep.clone();
             s.devices = list;
             if announce {
                 s.status_message = StatusText::Custom(
@@ -117,6 +122,7 @@ pub fn selected_device_id() -> Option<String> {
 
 pub fn select_device(device_id: String) {
     state().update(|s| {
+        s.pending_emulator = None;
         s.selected_device_id = Some(device_id.clone());
         s.status_message = StatusText::Custom(
             format!("{}{device_id}", nsh_core::t!("status.target_device")).into(),
@@ -232,21 +238,20 @@ pub fn show_device_window() -> bool {
 }
 
 pub fn open_device_window() {
-    refresh_devices();
-    state().update(|s| s.show_device_window = true);
+    set_device_window_open(true);
 }
 
 pub fn toggle_device_window() {
     let will_open = state().with(|s| !s.show_device_window);
-    if will_open {
-        refresh_devices();
-    }
-    state().update(|s| s.show_device_window = will_open);
+    set_device_window_open(will_open);
 }
 
 pub fn set_device_window_open(open: bool) {
     if open {
         refresh_devices();
+        emulator::refresh(false);
+    } else {
+        emulator::dismiss();
     }
     state().update(|s| s.show_device_window = open);
 }

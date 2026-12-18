@@ -63,6 +63,7 @@
 ### Phase 5：断点调试系统（`crates/dap` — 已完成）
 
 - 双模式调试引擎：标准 DAP（`arkts-dap` / `lldb-dap`）与零外部二进制依赖的纯 Rust WebSocket + ArkJS CDP 桥接器；联动 `hdc aa start -D`、`pidof` 与 `fport` 实现行号槽断点、暂停行高亮、调用栈、作用域变量与表达式求值。
+- [ArkTS 调试](docs/module-dap.md) 支持条件、次数、日志及异常断点，线程与栈帧切换、变量树、运行时写入、悬浮求值和按项目保存的 Watch。按产品读取 Source Map，运行或调试时可为修改的 ArkTS 代码构建签名 HQF 并应用到当前设备。
 
 ---
 
@@ -111,7 +112,7 @@
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
    - 通过宿主注入的 `RemoteSigner` 接入实际 AGC 账号、自动申请与分发服务，完善多 Target App Pack 打包；
-   - 基于 `harmony-contrib/ohos-qemu` 实现本地 OpenHarmony 模拟器镜像下载、创建、启停管理与设备文件浏览器（Device File Explorer）。
+   - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。设备文件浏览器（Device File Explorer）待实现。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [ ] 实现 ArkTS 与 Native、仓颉跨语言混合调试。

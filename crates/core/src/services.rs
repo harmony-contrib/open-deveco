@@ -4,17 +4,18 @@ use std::sync::Arc;
 use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
-    CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo,
-    Diagnostic, FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
-    KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
-    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
-    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmSearchResult, OutlineSymbol,
-    PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
-    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, RunConfigurations, SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig,
-    SdkPackageInfo, SignatureHelp, SignatureVerification, SigningConfig, SigningSettings,
-    SourceBreakpoint, TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
-    WorkspaceSearchMatch, WorkspaceSymbol,
+    CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread,
+    DeviceInfo, Diagnostic, ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry,
+    HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
+    LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
+    LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
+    PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
+    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
+    SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint, TextPosition,
+    TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -177,6 +178,12 @@ pub trait ProjectService: Send + Sync {
     }
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()>;
+    fn load_watches(&self, _root: &Path) -> CoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save watches"))
+    }
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;
     fn save_ui_locale(&self, locale: Option<&str>) -> CoreResult<()>;
     fn load_log_level(&self) -> CoreResult<Option<String>>;
@@ -386,6 +393,16 @@ pub trait BuildService: Send + Sync {
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.run_sync(&req.workspace_root, &req.toolchain)
     }
+    fn run_reloadable(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        self.run_build(req)
+    }
+    fn build_patch(
+        &self,
+        _req: &BuildRequest,
+        _installed: &Path,
+    ) -> CoreResult<crate::HotReloadPatch> {
+        Err(crate::CoreError::NotImplemented("build HQF"))
+    }
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         if req.task != crate::BuildTask::Build {
             return Err(crate::CoreError::NotImplemented("clean/rebuild"));
@@ -425,11 +442,27 @@ pub trait BuildService: Send + Sync {
     }
 }
 
+/// Commands may block on disk, network or process startup. Snapshots only read memory.
+pub trait EmulatorService: Send + Sync {
+    fn inventory(&self) -> crate::EmulatorInventory;
+    fn execute(&self, command: crate::EmulatorCommand) -> CoreResult<()>;
+    fn cancel_download(&self);
+    fn startup_log(&self, id: &str) -> CoreResult<String>;
+    fn shutdown(&self);
+}
+
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn emulators(&self) -> Option<&dyn EmulatorService> {
+        None
+    }
+
     fn name(&self) -> &'static str;
     fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;
+    fn apply_patch(&self, _device_id: &str, _patch: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("apply HQF"))
+    }
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()>;
     fn install_packages(
         &self,
@@ -493,6 +526,71 @@ pub trait DapService: Send + Sync {
         _lines: &[u32],
     ) -> CoreResult<Vec<SourceBreakpoint>> {
         Ok(Vec::new())
+    }
+    fn set_source_breakpoints(
+        &self,
+        session_id: &str,
+        file: &Path,
+        points: &[SourceBreakpoint],
+    ) -> CoreResult<Vec<SourceBreakpoint>> {
+        if points.iter().any(|p| {
+            p.enabled
+                && (p.condition.is_some() || p.hit_condition.is_some() || p.log_message.is_some())
+        }) {
+            return Err(crate::CoreError::NotImplemented("advanced breakpoints"));
+        }
+        self.set_breakpoints(
+            session_id,
+            file,
+            &points
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.line)
+                .collect::<Vec<_>>(),
+        )
+    }
+    fn update_source_map(&self, _session_id: &str, _map: &[u8]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("source map update"))
+    }
+    fn set_exception_breakpoints(
+        &self,
+        _session_id: &str,
+        _mode: ExceptionBreakpoints,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("exception breakpoints"))
+    }
+    fn list_threads(&self, _session_id: &str) -> CoreResult<Vec<DebugThread>> {
+        Err(crate::CoreError::NotImplemented("threads"))
+    }
+    fn switch_thread(&self, _session_id: &str, _thread_id: i64) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("switch thread"))
+    }
+    fn expand_variables(
+        &self,
+        _session_id: &str,
+        _variables_reference: i64,
+    ) -> CoreResult<Vec<crate::DebugVariable>> {
+        Err(crate::CoreError::NotImplemented("variables"))
+    }
+    fn set_variable(
+        &self,
+        _session_id: &str,
+        _variables_reference: i64,
+        _name: &str,
+        _value: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("setVariable"))
+    }
+    fn set_watches(&self, _session_id: &str, _expressions: &[String]) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("watches"))
+    }
+    fn list_watch_results(&self, session_id: &str) -> CoreResult<Vec<crate::DebugVariable>> {
+        self.snapshot(session_id)
+            .map(|snap| snap.watches)
+            .ok_or_else(|| crate::CoreError::InvalidInput("unknown session".into()))
+    }
+    fn hover(&self, _session_id: &str, _frame_id: i64, _expression: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("debug hover"))
     }
     fn continue_execution(&self, _session_id: &str) -> CoreResult<()> {
         Ok(())

@@ -157,9 +157,10 @@ fn main() -> ExitCode {
         };
     }
 
+    let device = services.device.clone();
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
-    platform::run_app(
+    let status = platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<open_deveco_ui::App>()),
         platform::AppOptions {
             // NSH uses the host title in native About, Hide and Quit labels.
@@ -170,7 +171,11 @@ fn main() -> ExitCode {
             appearance: Appearance::System,
             ..Default::default()
         },
-    )
+    );
+    if let Some(emulators) = device.emulators() {
+        emulators.shutdown();
+    }
+    status
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

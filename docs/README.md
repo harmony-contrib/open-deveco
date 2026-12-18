@@ -11,7 +11,7 @@
 | [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 18 个产品模块）、依赖边界与约束 | 已完成 |
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
-| [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm-core` / `arkdown` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog` 全链路闭环 | 已完成 |
+| [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm-core` / `arkdown` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog`、本地模拟器运行目标 | 已完成 |
 | [phase-4-lsp-lint-format.md](./phase-4-lsp-lint-format.md) | **Phase 4** | `oxc_parser`/`oxc_formatter`、`json5` 校验、Stdio JSON-RPC Sidecar 与编辑器补全/诊断/跳转 | 已完成 |
 | [phase-5-debugger.md](./phase-5-debugger.md) | **Phase 5** | 双模式 DAP / 内置 ArkJS CDP WebSocket 调试、行号槽断点、调用栈/变量与求值控制台 | 已完成 |
 | [phase-6-preview-profiler-vcs.md](./phase-6-preview-profiler-vcs.md) | **Phase 6** | ArkUI 结构化预览与 SDK 探测、UI Inspector、`.cpuprofile`/FaultLog 分析、工作区全文检索、本地历史、Git、分作用域 OHPM 窗口、5 套工程模板与设置路径校验 | 已完成 |
@@ -39,7 +39,7 @@
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
 | [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
-| [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
+| [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | `oxc_parser`/`oxc_formatter`、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |

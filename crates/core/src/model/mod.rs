@@ -5,6 +5,8 @@ pub use signing::{
 };
 mod debug;
 mod device;
+mod emulator;
+pub use emulator::*;
 mod event;
 mod lsp;
 mod preview;
@@ -16,11 +18,12 @@ pub use preview::{
 
 pub use build::{
     BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask, DebuggerType,
-    Deployment, RunConfiguration, RunConfigurations, Sanitizer, SigningConfig,
+    Deployment, HotReloadPatch, RunConfiguration, RunConfigurations, Sanitizer, SigningConfig,
 };
 pub use debug::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
-    DebugSessionStatus, DebugStackFrame, DebugVariable, SourceBreakpoint,
+    DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable, ExceptionBreakpoints,
+    SourceBreakpoint,
 };
 pub use device::{
     DeviceInfo, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig, UiInspectorNode,

@@ -3,6 +3,7 @@
 //! 负责整合 `hdc` CLI / `hdc_rs` 协议适配器、`hilog` 日志流采集、
 //! 设备安装与 Ability 拉起及跨平台 `portable-pty` 终端会话。
 
+mod emulator;
 pub mod hdc;
 pub mod hilog;
 pub mod inspector;
@@ -26,6 +27,7 @@ pub struct DeviceManager {
     toolchain: RwLock<ToolchainSettings>,
     hilog: HiLogStream,
     launches: launch::Launches,
+    emulators: emulator::Manager,
 }
 
 impl DeviceManager {
@@ -34,6 +36,7 @@ impl DeviceManager {
             toolchain: RwLock::new(ToolchainSettings::default()),
             hilog: HiLogStream::new(),
             launches: launch::Launches::default(),
+            emulators: emulator::Manager::default(),
         }
     }
 
@@ -46,18 +49,37 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn emulators(&self) -> Option<&dyn open_deveco_core::EmulatorService> {
+        Some(&self.emulators)
+    }
+
     fn name(&self) -> &'static str {
         "device-manager(hdc+hilog)"
     }
 
     fn configure_toolchain(&self, toolchain: &ToolchainSettings) {
+        self.emulators.configure(toolchain);
         *self.toolchain.write().unwrap_or_else(|e| e.into_inner()) = toolchain.clone();
     }
 
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
-        hdc::list_devices(&self.current_toolchain())
+        use open_deveco_core::EmulatorService;
+        let mut list = hdc::list_devices(&self.current_toolchain())?;
+        let inventory = self.emulators.inventory();
+        for d in &mut list {
+            if let Some(guest) = inventory.instances.iter().find(|i| {
+                i.hdc_port
+                    .is_some_and(|port| d.id == format!("127.0.0.1:{port}"))
+            }) {
+                d.name.clone_from(&guest.spec.name);
+            }
+        }
+        Ok(list)
     }
 
+    fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {
+        hdc::apply_patch(&self.current_toolchain(), device_id, patch)
+    }
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()> {
         self.install_packages(device_id, &[package_path.to_owned()], true, &[])
     }
@@ -237,6 +259,14 @@ mod tests {
         let script = r#"#!/bin/sh
 cmd="$*"
 case "$cmd" in
+  *"-t patch-"*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    case "$cmd" in
+      *"patch-bad shell bm quickfix"*) echo "apply quickfix unsuccessful";;
+      *"shell bm quickfix -a -f "*) echo "apply quickfix success.";;
+    esac
+    exit 0
+    ;;
   *"-t no-device "*)
     echo "[Fail]ExecuteCommand need connect-key"
     exit 0
@@ -289,6 +319,20 @@ esac
             hdc_path: Some(mock_hdc.display().to_string()),
             ..ToolchainSettings::default()
         });
+
+        let patch = dir.join("my patch.hqf");
+        std::fs::write(&patch, b"fixture").unwrap();
+        dm.apply_patch("patch-ok", &patch).unwrap();
+        assert!(dm.apply_patch("patch-bad", &patch).is_err());
+        let calls = std::fs::read_to_string(dir.join("hdc.log")).unwrap();
+        let lines = calls.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 6);
+        for chunk in lines.as_chunks::<3>().0 {
+            let remote = chunk[0].split_whitespace().next_back().unwrap();
+            assert!(chunk[0].contains("file send ") && remote.starts_with("/data/local/tmp/ode-"));
+            assert!(chunk[1].ends_with(&format!("shell bm quickfix -a -f {remote}")));
+            assert!(chunk[2].ends_with(&format!("shell rm -f {remote}")));
+        }
 
         let nodes = dm
             .dump_ui_layout("dev-mock")

@@ -60,12 +60,13 @@ pub(super) fn deploy(debug: bool) {
         });
         return;
     }
+    let (watches, exceptions) = state().with(|s| (s.watches.clone(), s.exceptions));
     let requests = if install {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
             Err(error) => {
                 state().update(|s| {
-                    s.status_message = StatusText::Custom(error.clone().into());
+                    s.status_message = StatusText::DebugNotice(error.clone().into());
                     push_log(s, error);
                 });
                 return;
@@ -74,6 +75,10 @@ pub(super) fn deploy(debug: bool) {
     } else {
         Vec::new()
     };
+    let reloadable = launch
+        && install
+        && req.build_mode == BuildMode::Debug
+        && (!debug || config.debugger != DebuggerType::Native);
     let job = execution::Job::new(if debug {
         Activity::Debug
     } else {
@@ -83,6 +88,7 @@ pub(super) fn deploy(debug: bool) {
     let operation = if debug { "debug" } else { "run" };
     state().update(|s| {
         s.job = Some(job);
+        s.reload = None;
         if config.activate_output {
             s.show_bottom_panel = true;
             s.active_bottom_tab = BottomTab::BuildOutput;
@@ -124,9 +130,16 @@ pub(super) fn deploy(debug: bool) {
                     return Ok(combined);
                 }
             }
-            for request in requests {
+            for (index, request) in requests.into_iter().enumerate() {
                 cancel.check()?;
-                let result = services.build.run_build(&request)?;
+                let result = if index == 0 && reloadable {
+                    services.build.run_reloadable(&request)?
+                } else {
+                    services.build.run_build(&request)?
+                };
+                if index == 0 {
+                    combined.reload_ready = result.reload_ready;
+                }
                 combined.elapsed_ms += result.elapsed_ms;
                 combined.logs.extend(result.logs);
                 combined.diagnostics.extend(result.diagnostics);
@@ -193,8 +206,8 @@ pub(super) fn deploy(debug: bool) {
                         })
                         .map_err(|e| e.to_string())?;
                     if debug {
-                        let root = req.workspace_root;
-                        let toolchain = req.toolchain;
+                        let root = req.workspace_root.clone();
+                        let toolchain = req.toolchain.clone();
                         let mut pid = None;
                         for _ in 0..5 {
                             cancel.check().map_err(|e| e.to_string())?;
@@ -247,6 +260,9 @@ pub(super) fn deploy(debug: bool) {
                             pid,
                             local_debug_port: local_port,
                             toolchain: Some(toolchain),
+                            product: Some(req.product_name.clone()),
+                            watches,
+                            exceptions,
                             initial_breakpoints: breakpoints,
                         };
                         cancel.check().map_err(|e| e.to_string())?;
@@ -272,14 +288,14 @@ pub(super) fn deploy(debug: bool) {
                 device_id,
                 bundle_name,
                 ability_name,
-                module_name: selected_module,
+                request: req,
             }
         } else {
             BuildJobKind::Run {
                 device_id,
                 bundle_name,
                 ability_name,
-                module_name: selected_module,
+                request: req,
             }
         };
         let _ = tx.send(BuildJobOutcome {
@@ -293,70 +309,99 @@ pub(super) fn deploy(debug: bool) {
 }
 
 pub fn toggle_breakpoint_at_line(line0: u32) {
-    let services = app_services();
-    let line1 = line0.saturating_add(1);
+    let Some(point) = line_breakpoint(line0) else {
+        return;
+    };
+    let mut points = all_breakpoints();
+    let removed = points
+        .iter()
+        .any(|p| p.file == point.file && p.line == point.line);
+    if removed {
+        points.retain(|p| p.file != point.file || p.line != point.line)
+    } else {
+        points.push(point.clone())
+    }
+    update_breakpoints(points, exceptions());
+    let msg = if removed {
+        nsh_core::t!("status.bp_removed")
+    } else {
+        nsh_core::t!("status.bp_added")
+    };
     state().update(|s| {
-        let Some(idx) = s.active_file_index else {
-            return;
-        };
-        let Some(file) = s.files.get(idx).cloned() else {
-            return;
-        };
-        let removed = if let Some(pos) = s
-            .breakpoints
-            .iter()
-            .position(|bp| bp.file == file.full_path && bp.line == line1)
-        {
-            s.breakpoints.remove(pos);
-            true
-        } else {
-            s.breakpoints.push(SourceBreakpoint {
-                file: file.full_path.clone(),
-                line: line1,
-                condition: None,
-                verified: false,
-            });
-            false
-        };
-
-        let file_lines: Vec<u32> = s
-            .breakpoints
-            .iter()
-            .filter(|bp| bp.file == file.full_path)
-            .map(|bp| bp.line)
-            .collect();
-
-        if let Some(sid) = s.live_session_id()
-            && let Ok(applied) = services
-                .dap
-                .set_breakpoints(sid, &file.full_path, &file_lines)
-        {
-            s.breakpoints.retain(|bp| bp.file != file.full_path);
-            s.breakpoints.extend(applied);
-        }
-
-        let msg = if removed {
-            format!(
-                "{} {}:{line1}",
-                nsh_core::t!("status.bp_removed"),
-                file.display_name
-            )
-        } else {
-            format!(
-                "{} {}:{line1}",
-                nsh_core::t!("status.bp_added"),
-                file.display_name
-            )
-        };
-        s.status_message = StatusText::Custom(msg.into());
+        s.status_message =
+            StatusText::Custom(format!("{msg} {}:{}", point.file.display(), point.line).into())
     });
+}
+
+pub(crate) fn line_breakpoint(line0: u32) -> Option<SourceBreakpoint> {
+    state().with(|s| {
+        let file = &s.files.get(s.active_file_index?)?.full_path;
+        let line = line0.saturating_add(1);
+        Some(
+            s.breakpoints
+                .iter()
+                .find(|p| p.file == *file && p.line == line)
+                .cloned()
+                .unwrap_or_else(|| SourceBreakpoint {
+                    file: file.clone(),
+                    line,
+                    ..Default::default()
+                }),
+        )
+    })
+}
+
+pub(crate) fn exceptions() -> ExceptionBreakpoints {
+    state().with(|s| s.exceptions)
+}
+
+pub(crate) fn update_breakpoints(points: Vec<SourceBreakpoint>, mode: ExceptionBreakpoints) {
+    let (old, previous) = state().with(|s| (s.breakpoints.clone(), s.exceptions));
+    state().update(|s| {
+        s.breakpoints = points.clone();
+        s.exceptions = mode
+    });
+    dispatch(move |dap, sid| {
+        let paths: std::collections::BTreeSet<_> =
+            old.iter().chain(&points).map(|p| &p.file).collect();
+        for path in paths {
+            let group = points
+                .iter()
+                .filter(|p| &p.file == path)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !old.iter().filter(|p| &p.file == path).eq(group.iter()) {
+                dap.set_source_breakpoints(sid, path, &group)?;
+            }
+        }
+        if mode != previous {
+            dap.set_exception_breakpoints(sid, mode)?;
+        }
+        Ok(())
+    });
+}
+
+pub(crate) fn watches() -> Vec<String> {
+    state().with(|s| s.watches.clone())
+}
+
+pub(crate) fn update_watches(items: Vec<String>) {
+    if let Err(e) = app_services()
+        .project
+        .save_watches(&current_project_root(), &items)
+    {
+        report_error(e.to_string());
+        return;
+    }
+    state().update(|s| s.watches = items.clone());
+    dispatch(move |dap, sid| dap.set_watches(sid, &items));
 }
 
 pub fn all_breakpoints() -> Vec<SourceBreakpoint> {
     state().with(|s| s.breakpoints.clone())
 }
 
-pub fn active_file_breakpoints() -> Vec<u32> {
+pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
     state().with(|s| {
         let Some(idx) = s.active_file_index else {
             return Vec::new();
@@ -367,7 +412,7 @@ pub fn active_file_breakpoints() -> Vec<u32> {
         s.breakpoints
             .iter()
             .filter(|bp| bp.file == file.full_path)
-            .map(|bp| bp.line)
+            .cloned()
             .collect()
     })
 }
@@ -408,8 +453,8 @@ pub(crate) fn debug_phase() -> Option<&'static str> {
     })
 }
 
-pub fn debug_snapshot() -> Option<DebugSessionSnapshot> {
-    state().with(|s| s.debug_snapshot.clone())
+pub(crate) fn read_debug<T>(select: impl FnOnce(&DebugSessionSnapshot) -> T) -> Option<T> {
+    state().with(|s| s.debug_snapshot.as_ref().map(select))
 }
 
 pub fn debug_console_logs() -> Vec<SharedString> {
@@ -424,67 +469,99 @@ pub fn set_debug_eval_input(value: String) {
     state().update(|s| s.debug_eval_input = value);
 }
 
-pub fn debug_eval_result() -> Option<SharedString> {
-    state().with(|s| s.debug_eval_result.clone())
+fn report_error(error: String) {
+    state().update(|s| {
+        s.status_message = StatusText::DebugNotice(error.clone().into());
+        s.debug_console_logs.push(format!("[dap] {error}").into());
+    });
 }
 
 pub(super) fn live_session_id() -> Option<String> {
     state().with(|s| s.live_session_id().map(str::to_owned))
 }
 
+type Command = Box<dyn FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send>;
+#[derive(Default)]
+struct Queue {
+    running: bool,
+    jobs: std::collections::VecDeque<(String, Command)>,
+}
+
+// Preserve edit and step order without blocking the desktop event loop.
+fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + 'static) {
+    let Some(sid) = live_session_id() else {
+        return;
+    };
+    let jobs = global::<std::rc::Rc<std::cell::RefCell<Queue>>>().with_untracked(Clone::clone);
+    let running = jobs.borrow().running;
+    {
+        let mut q = jobs.borrow_mut();
+        q.jobs.push_back((sid, Box::new(run)));
+        q.running = true;
+    }
+    if running {
+        return;
+    }
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            loop {
+                let next = {
+                    let mut q = jobs.borrow_mut();
+                    let next = q.jobs.pop_front();
+                    q.running = next.is_some();
+                    next
+                };
+                let Some((sid, job)) = next else { break };
+                let dap = app_services().dap;
+                let id = sid.clone();
+                let result = blocking(move || job(dap.as_ref(), &id))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|out| out.map_err(|e| e.to_string()));
+                if state().with_untracked(|s| s.live_session_id() == Some(sid.as_str())) {
+                    if let Err(e) = result {
+                        report_error(e.to_string());
+                    }
+                    poll_runtime_streams();
+                }
+            }
+        });
+    });
+}
+
 pub fn debug_continue() {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        if let Err(err) = services.dap.continue_execution(&sid) {
-            state().update(|s| s.debug_console_logs.push(format!("[dap] {err}").into()));
-        } else {
-            poll_runtime_streams();
-        }
-    }
+    dispatch(|d, id| d.continue_execution(id))
 }
-
 pub fn debug_pause() {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        if let Err(err) = services.dap.pause_execution(&sid) {
-            state().update(|s| s.debug_console_logs.push(format!("[dap] {err}").into()));
-        } else {
-            poll_runtime_streams();
-        }
-    }
+    dispatch(|d, id| d.pause_execution(id))
 }
-
 pub fn debug_step_over() {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        if let Err(err) = services.dap.step_over(&sid) {
-            state().update(|s| s.debug_console_logs.push(format!("[dap] {err}").into()));
-        } else {
-            poll_runtime_streams();
-        }
-    }
+    dispatch(|d, id| d.step_over(id))
 }
-
 pub fn debug_step_into() {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        if let Err(err) = services.dap.step_into(&sid) {
-            state().update(|s| s.debug_console_logs.push(format!("[dap] {err}").into()));
-        } else {
-            poll_runtime_streams();
-        }
-    }
+    dispatch(|d, id| d.step_into(id))
 }
-
 pub fn debug_step_out() {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        if let Err(err) = services.dap.step_out(&sid) {
-            state().update(|s| s.debug_console_logs.push(format!("[dap] {err}").into()));
-        } else {
-            poll_runtime_streams();
+    dispatch(|d, id| d.step_out(id))
+}
+pub(crate) fn switch_thread(thread: i64) {
+    dispatch(move |d, id| d.switch_thread(id, thread))
+}
+pub(crate) fn expand_variables(parent: i64, revision: u64) {
+    dispatch(move |d, id| {
+        if d.snapshot(id).is_some_and(|s| s.revision == revision) {
+            d.expand_variables(id, parent)?;
         }
-    }
+        Ok(())
+    })
+}
+pub(crate) fn set_variable(parent: i64, revision: u64, name: String, value: String) {
+    dispatch(move |d, id| {
+        if d.snapshot(id).is_some_and(|s| s.revision == revision) {
+            d.set_variable(id, parent, &name, &value)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn debug_stop() {
@@ -501,6 +578,7 @@ pub fn debug_stop() {
         return;
     }
     state().update(|s| {
+        s.reload = None;
         s.debug_snapshot = None;
         s.last_paused_location = None;
         s.status_message = StatusText::Key("status.debug_stopped");
@@ -509,53 +587,14 @@ pub fn debug_stop() {
     });
 }
 
-pub fn debug_select_frame(frame_id: i64, file: Option<PathBuf>, line: u32, column: u32) {
-    let services = app_services();
-    if let Some(sid) = live_session_id() {
-        let _ = services.dap.select_frame(&sid, frame_id);
-        if let Some(snap) = services.dap.snapshot(&sid) {
-            state().update(|s| s.record_session(snap));
-        }
-    }
-    if let Some(path) = file {
-        open_diagnostic_location(path, line.max(1), column.max(1));
-    }
+pub fn debug_select_frame(frame_id: i64, _file: Option<PathBuf>, _line: u32, _column: u32) {
+    dispatch(move |d, id| d.select_frame(id, frame_id))
 }
 
 pub fn debug_evaluate_expr() {
-    let services = app_services();
-    let (sid, expr, frame_id) = state().with(|s| {
-        (
-            s.live_session_id().map(str::to_owned),
-            s.debug_eval_input.trim().to_owned(),
-            s.debug_snapshot
-                .as_ref()
-                .and_then(|snap| snap.selected_frame_id),
-        )
-    });
+    let expr = debug_eval_input().trim().to_string();
     if expr.is_empty() {
         return;
     }
-    let Some(sid) = sid else {
-        state().update(|s| {
-            s.debug_eval_result = Some(nsh_core::t!("panels.debug_no_session").into());
-        });
-        return;
-    };
-    match services.dap.evaluate(&sid, frame_id, &expr) {
-        Ok(res) => {
-            state().update(|s| {
-                s.debug_eval_result = Some(res.clone().into());
-                s.debug_console_logs
-                    .push(format!("> {expr} => {res}").into());
-            });
-        }
-        Err(err) => {
-            state().update(|s| {
-                s.debug_eval_result = Some(format!("{err}").into());
-                s.debug_console_logs
-                    .push(format!("> {expr} [err] {err}").into());
-            });
-        }
-    }
+    dispatch(move |d, id| d.evaluate(id, None, &expr).map(|_| ()))
 }
