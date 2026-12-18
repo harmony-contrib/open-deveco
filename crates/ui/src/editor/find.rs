@@ -1,0 +1,325 @@
+//! Keep search in the editor so replacements participate in its undo stack.
+use crate::{
+    controls::{icon_button, secondary_button, text_field},
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    plugins::{self, EditorTarget},
+    store,
+};
+use nsh_base::{
+    editor::{EditorApi, EditorCommand, EditorSearch, EditorSearchResult},
+    theme,
+};
+use nsh_core::prelude::*;
+
+#[derive(Default, Clone)]
+struct Find {
+    target: Option<EditorTarget>,
+    search: EditorSearch,
+    replace: bool,
+    value: String,
+    focus: u64,
+}
+fn state() -> Signal<Find> {
+    global::<Find>()
+}
+
+pub(crate) fn open(replace: bool) {
+    let target =
+        if global::<EditorTarget>().get() == EditorTarget::Split && store::split_mode().is_some() {
+            EditorTarget::Split
+        } else {
+            EditorTarget::Primary
+        };
+    if target == EditorTarget::Primary
+        && (!plugins::source_open() || store::active_file_index().is_none())
+    {
+        return;
+    }
+    let Some((_, api)) = target.api() else { return };
+    let selected = api.selected_text();
+    state().update(|s| {
+        s.target = Some(target);
+        s.replace = replace;
+        s.focus += 1;
+        if !selected.is_empty() && !selected.contains('\n') {
+            s.search.query = selected.into();
+        }
+    });
+}
+pub(crate) fn bind() {
+    use crate::bind_main_shortcut as key;
+    key("mod+f", || open(false));
+    key("ctrl+h", || open(true));
+    key("mod+r", || open(true));
+    if nsh_core::element::apple_keys() {
+        key("ctrl+f", || open(false));
+        key("ctrl+r", || open(true));
+    }
+}
+
+// The focused macOS editor normally consumes Ctrl+H as Backspace and
+// Ctrl+F as cursor movement. Leave other controls' own bindings alone.
+pub(super) fn source_focus() -> Signal<bool> {
+    let focused = signal(false);
+    if nsh_core::element::apple_keys() {
+        effect(move || {
+            if focused.get() {
+                for (key, replacing) in [("ctrl+h", true), ("ctrl+f", false)] {
+                    nsh_core::element::on_key_with(
+                        key,
+                        nsh_core::element::KeyOptions {
+                            when: nsh_core::keymap::When::Always,
+                            over_focused: nsh_core::keymap::OverFocused::Always,
+                            ..Default::default()
+                        },
+                        move |_| {
+                            if !crate::modals::is_open() {
+                                open(replacing)
+                            }
+                        },
+                    );
+                }
+            }
+        });
+    }
+    focused
+}
+
+pub(super) fn query(target: EditorTarget) -> Option<EditorSearch> {
+    state().with(|s| (s.target == Some(target)).then(|| s.search.clone()))
+}
+pub(super) fn result(target: EditorTarget, r: &EditorSearchResult) {
+    if state().with_untracked(|s| s.target == Some(target)) {
+        global::<EditorSearchResult>().set(r.clone());
+    }
+}
+fn act(task: impl FnOnce(&EditorApi)) {
+    if let Some((_, api)) = state().with_untracked(|s| s.target).and_then(|t| t.api()) {
+        task(&api)
+    }
+}
+fn next() {
+    act(|a| a.run(EditorCommand::FindNext))
+}
+fn previous() {
+    act(|a| a.run(EditorCommand::FindPrevious))
+}
+fn replace(all: bool) {
+    let value = state().with_untracked(|s| s.value.clone());
+    act(|api| {
+        if all {
+            api.replace_all(value);
+        } else {
+            if global::<EditorSearchResult>().with_untracked(|r| r.current.is_none()) {
+                api.run(EditorCommand::FindNext);
+            }
+            api.replace(value);
+        }
+    });
+}
+fn close() {
+    let target = state().with_untracked(|s| s.target);
+    state().update(|s| s.target = None);
+    global::<EditorSearchResult>().set(Default::default());
+    if let Some(t) = target {
+        t.focus_source();
+    }
+}
+fn row() -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .items_center()
+        .flex_row()
+        .gap_1()
+}
+
+pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
+    when(
+        move || state().with(|s| s.target == Some(target)),
+        || {
+            let field = element_ref();
+            let section = element_ref();
+            let editing = signal(false);
+            section.on_focus_in(move || editing.set(true));
+            section.on_focus_out(move || editing.set(false));
+            let focus = computed(|| state().with(|s| s.focus));
+            effect(move || {
+                let _ = focus.get();
+                nsh_core::element::after_render(move || {
+                    field.focus();
+                });
+            });
+            effect(move || {
+                if editing.get() {
+                    crate::bind_main_shortcut("escape", close);
+                    crate::bind_main_shortcut("shift+enter", previous);
+                }
+            });
+            let empty = || global::<EditorSearchResult>().with(|s| s.count == 0);
+            let show = || state().with(|s| s.replace);
+            view()
+                .element_ref(&section)
+                .flex_col()
+                .w_full()
+                .min_w(px(0.))
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .gap_1()
+                .bg(|| theme().card)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(
+                    row()
+                        .child(icon_button(
+                            Lucide::Replace,
+                            tr("lookup.replace"),
+                            show,
+                            || state().update(|s| s.replace = !s.replace),
+                        ))
+                        .child(
+                            text_field()
+                                .test_id("find.query")
+                                .element_ref(&field)
+                                .auto_focus(true)
+                                .min_w(px(0.))
+                                .flex_1()
+                                .placeholder(tr_string("lookup.find"))
+                                .value(|| state().with(|s| s.search.query.to_string()))
+                                .on_change(|v: &str| {
+                                    state().update(|s| s.search.query = v.to_owned().into())
+                                })
+                                .on_submit(|_: &str| next()),
+                        )
+                        .child(
+                            text(|| {
+                                global::<EditorSearchResult>().with(|s| {
+                                    format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
+                                })
+                            })
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                        )
+                        .child(icon_button(
+                            Lucide::CaseSensitive,
+                            tr("panels.search_case"),
+                            || state().with(|s| s.search.case_sensitive),
+                            || {
+                                state()
+                                    .update(|s| s.search.case_sensitive = !s.search.case_sensitive)
+                            },
+                        ))
+                        .child(icon_button(
+                            Lucide::WholeWord,
+                            tr("lookup.word"),
+                            || state().with(|s| s.search.whole_word),
+                            || state().update(|s| s.search.whole_word = !s.search.whole_word),
+                        ))
+                        .child(
+                            icon_button(
+                                Lucide::Regex,
+                                tr("lookup.regex"),
+                                || state().with(|s| s.search.regex),
+                                || state().update(|s| s.search.regex = !s.search.regex),
+                            )
+                            .test_id("find.regex"),
+                        )
+                        .child(
+                            icon_button(Lucide::ArrowUp, tr("lookup.prev"), || false, previous)
+                                .disabled(empty)
+                                .test_id("find.prev"),
+                        )
+                        .child(
+                            icon_button(Lucide::ArrowDown, tr("lookup.next"), || false, next)
+                                .disabled(empty)
+                                .test_id("find.next"),
+                        )
+                        .child(
+                            icon_button(Lucide::X, tr("modals.close"), || false, close)
+                                .test_id("find.close"),
+                        ),
+                )
+                .child(when(show, move || {
+                    row()
+                        .pl_7()
+                        .child(
+                            text_field()
+                                .test_id("find.value")
+                                .min_w(px(0.))
+                                .flex_1()
+                                .placeholder(tr_string("lookup.replace"))
+                                .value(|| state().with(|s| s.value.clone()))
+                                .on_change(|v: &str| state().update(|s| s.value = v.into()))
+                                .on_submit(|_: &str| replace(false)),
+                        )
+                        .child(
+                            secondary_button(tr("lookup.replace"), || replace(false))
+                                .disabled(empty)
+                                .test_id("find.one"),
+                        )
+                        .child(
+                            secondary_button(tr("lookup.all"), || replace(true))
+                                .disabled(empty)
+                                .test_id("find.all"),
+                        )
+                }))
+                .child(when(
+                    || global::<EditorSearchResult>().with(|r| r.error.is_some()),
+                    || {
+                        text(|| {
+                            global::<EditorSearchResult>()
+                                .with(|r| r.error.clone().unwrap_or_default())
+                        })
+                        .truncate()
+                        .text_color(|| theme().destructive)
+                        .text_size(px(12.))
+                    },
+                ))
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor_arkts("fox fox fox");
+        bind();
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| format!("Buffer {}", store::active_content())))
+            .child(crate::editor::editor_pane())
+    }
+
+    #[test]
+    fn shortcuts_navigate_replace_and_close() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(1024.), px(540.));
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("Buffer fox fox fox")?;
+        app.press_key("ctrl+f")?;
+        app.type_text("id:find.query", "fox")?;
+        app.wait_for("0 / 3")?;
+        app.press("id:find.next")?;
+        app.wait_for("1 / 3")?;
+        app.press("id:find.prev")?;
+        app.wait_for("3 / 3")?;
+        app.press("id:find.close")?;
+        app.press_key("ctrl+h")?;
+        app.type_text("id:find.value", "cat")?;
+        app.press("id:find.one")?;
+        app.wait_for("Buffer fox fox cat")?;
+        app.press("id:find.all")?;
+        app.wait_for("Buffer cat cat cat")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:find.query", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+}

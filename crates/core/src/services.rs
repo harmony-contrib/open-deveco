@@ -294,6 +294,57 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
         Ok(Vec::new())
     }
+    fn search_workspace(
+        &self,
+        root: &Path,
+        options: &crate::WorkspaceSearchOptions,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        if options.use_regex
+            || options.whole_word
+            || !options.include_globs.is_empty()
+            || !options.exclude_globs.is_empty()
+            || !options.respect_gitignore
+        {
+            return Err(crate::CoreError::NotImplemented(
+                "advanced workspace search",
+            ));
+        }
+        self.search_workspace_text(root, &options.query, options.case_sensitive, options.limit)
+    }
+    fn preview_workspace_replace(
+        &self,
+        _root: &Path,
+        _request: &crate::WorkspaceReplaceRequest,
+    ) -> CoreResult<crate::WorkspaceReplacePreview> {
+        Err(crate::CoreError::NotImplemented(
+            "preview workspace replace",
+        ))
+    }
+    fn replace_workspace_text(
+        &self,
+        _root: &Path,
+        _request: &crate::WorkspaceReplaceRequest,
+        _preview: &crate::WorkspaceReplacePreview,
+    ) -> CoreResult<crate::WorkspaceReplaceReport> {
+        Err(crate::CoreError::NotImplemented("workspace replace"))
+    }
+    fn resource_catalog(&self, _root: &Path) -> CoreResult<crate::ResourceCatalog> {
+        Err(crate::CoreError::NotImplemented("resource catalog"))
+    }
+    fn upsert_resource(
+        &self,
+        _root: &Path,
+        _edit: &crate::ResourceEdit,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("edit resource"))
+    }
+    fn resource_thumbnail(
+        &self,
+        _root: &Path,
+        _file: &Path,
+    ) -> CoreResult<crate::ResourceThumbnail> {
+        Err(crate::CoreError::NotImplemented("resource thumbnail"))
+    }
     fn save_local_history(
         &self,
         _workspace_root: &Path,

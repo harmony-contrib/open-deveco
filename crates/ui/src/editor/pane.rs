@@ -355,6 +355,7 @@ fn to_editor_decorations(
 
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
+    let focused = super::find::source_focus();
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -407,9 +408,14 @@ fn primary_editor_view() -> impl IntoElement {
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
+        .child(super::find::bar(EditorTarget::Primary))
         .child(
             editor()
                 .component_ref(&editor_ref)
+                .search(|| super::find::query(EditorTarget::Primary))
+                .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
+                    super::find::result(EditorTarget::Primary, r)
+                })
                 .flex_1()
                 .w_full()
                 .h_full()
@@ -461,7 +467,11 @@ fn primary_editor_view() -> impl IntoElement {
                     "-".into(),
                 ])
                 .accessibility_label(tr("editor.code_editor"))
-                .on_focus(|| EditorTarget::Primary.focused())
+                .on_focus(move || {
+                    focused.set(true);
+                    EditorTarget::Primary.focused()
+                })
+                .on_blur(move || focused.set(false))
                 .on_context_menu(|event: &EditorContextMenuEvent| {
                     plugins::editor_menu(EditorTarget::Primary, event);
                 })
@@ -630,6 +640,7 @@ fn signature_help_popup() -> impl IntoElement {
 
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
+    let focused = super::find::source_focus();
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
     let hypium = store::testing::decorations(true);
@@ -685,9 +696,14 @@ fn split_editor_view() -> impl IntoElement {
                         })),
                 ),
         )
+        .child(super::find::bar(EditorTarget::Split))
         .child(
             editor()
                 .component_ref(&editor_ref)
+                .search(|| super::find::query(EditorTarget::Split))
+                .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
+                    super::find::result(EditorTarget::Split, r)
+                })
                 .decorations(move || {
                     let mut decorations = coverage.get();
                     decorations.extend(hypium.get());
@@ -697,7 +713,11 @@ fn split_editor_view() -> impl IntoElement {
                 })
                 .blocks(|| crate::panels::testing::lenses(true))
                 .render_block(crate::panels::testing::render_lens)
-                .on_focus(|| EditorTarget::Split.focused())
+                .on_focus(move || {
+                    focused.set(true);
+                    EditorTarget::Split.focused()
+                })
+                .on_blur(move || focused.set(false))
                 .on_context_menu(|event: &EditorContextMenuEvent| {
                     plugins::editor_menu(EditorTarget::Split, event);
                 })

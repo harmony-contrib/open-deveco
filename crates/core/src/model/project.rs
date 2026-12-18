@@ -293,7 +293,7 @@ pub struct NewProjectConfig {
     pub template: ProjectTemplateKind,
 }
 
-/// 工作区全文检索匹配条目（1-based 行列）。
+/// 工作区全文检索匹配条目（行和 UTF-16 列均从 1 开始）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSearchMatch {
     pub relative_path: String,

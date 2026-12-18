@@ -389,16 +389,62 @@ impl ProjectService for ProjectManager {
         case_sensitive: bool,
         limit: usize,
     ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
-        scanner::search_workspace_text(workspace_root, query, case_sensitive, limit).inspect_err(
-            |err| {
-                log::error!(
-                    "Workspace text search failed under {}: {err}",
-                    workspace_root.display()
-                );
+        self.search_workspace(
+            workspace_root,
+            &open_deveco_core::WorkspaceSearchOptions {
+                query: query.into(),
+                case_sensitive,
+                limit,
+                ..Default::default()
             },
         )
+        .inspect_err(|err| {
+            log::error!(
+                "Workspace text search failed under {}: {err}",
+                workspace_root.display()
+            );
+        })
     }
 
+    fn search_workspace(
+        &self,
+        root: &Path,
+        options: &open_deveco_core::WorkspaceSearchOptions,
+    ) -> CoreResult<Vec<WorkspaceSearchMatch>> {
+        scanner::search::search(root, options)
+    }
+    fn preview_workspace_replace(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::WorkspaceReplaceRequest,
+    ) -> CoreResult<open_deveco_core::WorkspaceReplacePreview> {
+        scanner::search::preview(root, request)
+    }
+    fn replace_workspace_text(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::WorkspaceReplaceRequest,
+        preview: &open_deveco_core::WorkspaceReplacePreview,
+    ) -> CoreResult<open_deveco_core::WorkspaceReplaceReport> {
+        scanner::search::replace(self, root, request, preview)
+    }
+    fn resource_catalog(&self, root: &Path) -> CoreResult<open_deveco_core::ResourceCatalog> {
+        scanner::resource_edit::catalog(root)
+    }
+    fn upsert_resource(
+        &self,
+        root: &Path,
+        edit: &open_deveco_core::ResourceEdit,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::upsert(self, root, edit)
+    }
+    fn resource_thumbnail(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<open_deveco_core::ResourceThumbnail> {
+        scanner::resource_edit::thumbnail(root, file)
+    }
     fn save_local_history(
         &self,
         workspace_root: &Path,

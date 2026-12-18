@@ -54,7 +54,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `tests: Arc<dyn TestService>` 提供 [Hypium 测试发现、运行事件、报告与覆盖率](module-test.md)。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
-- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区全文检索（`search_workspace_text`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
+- `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区检索与替换（`search_workspace`、`preview_workspace_replace`、`replace_workspace_text`）、资源编辑与缩略图（`resource_catalog`、`upsert_resource`、`resource_thumbnail`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
 - `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
@@ -75,6 +75,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 
 - **OHPM 依赖作用域**：`OhpmDepScope`（`Dependencies` / `DevDependencies` / `DynamicDependencies`），`OhpmModuleDeps` 同步扩展 `dev_dependencies` 与 `dynamic_dependencies`。
 - **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
+- [检索和资源模型](../crates/core/src/model/search.rs) 中的 `WorkspaceSearchOptions` 描述查询条件，`WorkspaceReplaceRequest` 指定单项或全部替换，`WorkspaceReplacePreview` 按文件汇总待确认改动，`WorkspaceReplaceReport` 返回变更路径与替换次数。`ResourceCatalog`、`ResourceEdit` 和 `ResourceThumbnail` 分别描述目录与引用、按原值校验的写入和解码后的图像。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
 - **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiInspectorNode`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
 

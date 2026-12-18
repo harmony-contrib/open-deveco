@@ -1,3 +1,5 @@
+mod search;
+pub use search::*;
 mod testing;
 pub use testing::*;
 mod build;

@@ -35,13 +35,15 @@ pub use model::{
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
     PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate,
     ProductInfo, ProductSigning, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfiguration,
-    RunConfigurations, Sanitizer, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
-    SignatureInfo, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
-    TestCase, TestEvent, TestId, TestKind, TestResult, TestRunReport, TestRunRequest, TestStatus,
-    TestSuite, TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode,
-    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceCatalog, ResourceEdit,
+    ResourceEntry, ResourceThumbnail, RunConfiguration, RunConfigurations, Sanitizer,
+    ScaffoldResult, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
+    SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureInfo, SignatureVerification,
+    SigningConfig, SigningSettings, SourceBreakpoint, TestCase, TestEvent, TestId, TestKind,
+    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition,
+    TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot,
+    WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport, WorkspaceReplaceRequest,
+    WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{

@@ -1,382 +1,636 @@
-//! 工作区全文检索面板（支持大小写敏感切换、后台线程检索与点击跳转定位）。
-
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
-
-use nsh_base::{button, theme};
-use nsh_core::LineHeight;
-use nsh_core::prelude::*;
-use open_deveco_core::WorkspaceSearchMatch;
-
-use crate::controls::{
-    empty_state_card, icon_button, primary_icon_button, text_field, version_badge,
+//! Find and Replace in Files. The project service owns all matching and writes.
+use crate::{
+    controls::{icon_button, lucide_icon, primary_button, secondary_button, text_field},
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    services::app_services,
+    store,
 };
-use crate::i18n::{tr, tr_string};
-use crate::icons::Lucide;
-use crate::services::app_services;
-use crate::store;
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use open_deveco_core::{
+    WorkspaceReplacePreview, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
-const SEARCH_MATCH_LIMIT: usize = 200;
-
-#[derive(Clone, Default)]
-struct SearchPanelState {
-    query: String,
-    case_sensitive: bool,
-    results: Vec<WorkspaceSearchMatch>,
+#[derive(Default, Clone)]
+struct Search {
+    root: Option<PathBuf>,
+    options: WorkspaceSearchOptions,
+    include: String,
+    exclude: String,
+    show_filters: bool,
+    replacing: bool,
+    replacement: String,
+    hits: Vec<WorkspaceSearchMatch>,
+    folded: BTreeSet<String>,
+    preview: Option<(WorkspaceReplaceRequest, WorkspaceReplacePreview)>,
+    job: u64,
     busy: bool,
+    writing: bool,
     searched: bool,
-    last_root: Option<PathBuf>,
-    error: Option<SharedString>,
-    job_id: u64,
+    error: String,
+    changed: Option<usize>,
+    focus: u64,
 }
-
-struct SearchOutcome {
-    job_id: u64,
-    result: Result<Vec<WorkspaceSearchMatch>, String>,
+fn state() -> Signal<Search> {
+    global::<Search>()
 }
-
-static PENDING_SEARCH_RX: Mutex<Option<(u64, Receiver<SearchOutcome>)>> = Mutex::new(None);
-
-fn search_state() -> Signal<SearchPanelState> {
-    global::<SearchPanelState>()
-}
-
-fn toggle_case_sensitive() {
-    search_state().update(|s| s.case_sensitive = !s.case_sensitive);
-}
-
-fn trigger_search() {
-    let root = store::current_project_root();
-    let (query, case_sensitive, next_job) = search_state()
-        .with_untracked(|s| (s.query.clone(), s.case_sensitive, s.job_id.wrapping_add(1)));
-
-    if query.is_empty() {
-        *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        search_state().update(|s| {
-            s.results.clear();
-            s.busy = false;
-            s.searched = false;
-            s.error = None;
-            s.job_id = next_job;
-            s.last_root = Some(root);
-        });
-        return;
-    }
-
-    search_state().update(|s| {
-        s.busy = true;
-        s.error = None;
-        s.job_id = next_job;
-        s.last_root = Some(root.clone());
-    });
-
-    let services = app_services();
-    let (tx, rx) = mpsc::channel();
-    *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
-    std::thread::spawn(move || {
-        let result = services
-            .project
-            .search_workspace_text(&root, &query, case_sensitive, SEARCH_MATCH_LIMIT)
-            .map_err(|e| e.to_string());
-        let _ = tx.send(SearchOutcome {
-            job_id: next_job,
-            result,
-        });
+fn reset(root: PathBuf) {
+    state().update(|s| {
+        if s.root.as_ref() != Some(&root) {
+            *s = Search {
+                root: Some(root),
+                job: s.job + 1,
+                ..Default::default()
+            };
+        }
     });
 }
-
-fn poll_search_results() {
-    let outcome = {
-        let mut guard = PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((rx_job, rx)) = guard.as_ref() else {
+pub(crate) fn open(replacing: bool) {
+    reset(store::current_project_root());
+    state().update(|s| {
+        if s.writing {
             return;
-        };
-        let rx_job = *rx_job;
-        match rx.try_recv() {
-            Ok(out) => {
-                *guard = None;
-                Some(out)
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                *guard = None;
-                Some(SearchOutcome {
-                    job_id: rx_job,
-                    result: Err("Search worker disconnected unexpectedly".to_owned()),
-                })
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
         }
-    };
-
-    let Some(outcome) = outcome else {
-        return;
-    };
-    let active_job = search_state().with_untracked(|s| s.job_id);
-    if outcome.job_id != active_job {
-        return;
-    }
-
-    match outcome.result {
-        Ok(matches) => {
-            search_state().update(|s| {
-                s.results = matches;
-                s.busy = false;
-                s.searched = true;
-                s.error = None;
-            });
+        s.job += 1;
+        s.busy = false;
+        s.replacing = replacing;
+        s.focus += 1;
+        s.preview = None;
+    });
+}
+fn edit(change: impl FnOnce(&mut Search)) {
+    state().update(|s| {
+        if s.writing {
+            return;
         }
-        Err(err) => {
-            search_state().update(|s| {
-                s.results.clear();
-                s.busy = false;
-                s.searched = true;
-                s.error = Some(err.into());
-            });
+        change(s);
+        s.job += 1;
+        s.busy = false;
+        s.preview = None;
+        s.error.clear();
+        s.hits.clear();
+        s.searched = false;
+        s.changed = None;
+        s.folded.clear();
+    });
+}
+fn masks(text: &str) -> Vec<String> {
+    let mut depth = 0usize;
+    text.split(|c| {
+        match c {
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
         }
-    }
+        depth == 0 && matches!(c, ',' | ';')
+    })
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(str::to_owned)
+    .collect()
 }
 
-/// 左侧边栏「全局搜索」面板主体。
-pub fn search_panel_body() -> impl IntoElement {
-    effect(move || {
-        let root = store::current_project_root();
-        untracked(move || {
-            let sig = search_state();
-            if sig.with_untracked(|s| s.last_root.as_ref() != Some(&root)) {
-                *PENDING_SEARCH_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                sig.update(|s| {
-                    s.last_root = Some(root);
-                    s.results.clear();
-                    s.busy = false;
-                    s.searched = false;
-                    s.error = None;
-                    s.job_id = s.job_id.wrapping_add(1);
-                });
-            }
-        });
+fn job<T: Send + 'static>(
+    writing: bool,
+    task: impl FnOnce(
+        &dyn open_deveco_core::ProjectService,
+        &std::path::Path,
+    ) -> open_deveco_core::CoreResult<T>
+    + Send
+    + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
+    let root = store::current_project_root();
+    if state().with_untracked(|s| s.busy) {
+        return;
+    }
+    state().update(|s| {
+        s.busy = true;
+        s.writing = writing;
+        s.job += 1;
+        s.error.clear();
+        s.changed = None;
     });
+    let id = state().with_untracked(|s| s.job);
+    let project = app_services().project;
+    let dir = root.clone();
+    crate::plugins::background_task(
+        move |_| task(project.as_ref(), &dir).map_err(|e| e.to_string()),
+        move |result| {
+            if store::current_project_root() != root || state().with_untracked(|s| s.job != id) {
+                return;
+            }
+            state().update(|s| {
+                s.busy = false;
+                s.writing = false;
+            });
+            match result {
+                Ok(value) => done(value),
+                Err(message) => state().update(|s| {
+                    s.preview = None;
+                    s.error = message;
+                }),
+            }
+        },
+    );
+}
+fn search() {
+    let options = state().with_untracked(|s| s.options.clone());
+    if options.query.is_empty() {
+        return;
+    }
+    job(
+        false,
+        move |p, root| p.search_workspace(root, &options),
+        |hits| {
+            state().update(|s| {
+                s.hits = hits;
+                s.preview = None;
+                s.folded.clear();
+                s.searched = true;
+            })
+        },
+    );
+}
+fn preview(selection: Option<WorkspaceSearchMatch>) {
+    let request = state().with_untracked(|s| WorkspaceReplaceRequest {
+        options: s.options.clone(),
+        replacement: s.replacement.clone(),
+        selection,
+    });
+    let original = request.clone();
+    job(
+        false,
+        move |p, root| p.preview_workspace_replace(root, &request),
+        move |preview| {
+            state().update(|s| {
+                if preview.files.is_empty() {
+                    s.error = nsh_core::t!("lookup.no_change");
+                } else {
+                    s.preview = Some((original, preview));
+                }
+            })
+        },
+    );
+}
+fn confirm() {
+    let Some((request, preview)) = state().with_untracked(|s| s.preview.clone()) else {
+        return;
+    };
+    let root = store::current_project_root();
+    let targets = preview
+        .files
+        .iter()
+        .map(|f| root.join(&f.relative_path))
+        .collect::<BTreeSet<_>>();
+    if store::has_dirty_path(|path| targets.contains(path)) {
+        state().update(|s| s.error = nsh_core::t!("lookup.dirty"));
+        return;
+    }
+    job(
+        true,
+        move |p, root| p.replace_workspace_text(root, &request, &preview),
+        move |report| {
+            let paths = report
+                .changed_files
+                .iter()
+                .map(|f| root.join(f))
+                .collect::<Vec<_>>();
+            store::files_written(&paths);
+            state().update(|s| {
+                s.preview = None;
+                s.hits.clear();
+                s.searched = false;
+            });
+            search();
+            state().update(|s| s.changed = Some(report.replacements));
+        },
+    );
+}
 
-    let _poll = set_interval(Duration::from_millis(50), poll_search_results);
-
-    let case_active = move || search_state().with(|s| s.case_sensitive);
-
+fn row() -> View {
     view()
-        .flex_1()
+        .flex_row()
+        .items_center()
         .w_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
+        .min_w(px(0.))
+        .gap_1()
+}
+fn busy() -> bool {
+    state().with(|s| s.busy)
+}
+fn locked() -> bool {
+    state().with(|s| s.writing)
+}
+fn replacing() -> bool {
+    state().with(|s| s.replacing)
+}
+fn filters() -> bool {
+    state().with(|s| s.show_filters)
+}
+fn blocked() -> bool {
+    busy() || state().with(|s| s.options.query.is_empty())
+}
+fn header() -> View {
+    let field = element_ref();
+    let serial = computed(|| state().with(|s| s.focus));
+    effect(move || {
+        if serial.get() > 0 {
+            nsh_core::element::after_render(move || {
+                field.focus();
+            });
+        }
+    });
+    view()
+        .w_full()
+        .min_w(px(0.))
         .flex_col()
+        .gap_1()
+        .p_2()
+        .border_b_1()
+        .border_color(|| theme().sidebar_border)
         .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .p_2()
-                .flex_col()
-                .gap_1p5()
-                .border_b_1()
-                .border_color(move || theme().sidebar_border)
+            row()
                 .child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            text_field()
-                                .flex_1()
-                                .h(px(28.0))
-                                .value(move || search_state().with(|s| s.query.clone()))
-                                .on_change(move |val: &str| {
-                                    search_state().update(|s| {
-                                        s.query = val.to_owned();
-                                        s.error = None;
-                                    });
-                                })
-                                .on_submit(move |_: &str| trigger_search())
-                                .placeholder(tr_string("panels.search_placeholder")),
-                        )
-                        .child(
-                            icon_button(
-                                Lucide::CaseSensitive,
-                                tr("panels.search_case"),
-                                case_active,
-                                toggle_case_sensitive,
-                            )
-                            .tooltip(nsh_base::tooltip().child(text(tr("panels.search_case"))))
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .flex_shrink_0(),
-                        ),
+                    icon_button(Lucide::Replace, tr("lookup.files"), replacing, || {
+                        state().update(|s| {
+                            s.job += 1;
+                            s.busy = false;
+                            s.replacing = !s.replacing;
+                            s.preview = None
+                        })
+                    })
+                    .disabled(locked)
+                    .test_id("search.mode"),
                 )
                 .child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(
-                            primary_icon_button(
-                                Lucide::Search,
-                                tr("panels.search_btn"),
-                                trigger_search,
-                            )
-                            .disabled(move || search_state().with(|s| s.busy))
-                            .h(px(26.0))
-                            .style_when(
-                                move || search_state().with(|s| s.busy),
-                                |s| s.opacity(0.6),
-                            ),
-                        )
-                        .child(when(
-                            || search_state().with(|s| s.busy),
-                            || crate::controls::spinner_icon(15.0, || color(theme().ring)),
-                        ))
-                        .child(when(
-                            || search_state().with(|s| !s.busy && !s.results.is_empty()),
-                            || {
-                                version_badge(|| {
-                                    let count = search_state().with(|s| s.results.len());
-                                    if count >= SEARCH_MATCH_LIMIT {
-                                        format!("{count}+")
-                                    } else {
-                                        count.to_string()
-                                    }
-                                })
-                            },
-                        )),
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(28.))
+                        .element_ref(&field)
+                        .auto_focus(true)
+                        .test_id("search.query")
+                        .value(|| state().with(|s| s.options.query.clone()))
+                        .placeholder(tr_string("panels.search_placeholder"))
+                        .disabled(locked)
+                        .on_change(|v: &str| edit(|s| s.options.query = v.into()))
+                        .on_submit(|_: &str| search()),
+                )
+                .child(
+                    icon_button(Lucide::ListFilter, tr("lookup.filter"), filters, || {
+                        state().update(|s| s.show_filters = !s.show_filters)
+                    })
+                    .test_id("search.filters"),
                 ),
         )
+        .child(when(replacing, || {
+            row()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h(px(28.))
+                        .test_id("search.value")
+                        .value(|| state().with(|s| s.replacement.clone()))
+                        .placeholder(tr_string("lookup.replace"))
+                        .disabled(locked)
+                        .on_change(|v: &str| {
+                            state().update(|s| {
+                                s.replacement = v.into();
+                                s.job += 1;
+                                s.busy = false;
+                                s.preview = None;
+                                s.changed = None;
+                                s.error.clear();
+                            })
+                        })
+                        .on_submit(|_: &str| preview(None)),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ReplaceAll,
+                        tr("lookup.all"),
+                        || false,
+                        || preview(None),
+                    )
+                    .test_id("search.all")
+                    .disabled(blocked),
+                )
+        }))
+        .child(
+            row()
+                .child(
+                    icon_button(
+                        Lucide::CaseSensitive,
+                        tr("panels.search_case"),
+                        || state().with(|s| s.options.case_sensitive),
+                        || edit(|s| s.options.case_sensitive = !s.options.case_sensitive),
+                    )
+                    .disabled(locked),
+                )
+                .child(
+                    icon_button(
+                        Lucide::WholeWord,
+                        tr("lookup.word"),
+                        || state().with(|s| s.options.whole_word),
+                        || edit(|s| s.options.whole_word = !s.options.whole_word),
+                    )
+                    .disabled(locked)
+                    .test_id("search.word"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Regex,
+                        tr("lookup.regex"),
+                        || state().with(|s| s.options.use_regex),
+                        || edit(|s| s.options.use_regex = !s.options.use_regex),
+                    )
+                    .disabled(locked)
+                    .test_id("search.regex"),
+                )
+                .child(view().flex_1())
+                .child(
+                    primary_button(tr("panels.search_btn"), search)
+                        .test_id("search.go")
+                        .h(px(26.))
+                        .disabled(blocked),
+                ),
+        )
+        .child(when(filters, || {
+            view()
+                .flex_col()
+                .gap_1()
+                .w_full()
+                .child(
+                    text_field()
+                        .test_id("search.include")
+                        .w_full()
+                        .placeholder(tr_string("lookup.include"))
+                        .value(|| state().with(|s| s.include.clone()))
+                        .disabled(locked)
+                        .on_change(|v: &str| {
+                            edit(|s| {
+                                s.include = v.into();
+                                s.options.include_globs = masks(v)
+                            })
+                        })
+                        .on_submit(|_: &str| search()),
+                )
+                .child(
+                    text_field()
+                        .test_id("search.exclude")
+                        .w_full()
+                        .placeholder(tr_string("lookup.exclude"))
+                        .value(|| state().with(|s| s.exclude.clone()))
+                        .disabled(locked)
+                        .on_change(|v: &str| {
+                            edit(|s| {
+                                s.exclude = v.into();
+                                s.options.exclude_globs = masks(v)
+                            })
+                        })
+                        .on_submit(|_: &str| search()),
+                )
+                .child(
+                    button()
+                        .test_id("search.ignore")
+                        .on_press(|| {
+                            edit(|s| s.options.respect_gitignore = !s.options.respect_gitignore)
+                        })
+                        .disabled(locked)
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(dynamic(|| {
+                            lucide_icon(
+                                if state().with(|s| s.options.respect_gitignore) {
+                                    Lucide::SquareCheck
+                                } else {
+                                    Lucide::Square
+                                },
+                                14.,
+                                || color(theme().primary),
+                            )
+                        }))
+                        .child(text(tr("lookup.ignore")).text_size(px(12.))),
+                )
+        }))
+}
+
+fn summary(matches: usize, files: usize) -> SharedString {
+    format!(
+        "{} {matches}   ·   {} {files}",
+        nsh_core::t!("lookup.matches"),
+        nsh_core::t!("lookup.count")
+    )
+    .into()
+}
+fn results(s: &Search) -> View {
+    let mut list = view().w_full().min_w(px(0.)).flex_col().gap_1().p_2();
+    if let Some(n) = s.changed {
+        list = list.child(
+            text(SharedString::from(format!(
+                "{} {n}",
+                nsh_core::t!("lookup.changed")
+            )))
+            .text_color(|| crate::theme::SUCCESS)
+            .text_size(px(12.)),
+        );
+    }
+    if !s.error.is_empty() {
+        list = list.child(
+            text(SharedString::from(s.error.clone()))
+                .text_size(px(12.))
+                .text_color(|| theme().destructive),
+        );
+    }
+    if s.busy {
+        return list.child(crate::controls::spinner_icon(16., || color(theme().ring)));
+    }
+    if let Some((_, p)) = &s.preview {
+        list = list
+            .child(
+                text(tr("lookup.preview"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.)),
+            )
+            .child(text(summary(p.occurrences, p.files.len())).text_size(px(12.)))
+            .child(
+                row()
+                    .child(primary_button(tr("lookup.confirm"), confirm).test_id("search.confirm"))
+                    .child(
+                        secondary_button(tr("modals.cancel"), || {
+                            state().update(|s| {
+                                s.preview = None;
+                                s.error.clear()
+                            })
+                        })
+                        .test_id("search.cancel"),
+                    ),
+            );
+        for file in &p.files {
+            list = list
+                .child(
+                    text(SharedString::from(format!(
+                        "{}  ({})",
+                        file.relative_path, file.occurrences
+                    )))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text(SharedString::from(format!("− {}", file.before)))
+                        .text_color(|| theme().destructive)
+                        .text_size(px(12.)),
+                )
+                .child(
+                    text(SharedString::from(format!("+ {}", file.after)))
+                        .text_color(|| crate::theme::SUCCESS)
+                        .text_size(px(12.)),
+                );
+        }
+        return list;
+    }
+    if s.hits.is_empty() {
+        return list.child(
+            text(tr(if s.searched {
+                "panels.search_no_matches"
+            } else {
+                "panels.search_empty"
+            }))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        );
+    }
+    let mut groups = BTreeMap::<&str, Vec<&WorkspaceSearchMatch>>::new();
+    for hit in &s.hits {
+        groups.entry(&hit.relative_path).or_default().push(hit);
+    }
+    list = list.child(
+        text(summary(s.hits.len(), groups.len()))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+    );
+    if s.hits.len() == s.options.limit {
+        list = list.child(
+            text(tr("lookup.limit"))
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    for (path, hits) in groups {
+        let folded = s.folded.contains(path);
+        let id = path.to_owned();
+        list = list.child(
+            button()
+                .w_full()
+                .h(px(26.))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(4.))
+                .hover(|v| v.bg(|| theme().sidebar_accent))
+                .on_press(move || {
+                    state().update(|s| {
+                        if !s.folded.remove(&id) {
+                            s.folded.insert(id.clone());
+                        }
+                    })
+                })
+                .child(lucide_icon(
+                    if folded {
+                        Lucide::ChevronRight
+                    } else {
+                        Lucide::ChevronDown
+                    },
+                    13.,
+                    || color(theme().muted_foreground),
+                ))
+                .child(
+                    text(SharedString::from(path.to_owned()))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .flex_1(),
+                )
+                .child(
+                    text(hits.len().to_string())
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+        if folded {
+            continue;
+        }
+        for hit in hits {
+            let file = hit.full_path.clone();
+            let (line, col) = (hit.line, hit.column);
+            let loc = format!("{path}:{line}:{col}");
+            let mut item = row().pl_3().child(
+                button()
+                    .accessibility_label(SharedString::from(loc))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_row()
+                    .gap_1()
+                    .items_center()
+                    .h(px(25.))
+                    .rounded(px(3.))
+                    .hover(|v| v.bg(|| theme().sidebar_accent))
+                    .on_press(move || store::open_diagnostic_location(file.clone(), line, col))
+                    .child(
+                        text(SharedString::from(format!("{line}:{col}")))
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(
+                        text(SharedString::from(hit.preview.clone()))
+                            .truncate()
+                            .flex_1()
+                            .text_size(px(12.)),
+                    ),
+            );
+            if s.replacing {
+                let choice = hit.clone();
+                item = item.child(icon_button(
+                    Lucide::Replace,
+                    tr("lookup.replace"),
+                    || false,
+                    move || preview(Some(choice.clone())),
+                ));
+            }
+            list = list.child(item);
+        }
+    }
+    list
+}
+
+pub fn search_panel_body() -> impl IntoElement {
+    effect(|| {
+        let root = store::current_project_root();
+        if state().with_untracked(|s| s.root.as_ref() != Some(&root)) {
+            reset(root);
+        }
+    });
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex_col()
+        .text_color(|| theme().sidebar_foreground)
+        .child(header())
         .child(
             scroll()
                 .flex_1()
-                .w_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .p_1p5()
-                        .flex_col()
-                        .gap_1()
-                        .child(when(
-                            move || search_state().with(|s| s.error.is_some()),
-                            || {
-                                text(move || {
-                                    search_state().with(|s| s.error.clone()).unwrap_or_default()
-                                })
-                                .p_2()
-                                .text_size(px(11.5))
-                                .line_height(LineHeight::Normal)
-                                .text_color(move || theme().destructive)
-                            },
-                        ))
-                        .child(when(
-                            move || {
-                                search_state().with(|s| {
-                                    !s.searched
-                                        && !s.busy
-                                        && s.results.is_empty()
-                                        && s.error.is_none()
-                                })
-                            },
-                            || {
-                                empty_state_card(
-                                    Lucide::FileSearch,
-                                    tr("panels.search_btn"),
-                                    tr("panels.search_empty"),
-                                )
-                            },
-                        ))
-                        .child(when(
-                            move || {
-                                search_state().with(|s| {
-                                    s.searched
-                                        && !s.busy
-                                        && s.results.is_empty()
-                                        && s.error.is_none()
-                                })
-                            },
-                            || {
-                                empty_state_card(
-                                    Lucide::SearchCode,
-                                    tr("panels.search_no_matches"),
-                                    move || search_state().with(|s| s.query.clone()),
-                                )
-                            },
-                        ))
-                        .child(each(
-                            move || search_state().with(|s| s.results.clone()),
-                            |m| format!("{}:{}:{}", m.relative_path, m.line, m.column),
-                            |item, _| {
-                                let m = item.get_untracked();
-                                let loc_label =
-                                    format!("{}:{}:{}", m.relative_path, m.line, m.column);
-                                let preview = m.preview.clone();
-                                let full_path = m.full_path.clone();
-                                let line = m.line;
-                                let column = m.column;
-
-                                button()
-                                    .on_press(move || {
-                                        store::open_diagnostic_location(
-                                            full_path.clone(),
-                                            line,
-                                            column,
-                                        );
-                                    })
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .px_2()
-                                    .py_1p5()
-                                    .flex_col()
-                                    .items_start()
-                                    .gap_0p5()
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(move || theme().sidebar_accent))
-                                    .active(|s| s.opacity(0.84))
-                                    .child(
-                                        view()
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(crate::controls::semantic_icon(
-                                                crate::icons::file_icon_for_path(
-                                                    &m.relative_path,
-                                                    None,
-                                                ),
-                                                14.,
-                                            ))
-                                            .child(
-                                                text(loc_label)
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .truncate()
-                                                    .text_size(px(11.5))
-                                                    .line_height(LineHeight::Normal)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(move || theme().sidebar_foreground),
-                                            ),
-                                    )
-                                    .child(
-                                        text(preview)
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_size(px(11.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                            },
-                        )),
-                ),
+                .min_h(px(0.))
+                .child(dynamic(|| state().with(results))),
         )
 }
 
@@ -412,6 +666,7 @@ mod tests {
 
     struct SearchMockProject {
         calls: Arc<Mutex<Vec<(String, bool, usize)>>>,
+        writes: Arc<Mutex<Vec<WorkspaceReplaceRequest>>>,
         matches: Vec<WorkspaceSearchMatch>,
     }
 
@@ -503,6 +758,34 @@ mod tests {
         }
         fn resolve_resource(&self, _: &Path, _: &str) -> CoreResult<Option<String>> {
             Ok(None)
+        }
+        fn preview_workspace_replace(
+            &self,
+            _: &Path,
+            req: &WorkspaceReplaceRequest,
+        ) -> CoreResult<WorkspaceReplacePreview> {
+            Ok(WorkspaceReplacePreview {
+                occurrences: 1,
+                files: vec![open_deveco_core::WorkspaceFilePreview {
+                    relative_path: self.matches[0].relative_path.clone(),
+                    occurrences: 1,
+                    before: self.matches[0].preview.clone(),
+                    after: req.replacement.clone(),
+                    fingerprint: [0; 32],
+                }],
+            })
+        }
+        fn replace_workspace_text(
+            &self,
+            _: &Path,
+            req: &WorkspaceReplaceRequest,
+            _: &WorkspaceReplacePreview,
+        ) -> CoreResult<open_deveco_core::WorkspaceReplaceReport> {
+            self.writes.lock().unwrap().push(req.clone());
+            Ok(open_deveco_core::WorkspaceReplaceReport {
+                replacements: 1,
+                changed_files: vec![self.matches[0].relative_path.clone()],
+            })
         }
         fn search_workspace_text(
             &self,
@@ -695,10 +978,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn glob_list_keeps_brace_alternatives() {
+        assert_eq!(
+            masks("*.{ets,ts}, *.js;foo/[a,b]"),
+            ["*.{ets,ts}", "*.js", "foo/[a,b]"]
+        );
+    }
     #[component]
     fn SearchPanelHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::plugins::initialize();
 
         view()
             .w(px(252.0))
@@ -706,6 +997,9 @@ mod tests {
             .flex_col()
             .bg(move || theme().sidebar)
             .child(search_panel_body())
+            .child(secondary_button("Unsaved", || {
+                store::seed_dirty_project_file("entry/src/main/ets/pages/Index.ets")
+            }))
     }
 
     #[test]
@@ -714,7 +1008,9 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let prev = app_services();
         let _restore = RestoreServices(prev);
+        let writes = Arc::new(Mutex::new(Vec::new()));
         let mock = Arc::new(SearchMockProject {
+            writes: writes.clone(),
             calls: calls.clone(),
             matches: vec![WorkspaceSearchMatch {
                 relative_path: "entry/src/main/ets/pages/Index.ets".to_owned(),
@@ -762,6 +1058,36 @@ mod tests {
             assert_eq!(recorded.as_slice(), &[("Harmony".to_owned(), true, 200)]);
         }
 
+        let path = "entry/src/main/ets/pages/Index.ets";
+        app.press(path)?;
+        app.wait_for_gone("Text('Hello Harmony')", std::time::Duration::from_secs(1))?;
+        app.press(path)?;
+        app.wait_for("Text('Hello Harmony')")?;
+
+        app.press("id:search.mode")?;
+        app.type_text("id:search.value", "World")?;
+        app.press("id:search.all")?;
+        app.wait_for("+ World")?;
+        app.press("id:search.cancel")?;
+        assert!(writes.lock().unwrap().is_empty());
+        app.press("id:search.all")?;
+        app.wait_for("id:search.confirm")?;
+        app.press("id:search.confirm")?;
+        app.wait_for("Text('Hello Harmony')")?;
+        {
+            let written = writes.lock().unwrap();
+            assert_eq!(written.len(), 1);
+            assert!(written[0].selection.is_none());
+            assert_eq!(written[0].replacement, "World");
+        }
+        app.press("Unsaved")?;
+        app.press("id:search.all")?;
+        app.wait_for("id:search.confirm")?;
+        app.press("id:search.confirm")?;
+        app.wait_for("请先保存受影响文件的修改。")?;
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        app.press("id:search.cancel")?;
+        app.press("id:search.mode")?;
         // Case-sensitive mismatch shows no-matches card
         app.clear("Harmony")?;
         app.type_text("在工作区中搜索文本...", "harmony")?;

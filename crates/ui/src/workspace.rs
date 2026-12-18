@@ -28,6 +28,13 @@ use crate::panels::{
 use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 
 pub(crate) fn find_in_files() {
+    open_search(false);
+}
+pub(crate) fn replace_in_files() {
+    open_search(true);
+}
+fn open_search(replace: bool) {
+    crate::panels::search::open(replace);
     if !store::show_left_sidebar() || store::active_left_tab() != LeftToolTab::Search {
         store::select_left_stripe_tab(LeftToolTab::Search);
     }
@@ -42,7 +49,10 @@ pub fn workspace_shell() -> impl IntoElement {
     bind("shift+f12", store::find_references_at_cursor);
     bind("f2", store::begin_rename_symbol_at_cursor);
     bind("ctrl+shift+o", store::open_workspace_symbol_modal);
+    crate::editor::find::bind();
     bind("mod+shift+f", find_in_files);
+    bind("mod+shift+r", replace_in_files);
+    bind("ctrl+shift+h", replace_in_files);
     bind("mod+1", || {
         store::select_left_stripe_tab(LeftToolTab::Project)
     });
@@ -159,6 +169,17 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                 menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                 crate::plugins::main_menu("menu.file"),
+            ],
+        ),
+        (
+            "menu.edit",
+            vec![
+                menu_action(tr("lookup.find"), || crate::editor::find::open(false)).into_element(),
+                menu_action(tr("lookup.replace"), || crate::editor::find::open(true))
+                    .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("menu.find_in_files"), find_in_files).into_element(),
+                menu_action(tr("lookup.files"), replace_in_files).into_element(),
             ],
         ),
         (

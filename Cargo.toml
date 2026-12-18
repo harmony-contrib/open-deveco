@@ -123,5 +123,7 @@ semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 regex = "1"
+ignore = "0.4"
+globset = "0.4"
 imara-diff = { version = "0.2", default-features = false }
 wat = "1"
