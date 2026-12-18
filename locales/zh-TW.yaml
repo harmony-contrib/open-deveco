@@ -222,6 +222,12 @@ run_config:
   hot_tip: "使用 Debug HAP 建置熱重載修補程式，在建置面板停止。"
 
 terminal:
+  hdc: "HDC Shell"
+  session_name: "工作階段名稱"
+  rename: "重新命名工作階段"
+  split_right: "向右分割"
+  split_down: "向下分割"
+  close_pane: "關閉目前工作階段"
   unavailable: "目前裝置不支援本機終端機。"
   local: "本機"
   presets: "新增預設工作階段"

@@ -59,7 +59,7 @@
 ### Phase 2：工程深度模型、工具链配置与内置终端（已完成）
 
 - `crates/project`：完成多模块/Target 与 SDK 版本解析、文件树增删改与 `notify` 监听、`resources/` `$r()` 索引、ArkTS/TS/JSON5/C++/Cangjie 大纲提取以及 SQLite 工具链配置持久化与自动探测。
-- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持 Shell 选择、多标签、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
+- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持配置工具链环境、本地 Shell 与 HDC Shell、多标签、分屏、源码跳转、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
 
 ---
 

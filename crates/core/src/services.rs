@@ -981,12 +981,41 @@ pub trait ProfilerService: Send + Sync {
     }
 }
 
+/// PTY programs are selected by purpose. A target ID is never shell source.
+#[derive(Clone, Copy)]
+pub enum TerminalTarget<'a> {
+    Local(Option<&'a Path>),
+    Hdc(&'a str),
+}
+#[derive(Clone, Copy)]
+pub struct TerminalLaunch<'a> {
+    pub cwd: &'a Path,
+    pub target: TerminalTarget<'a>,
+    pub environment: &'a std::collections::BTreeMap<String, String>,
+    pub toolchain: &'a ToolchainSettings,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 /// 交互式伪终端会话抽象接口（由 `crates/device` 实现）。
 pub trait TerminalService: Send + Sync {
     fn name(&self) -> &'static str;
     /// Installed interactive shells available to the predefined-session menu.
     fn shells(&self) -> Vec<PathBuf> {
         Vec::new()
+    }
+    /// Open an IDE session with the current project tools and user overrides.
+    fn open_terminal(&self, launch: TerminalLaunch<'_>) -> CoreResult<u64> {
+        match launch.target {
+            TerminalTarget::Local(shell) => self.open_session_with_env(
+                launch.cwd,
+                shell,
+                launch.cols,
+                launch.rows,
+                launch.environment,
+            ),
+            TerminalTarget::Hdc(_) => Err(crate::CoreError::NotImplemented("HDC terminal")),
+        }
     }
     /// An absent shell selects the platform default.
     fn open_session(
