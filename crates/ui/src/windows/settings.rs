@@ -853,7 +853,7 @@ mod tests {
         let before_count = app.screen().file_requests().len();
         app.on_pick_paths(vec![temp_dir.clone()])?;
         app.press("JAVA_HOME - 浏览…")?;
-        app.wait_for("1/3")?;
+        app.wait_for("1/5")?;
         let after_reqs = app.screen().file_requests();
         assert!(
             after_reqs.len() > before_count
@@ -864,6 +864,17 @@ mod tests {
             "JAVA_HOME browse should open folder picker: {:?}",
             after_reqs
         );
+
+        // The Rust and Stage tools contribute to the runtime group only.
+        for (button, badge) in [
+            ("Rust 原生构建 - 浏览…", "2/5"),
+            ("Stage 预览 - 浏览…", "3/5"),
+        ] {
+            app.on_pick_paths(vec![dummy_arkdown.clone()])?;
+            app.press(button)?;
+            app.wait_for(badge)?;
+            app.wait_for("2/2")?;
+        }
 
         // Verify Auto Detect button runs cleanly.
         app.press("自动探测")?;
