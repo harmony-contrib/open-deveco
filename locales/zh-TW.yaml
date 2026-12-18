@@ -264,6 +264,29 @@ tree_menu:
   rename_file: "重新命名檔案…"
   delete: "刪除…"
 
+navigation:
+  lf: 'LF - Unix (\n)'
+  crlf: 'CRLF - Windows (\r\n)'
+  cr: 'CR - 傳統 Mac OS (\r)'
+  goto: "前往行與欄"
+  position: "[行] [:欄]"
+  invalid: "請輸入目前檔案內有效的行列號。"
+  back: "返回"
+  forward: "前進"
+  mark: "切換書籤"
+  next: "下一個書籤"
+  next_match: "選取下一個符合項"
+  ending: "行分隔符號"
+  encoding: "檔案編碼"
+  add_bom: "加入 BOM"
+  remove_bom: "移除 BOM"
+  indent: "縮排偵測"
+  spaces: "空格"
+  tabs: "定位字元寬度"
+  default: "使用編輯器設定"
+  lock: "設為唯讀"
+  unlock: "允許編輯"
+
 editor:
   close_tab: "關閉分頁"
   unsaved: "未儲存的變更"
