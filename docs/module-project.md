@@ -93,6 +93,12 @@
 
 执行 `cargo test -p open-deveco-project -j 1 scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
 
+## 服务卡片与 Stage 清单
+
+[服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。
+
+[清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
+
 ## 工程变体和运行配置
 
 读取各产品的签名、包名、SDK 与运行系统，以及 `buildModeSet`。按 `srcPath` 定位模块，合并根与模块声明的 `targets`，同名目标保留 `applyToProducts` 约束。共享库模块按 HSP 处理。读取清单时解析 `file:` 与 `@module:` 依赖路径，供多包部署匹配本地 HSP。

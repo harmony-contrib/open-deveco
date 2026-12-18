@@ -322,6 +322,9 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
 }
 
 pub fn select_file(index: usize) {
+    if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let (full_path, rel_path, language, loaded_text) = {
@@ -409,6 +412,9 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 }
 
 pub fn close_tab(index: usize) {
+    if active_file_index() == Some(index) && !crate::editor::manifest::apply_if_open() {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         if let Some(file) = s.files.get_mut(index) {
@@ -842,6 +848,9 @@ pub fn update_split_content(next: SharedString) {
 }
 
 pub fn save_active_file() {
+    if !crate::editor::manifest::apply_if_open() {
+        return;
+    }
     if state().with_untracked(|s| {
         s.preferences.format_on_save
             && s.active_file_index

@@ -15,6 +15,11 @@
 - [x] [工程服务](docs/module-project.md)在已有工程中创建 Entry、Feature、HAR、HSP、原生 C++ 库和卡片模块，支持页面、组件、UIAbility 与卡片扩展。
 - [x] [创建向导](docs/module-ui.md)接入文件菜单和工程树，刷新模块运行配置、资源索引与编辑器。签名和工程向导共用 [JSON5 编辑器](docs/module-json5-edit.md)。
 
+## 服务卡片与清单表单（[#33](https://github.com/harmony-contrib/open-deveco/issues/33)）
+
+- [x] [工程服务](docs/module-project.md)在已有模块中生成静态或动态服务卡片、注册表单扩展并更新规格配置。
+- [x] [界面](docs/module-ui.md)提供卡片模板、尺寸预览、模块权限与能力、应用信息、卡片、路由和设备能力的表单与源码视图。
+
 ## 偏好设置与项目结构（[#28](https://github.com/harmony-contrib/open-deveco/issues/28)）
 
 - [x] [设置窗口](docs/module-ui.md)支持分类搜索、分栏调整、跨页面草稿和应用偏好。

@@ -325,6 +325,33 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add page"))
     }
+    fn add_widget(
+        &self,
+        _root: &Path,
+        _config: &crate::NewWidgetConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add service widget"))
+    }
+    /// Read the editor buffer, including unsaved changes.
+    fn read_manifest(
+        &self,
+        _kind: crate::ManifestKind,
+        _source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        Err(crate::CoreError::NotImplemented("read manifest"))
+    }
+    /// Return validated source without writing the buffer to disk.
+    fn patch_manifest(
+        &self,
+        _kind: crate::ManifestKind,
+        _source: &str,
+        _edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("patch manifest"))
+    }
+    fn manifest_catalog(&self, _file: &Path, _sdk: &Path) -> CoreResult<crate::ManifestCatalog> {
+        Ok(crate::ManifestCatalog::default())
+    }
     fn add_ability(
         &self,
         _root: &Path,
