@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
@@ -37,7 +37,7 @@
   - 支持标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 双模式断点调试，支持行号槽断点、调用栈、作用域变量与表达式求值。
 - **预览、UI 检查与性能分析（`crates/preview` + `crates/profiler` + `crates/device::inspector`）**
   - [ArkUI 预览器](docs/module-preview.md) 通过本机 SDK 渲染页面、组件和卡片，支持交互、源码定位、设备形态切换及保存后增量重载。没有匹配的引擎时展示组件结构。
-  - **UI Inspector**：通过 `hdc shell uitest dumpLayout` 抓取真实布局树并支持节点检索与属性查看。
+  - **UI Inspector**：通过 `hdc shell uitest dumpLayout` + `snapshot_display` 抓取真实布局树与设备截屏，支持画布叠加点击命中、可折叠组件树、盒模型/属性查看与 `.ets` 源码定位。
   - **Profiler & FaultLog**：支持采样生命周期管理、`.cpuprofile`（含 CDP 包装格式）热点聚合适配以及设备 `/data/log/faultlog/faultlogger` 崩溃日志拉取与摘要解析。
 
 ### 后续演进（Phase 7 对标路线）

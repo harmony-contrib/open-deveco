@@ -496,6 +496,46 @@ pub fn resolve_pid(
     }
 }
 
+/// Run `hdc [-t <id>] <args>` and return raw stdout bytes.
+pub(crate) fn exec_hdc_raw(hdc: &Path, device_id: &str, args: &[&str]) -> CoreResult<Vec<u8>> {
+    let mut full = Vec::with_capacity(args.len() + 3);
+    if !device_id.trim().is_empty() {
+        full.push("-t".to_owned());
+        full.push(device_id.trim().to_owned());
+    }
+    full.extend(args.iter().map(|s| (*s).to_owned()));
+    let output = bounded_command(hdc, &full).map_err(|err| {
+        CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
+    })?;
+    if !output.status.success() {
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        let detail = if stderr_text.trim().is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        } else {
+            stderr_text.trim().to_owned()
+        };
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} exited with {:?}: {detail}",
+            full.join(" "),
+            output.status.code()
+        )));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Some(err_line) = check_hdc_output_error("", &stderr) {
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} reported failure: {err_line}",
+            full.join(" ")
+        )));
+    }
+    if let Some(err_line) = check_hdc_output_error(&String::from_utf8_lossy(&output.stdout), "") {
+        return Err(CoreError::ProcessFailed(format!(
+            "hdc {} reported failure: {err_line}",
+            full.join(" ")
+        )));
+    }
+    Ok(output.stdout)
+}
+
 pub(crate) fn exec_hdc_shell(
     hdc: &Path,
     device_id: &str,

@@ -15,7 +15,7 @@ use std::sync::RwLock;
 
 use open_deveco_core::{
     CoreResult, DeviceInfo, DeviceService, FaultLogSummary, HiLogEntry, LaunchConfig,
-    ToolchainSettings, UiInspectorNode,
+    ToolchainSettings, UiInspectorNode, UiInspectorSnapshot,
 };
 pub use terminal::PtyTerminalManager;
 
@@ -143,6 +143,10 @@ impl DeviceService for DeviceManager {
 
     fn dump_ui_layout(&self, device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
+    }
+
+    fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
+        inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
     }
 
     fn pull_fault_logs(&self, device_id: &str, limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
@@ -299,6 +303,21 @@ case "$cmd" in
     printf '%s\n' '{"attributes":{"id":"root","type":"Column","bounds":"[0,0][1080,2400]","clickable":"false","visible":"true"},"children":[{"attributes":{"id":"err_lbl","type":"Text","text":"Error: failed to connect","bounds":"[10,20][300,80]","clickable":"true","visible":"true"},"children":[]}]}'
     exit 0
     ;;
+  *"shell snapshot_display -f /data/local/tmp/opendeveco_screen.jpeg"*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    echo "snapshot_display save to /data/local/tmp/opendeveco_screen.jpeg"
+    exit 0
+    ;;
+  *"file recv /data/local/tmp/opendeveco_screen.jpeg "*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    dest="${cmd##* }"
+    cp "$0.fixture.png" "$dest"
+    exit 0
+    ;;
+  *"shell rm -f /data/local/tmp/opendeveco_screen.jpeg"*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    exit 0
+    ;;
   *"shell ls -1t /data/log/faultlog/faultlogger"*)
     printf '%s\n' 'jscrash-com.example.app-20010045-20261216094210'
     printf '%s\n' 'cppcrash-render-1003-20261216093005'
@@ -352,6 +371,26 @@ esac
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[1].text, "Error: failed to connect");
         assert!(nodes[1].clickable);
+
+        let fixture = dir.join("fixture.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 255]))
+            .save(&fixture)
+            .expect("write fixture png");
+        std::fs::copy(&fixture, format!("{}.fixture.png", mock_hdc.display()))
+            .expect("copy fixture for mock hdc");
+        let snapshot = dm
+            .capture_ui_inspector("dev-mock")
+            .expect("mock capture_ui_inspector should succeed");
+        assert_eq!(snapshot.nodes.len(), 2);
+        assert_eq!((snapshot.screen_width, snapshot.screen_height), (2, 2));
+        assert!(snapshot.captured_at_ms > 0);
+        let png = snapshot.screenshot_png.expect("screenshot png");
+        let decoded = image::load_from_memory(&png).expect("decode png");
+        assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0, [12, 34, 56, 255]);
+        let calls = std::fs::read_to_string(format!("{}.log", mock_hdc.display())).unwrap();
+        assert!(calls.contains("snapshot_display"));
+        assert!(calls.contains("file recv /data/local/tmp/opendeveco_screen.jpeg"));
+        assert!(calls.contains("shell rm -f /data/local/tmp/opendeveco_screen.jpeg"));
 
         let logs = dm
             .pull_fault_logs("dev-mock", 1)

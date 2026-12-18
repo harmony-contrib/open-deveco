@@ -75,6 +75,94 @@ pub struct DeviceInfo {
     pub state: DeviceState,
 }
 
+/// ArkUI Inspector 节点矩形（设备像素，`bounds: "[x1,y1][x2,y2]"`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UiRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl UiRect {
+    pub fn width(&self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(&self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width() <= 0 || self.height() <= 0
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        !self.is_empty() && x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    /// Parse a `uitest dumpLayout` bounds string such as `[x1,y1][x2,y2]`.
+    pub fn parse(bounds: &str) -> Option<Self> {
+        let mut values = [0i32; 4];
+        let mut index = 0usize;
+        let bytes = bounds.as_bytes();
+        let mut pos = 0usize;
+        while pos < bytes.len() && index < 4 {
+            let b = bytes[pos];
+            if b == b'-' || b == b'+' || b.is_ascii_digit() || b == b'.' {
+                let start = pos;
+                pos += 1;
+                while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'.') {
+                    pos += 1;
+                }
+                let token = &bounds[start..pos];
+                if !token.bytes().any(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let value: f64 = token.parse().ok()?;
+                if !value.is_finite() {
+                    return None;
+                }
+                values[index] = value.round() as i32;
+                index += 1;
+            } else {
+                pos += 1;
+            }
+        }
+        (index == 4).then(|| Self {
+            left: values[0],
+            top: values[1],
+            right: values[2],
+            bottom: values[3],
+        })
+    }
+}
+
+/// Return the index of the deepest visible node containing `(x, y)`.
+///
+/// Nodes are stored in pre-order (parents before children), so the deepest
+/// match is also the innermost widget under the pointer. Later siblings win
+/// ties because they are painted on top.
+pub fn hit_test_ui_nodes(nodes: &[UiInspectorNode], x: i32, y: i32) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for (idx, node) in nodes.iter().enumerate() {
+        if !node.visible {
+            continue;
+        }
+        let Some(rect) = node.rect else {
+            continue;
+        };
+        if !rect.contains(x, y) {
+            continue;
+        }
+        match best {
+            Some((_, depth)) if node.depth < depth => {}
+            _ => best = Some((idx, node.depth)),
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 /// ArkUI Inspector 布局树节点。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UiInspectorNode {
@@ -82,10 +170,21 @@ pub struct UiInspectorNode {
     pub widget_type: String,
     pub text: String,
     pub bounds: String,
+    pub rect: Option<UiRect>,
     pub clickable: bool,
     pub visible: bool,
     pub depth: usize,
     pub attributes: Vec<(String, String)>,
+}
+
+/// 一次 ArkUI Inspector 抓取的完整快照（布局树 + 设备截屏）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UiInspectorSnapshot {
+    pub nodes: Vec<UiInspectorNode>,
+    pub screenshot_png: Option<Vec<u8>>,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub captured_at_ms: u64,
 }
 
 /// 设备侧 FaultLog 崩溃/冻屏日志摘要。
