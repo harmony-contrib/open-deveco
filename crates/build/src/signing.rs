@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
 mod certificates;
+pub(crate) use certificates::certificate;
 mod config;
 pub(crate) use config::module_target;
 mod vault;
@@ -530,6 +531,10 @@ mod tests {
             .verify(InputFormat::Zip)
             .expect("signed HAP should verify");
         assert_eq!(verification.signing_block_version, Some(3));
+        let report = crate::analyzer::analyze(&signed.output_path).unwrap();
+        assert!(
+            matches!(&report.signatures[0].1,open_deveco_core::PackageSignature::Verified{version:3,certificates,..} if !certificates.is_empty())
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

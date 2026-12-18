@@ -61,6 +61,7 @@
 ### Phase 3：构建、签名与设备/日志全链路闭环（已完成）
 
 - **构建与签名流水线（`crates/build`）**：统一流式命令执行器（超时/取消）、内置 `ohpm-core` 安装、Arkdown 检查和构建、诊断提取。本地签名已由 `hap-sign-tool.jar` 演进为纯 Rust 零 JRE 的 `hapsigner`（`harmony-contrib/hapsigner-rs`，支持 V2/V3 与 `fs-verity`，按产品绑定签名配置，支持图形化密钥和 CSR 向导、OpenHarmony 调试套件、验签与 `ExternalSigner` 回调）。
+- [构建与包体分析](docs/module-build.md)支持导入 Hvigor 报告、比较任务耗时、查看并行时间轴、检查 HAP/HSP/HAR/APP 文件大小、模块信息与签名。
 - **设备通信与 HiLog（`crates/device`）**：`hdc` CLI 封装（设备枚举、端口转发、安装、`aa start`、`pidof`）与 `HiLogStream` 实时过滤着色。
 
 ---

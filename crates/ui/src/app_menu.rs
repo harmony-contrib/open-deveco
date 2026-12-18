@@ -215,6 +215,9 @@ fn build_menu(busy: bool) -> Item {
         action_if(!busy, "run_config.clean", store::clean),
         action_if(!busy, "run_config.rebuild", store::rebuild),
         Item::separator(),
+        action("analysis.build", store::analysis::show),
+        action("analysis.package", store::analysis::choose_package),
+        Item::separator(),
         action("run_config.debug", || profiles::set_mode(BuildMode::Debug)),
         action("run_config.release", || {
             profiles::set_mode(BuildMode::Release)

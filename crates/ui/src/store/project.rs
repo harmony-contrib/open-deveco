@@ -366,6 +366,7 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.recent_projects = recent_projects;
         }
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
+            s.analysis = Default::default();
             s.reload = None;
             s.watches = watches;
             s.exceptions = Default::default();
@@ -603,7 +604,11 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
                 LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript
             )
         })
-        .or_else(|| (!files.is_empty()).then_some(0))
+        .or_else(|| {
+            files
+                .iter()
+                .position(|f| !analysis::is_package(&f.full_path))
+        })
 }
 
 pub fn open_recent_project(path: &str) {
@@ -924,6 +929,7 @@ pub(crate) fn refresh_after_branch_switch() {
             .filter_map(|i| s.files.get(*i))
             .filter(|f| {
                 !f.dirty
+                    && !analysis::is_package(&f.full_path)
                     && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
             })
             .map(|f| (f.full_path.clone(), f.content.clone()))
@@ -1023,6 +1029,14 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
+            } else if analysis::is_package(&p) {
+                // External and ignored build outputs are absent from the project tree.
+                if p.is_file()
+                    && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
+                {
+                    next_tabs.push(new_files.len());
+                    new_files.push(previous.clone());
+                }
             } else if let Err(err) = services.lsp.close_document(&p) {
                 log::warn!("LSP removed document: {err}");
             }
