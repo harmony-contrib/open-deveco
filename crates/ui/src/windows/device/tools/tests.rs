@@ -70,7 +70,20 @@ fn Harness() -> impl IntoElement {
         .w_full()
         .h_full()
         .flex_col()
-        .child(primary_button("Manager", store::open_device_window))
+        .child(
+            row()
+                .child(primary_button("Manager", store::open_device_window))
+                .child(primary_button("Files", super::super::open_files))
+                .child(primary_button("Mirror", super::super::open_mirror)),
+        )
+        .child(when(super::super::files_visible, || {
+            view()
+                .w(px(268.))
+                .flex_1()
+                .min_h(px(0.))
+                .child(files_panel())
+        }))
+        .child(when(super::super::mirror_visible, mirror_panel))
         .child(super::super::device_window())
 }
 
@@ -87,9 +100,8 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     config.viewport = Size::new(px(1024.), px(710.));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("Manager")?;
-    app.press("Manager")?;
+    app.press("Files")?;
     app.wait_for("Fixture [usb-1]")?;
-    app.press("id:device_tools.files")?;
     app.wait_for("id:files.item-/data")?;
     app.press("id:files.item-/data")?;
     app.wait_for("id:files.item-/data/hello.txt")?;
@@ -98,6 +110,16 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.press("id:device.cancel")?;
     app.wait_for_gone("id:device.confirm", Duration::from_secs(1))?;
     assert!(devices.0.lock().unwrap().is_empty());
+    app.press("Mirror")?;
+    app.wait_for("id:mirror.toggle")?;
+    app.wait_for("id:files.item-/data/hello.txt")?;
+    app.press("Mirror")?;
+    app.wait_for_gone("id:mirror.toggle", Duration::from_secs(1))?;
+    app.wait_for("id:files.item-/data/hello.txt")?;
+    app.press("Files")?;
+    app.wait_for_gone("id:files.address", Duration::from_secs(1))?;
+    app.press("Manager")?;
+    app.wait_for("id:devices.address")?;
     app.press("id:device_tools.apps")?;
     app.wait_for("id:device_tools.uninstall-org.demo")?;
     app.press("id:device_tools.uninstall-org.demo")?;
@@ -106,7 +128,5 @@ fn browsing_and_uninstall_require_explicit_confirmation_for_mutations() -> Resul
     app.press("id:device.confirm")?;
     app.wait_for("No applications found")?;
     assert_eq!(devices.0.lock().unwrap().as_slice(), ["usb-1 org.demo"]);
-    app.press("id:device_tools.mirror")?;
-    app.wait_for("id:mirror.toggle")?;
     Ok(())
 }

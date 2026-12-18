@@ -17,12 +17,22 @@ use crate::store;
 use super::{tool_window, window_title_bar};
 
 pub(crate) fn open_files() {
-    store::open_device_window();
-    tools::select(tools::Tab::Files);
+    store::select_right_stripe_tab(store::RightPanelTab::DeviceFiles);
 }
 pub(crate) fn open_mirror() {
-    store::open_device_window();
-    tools::select(tools::Tab::Mirror);
+    store::select_bottom_stripe_tab(store::BottomTab::ScreenMirroring);
+}
+pub(crate) fn files_visible() -> bool {
+    store::show_right_panel() && store::active_right_tab() == store::RightPanelTab::DeviceFiles
+}
+pub(crate) fn mirror_visible() -> bool {
+    store::show_bottom_panel() && store::active_bottom_tab() == store::BottomTab::ScreenMirroring
+}
+pub(crate) fn files_panel() -> impl IntoElement {
+    tools::files_panel()
+}
+pub(crate) fn mirror_panel() -> impl IntoElement {
+    tools::mirror_panel()
 }
 pub(crate) fn clear_tools() {
     tools::close();

@@ -71,9 +71,7 @@ pub(super) fn tabs() -> impl IntoElement {
         .flex_wrap()
         .child(tab("emulator.online", tools::Tab::Online))
         .child(tab("emulator.local", tools::Tab::Local))
-        .child(tab("device_tools.files", tools::Tab::Files))
         .child(tab("device_tools.apps", tools::Tab::Applications))
-        .child(tab("device_tools.mirror", tools::Tab::Mirror))
 }
 
 fn status(status: Status) -> &'static str {

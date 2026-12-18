@@ -1,5 +1,5 @@
-//! Physical device tools. A page switch, a new device or a closed manager
-//! invalidates outstanding HDC replies and releases the mirroring receiver.
+//! Device Manager and its independent workspace tools share the selected
+//! device. Unmounting a tool cancels its replies and releases its resources.
 mod browser;
 mod screen;
 #[cfg(test)]
@@ -26,9 +26,7 @@ pub(super) enum Tab {
     #[default]
     Online,
     Local,
-    Files,
     Applications,
-    Mirror,
 }
 #[derive(Clone)]
 enum Confirm {
@@ -55,43 +53,33 @@ impl Action {
         }
     }
 }
+// Each mounted tool owns a separate reply generation, confirmation and
+// busy state. Only the target selected in the IDE is shared.
 #[derive(Clone, Default)]
-struct Manager {
-    tab: Tab,
+struct Tool<Page> {
     device: String,
     epoch: u64,
     busy: bool,
     message: String,
-    address: String,
     pending: Option<Confirm>,
     name: String,
-    browser: browser::Browser,
+    page: Page,
+}
+
+#[derive(Clone, Default)]
+struct Manager {
+    tab: Tab,
+    address: String,
     apps: Vec<String>,
     search: String,
-    mirror: screen::Mirror,
 }
-fn state() -> Signal<Manager> {
-    global::<Manager>()
-}
-pub(super) fn tab() -> Tab {
-    if store::emulator::local() {
-        Tab::Local
-    } else {
-        state().with(|s| s.tab)
-    }
-}
-fn busy() -> bool {
-    state().with(|s| s.busy)
-}
+
+type Main = Tool<Manager>;
+type Files = Tool<browser::Browser>;
+type Screen = Tool<screen::Mirror>;
+
 fn id() -> String {
     store::selected_device_id().unwrap_or_default()
-}
-fn unavailable() -> bool {
-    let selected = id();
-    selected.is_empty() || state().with(|s| s.busy || s.device != selected)
-}
-fn message(msg: impl ToString) {
-    state().update(|s| s.message = msg.to_string());
 }
 fn row() -> View {
     view().flex_row().items_center().gap_2().min_w(px(0.))
@@ -108,203 +96,233 @@ fn bar() -> View {
         .border_color(|| theme().border)
 }
 
-fn run<T: Send + 'static>(
-    job: impl FnOnce(&dyn DeviceService, &str) -> CoreResult<T> + Send + 'static,
-    finish: impl FnOnce(T) + 'static,
-) {
-    if busy() {
-        return;
+impl<Page: Clone + Default + 'static> Tool<Page> {
+    fn state() -> Signal<Self> {
+        global::<Self>()
     }
-    let service = app_services().device;
-    let target = id();
-    let toolchain = store::current_toolchain();
-    let epoch = state().with_untracked(|s| s.epoch);
-    state().update(|s| {
-        s.busy = true;
-        s.message.clear();
-    });
-    background_task(
-        move |_| {
-            service.configure_toolchain(&toolchain);
-            job(&*service, &target).map_err(|e| e.to_string())
-        },
-        move |res| {
-            if state().with_untracked(|s| s.epoch) != epoch {
-                return;
-            }
-            if tab() != Tab::Online && state().with_untracked(|s| s.device != id()) {
-                sync();
-                return;
-            }
-            state().update(|s| s.busy = false);
-            match res {
-                Ok(value) => finish(value),
-                Err(e) => message(e),
-            }
-        },
-    );
-}
-fn saved(path: PathBuf) {
-    message(format!(
-        "{} · {}",
-        nsh_core::t!("device_tools.saved"),
-        path.display()
-    ));
-}
-fn save_as(name: String, finish: impl FnOnce(PathBuf) + 'static) {
-    let epoch = state().with_untracked(|s| s.epoch);
-    let target = id();
-    spawn(async move {
-        match pick_save_path(
-            SaveDialog::new()
-                .file_name(name)
-                .title(nsh_core::t!("device_tools.save")),
-        )
-        .await
-        {
-            Ok(Some(file)) if id() == target && state().with_untracked(|s| s.epoch) == epoch => {
-                finish(file)
-            }
-            Err(e) => message(e),
-            _ => {}
+    fn busy() -> bool {
+        Self::state().with(|s| s.busy)
+    }
+    fn unavailable() -> bool {
+        let selected = id();
+        selected.is_empty() || Self::state().with(|s| s.busy || s.device != selected)
+    }
+    fn message(msg: impl ToString) {
+        Self::state().update(|s| s.message = msg.to_string());
+    }
+    fn run<T: Send + 'static>(
+        job: impl FnOnce(&dyn DeviceService, &str) -> CoreResult<T> + Send + 'static,
+        finish: impl FnOnce(T) + 'static,
+    ) {
+        if Self::busy() {
+            return;
         }
-    });
-}
-
-pub(crate) fn close() {
-    state().update(|s| {
-        *s = Manager {
-            epoch: s.epoch + 1,
-            ..Default::default()
-        }
-    });
-}
-
-pub(super) fn select(page: Tab) {
-    store::emulator::select_local(page == Tab::Local);
-    let device = id();
-    state().update(|s| {
-        *s = Manager {
-            epoch: s.epoch + 1,
-            device,
-            tab: if page == Tab::Local {
-                Tab::Online
-            } else {
-                page
+        let service = app_services().device;
+        let target = id();
+        let toolchain = store::current_toolchain();
+        let epoch = Self::state().with_untracked(|s| s.epoch);
+        Self::state().update(|s| {
+            s.busy = true;
+            s.message.clear();
+        });
+        background_task(
+            move |_| {
+                service.configure_toolchain(&toolchain);
+                job(&*service, &target).map_err(|e| e.to_string())
             },
-            address: s.address.clone(),
-            ..Default::default()
+            move |res| {
+                if Self::state().with_untracked(|s| s.epoch) != epoch {
+                    return;
+                }
+                Self::state().update(|s| s.busy = false);
+                if Self::state().with_untracked(|s| s.device != id()) {
+                    return;
+                }
+                match res {
+                    Ok(value) => finish(value),
+                    Err(e) => Self::message(e),
+                }
+            },
+        );
+    }
+    fn saved(path: PathBuf) {
+        Self::message(format!(
+            "{} · {}",
+            nsh_core::t!("device_tools.saved"),
+            path.display()
+        ));
+    }
+    fn save_as(name: String, finish: impl FnOnce(PathBuf) + 'static) {
+        let epoch = Self::state().with_untracked(|s| s.epoch);
+        let target = id();
+        spawn(async move {
+            match pick_save_path(
+                SaveDialog::new()
+                    .file_name(name)
+                    .title(nsh_core::t!("device_tools.save")),
+            )
+            .await
+            {
+                Ok(Some(file))
+                    if id() == target && Self::state().with_untracked(|s| s.epoch) == epoch =>
+                {
+                    finish(file)
+                }
+                Err(e) => Self::message(e),
+                _ => {}
+            }
+        });
+    }
+
+    fn close() {
+        Self::state().update(|s| {
+            *s = Self {
+                epoch: s.epoch + 1,
+                ..Default::default()
+            }
+        });
+    }
+
+    fn ask(question: Confirm) {
+        if Self::busy() {
+            return;
         }
-    });
-    if !unavailable() {
-        match page {
-            Tab::Files => browser::root("/".into()),
-            Tab::Applications => apps(),
-            _ => {}
+        Self::state().update(|s| {
+            s.pending = Some(question);
+            s.name.clear();
+        });
+    }
+    fn dismiss() {
+        Self::state().update(|s| s.pending = None);
+    }
+    fn confirm() {
+        if Self::state().with_untracked(|s| s.device != id()) {
+            Self::dismiss();
+            return;
+        }
+        let (question, name) =
+            Self::state().with_untracked(|s| (s.pending.clone(), s.name.clone()));
+        Self::dismiss();
+        match question {
+            Some(Confirm::Restart) => {
+                Self::run(|d, _| d.restart_hdc(), |_| store::refresh_devices())
+            }
+            Some(Confirm::Wireless(port)) => Self::run(
+                move |d, id| d.enable_wireless_debugging(id, port),
+                |_| store::refresh_devices(),
+            ),
+            Some(Confirm::Delete(path)) => browser::delete(path),
+            Some(Confirm::NewFolder(parent)) => browser::mkdir(parent, name),
+            Some(Confirm::App(action, bundle)) => Self::run(
+                move |d, id| match action {
+                    Action::Stop => d.force_stop_bundle(id, &bundle),
+                    Action::Cache | Action::Data => {
+                        d.clean_bundle_data(id, &bundle, matches!(action, Action::Cache))
+                    }
+                    Action::Uninstall => d.uninstall_bundle(id, &bundle),
+                },
+                move |_| {
+                    Self::message(nsh_core::t!("device_tools.done"));
+                    if matches!(action, Action::Uninstall) {
+                        apps();
+                    }
+                },
+            ),
+            None => {}
         }
     }
-}
-fn sync() {
-    let selected = id();
-    if state().with_untracked(|s| s.device != selected) {
-        match tab() {
-            Tab::Online => state().update(|s| {
-                s.device = selected;
-                s.pending = None;
-            }),
-            Tab::Local => {}
-            page => select(page),
-        }
-    }
-    if tab() == Tab::Mirror {
-        screen::poll();
-    }
-}
-pub(super) fn content() -> impl IntoElement {
-    let _timer = set_interval(Duration::from_millis(150), sync);
-    view()
-        .flex_1()
-        .min_h(px(0.))
-        .w_full()
-        .flex_col()
-        .child(when(
-            || matches!(tab(), Tab::Files | Tab::Mirror | Tab::Applications),
-            || {
-                bar()
-                    .child(config_menu(
-                        Lucide::Smartphone,
-                        || {
-                            let current = id();
-                            store::devices()
-                                .iter()
-                                .find(|d| d.id == current)
-                                .map(|d| store::device_label(&d.name, &d.id))
-                                .unwrap_or_else(|| nsh_core::t!("status.no_hdc_device").into())
-                        },
-                        || px(340.),
-                        vec![
-                            dynamic(|| {
-                                store::devices()
-                                    .into_iter()
-                                    .filter(|d| d.state == DeviceState::Online)
-                                    .map(|d| {
-                                        let label = store::device_label(&d.name, &d.id);
-                                        menu_action(label, move || {
-                                            store::select_device(d.id.clone());
-                                            select(tab());
-                                        })
-                                        .into_element()
-                                    })
-                                    .collect::<Vec<_>>()
+    fn dialog() -> impl IntoElement {
+        crate::modals::dismiss_on_escape(Self::dismiss);
+        let pending = Self::state().with_untracked(|s| s.pending.clone());
+        let folder = matches!(pending, Some(Confirm::NewFolder(_)));
+        let (key, target) = match pending {
+            Some(Confirm::Delete(path)) => ("device_tools.delete", path),
+            Some(Confirm::NewFolder(p)) => ("device_tools.mkdir", p),
+            Some(Confirm::App(a, b)) => (a.key(), b),
+            Some(Confirm::Wireless(port)) => ("device_tools.enable_warning", port.to_string()),
+            _ => ("device_tools.restart_warning", String::new()),
+        };
+        let disabled = move || folder && Self::state().with(|s| !browser::valid_name(&s.name));
+        modal_backdrop(
+            modal_shell(440.)
+                .child(
+                    text(tr(key))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.)),
+                )
+                .child(text(format!("{}  {target}", id())).text_size(px(13.)))
+                .child(when(
+                    move || folder,
+                    move || {
+                        text_field()
+                            .test_id("folder.name")
+                            .auto_focus(true)
+                            .placeholder(tr_string("device_tools.folder_name"))
+                            .on_change(|s: &str| Self::state().update(|m| m.name = s.into()))
+                            .on_submit(move |_: &str| {
+                                if !disabled() {
+                                    Self::confirm()
+                                }
                             })
-                            .into_element(),
-                        ],
-                    ))
-                    .child(
-                        icon_button(
-                            Lucide::RefreshCw,
-                            tr("panels.refresh_devices"),
-                            || false,
-                            store::refresh_devices,
+                    },
+                ))
+                .child(when(
+                    move || !folder,
+                    || {
+                        text(tr("device_tools.confirm"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(
+                            secondary_button(tr("modals.cancel"), Self::dismiss)
+                                .test_id("device.cancel"),
                         )
-                        .disabled(store::devices_refreshing),
-                    )
-                    .child(when(|| tab() == Tab::Files, browser::toolbar))
-                    .child(when(
-                        || tab() == Tab::Applications,
-                        || {
-                            row()
-                                .child(
-                                    text_field()
-                                        .w(px(224.))
-                                        .test_id("apps.search")
-                                        .placeholder(tr_string("device_tools.search"))
-                                        .on_change(|v: &str| {
-                                            state().update(|s| s.search = v.to_lowercase())
-                                        }),
-                                )
-                                .child(
-                                    secondary_button(tr("device_tools.sync"), apps)
-                                        .disabled(unavailable),
-                                )
-                        },
-                    ))
-                    .child(when(|| tab() == Tab::Mirror, screen::toolbar))
-            },
-        ))
-        .child(when(|| tab() == Tab::Online, super::online))
-        .child(when(|| tab() == Tab::Local, super::local::list))
-        .child(when(|| tab() == Tab::Files, browser::body))
-        .child(when(|| tab() == Tab::Applications, app_list))
-        .child(when(|| tab() == Tab::Mirror, screen::canvas))
-        .child(when(
-            || busy() || state().with(|s| !s.message.is_empty()),
+                        .child(
+                            primary_button(tr("modals.ok"), Self::confirm)
+                                .test_id("device.confirm")
+                                .disabled(disabled),
+                        ),
+                ),
+        )
+    }
+
+    fn mount(initialize: fn()) {
+        cleanup(Self::close);
+        let selected = computed(id);
+        effect(move || {
+            let target = selected.get();
+            untracked(|| {
+                if Self::state().with_untracked(|s| s.device == target) {
+                    return;
+                }
+                Self::close();
+                if !target.is_empty() {
+                    Self::state().update(|s| s.device = target);
+                    initialize();
+                }
+            });
+        });
+        untracked(|| {
+            if store::devices().is_empty() {
+                store::refresh_devices();
+            }
+        });
+    }
+
+    fn status() -> impl IntoElement {
+        when(
+            || Self::busy() || Self::state().with(|s| !s.message.is_empty()),
             || {
                 let label = || {
-                    if busy() {
+                    if Self::busy() {
                         nsh_core::t!("device_tools.working")
                     } else {
-                        state().with(|s| s.message.clone())
+                        Self::state().with(|s| s.message.clone())
                     }
                 };
                 text(label)
@@ -316,12 +334,201 @@ pub(super) fn content() -> impl IntoElement {
                     .bg(|| theme().sidebar)
                     .tooltip(nsh_base::tooltip().child(text(label)))
             },
+        )
+    }
+
+    fn confirmation() -> impl IntoElement {
+        when(|| Self::state().with(|s| s.pending.is_some()), Self::dialog)
+    }
+}
+
+fn target_picker(max_width: f32) -> View {
+    row()
+        .gap_1()
+        .child(config_menu(
+            Lucide::Smartphone,
+            || {
+                let current = id();
+                store::devices()
+                    .iter()
+                    .find(|d| d.id == current)
+                    .map(|d| store::device_label(&d.name, &d.id))
+                    .unwrap_or_else(|| nsh_core::t!("status.no_hdc_device").into())
+            },
+            move || px(max_width),
+            vec![
+                dynamic(|| {
+                    store::devices()
+                        .into_iter()
+                        .filter(|d| d.state == DeviceState::Online)
+                        .map(|d| {
+                            let label = store::device_label(&d.name, &d.id);
+                            menu_action(label, move || {
+                                store::select_device(d.id.clone());
+                            })
+                            .into_element()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .into_element(),
+            ],
         ))
-        .child(when(|| state().with(|s| s.pending.is_some()), dialog))
+        .child(
+            icon_button(
+                Lucide::RefreshCw,
+                tr("panels.refresh_devices"),
+                || false,
+                store::refresh_devices,
+            )
+            .disabled(store::devices_refreshing),
+        )
+}
+
+fn panel() -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .w_full()
+        .flex_col()
+        .bg(|| theme().card)
+}
+
+pub(super) fn files_panel() -> impl IntoElement {
+    Files::mount(|| browser::root("/".into()));
+    let tab = store::RightPanelTab::DeviceFiles;
+    panel()
+        .test_id("device.files-panel")
+        .child(
+            row()
+                .w_full()
+                .h(px(40.))
+                .flex_shrink_0()
+                .px_2()
+                .bg(|| theme().sidebar)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(crate::controls::tool_title(tab.icon(), tr(tab.i18n_key())).flex_1())
+                .child(icon_button(
+                    Lucide::Minus,
+                    tr("explorer.hide_right_panel"),
+                    || false,
+                    store::toggle_right_panel,
+                )),
+        )
+        .child(browser::toolbar())
+        .child(browser::body())
+        .child(Files::status())
+        .child(Files::confirmation())
+}
+
+pub(super) fn mirror_panel() -> impl IntoElement {
+    Screen::mount(|| {});
+    let _timer = set_interval(Duration::from_millis(150), screen::poll);
+    panel()
+        .test_id("device.mirror-panel")
+        .child(
+            crate::panels::tool_header()
+                .gap_2()
+                .child(crate::panels::panel_title(
+                    store::BottomTab::ScreenMirroring,
+                ))
+                .child(
+                    scroll()
+                        .horizontal()
+                        .h(px(36.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(row().child(target_picker(228.)).child(screen::toolbar())),
+                )
+                .child(crate::panels::hide_tool()),
+        )
+        .child(screen::canvas())
+        .child(Screen::status())
+}
+
+pub(crate) fn close() {
+    Main::close();
+}
+
+pub(super) fn tab() -> Tab {
+    if store::emulator::local() {
+        Tab::Local
+    } else {
+        Main::state().with(|s| s.page.tab)
+    }
+}
+
+pub(super) fn select(page: Tab) {
+    store::emulator::select_local(page == Tab::Local);
+    let device = id();
+    Main::state().update(|s| {
+        *s = Main {
+            epoch: s.epoch + 1,
+            device,
+            page: Manager {
+                tab: if page == Tab::Local {
+                    Tab::Online
+                } else {
+                    page
+                },
+                address: s.page.address.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    });
+    if page == Tab::Applications {
+        apps();
+    }
+}
+
+pub(super) fn content() -> impl IntoElement {
+    let selected = computed(id);
+    effect(move || {
+        let target = selected.get();
+        untracked(|| {
+            if Main::state().with_untracked(|s| s.device != target) {
+                match tab() {
+                    Tab::Online => Main::state().update(|s| {
+                        s.device = target;
+                        s.pending = None;
+                    }),
+                    Tab::Local => {}
+                    Tab::Applications => select(Tab::Applications),
+                }
+            }
+        });
+    });
+    panel()
+        .child(when(
+            || tab() == Tab::Applications,
+            || {
+                bar()
+                    .child(target_picker(340.))
+                    .child(
+                        text_field()
+                            .w(px(224.))
+                            .test_id("apps.search")
+                            .placeholder(tr_string("device_tools.search"))
+                            .on_change(|v: &str| {
+                                Main::state().update(|s| s.page.search = v.to_lowercase())
+                            }),
+                    )
+                    .child(
+                        secondary_button(tr("device_tools.sync"), apps).disabled(Main::unavailable),
+                    )
+            },
+        ))
+        .child(when(|| tab() == Tab::Online, super::online))
+        .child(when(|| tab() == Tab::Local, super::local::list))
+        .child(when(|| tab() == Tab::Applications, app_list))
+        .child(Main::status())
+        .child(Main::confirmation())
 }
 fn connect() {
-    let addr = state().with_untracked(|s| s.address.trim().to_string());
-    run(
+    let addr = Main::state().with_untracked(|s| s.page.address.trim().to_string());
+    Main::run(
         move |d, _| d.connect_remote_device(&addr).map(|_| addr),
         |addr| {
             store::select_device(addr);
@@ -331,7 +538,7 @@ fn connect() {
 }
 fn disconnect() {
     let addr = id();
-    run(
+    Main::run(
         move |d, _| d.disconnect_remote_device(&addr),
         |_| store::refresh_devices(),
     )
@@ -342,23 +549,25 @@ pub(super) fn network() -> impl IntoElement {
             text_field()
                 .w(px(180.))
                 .test_id("devices.address")
-                .value(|| state().with(|s| s.address.clone()))
+                .value(|| Main::state().with(|s| s.page.address.clone()))
                 .placeholder(tr_string("device_tools.address"))
-                .on_change(|v: &str| state().update(|s| s.address = v.into()))
+                .on_change(|v: &str| Main::state().update(|s| s.page.address = v.into()))
                 .on_submit(|_: &str| connect()),
         )
         .child(
             primary_button(tr("device_tools.connect"), connect)
                 .test_id("devices.connect")
-                .disabled(|| busy() || state().with(|s| s.address.trim().is_empty())),
+                .disabled(|| {
+                    Main::busy() || Main::state().with(|s| s.page.address.trim().is_empty())
+                }),
         )
         .child(
             secondary_button(tr("device_tools.disconnect"), disconnect)
-                .disabled(|| busy() || id().parse::<std::net::SocketAddr>().is_err()),
+                .disabled(|| Main::busy() || id().parse::<std::net::SocketAddr>().is_err()),
         )
         .child(
             secondary_button(tr("device_tools.wireless"), || {
-                let addr = state().with_untracked(|s| s.address.trim().to_string());
+                let addr = Main::state().with_untracked(|s| s.page.address.trim().to_string());
                 let port = if addr.is_empty() {
                     Some(5555)
                 } else {
@@ -368,32 +577,34 @@ pub(super) fn network() -> impl IntoElement {
                         .filter(|p| *p != 0)
                 };
                 if let Some(p) = port {
-                    ask(Confirm::Wireless(p));
+                    Main::ask(Confirm::Wireless(p));
                 } else {
-                    message(nsh_core::t!("device_tools.address"));
+                    Main::message(nsh_core::t!("device_tools.address"));
                 }
             })
-            .disabled(unavailable),
+            .disabled(Main::unavailable),
         )
         .child(
-            secondary_button(tr("device_tools.restart"), || ask(Confirm::Restart)).disabled(busy),
+            secondary_button(tr("device_tools.restart"), || Main::ask(Confirm::Restart))
+                .disabled(Main::busy),
         )
 }
 fn apps() {
-    if unavailable() {
+    if Main::unavailable() {
         return;
     }
-    run(
+    Main::run(
         |d, id| d.list_installed_bundles(id),
-        |values| state().update(|s| s.apps = values),
+        |values| Main::state().update(|s| s.page.apps = values),
     )
 }
 fn app_list() -> impl IntoElement {
     let visible = computed(|| {
-        state().with(|s| {
-            s.apps
+        Main::state().with(|s| {
+            s.page
+                .apps
                 .iter()
-                .filter(|a| a.to_lowercase().contains(&s.search))
+                .filter(|a| a.to_lowercase().contains(&s.page.search))
                 .cloned()
                 .collect::<Vec<_>>()
         })
@@ -403,7 +614,7 @@ fn app_list() -> impl IntoElement {
             .w_full()
             .flex_col()
             .child(when(
-                move || !busy() && visible.with(Vec::is_empty),
+                move || !Main::busy() && visible.with(Vec::is_empty),
                 || text(tr("device_tools.empty")).p_3().text_size(px(13.)),
             ))
             .child(each(
@@ -427,116 +638,14 @@ fn app_list() -> impl IntoElement {
                     for action in [Action::Stop, Action::Cache, Action::Data, Action::Uninstall] {
                         line = line.child(
                             secondary_button(tr(action.key()), move || {
-                                ask(Confirm::App(action, item.get_untracked()))
+                                Main::ask(Confirm::App(action, item.get_untracked()))
                             })
                             .test_id(&format!("{}-{}", action.key(), item.get_untracked()))
-                            .disabled(unavailable),
+                            .disabled(Main::unavailable),
                         );
                     }
                     line
                 },
             )),
-    )
-}
-
-fn ask(question: Confirm) {
-    if busy() {
-        return;
-    }
-    state().update(|s| {
-        s.pending = Some(question);
-        s.name.clear();
-    });
-}
-fn dismiss() {
-    state().update(|s| s.pending = None);
-}
-fn confirm() {
-    if state().with_untracked(|s| s.device != id()) {
-        dismiss();
-        return;
-    }
-    let (question, name) = state().with_untracked(|s| (s.pending.clone(), s.name.clone()));
-    dismiss();
-    match question {
-        Some(Confirm::Restart) => run(|d, _| d.restart_hdc(), |_| store::refresh_devices()),
-        Some(Confirm::Wireless(port)) => run(
-            move |d, id| d.enable_wireless_debugging(id, port),
-            |_| store::refresh_devices(),
-        ),
-        Some(Confirm::Delete(path)) => browser::delete(path),
-        Some(Confirm::NewFolder(parent)) => browser::mkdir(parent, name),
-        Some(Confirm::App(action, bundle)) => run(
-            move |d, id| match action {
-                Action::Stop => d.force_stop_bundle(id, &bundle),
-                Action::Cache | Action::Data => {
-                    d.clean_bundle_data(id, &bundle, matches!(action, Action::Cache))
-                }
-                Action::Uninstall => d.uninstall_bundle(id, &bundle),
-            },
-            move |_| {
-                message(nsh_core::t!("device_tools.done"));
-                if matches!(action, Action::Uninstall) {
-                    apps();
-                }
-            },
-        ),
-        None => {}
-    }
-}
-fn dialog() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(dismiss);
-    let pending = state().with_untracked(|s| s.pending.clone());
-    let folder = matches!(pending, Some(Confirm::NewFolder(_)));
-    let (key, target) = match pending {
-        Some(Confirm::Delete(path)) => ("device_tools.delete", path),
-        Some(Confirm::NewFolder(p)) => ("device_tools.mkdir", p),
-        Some(Confirm::App(a, b)) => (a.key(), b),
-        Some(Confirm::Wireless(port)) => ("device_tools.enable_warning", port.to_string()),
-        _ => ("device_tools.restart_warning", String::new()),
-    };
-    let disabled = move || folder && state().with(|s| !browser::valid_name(&s.name));
-    modal_backdrop(
-        modal_shell(440.)
-            .child(
-                text(tr(key))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.)),
-            )
-            .child(text(format!("{}  {target}", id())).text_size(px(13.)))
-            .child(when(
-                move || folder,
-                move || {
-                    text_field()
-                        .test_id("folder.name")
-                        .auto_focus(true)
-                        .placeholder(tr_string("device_tools.folder_name"))
-                        .on_change(|s: &str| state().update(|m| m.name = s.into()))
-                        .on_submit(move |_: &str| {
-                            if !disabled() {
-                                confirm()
-                            }
-                        })
-                },
-            ))
-            .child(when(
-                move || !folder,
-                || {
-                    text(tr("device_tools.confirm"))
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground)
-                },
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .justify_end()
-                    .child(secondary_button(tr("modals.cancel"), dismiss).test_id("device.cancel"))
-                    .child(
-                        primary_button(tr("modals.ok"), confirm)
-                            .test_id("device.confirm")
-                            .disabled(disabled),
-                    ),
-            ),
     )
 }

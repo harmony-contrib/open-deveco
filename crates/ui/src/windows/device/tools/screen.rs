@@ -31,30 +31,30 @@ pub(super) fn uri(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", STANDARD.encode(bytes))
 }
 fn live() -> bool {
-    state().with(|s| s.mirror.slot.is_some())
+    Screen::state().with(|s| s.page.slot.is_some())
 }
 fn recording() -> bool {
-    state().with(|s| s.mirror.recording)
+    Screen::state().with(|s| s.page.recording)
 }
 fn stop() {
-    state().update(|s| {
-        s.mirror.slot = None;
-        s.mirror.recording = false;
+    Screen::state().update(|s| {
+        s.page.slot = None;
+        s.page.recording = false;
     });
 }
 pub(super) fn poll() {
-    let frame = state().with_untracked(|s| {
-        s.mirror
+    let frame = Screen::state().with_untracked(|s| {
+        s.page
             .slot
             .as_ref()
             .and_then(|slot| slot.lock().unwrap().take())
     });
     if frame.is_some() {
-        state().update(|s| s.mirror.current = frame);
+        Screen::state().update(|s| s.page.current = frame);
     }
 }
 fn start(path: Option<PathBuf>) {
-    if unavailable() {
+    if Screen::unavailable() {
         return;
     }
     let device = id();
@@ -62,13 +62,13 @@ fn start(path: Option<PathBuf>) {
     let toolchain = store::current_toolchain();
     let slot = Slot::default();
     let weak = Arc::downgrade(&slot);
-    state().update(|s| {
-        s.mirror.slot = Some(slot);
-        s.mirror.recording = path.is_some();
-        s.mirror.version += 1;
+    Screen::state().update(|s| {
+        s.page.slot = Some(slot);
+        s.page.recording = path.is_some();
+        s.page.version += 1;
         s.message.clear();
     });
-    let (epoch, version) = state().with_untracked(|s| (s.epoch, s.mirror.version));
+    let (epoch, version) = Screen::state().with_untracked(|s| (s.epoch, s.page.version));
     background_task(
         move |_| {
             service.configure_toolchain(&toolchain);
@@ -84,7 +84,7 @@ fn start(path: Option<PathBuf>) {
             Ok(path)
         },
         move |result| {
-            if !state().with_untracked(|s| s.epoch == epoch && s.mirror.version == version) {
+            if !Screen::state().with_untracked(|s| s.epoch == epoch && s.page.version == version) {
                 if let Err(e) = result {
                     store::set_status_custom(e);
                 }
@@ -92,37 +92,37 @@ fn start(path: Option<PathBuf>) {
             }
             stop();
             match result {
-                Ok(Some(file)) => saved(file),
+                Ok(Some(file)) => Screen::saved(file),
                 Ok(None) => {}
-                Err(e) => message(e),
+                Err(e) => Screen::message(e),
             }
         },
     );
 }
 fn screenshot() {
-    save_as("screenshot.png".into(), |path| {
-        run(
+    Screen::save_as("screenshot.png".into(), |path| {
+        Screen::run(
             move |d, id| {
                 let screen = d.save_device_screenshot(id, &path)?;
                 Ok((path, Frame::from(screen)))
             },
             |(path, frame)| {
-                saved(path);
+                Screen::saved(path);
                 if !live() {
-                    state().update(|s| s.mirror.current = Some(frame));
+                    Screen::state().update(|s| s.page.current = Some(frame));
                 }
             },
         );
     });
 }
 fn input(action: DeviceInput) {
-    if !unavailable() && live() && state().with_untracked(|s| s.device == id()) {
-        run(move |d, id| d.send_device_input(id, action), |_| {});
+    if !Screen::unavailable() && live() && Screen::state().with_untracked(|s| s.device == id()) {
+        Screen::run(move |d, id| d.send_device_input(id, action), |_| {});
     }
 }
 pub(super) fn toolbar() -> impl IntoElement {
     row()
-        .flex_wrap()
+        .flex_shrink_0()
         .child(
             secondary_button(
                 || {
@@ -137,9 +137,12 @@ pub(super) fn toolbar() -> impl IntoElement {
                 },
             )
             .test_id("mirror.toggle")
-            .disabled(unavailable),
+            .disabled(Screen::unavailable),
         )
-        .child(secondary_button(tr("device_tools.screenshot"), screenshot).disabled(unavailable))
+        .child(
+            secondary_button(tr("device_tools.screenshot"), screenshot)
+                .disabled(Screen::unavailable),
+        )
         .child(
             secondary_button(
                 || {
@@ -153,11 +156,11 @@ pub(super) fn toolbar() -> impl IntoElement {
                     if recording() {
                         stop()
                     } else {
-                        save_as("recording.gif".into(), |p| start(Some(p)))
+                        Screen::save_as("recording.gif".into(), |p| start(Some(p)))
                     }
                 },
             )
-            .disabled(unavailable),
+            .disabled(Screen::unavailable),
         )
         .child(
             icon_button(
@@ -166,7 +169,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || false,
                 || input(DeviceInput::Back),
             )
-            .disabled(|| !live() || unavailable()),
+            .disabled(|| !live() || Screen::unavailable()),
         )
         .child(
             icon_button(
@@ -175,7 +178,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || false,
                 || input(DeviceInput::Home),
             )
-            .disabled(|| !live() || unavailable()),
+            .disabled(|| !live() || Screen::unavailable()),
         )
 }
 
@@ -201,7 +204,7 @@ pub(super) fn canvas() -> impl IntoElement {
         .relative()
         .on_layout(move |b: &Bounds<Points>| bounds.set((b.size.width.0, b.size.height.0)))
         .child(when(
-            || state().with(|s| s.mirror.current.is_none()),
+            || Screen::state().with(|s| s.page.current.is_none()),
             || {
                 text(tr("device_tools.hint"))
                     .text_size(px(13.))
@@ -209,12 +212,12 @@ pub(super) fn canvas() -> impl IntoElement {
             },
         ))
         .child(when(
-            || state().with(|s| s.mirror.current.is_some()),
+            || Screen::state().with(|s| s.page.current.is_some()),
             || {
                 crate::controls::bitmap_stream(
                     || {
-                        state().with(|s| {
-                            s.mirror
+                        Screen::state().with(|s| {
+                            s.page
                                 .current
                                 .as_ref()
                                 .map(|f| ImageSrc::from(f.uri.clone()))
@@ -231,7 +234,7 @@ pub(super) fn canvas() -> impl IntoElement {
                 .inset_0()
                 .on_touch(move |event: &TouchEvent| {
                     let Some(frame) =
-                        state().with_untracked(|s| s.mirror.current.as_ref().map(|f| f.size))
+                        Screen::state().with_untracked(|s| s.page.current.as_ref().map(|f| f.size))
                     else {
                         return;
                     };

@@ -69,47 +69,47 @@ impl Browser {
 }
 
 fn current() -> String {
-    state().with(|s| s.browser.current())
+    Files::state().with(|s| s.page.current())
 }
 fn selected() -> Option<Entry> {
-    state().with(|s| s.browser.selected.clone())
+    Files::state().with(|s| s.page.selected.clone())
 }
 fn set(item: Entry) {
-    state().update(|s| s.browser.selected = Some(item));
+    Files::state().update(|s| s.page.selected = Some(item));
 }
 fn select_dir(item: Entry) {
     let path = item.path.clone();
     set(item);
-    if state().with_untracked(|s| s.browser.expanded.contains_key(&path)) {
-        state().update(|s| s.browser.collapse(&path));
+    if Files::state().with_untracked(|s| s.page.expanded.contains_key(&path)) {
+        Files::state().update(|s| s.page.collapse(&path));
     } else {
         load(path);
     }
 }
 fn load(dir: String) {
-    if unavailable() {
+    if Files::unavailable() {
         return;
     }
-    run(
+    Files::run(
         move |d, id| d.list_device_files(id, &dir).map(|entries| (dir, entries)),
         |(dir, entries)| {
-            state().update(|s| {
-                s.browser.collapse(&dir);
-                s.browser.expanded.insert(dir, entries);
+            Files::state().update(|s| {
+                s.page.collapse(&dir);
+                s.page.expanded.insert(dir, entries);
             });
         },
     );
 }
 pub(super) fn root(path: String) {
-    if busy() {
+    if Files::busy() {
         return;
     }
     let path = match path.trim_end_matches('/') {
         "" => "/".to_owned(),
         p => p.to_owned(),
     };
-    state().update(|s| {
-        s.browser = Browser {
+    Files::state().update(|s| {
+        s.page = Browser {
             root: path.clone(),
             address: path.clone(),
             ..Default::default()
@@ -118,7 +118,7 @@ pub(super) fn root(path: String) {
     load(path);
 }
 fn go() {
-    root(state().with_untracked(|s| s.browser.address.clone()))
+    root(Files::state().with_untracked(|s| s.page.address.clone()))
 }
 fn sandbox() {
     let bundle = store::hilog::active_bundle();
@@ -128,13 +128,15 @@ fn sandbox() {
 }
 
 fn upload() {
-    let epoch = state().with_untracked(|s| s.epoch);
+    let epoch = Files::state().with_untracked(|s| s.epoch);
     let target = id();
     let dir = current();
     spawn(async move {
         let dialog = OpenDialog::files().title(nsh_core::t!("device_tools.upload"));
         match pick_paths(dialog).await {
-            Ok(Some(paths)) if id() == target && state().with_untracked(|s| s.epoch) == epoch => {
+            Ok(Some(paths))
+                if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
+            {
                 let Some(file) = paths.into_iter().next() else {
                     return;
                 };
@@ -143,26 +145,26 @@ fn upload() {
                     .and_then(|v| v.to_str())
                     .filter(|s| valid_name(s))
                 else {
-                    message(nsh_core::t!("device_tools.invalid"));
+                    Files::message(nsh_core::t!("device_tools.invalid"));
                     return;
                 };
                 let dest = child(&dir, name);
-                run(
+                Files::run(
                     move |d, id| d.push_device_file(id, &file, &dest),
                     move |_| load(dir),
                 );
             }
-            Err(e) => message(e),
+            Err(e) => Files::message(e),
             _ => {}
         }
     });
 }
 fn download() {
     if let Some(item) = selected().filter(|e| !e.is_dir) {
-        save_as(item.name, move |path| {
-            run(
+        Files::save_as(item.name, move |path| {
+            Files::run(
                 move |d, id| d.pull_device_file(id, &item.path, &path).map(|_| path),
-                saved,
+                Files::saved,
             )
         });
     }
@@ -170,25 +172,25 @@ fn download() {
 
 pub(super) fn mkdir(dir: String, name: String) {
     if !valid_name(&name) {
-        message(nsh_core::t!("device_tools.invalid"));
+        Files::message(nsh_core::t!("device_tools.invalid"));
         return;
     }
     let path = child(&dir, &name);
-    run(
+    Files::run(
         move |d, id| d.create_device_directory(id, &path),
         move |_| load(dir),
     );
 }
 pub(super) fn delete(path: String) {
     let dir = parent(&path);
-    run(
+    Files::run(
         move |d, id| d.delete_device_file(id, &path),
         move |_| load(dir),
     );
 }
 fn remove() {
     if let Some(entry) = selected() {
-        ask(Confirm::Delete(entry.path));
+        Files::ask(Confirm::Delete(entry.path));
     }
 }
 fn open() {
@@ -197,12 +199,12 @@ fn open() {
             select_dir(e);
             return;
         }
-        run(
+        Files::run(
             move |d, id| {
                 d.preview_device_file(id, &e.path)
                     .map(|data| (e.name, data))
             },
-            |p| state().update(|s| s.browser.preview = Some(p)),
+            |p| Files::state().update(|s| s.page.preview = Some(p)),
         );
     }
 }
@@ -212,38 +214,13 @@ fn copy() {
     }
 }
 fn new_dir() {
-    ask(Confirm::NewFolder(current()));
+    Files::ask(Confirm::NewFolder(current()));
 }
 fn sync_dir() {
     load(current());
 }
 pub(super) fn toolbar() -> impl IntoElement {
-    let mut tools = row()
-        .flex_wrap()
-        .child(
-            icon_button(
-                Lucide::ArrowUp,
-                tr("device_tools.up"),
-                || false,
-                || root(parent(&state().with_untracked(|s| s.browser.root.clone()))),
-            )
-            .disabled(unavailable),
-        )
-        .child(
-            text_field()
-                .w(px(205.))
-                .test_id("files.address")
-                .value(|| state().with(|s| s.browser.address.clone()))
-                .on_change(|s: &str| state().update(|m| m.browser.address = s.to_owned()))
-                .on_submit(|_: &str| go()),
-        )
-        .child(
-            secondary_button(tr("device_tools.normal"), || root("/".into())).disabled(unavailable),
-        )
-        .child(
-            secondary_button(tr("device_tools.sandbox"), sandbox)
-                .disabled(|| unavailable() || store::hilog::active_bundle().is_empty()),
-        );
+    let mut tools = row().gap_0p5().flex_shrink_0();
     for (icon, key, action) in [
         (Lucide::RefreshCw, "device_tools.sync", sync_dir as fn()),
         (Lucide::FolderPlus, "device_tools.mkdir", new_dir),
@@ -256,7 +233,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                 .test_id(key)
                 .tooltip(nsh_base::tooltip().child(text(tr(key))))
                 .disabled(move || {
-                    unavailable()
+                    Files::unavailable()
                         || current().is_empty()
                         || match key {
                             "device_tools.save" => selected().is_none_or(|e| e.is_dir),
@@ -266,7 +243,49 @@ pub(super) fn toolbar() -> impl IntoElement {
                 }),
         );
     }
-    tools
+    bar()
+        .px_2()
+        .gap_1()
+        .child(target_picker(158.))
+        .child(
+            secondary_button(tr("device_tools.normal"), || root("/".into()))
+                .disabled(Files::unavailable),
+        )
+        .child(
+            secondary_button(tr("device_tools.sandbox"), sandbox)
+                .disabled(|| Files::unavailable() || store::hilog::active_bundle().is_empty()),
+        )
+        .child(
+            row()
+                .gap_1()
+                .flex_1()
+                .min_w(px(154.))
+                .child(
+                    icon_button(
+                        Lucide::ArrowUp,
+                        tr("device_tools.up"),
+                        || false,
+                        || {
+                            root(parent(
+                                &Files::state().with_untracked(|s| s.page.root.clone()),
+                            ))
+                        },
+                    )
+                    .disabled(Files::unavailable),
+                )
+                .child(
+                    text_field()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .test_id("files.address")
+                        .value(|| Files::state().with(|s| s.page.address.clone()))
+                        .on_change(|s: &str| {
+                            Files::state().update(|m| m.page.address = s.to_owned())
+                        })
+                        .on_submit(|_: &str| go()),
+                ),
+        )
+        .child(tools)
 }
 fn details(name: impl IntoElement, permissions: String, date: String, size: String) -> View {
     row()
@@ -280,19 +299,19 @@ fn details(name: impl IntoElement, permissions: String, date: String, size: Stri
                 .min_w(px(0.))
                 .child(name),
         )
-        .child(text(permissions).text_size(px(12.)).w(px(106.)))
-        .child(text(date).text_size(px(12.)).w(px(145.)))
-        .child(text(size).text_size(px(12.)).w(px(85.)).truncate())
+        .child(text(permissions).text_size(px(12.)).w(px(92.)).truncate())
+        .child(text(date).text_size(px(12.)).w(px(123.)).truncate())
+        .child(text(size).text_size(px(12.)).w(px(68.)).truncate())
 }
 fn file_row(item: Entry, depth: usize) -> impl IntoElement {
     let dir = item.is_dir;
     let path = item.path.clone();
     let selected =
-        move || state().with(|s| s.browser.selected.as_ref().is_some_and(|e| e.path == path));
+        move || Files::state().with(|s| s.page.selected.as_ref().is_some_and(|e| e.path == path));
     let entry = item.clone();
     let addr = item.path.clone();
     let dir_label = move || {
-        if state().with(|s| s.browser.expanded.contains_key(&addr)) {
+        if Files::state().with(|s| s.page.expanded.contains_key(&addr)) {
             Lucide::ChevronDown
         } else {
             Lucide::ChevronRight
@@ -325,7 +344,7 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .test_id(&format!("files.item-{}", item.path))
         .label(SharedString::from(item.name.clone()))
-        .disabled(unavailable)
+        .disabled(Files::unavailable)
         .on_press(move |event: &PressEvent| {
             if dir {
                 select_dir(entry.clone());
@@ -368,7 +387,7 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
                 None,
                 tr(key),
                 None,
-                move || unavailable() || (key == "device_tools.save" && dir),
+                move || Files::unavailable() || (key == "device_tools.save" && dir),
                 move || {
                     set(entry.clone());
                     action();
@@ -379,12 +398,12 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
     )
 }
 fn close_preview() {
-    state().update(|s| s.browser.preview = None);
+    Files::state().update(|s| s.page.preview = None);
 }
 fn preview() -> impl IntoElement {
     crate::modals::dismiss_on_escape(close_preview);
-    let (name, contents) = state()
-        .with_untracked(|s| s.browser.preview.clone())
+    let (name, contents) = Files::state()
+        .with_untracked(|s| s.page.preview.clone())
         .expect("opened preview");
     let content = match contents {
         Preview::Png(bytes) => image(ImageSrc::from(screen::uri(&bytes)))
@@ -423,11 +442,14 @@ fn preview() -> impl IntoElement {
     )
 }
 pub(super) fn body() -> impl IntoElement {
-    let rows = computed(|| state().with(|s| s.browser.rows()));
-    view()
+    let rows = computed(|| Files::state().with(|s| s.page.rows()));
+    // Scroll the header and rows as one table. Keep enough room for the
+    // expansion control and file name at the minimum dock width.
+    let table = view()
         .w_full()
-        .flex_1()
-        .min_h(px(0.))
+        .min_w(px(478.))
+        .h_full()
+        .flex_shrink_0()
         .flex_col()
         .child(
             details(
@@ -446,11 +468,17 @@ pub(super) fn body() -> impl IntoElement {
                     .w_full()
                     .flex_col()
                     .child(when(
-                        move || !busy() && rows.with(Vec::is_empty),
+                        move || !Files::busy() && rows.with(Vec::is_empty),
                         || {
-                            text(tr("device_tools.empty_directory"))
-                                .p_3()
-                                .text_size(px(13.))
+                            text(|| {
+                                if id().is_empty() {
+                                    tr("status.no_hdc_device")()
+                                } else {
+                                    tr("device_tools.empty_directory")()
+                                }
+                            })
+                            .p_3()
+                            .text_size(px(13.))
                         },
                     ))
                     .child(each(
@@ -464,9 +492,22 @@ pub(super) fn body() -> impl IntoElement {
                         },
                     )),
             ),
+        );
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            scroll()
+                .horizontal()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .child(table),
         )
         .child(when(
-            || state().with(|s| s.browser.preview.is_some()),
+            || Files::state().with(|s| s.page.preview.is_some()),
             preview,
         ))
 }

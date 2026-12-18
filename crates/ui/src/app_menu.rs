@@ -149,6 +149,7 @@ fn view_menu() -> Item {
         BottomTab::BuildOutput,
         BottomTab::Debug,
         BottomTab::Tests,
+        BottomTab::ScreenMirroring,
         BottomTab::HiLog,
         BottomTab::Problems,
         BottomTab::References,
@@ -165,6 +166,7 @@ fn view_menu() -> Item {
     );
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
         RightPanelTab::Profiler,
@@ -456,12 +458,12 @@ pub(crate) fn install() {
                 action("menu.sdk_settings", store::open_toolchain_settings),
                 action("plugins.title", plugins::open_manager),
                 action("menu.open_device_manager", store::open_device_window),
-                action("device_tools.files", crate::windows::device::open_files),
-                action("device_tools.mirror", crate::windows::device::open_mirror),
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
                 tools.extend([
+                    action("device_tools.files", crate::windows::device::open_files),
+                    action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
                     action("plugins.commands", plugins::open_palette).shortcut("mod+shift+p"),
                 ]);
