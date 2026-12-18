@@ -560,6 +560,20 @@ pub trait EmulatorService: Send + Sync {
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn inspect_app(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::AppInspection>> {
+        Err(crate::CoreError::NotImplemented("inspect_app"))
+    }
+    fn network_log(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::NetworkLog>> {
+        Err(crate::CoreError::NotImplemented("network_log"))
+    }
     fn list_processes(&self, _device_id: &str) -> CoreResult<Vec<crate::DeviceProcessInfo>> {
         Err(crate::CoreError::NotImplemented(
             "list application processes",
@@ -900,6 +914,13 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn inspect_network(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::NetworkCapture>> {
+        Err(crate::CoreError::NotImplemented("inspect_network"))
+    }
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)
     }

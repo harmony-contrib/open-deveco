@@ -211,3 +211,5 @@
 > 我代表权利人，授权 Open-DevEco 按 GPL-3.0 使用、修改和再分发 ohpm-core 0.7.0，可将此授权记录在仓库
 
 本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。
+
+设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制只读 SQL 的操作和资源用量，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。

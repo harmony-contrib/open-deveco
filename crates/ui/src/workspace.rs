@@ -1235,7 +1235,9 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                     store::session::resized(|s| s.right = Some(v.0))
                                 })
                                 .size(move || {
-                                    if let Some(width) = store::session::sizes().right {
+                                    if store::active_right_tab() == RightPanelTab::Database {
+                                        px(store::session::sizes().right.unwrap_or(510.))
+                                    } else if let Some(width) = store::session::sizes().right {
                                         px(width)
                                     } else if matches!(
                                         store::active_right_tab(),
@@ -1247,7 +1249,17 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                     }
                                 })
                                 .min_size(px(220.0))
-                                .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
+                                .max_size(move || {
+                                    Some(px(
+                                        if store::active_right_tab() == RightPanelTab::Database {
+                                            900.
+                                        } else if compact() {
+                                            268.0
+                                        } else {
+                                            560.0
+                                        },
+                                    ))
+                                })
                                 .child(right_auxiliary_panel().element_ref(&right)),
                         ),
                 ),
@@ -1394,7 +1406,13 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Database,
+                    || when(store::show_right_panel, crate::panels::sandbox::panel),
+                )
+                .otherwise(auxiliary_tools)
+            })
         }),
     )
 }
@@ -1461,6 +1479,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(right(RightPanelTab::DeviceFiles))
+        .child(right(RightPanelTab::Database))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
         .child(

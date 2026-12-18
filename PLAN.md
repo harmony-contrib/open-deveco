@@ -150,3 +150,8 @@
 - 运行与调试共用多套配置。按项目保存活动项，按需共享，安装多个 HAP/HSP 后再启动 Ability。
 - 工具栏、菜单、状态栏和底部面板共享前台任务与调试会话状态。调试 HAP 支持监听源码保存并生成本地补丁，设备推送待接入。
 - [上游限制](docs/module-build.md#当前工具边界)涉及原子化服务、自定义模式、签名开关、DebugLine 和原子保存时的文件监听。真机联调另需有效设备、签名和调试服务。
+
+### 应用检查（[#34](https://github.com/harmony-contrib/open-deveco/issues/34)）
+
+- [x] [设备服务](docs/module-device.md)支持调试应用的数据库快照、表结构、只读 SQL、分页与 XML 偏好设置。
+- [x] [Profiler](docs/module-profiler.md)解析应用上报的 HTTP 诊断事件，在[工具窗口](docs/module-ui.md)显示瀑布图和请求详情。

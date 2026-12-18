@@ -176,3 +176,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
+
+### 应用检查
+
+[检查接口](../crates/core/src/inspection.rs)以设备和调试包为作用域。`DeviceService::inspect_app` 返回 `AppInspection`，数据库查询通过独立的 `SandboxDatabase` 快照完成。偏好设置修改需携带原始 `PreferencesEntry`。`ProfilerService::inspect_network` 将设备提供的 `NetworkLog` 转换为仅包含请求详情的 `NetworkCapture`。

@@ -169,6 +169,7 @@ fn view_menu() -> Item {
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::Database,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,

@@ -35,6 +35,10 @@ pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 #[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]
+mod inspection;
+#[cfg(feature = "ide")]
+pub use inspection::*;
+#[cfg(feature = "ide")]
 pub use model::{
     AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
     CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,

@@ -11,6 +11,7 @@ pub mod profiler;
 pub mod project_tree;
 pub mod references;
 pub mod resource_index;
+pub(crate) mod sandbox;
 pub mod search;
 pub mod structure_outline;
 pub mod terminal;
