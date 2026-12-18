@@ -29,11 +29,7 @@ pub fn trigger_debug() {
             .find(|m| m.name == module_name)
             .and_then(|m| m.abilities.first().cloned())
             .unwrap_or_else(|| "EntryAbility".to_owned());
-        let bundle = s
-            .project
-            .bundle_name
-            .clone()
-            .unwrap_or_else(|| "com.opendeveco.sample".to_owned());
+        let bundle = super::build::active_bundle(s);
         (
             s.build_busy,
             s.project.root.clone(),
@@ -92,6 +88,7 @@ pub fn trigger_debug() {
         );
     });
 
+    let product_name = active_product();
     crate::plugins::build_started("debug");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -100,7 +97,7 @@ pub fn trigger_debug() {
         let req = BuildRequest {
             workspace_root: root.clone(),
             module_name: selected_module.clone(),
-            product_name: "default".to_owned(),
+            product_name,
             target: Some(target),
             sign: true,
             toolchain: toolchain.clone(),

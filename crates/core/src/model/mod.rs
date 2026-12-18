@@ -1,9 +1,18 @@
 mod build;
+mod signing;
+pub use signing::{
+    CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
+};
 mod debug;
 mod device;
 mod event;
 mod lsp;
+mod preview;
 mod project;
+pub use preview::{
+    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
+    PreviewRequest, PreviewTarget, PreviewUpdate,
+};
 
 pub use build::{BuildArtifact, BuildReport, BuildRequest, BuildTarget, SigningConfig};
 pub use debug::{

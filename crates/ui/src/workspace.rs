@@ -130,6 +130,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.sdk_manager"), store::open_sdk_settings).into_element(),
                 menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                 menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
+                menu_action(
+                    tr("signing.structure"),
+                    crate::windows::signing::open_structure,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.file"),
             ],
         ),
@@ -193,6 +198,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
                 menu_action(tr("menu.cycle_target"), store::cycle_build_target).into_element(),
                 native_actions(),
+                menu_divider().into_element(),
+                menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
+                    .into_element(),
+                menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
+                    .into_element(),
                 crate::plugins::main_menu("menu.build"),
             ],
         ),
@@ -538,6 +548,11 @@ fn menu_bar_row() -> impl IntoElement {
                             .gap_1()
                             .child(separator())
                             .child(toolbar_action(
+                                Lucide::FolderCog,
+                                "signing.structure",
+                                crate::windows::signing::open_structure,
+                            ))
+                            .child(toolbar_action(
                                 Lucide::Search,
                                 "menu.workspace_symbol",
                                 store::open_workspace_symbol_modal,
@@ -771,6 +786,28 @@ fn module_config_menu() -> impl IntoElement {
         )
         .into_element(),
     );
+    items.push(
+        dynamic(|| {
+            let choices = store::products();
+            if choices.len() < 2 {
+                return Vec::new();
+            }
+            let mut options = vec![menu_divider().into_element()];
+            for p in choices {
+                let selected = p.name == store::active_product();
+                let name = p.name;
+                options.push(
+                    menu_action(
+                        format!("{} {name}", if selected { "✓" } else { "  " }),
+                        move || store::select_product(name.clone()),
+                    )
+                    .into_element(),
+                );
+            }
+            options
+        })
+        .into_element(),
+    );
     items.push(native_actions());
     config_menu(
         Lucide::Blocks,
@@ -830,6 +867,7 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
     let constrained = signal(false);
     // Set an initial proportion once. NSH owns subsequent user resizing.
     let project_width = signal(None::<Points>);
+    let preview_width = signal(px(300.));
     let compact =
         move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
     view()
@@ -848,6 +886,7 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                     let width = bounds.size.width.0;
                     if width > 0. && project_width.get_untracked().is_none() {
                         project_width.set(Some(px((width * 0.35).clamp(252., 462.))));
+                        preview_width.set(px((width * 0.35).clamp(268., 462.)));
                     }
                     constrained.set(width < 814.0);
                 })
@@ -873,7 +912,13 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
-                                .size(px(300.0))
+                                .size(move || {
+                                    if store::active_right_tab() == RightPanelTab::Previewer {
+                                        preview_width.get()
+                                    } else {
+                                        px(300.)
+                                    }
+                                })
                                 .min_size(px(220.0))
                                 .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
                                 .child(right_auxiliary_panel().element_ref(&right)),
@@ -992,6 +1037,16 @@ fn bottom_dock() -> View {
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler）。
 fn right_auxiliary_panel() -> View {
+    view().w_full().h_full().flex_col().child(
+        when(
+            || store::active_right_tab() == RightPanelTab::Previewer,
+            || when(store::show_right_panel, previewer_body),
+        )
+        .otherwise(auxiliary_tools),
+    )
+}
+
+fn auxiliary_tools() -> View {
     view()
         .w_full()
         .h_full()
@@ -1030,13 +1085,6 @@ fn right_auxiliary_panel() -> View {
                     .w_full()
                     .p_3()
                     .flex_col()
-                    .child(when(
-                        || {
-                            store::show_right_panel()
-                                && store::active_right_tab() == RightPanelTab::Previewer
-                        },
-                        previewer_body,
-                    ))
                     .child(when(
                         move || store::active_right_tab() == RightPanelTab::Inspector,
                         inspector_body,

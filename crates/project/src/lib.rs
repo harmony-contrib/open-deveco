@@ -244,6 +244,10 @@ impl ProjectService for ProjectManager {
         git::roots::init(folder)
     }
 
+    fn take_preview_changed(&self) -> bool {
+        self.watcher.take_preview_changed()
+    }
+
     fn take_git_changed(&self) -> bool {
         self.watcher.take_git_changed()
     }

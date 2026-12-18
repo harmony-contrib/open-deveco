@@ -1,529 +1,1232 @@
-//! 右侧辅助栏：ArkUI Previewer 实时预览面板。
-//!
-//! 严格遵守 `AGENTS.md` 模块边界约定：
-//! - 仅通过 `crate::services::app_services().preview` 与 `crate::store` 调度预览快照，不直接调用外部 CLI；
-//! - 支持 `.ets` 编辑保存实时刷新、多机型（Phone / Foldable / Tablet）边框预览与 `@State` 状态变量展示。
-
-use std::path::{Path, PathBuf};
-
-use nsh_base::theme;
-use nsh_core::LineHeight;
-use nsh_core::prelude::*;
-use open_deveco_core::{LanguageId, PreviewNode, PreviewSnapshot};
-
+//! Live ArkUI frames and source navigation. The preview service owns the SDK session.
+use super::error_banner;
 use crate::controls::{
-    badge_pill, lucide_icon, primary_icon_button, scope_chip, secondary_icon_button,
-    section_header, version_badge,
+    config_menu, icon_button, icon_menu, lucide_icon, menu_action, text_field, version_badge,
 };
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
-
-use super::{error_banner, hash_str};
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use nsh_core::{KeyEvent, LineHeight, TouchEvent, TouchPhase, WheelEvent, element::ImageSrc};
+use open_deveco_core::{
+    PreviewDevice, PreviewDeviceProfile, PreviewInputEvent, PreviewNode, PreviewRegion,
+    PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, ToolchainSettings,
+};
+use std::{path::PathBuf, time::Duration};
 
 const MAX_PREVIEW_RENDER_DEPTH: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PreviewDeviceProfile {
-    #[default]
-    Phone,
-    Foldable,
-    Tablet,
-}
-
-impl PreviewDeviceProfile {
-    fn label_key(self) -> &'static str {
-        match self {
-            Self::Phone => "panels.preview_device_phone",
-            Self::Foldable => "panels.preview_device_fold",
-            Self::Tablet => "panels.preview_device_tablet",
-        }
-    }
-
-    fn width_pt(self) -> f32 {
-        match self {
-            Self::Phone => 232.0,
-            Self::Foldable => 282.0,
-            Self::Tablet => 298.0,
-        }
-    }
-
-    fn height_pt(self) -> f32 {
-        match self {
-            Self::Phone => 448.0,
-            Self::Foldable => 348.0,
-            Self::Tablet => 232.0,
-        }
-    }
-
-    fn bezel_radius_pt(self) -> f32 {
-        match self {
-            Self::Phone => 24.0,
-            Self::Foldable => 18.0,
-            Self::Tablet => 14.0,
-        }
-    }
-
-    fn screen_radius_pt(self) -> f32 {
-        match self {
-            Self::Phone => 17.0,
-            Self::Foldable => 12.0,
-            Self::Tablet => 9.0,
-        }
-    }
-
-    fn badge_label(self) -> &'static str {
-        match self {
-            Self::Phone => "Phone",
-            Self::Foldable => "Foldable",
-            Self::Tablet => "Tablet",
-        }
-    }
-}
+const DEVICES: [(PreviewDevice, &str); 6] = [
+    (PreviewDevice::Phone, "panels.preview_device_phone"),
+    (PreviewDevice::Folded, "panels.preview_device_fold"),
+    (PreviewDevice::Unfolded, "panels.preview_device_open"),
+    (PreviewDevice::Tablet, "panels.preview_device_tablet"),
+    (PreviewDevice::TwoInOne, "panels.preview_device_pc"),
+    (PreviewDevice::Wearable, "panels.preview_device_watch"),
+];
 
 #[derive(Clone, PartialEq, Eq)]
-struct PreviewRenderKey {
-    entry_file: PathBuf,
+struct Source {
+    root: PathBuf,
+    entry: PathBuf,
+    toolchain: ToolchainSettings,
     revision: u64,
-    content_hash: u64,
-    sdk_path: Option<String>,
+    content: Option<SharedString>,
 }
 
-#[derive(Clone, Default)]
-struct PreviewerPanelState {
-    preview_device: PreviewDeviceProfile,
-    preview_snapshot: Option<PreviewSnapshot>,
-    preview_error: Option<SharedString>,
-    preview_last_key: Option<PreviewRenderKey>,
+#[derive(Clone, Copy)]
+struct Panel {
+    source: Signal<Option<Source>>,
+    snapshot: Signal<Option<PreviewSnapshot>>,
+    target: Signal<PreviewTarget>,
+    frame: Signal<Option<ImageSrc>>,
+    screen: Signal<(u32, u32)>,
+    regions: Signal<Vec<PreviewRegion>>,
+    inspect: Signal<bool>,
+    status: Signal<PreviewState>,
+    error: Signal<SharedString>,
+    paused: Signal<bool>,
+    zoom: Signal<f32>,
+    fit: Signal<f32>,
+    available: Signal<f32>,
+    live: Signal<bool>,
+    settings: Signal<bool>,
+    mask: Signal<bool>,
+    tree: Signal<bool>,
 }
 
-fn preview_state() -> Signal<PreviewerPanelState> {
-    global::<PreviewerPanelState>()
-}
+impl Panel {
+    fn lite(self) -> bool {
+        self.source.with(|s| {
+            s.as_ref().is_some_and(|source| {
+                matches!(
+                    source.entry.extension().and_then(|ext| ext.to_str()),
+                    Some("js" | "hml")
+                )
+            })
+        })
+    }
 
-fn preview_device() -> PreviewDeviceProfile {
-    preview_state().with(|s| s.preview_device)
-}
-
-fn set_preview_device(profile: PreviewDeviceProfile) {
-    preview_state().update(|s| s.preview_device = profile);
-}
-
-fn preview_snapshot() -> Option<PreviewSnapshot> {
-    preview_state().with(|s| s.preview_snapshot.clone())
-}
-
-fn preview_error() -> Option<SharedString> {
-    preview_state().with(|s| s.preview_error.clone())
-}
-
-fn is_ets_file(path: &Path, lang: LanguageId) -> bool {
-    lang == LanguageId::ArkTs
-        || path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("ets"))
-}
-
-fn refresh_preview_now() {
-    let toolchain = store::current_toolchain();
-    let target = store::active_file_info().map(|(_, p, _, _, c)| (p, Some(c)));
-    let (entry_file, source_opt) = match target {
-        Some((p, c)) => (p, c),
-        None => (
-            store::current_project_root().join("entry/src/main/ets/pages/Index.ets"),
-            None,
-        ),
-    };
-    store::bump_preview_revision();
-    let rev = store::preview_revision();
-
-    match app_services()
-        .preview
-        .render_snapshot(&entry_file, source_opt.as_deref(), &toolchain)
-    {
-        Ok(snap) => {
-            let hash = source_opt.as_deref().map(hash_str).unwrap_or(0);
-            let note = snap.notes.clone();
-            preview_state().update(|s| {
-                s.preview_last_key = Some(PreviewRenderKey {
-                    entry_file,
-                    revision: rev,
-                    content_hash: hash,
-                    sdk_path: toolchain.sdk_path.clone(),
-                });
-                s.preview_snapshot = Some(snap);
-                s.preview_error = None;
-            });
-            store::push_workspace_log(format!("[preview] {note}"));
+    fn stop(self) {
+        if let Err(err) = app_services().preview.stop_preview() {
+            log::warn!("Previewer: {err}");
         }
-        Err(err) => {
-            let msg = err.to_string();
-            preview_state().update(|s| {
-                s.preview_error = Some(msg.clone().into());
-            });
-            store::push_workspace_log(format!("[preview] Snapshot failed: {msg}"));
+        self.clear();
+        self.status.set(PreviewState::Stopped);
+    }
+
+    fn clear(self) {
+        self.frame.set(None);
+        self.regions.set(Vec::new());
+        self.error.set(SharedString::default());
+    }
+
+    fn sync(
+        self,
+        root: PathBuf,
+        revision: u64,
+        toolchain: ToolchainSettings,
+        active: Option<(PathBuf, SharedString)>,
+    ) {
+        let previous = self.source.get_untracked().filter(|s| s.root == root);
+        let Some((entry, content)) = active.and_then(|(path, content)| {
+            let source = matches!(path.extension().and_then(|e| e.to_str()), Some("ets"))
+                || (matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("js" | "hml")
+                ) && path.components().any(|p| p.as_os_str() == "pages"));
+            let inspecting = self.inspect.get_untracked()
+                && self
+                    .regions
+                    .with_untracked(|rs| rs.iter().any(|r| r.file == path));
+            if source && !inspecting {
+                Some((path, Some(content)))
+            } else {
+                previous.as_ref().map(|s| (s.entry.clone(), None))
+            }
+        }) else {
+            if self.source.get_untracked().is_some() {
+                self.source.set(None);
+                self.snapshot.set(None);
+                self.stop();
+            }
+            return;
+        };
+        let source = Source {
+            root,
+            entry,
+            toolchain,
+            revision,
+            content,
+        };
+        if previous.as_ref() == Some(&source) {
+            return;
+        }
+        let new_file = previous
+            .as_ref()
+            .is_none_or(|old| old.entry != source.entry);
+        let reload = new_file
+            || previous
+                .as_ref()
+                .is_some_and(|old| old.revision != revision || old.toolchain != source.toolchain);
+        // The SDK compiles saved files. Keep the active target and its frame in
+        // sync until the next save, even while typing a new decorator.
+        if !reload
+            && self
+                .snapshot
+                .with_untracked(|s| s.as_ref().is_some_and(|s| s.rich_previewer_path.is_some()))
+        {
+            return;
+        }
+        self.source.set(Some(source.clone()));
+        let snapshot = match app_services().preview.render_snapshot(
+            &source.entry,
+            source.content.as_deref(),
+            &source.toolchain,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                self.stop();
+                self.snapshot.set(None);
+                self.error.set(e.to_string().into());
+                return;
+            }
+        };
+        if new_file {
+            self.inspect.set(false);
+            self.tree.set(false);
+            self.zoom.set(0.);
+        }
+        if new_file
+            || self
+                .snapshot
+                .with_untracked(|s| s.as_ref().is_none_or(|s| s.targets != snapshot.targets))
+        {
+            self.target
+                .set(snapshot.targets.first().cloned().unwrap_or_default());
+        }
+        self.snapshot.set(Some(snapshot));
+        if reload && (self.live.get_untracked() || new_file) && !self.paused.get_untracked() {
+            self.launch(new_file);
+        }
+    }
+
+    fn launch(self, clear: bool) {
+        let Some(source) = self.source.get_untracked() else {
+            return;
+        };
+        self.paused.set(false);
+        if clear {
+            self.clear();
+        } else {
+            self.error.set(SharedString::default());
+        }
+        let request = PreviewRequest {
+            entry_file: source.entry,
+            root: source.root,
+            toolchain: source.toolchain,
+            target: self.target.get_untracked(),
+        };
+        let service = app_services().preview;
+        if let Err(err) = service.reload_preview(request) {
+            self.stop();
+            self.error.set(err.to_string().into());
+        } else {
+            self.status.set(service.state());
+        }
+    }
+
+    fn profile(self, edit: impl FnOnce(&mut PreviewDeviceProfile)) {
+        self.target.update(|t| edit(&mut t.profile));
+        self.launch(true);
+    }
+
+    fn poll(self) {
+        let service = app_services().preview;
+        let update = service.poll_preview();
+        self.status.set(service.state());
+        for line in update.logs {
+            store::push_workspace_log(format!("[preview] {line}"));
+        }
+        if let Some(frame) = update.frame {
+            self.screen.set((frame.screen_width, frame.screen_height));
+            self.frame
+                .set(Some(ImageSrc::rgba(frame.width, frame.height, frame.rgba)));
+        }
+        if let Some(regions) = update.regions {
+            self.regions.set(regions);
+        }
+        if let Some(error) = update.error {
+            self.clear();
+            self.error.set(error.into());
         }
     }
 }
 
-fn start_preview_and_render() {
-    store::trigger_preview();
-    refresh_preview_now();
-}
-
-/// 渲染右侧辅助栏「Previewer」面板（支持 `.ets` 编辑保存实时刷新与多机型边框预览）。
 pub fn previewer_body() -> impl IntoElement {
+    let panel = Panel {
+        source: signal(None),
+        snapshot: signal(None),
+        target: signal(PreviewTarget::default()),
+        frame: signal(None),
+        screen: signal((1, 1)),
+        regions: signal(Vec::new()),
+        inspect: signal(false),
+        status: signal(PreviewState::Stopped),
+        error: signal(SharedString::default()),
+        paused: signal(false),
+        zoom: signal(0.),
+        fit: signal(1.),
+        available: signal(300.),
+        live: signal(true),
+        settings: signal(false),
+        mask: signal(true),
+        tree: signal(false),
+    };
     effect(move || {
-        let file_info = store::active_file_info();
+        let root = store::current_project_root();
         let revision = store::preview_revision();
         let toolchain = store::current_toolchain();
-
-        let Some((_, full_path, _, lang, content)) = file_info else {
-            return;
-        };
-        if !is_ets_file(&full_path, lang) {
-            return;
-        }
-        let next_key = PreviewRenderKey {
-            entry_file: full_path.clone(),
-            revision,
-            content_hash: hash_str(&content),
-            sdk_path: toolchain.sdk_path.clone(),
-        };
-        let already_rendered =
-            preview_state().with_untracked(|s| s.preview_last_key.as_ref() == Some(&next_key));
-        if already_rendered {
-            return;
-        }
-        match app_services()
-            .preview
-            .render_snapshot(&full_path, Some(&content), &toolchain)
-        {
-            Ok(snap) => {
-                preview_state().update(|s| {
-                    s.preview_last_key = Some(next_key);
-                    s.preview_snapshot = Some(snap);
-                    s.preview_error = None;
-                });
-            }
-            Err(err) => {
-                preview_state().update(|s| {
-                    s.preview_last_key = Some(next_key);
-                    s.preview_error = Some(err.to_string().into());
-                });
-            }
+        let active = store::active_file_snapshot();
+        untracked(|| panel.sync(root, revision, toolchain, active));
+    });
+    let _poll = set_interval(Duration::from_millis(33), move || panel.poll());
+    let service = app_services().preview;
+    nsh_core::element::desktop::on_app_quit(|| async {
+        if let Err(e) = app_services().preview.stop_preview() {
+            log::warn!("Previewer: {e}");
         }
     });
-
+    cleanup(move || {
+        if let Err(e) = service.stop_preview() {
+            log::warn!("Previewer: {e}");
+        }
+    });
+    let room = signal(300f32);
+    let height = signal(520f32);
+    let state = move || panel.status.get();
+    let structural = move || {
+        panel
+            .snapshot
+            .with(|s| s.as_ref().is_some_and(|s| s.rich_previewer_path.is_none()))
+    };
     view()
         .w_full()
-        .min_w(px(0.0))
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
         .flex_col()
-        .gap_2p5()
-        .child(section_header(
-            tr("panels.preview_title"),
-            Some(version_badge(store::preview_state_label).into_element()),
-        ))
-        // 组件名与 rich_previewer 检测徽章
+        .overflow_hidden()
+        .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
+        .child(titlebar(panel))
+        .child(actions(panel, room))
         .child(
             view()
+                .flex_1()
+                .min_h(px(0.))
                 .w_full()
-                .min_w(px(0.0))
                 .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(badge_pill(
-                    move || -> SharedString {
-                        preview_snapshot()
-                            .map(|s| {
-                                if s.component_name.trim().is_empty() {
-                                    "ArkUI".to_owned()
-                                } else {
-                                    s.component_name
-                                }
-                            })
-                            .unwrap_or_else(|| "ArkUI".to_owned())
-                            .into()
-                    },
-                    move || theme().ring,
-                ))
-                .child(badge_pill(
-                    move || -> SharedString {
-                        match preview_snapshot().and_then(|s| s.rich_previewer_path) {
-                            Some(path) => path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(|name| format!("rich_previewer ({name})"))
-                                .unwrap_or_else(|| "rich_previewer".to_owned())
-                                .into(),
-                            None => "AST Preview".into(),
-                        }
-                    },
-                    move || {
-                        if preview_snapshot().is_some_and(|s| s.rich_previewer_path.is_some()) {
-                            crate::theme::SUCCESS
-                        } else {
-                            theme().muted_foreground
-                        }
-                    },
+                .bg(|| {
+                    if color(theme().background).l > 0.5 {
+                        hsla(0.61, 0.16, 0.97, 1.)
+                    } else {
+                        color(theme().muted)
+                    }
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex_col()
+                        .on_layout(move |b: &Bounds<Points>| {
+                            height.set(b.size.height.0);
+                            panel.available.set(b.size.width.0);
+                        })
+                        .child(when(
+                            move || !panel.error.get().is_empty(),
+                            move || error_banner(move || panel.error.get()),
+                        ))
+                        .child(when(
+                            move || panel.snapshot.with(Option::is_none),
+                            || {
+                                text(tr("panels.preview_empty_hint"))
+                                    .m_3()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground)
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                panel.snapshot.with(Option::is_some)
+                                    && state() == PreviewState::Starting
+                            },
+                            move || view().w_full().h(px(2.)).bg(|| theme().primary),
+                        ))
+                        .child(when(
+                            move || panel.paused.get(),
+                            move || {
+                                view().flex_1().items_center().justify_center().child(
+                                    crate::controls::secondary_icon_button(
+                                        Lucide::Play,
+                                        tr("panels.start_preview"),
+                                        move || panel.launch(true),
+                                    ),
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || {
+                                !panel.paused.get()
+                                    && (panel.tree.get()
+                                        || structural()
+                                        || !panel.error.get().is_empty())
+                            },
+                            move || {
+                                scroll()
+                                    .w_full()
+                                    .flex_1()
+                                    .child(view().w_full().p_3().child(outline(panel)))
+                            },
+                        ))
+                        .child(when(
+                            move || !panel.tree.get() && panel.frame.with(Option::is_some),
+                            move || device_view(panel, height),
+                        )),
+                )
+                .child(when(
+                    move || panel.settings.get(),
+                    move || settings_panel(panel, room),
                 )),
         )
-        // 机型切换胶囊（Phone / Foldable / Tablet）
+}
+
+fn titlebar(panel: Panel) -> impl IntoElement {
+    view()
+        .w_full()
+        .h(px(40.))
+        .flex_shrink_0()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .bg(|| theme().sidebar)
+        .border_b_1()
+        .border_color(|| theme().border)
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(scope_chip(
-                    tr(PreviewDeviceProfile::Phone.label_key()),
-                    move || preview_device() == PreviewDeviceProfile::Phone,
-                    || set_preview_device(PreviewDeviceProfile::Phone),
-                ))
-                .child(scope_chip(
-                    tr(PreviewDeviceProfile::Foldable.label_key()),
-                    move || preview_device() == PreviewDeviceProfile::Foldable,
-                    || set_preview_device(PreviewDeviceProfile::Foldable),
-                ))
-                .child(scope_chip(
-                    tr(PreviewDeviceProfile::Tablet.label_key()),
-                    move || preview_device() == PreviewDeviceProfile::Tablet,
-                    || set_preview_device(PreviewDeviceProfile::Tablet),
-                )),
+            text(tr("tabs.previewer"))
+                .tooltip(nsh_base::tooltip().child(text(move || {
+                    let _ = panel.status.get();
+                    store::preview_state_label()
+                })))
+                .pl_1()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
         )
-        // 启动预览 / 刷新预览按钮
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(secondary_icon_button(
+        .child(dynamic(move || {
+            if panel.status.get() == PreviewState::Stopped {
+                icon_button(
                     Lucide::Play,
                     tr("panels.start_preview"),
-                    start_preview_and_render,
-                ))
-                .child(primary_icon_button(
-                    Lucide::RefreshCw,
-                    tr("panels.preview_refresh"),
-                    refresh_preview_now,
-                )),
+                    || false,
+                    move || panel.launch(true),
+                )
+                .into_element()
+            } else {
+                let label = tr("panels.preview_stop");
+                button()
+                    .accessibility_label(label)
+                    .tooltip(nsh_base::tooltip().child(text(label)))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .on_press(move || {
+                        panel.paused.set(true);
+                        panel.stop();
+                    })
+                    .child(lucide_icon(Lucide::Square, 15., || {
+                        hsla(0.98, 0.70, 0.58, 1.)
+                    }))
+                    .into_element()
+            }
+        }))
+        .child(when(
+            move || !panel.lite(),
+            move || {
+                icon_button(
+                    Lucide::Type,
+                    tr("panels.preview_inspect"),
+                    move || panel.inspect.get(),
+                    move || {
+                        panel.tree.set(false);
+                        panel.inspect.update(|v| *v = !*v);
+                    },
+                )
+            },
+        ))
+        .child(icon_button(
+            Lucide::RefreshCw,
+            tr("panels.preview_refresh"),
+            || false,
+            move || {
+                panel.paused.set(false);
+                panel.launch(false);
+            },
+        ))
+        .child(icon_button(
+            Lucide::Plug,
+            move || {
+                if panel.live.get() {
+                    tr("panels.preview_live_off")()
+                } else {
+                    tr("panels.preview_live_on")()
+                }
+            },
+            move || !panel.live.get(),
+            move || {
+                panel.live.update(|v| *v = !*v);
+                if panel.live.get_untracked() && !panel.paused.get_untracked() {
+                    panel.launch(false);
+                }
+            },
+        ))
+        .child(
+            icon_menu(Lucide::EllipsisVertical, "panels.preview_options", 26.)
+                .child(menu_action(tr("panels.preview_settings"), move || {
+                    panel.settings.update(|v| *v = !*v)
+                }))
+                .child(menu_action(tr("panels.preview_logs"), || {
+                    store::select_bottom_stripe_tab(store::BottomTab::BuildOutput)
+                })),
+        )
+        .child(icon_button(
+            Lucide::Minus,
+            tr("explorer.hide_right_panel"),
+            || false,
+            store::toggle_right_panel,
+        ))
+}
+
+fn page_label(panel: Panel) -> SharedString {
+    panel.source.with(|source| {
+        let Some(s) = source else {
+            return SharedString::default();
+        };
+        let path = s
+            .entry
+            .strip_prefix(&s.root)
+            .unwrap_or(&s.entry)
+            .with_extension("")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some((module, route)) = path.split_once("/src/main/ets/") {
+            let name = module.rsplit('/').next().unwrap_or(module);
+            let target = panel.target.get();
+            if target.component.is_some() {
+                format!("{name} : {}", target.title).into()
+            } else {
+                format!("{name} : /{route}").into()
+            }
+        } else {
+            path.into()
+        }
+    })
+}
+
+fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
+    let devices = move || {
+        DEVICES.into_iter().map(move |(device, key)| {
+            menu_action(tr(key), move || {
+                panel.profile(|p| {
+                    let next = PreviewDeviceProfile::new(device);
+                    p.device = device;
+                    p.width = next.width;
+                    p.height = next.height;
+                    p.dpi = next.dpi;
+                    p.landscape = next.landscape;
+                })
+            })
+        })
+    };
+    let zoom = move |factor: f32| {
+        let fit = panel.fit.get_untracked();
+        let current = panel.zoom.get_untracked();
+        panel
+            .zoom
+            .set((if current == 0. { fit } else { current } * factor).clamp(0.02, 2.));
+    };
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .px_1()
+        .gap_0p5()
+        .bg(|| theme().muted)
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .min_w(px(0.))
+                .flex_1()
+                .overflow_hidden()
+                .child(dynamic(move || {
+                    let targets = panel
+                        .snapshot
+                        .with(|s| s.as_ref().map(|s| s.targets.clone()).unwrap_or_default());
+                    if targets.len() <= 1 {
+                        text(move || page_label(panel))
+                            .pl_2()
+                            .text_size(px(13.))
+                            .truncate()
+                            .text_color(|| theme().foreground)
+                            .tooltip(nsh_base::tooltip().child(text(move || page_label(panel))))
+                            .into_element()
+                    } else {
+                        config_menu(
+                            Lucide::Layers,
+                            move || page_label(panel),
+                            move || px((room.get() - 230.).max(42.)),
+                            targets
+                                .into_iter()
+                                .map(|t| {
+                                    menu_action(SharedString::from(t.title.clone()), move || {
+                                        panel.target.set(t.clone());
+                                        panel.launch(true);
+                                    })
+                                    .into_element()
+                                })
+                                .collect(),
+                        )
+                        .into_element()
+                    }
+                })),
         )
         .child(when(
-            move || preview_error().is_some(),
-            || error_banner(move || preview_error().unwrap_or_default()),
+            move || !panel.lite(),
+            move || {
+                view()
+                    .flex_row()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(icon_button(
+                        Lucide::ScanEye,
+                        tr("panels.preview_view"),
+                        move || !panel.tree.get() && !panel.inspect.get(),
+                        move || {
+                            panel.tree.set(false);
+                            panel.inspect.set(false);
+                        },
+                    ))
+                    .child(icon_button(
+                        Lucide::Layers,
+                        tr("panels.preview_outline"),
+                        move || panel.tree.get(),
+                        move || {
+                            panel.tree.set(true);
+                            panel.inspect.set(false);
+                        },
+                    ))
+                    .child(icon_button(
+                        Lucide::Eye,
+                        tr("panels.preview_pick"),
+                        move || panel.inspect.get(),
+                        move || {
+                            panel.tree.set(false);
+                            panel.inspect.set(true);
+                        },
+                    ))
+            },
         ))
-        // @State / @Prop / @Link 状态变量胶囊行
         .child(when(
-            move || preview_snapshot().is_some_and(|s| !s.state_vars.is_empty()),
-            || {
+            move || !panel.lite(),
+            move || {
+                view()
+                    .flex_row()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(
+                        icon_menu(Lucide::LayoutGrid, "panels.preview_devices", 26.)
+                            .children(devices()),
+                    )
+            },
+        ))
+        .child(when(
+            move || room.get() >= 300.,
+            move || {
+                icon_button(
+                    Lucide::SquareDashed,
+                    tr("panels.preview_mask"),
+                    || false,
+                    move || panel.mask.update(|v| *v = !*v),
+                )
+            },
+        ))
+        .child(icon_button(
+            Lucide::ZoomOut,
+            tr("panels.preview_minus"),
+            || false,
+            move || zoom(0.8),
+        ))
+        .child(icon_button(
+            Lucide::ZoomIn,
+            tr("panels.preview_plus"),
+            || false,
+            move || zoom(1.25),
+        ))
+        .child(icon_button(
+            Lucide::Scan,
+            tr("panels.preview_fit"),
+            || false,
+            move || panel.zoom.set(0.),
+        ))
+        .child(
+            button()
+                .accessibility_label(tr("panels.preview_actual"))
+                .h(px(26.))
+                .w(px(26.))
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || panel.zoom.set(1. / pixel_ratio()))
+                .child(
+                    text("1:1")
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+}
+
+fn device_label(panel: Panel) -> SharedString {
+    panel.target.with(|t| {
+        tr(DEVICES
+            .iter()
+            .find(|(d, _)| *d == t.profile.device)
+            .unwrap()
+            .1)()
+    })
+}
+
+fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
+    let query = signal(String::new());
+    let matches = move |key| {
+        tr(key)()
+            .to_lowercase()
+            .contains(&query.get().to_lowercase())
+    };
+    let label = |key| {
+        text(tr(key))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground)
+    };
+    let locales = move || {
+        [
+            "zh-CN", "en-US", "zh-TW", "ru-RU", "de-DE", "es-ES", "fr-FR", "ja-JP", "ko-KR",
+            "ar-EG",
+        ]
+        .into_iter()
+        .map(move |locale| {
+            menu_action(locale, move || {
+                panel.profile(|p| p.locale = locale.replace('-', "_"))
+            })
+            .into_element()
+        })
+        .collect()
+    };
+    let sizes = move || {
+        [85, 100, 115, 130, 150]
+            .into_iter()
+            .map(move |n| {
+                menu_action(SharedString::from(format!("{n}%")), move || {
+                    panel.profile(|p| p.font_scale = n)
+                })
+                .into_element()
+            })
+            .collect()
+    };
+    view()
+        .w(move || px(room.get().min(230.)))
+        .h_full()
+        .flex_shrink_0()
+        .border_l_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .flex_col()
+        .child(
+            view()
+                .h(px(32.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(move || device_label(panel))
+                        .text_size(px(14.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(icon_button(
+                    Lucide::X,
+                    tr("tab_menu.close"),
+                    || false,
+                    move || panel.settings.set(false),
+                )),
+        )
+        .child(
+            scroll().flex_1().w_full().child(
                 view()
                     .w_full()
-                    .min_w(px(0.0))
-                    .p_2()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().background)
-                    .border_1()
-                    .border_color(move || theme().border)
+                    .p_3()
+                    .gap_3()
                     .flex_col()
-                    .gap_1p5()
                     .child(
-                        text(tr("panels.preview_state_vars"))
-                            .text_size(px(11.0))
-                            .line_height(LineHeight::Normal)
+                        text_field()
+                            .w_full()
+                            .h(px(28.))
+                            .placeholder(crate::i18n::tr_string("panels.preview_search"))
+                            .value(move || query.get())
+                            .on_change(move |s: &str| query.set(s.to_owned())),
+                    )
+                    .child(
+                        text(tr("panels.preview_settings"))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(|| theme().foreground),
                     )
                     .child(
                         view()
                             .w_full()
-                            .min_w(px(0.0))
+                            .p_2()
+                            .gap_2()
+                            .flex_col()
+                            .bg(|| theme().sidebar)
+                            .child(when(
+                                move || matches("panels.preview_locale"),
+                                move || {
+                                    view()
+                                        .flex_col()
+                                        .child(label("panels.preview_locale"))
+                                        .child(config_menu(
+                                            Lucide::Languages,
+                                            move || {
+                                                panel.target.with(|t| {
+                                                    t.profile.locale.replace('_', "-").into()
+                                                })
+                                            },
+                                            || px(180.),
+                                            locales(),
+                                        ))
+                                },
+                            ))
+                            .child(when(
+                                move || !panel.lite() && matches("panels.preview_font"),
+                                move || {
+                                    view().flex_col().child(label("panels.preview_font")).child(
+                                        config_menu(
+                                            Lucide::Type,
+                                            move || {
+                                                panel.target.with(|t| {
+                                                    format!("{}%", t.profile.font_scale).into()
+                                                })
+                                            },
+                                            || px(180.),
+                                            sizes(),
+                                        ),
+                                    )
+                                },
+                            ))
+                            .child(when(
+                                move || !panel.lite() && matches("panels.preview_dark"),
+                                move || {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(label("panels.preview_dark"))
+                                        .child(icon_button(
+                                            Lucide::Moon,
+                                            tr("panels.preview_dark"),
+                                            move || panel.target.with(|t| t.profile.dark),
+                                            move || panel.profile(|p| p.dark = !p.dark),
+                                        ))
+                                },
+                            ))
+                            .child(when(
+                                move || matches("panels.preview_mask"),
+                                move || {
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(label("panels.preview_mask"))
+                                        .child(icon_button(
+                                            Lucide::Smartphone,
+                                            tr("panels.preview_mask"),
+                                            move || panel.mask.get(),
+                                            move || panel.mask.update(|v| *v = !*v),
+                                        ))
+                                },
+                            ))
+                            .child(
+                                text(move || {
+                                    panel.target.with(|t| {
+                                        SharedString::from(format!(
+                                            "{} × {} · {} dpi",
+                                            t.profile.width, t.profile.height, t.profile.dpi
+                                        ))
+                                    })
+                                })
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                            ),
+                    ),
+            ),
+        )
+}
+
+fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
+    // Fit the full physical screen with room for the device controls and bezel.
+    effect(move || {
+        let (w, h) = panel.screen.get();
+        let fit = ((panel.available.get() - 40.) / w as f32).min((height.get() - 152.) / h as f32);
+        panel.fit.set(fit.clamp(0.02, 1.));
+    });
+    let width = move || {
+        let scale = panel.zoom.get();
+        panel.screen.get().0 as f32 * if scale == 0. { panel.fit.get() } else { scale }
+    };
+    let radius = move || {
+        let d = panel.target.with(|t| t.profile.device);
+        if !panel.mask.get() {
+            0.
+        } else if d == PreviewDevice::Wearable {
+            width() / 2.
+        } else {
+            (width() * 0.09).min(30.)
+        }
+    };
+    let content_width = move || (width() + 24.).max(panel.available.get());
+    let controls = move || {
+        view()
+            .w(move || px((width() + 12.).max(286.).min(content_width())))
+            .h(px(30.))
+            .flex_row()
+            .items_center()
+            .child(
+                text(move || device_label(panel))
+                    .text_color(|| theme().foreground)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child(
+                text(move || {
+                    panel.target.with(|t| {
+                        let size = |px: u32| {
+                            tr(match px * 160 / t.profile.dpi {
+                                0..600 => "panels.preview_small",
+                                600..720 => "panels.preview_medium",
+                                _ => "panels.preview_large",
+                            })()
+                        };
+                        format!(
+                            " ({}: {}, {}: {})",
+                            tr("panels.preview_width")(),
+                            size(t.profile.width),
+                            tr("panels.preview_height")(),
+                            size(t.profile.height)
+                        )
+                    })
+                })
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+            )
+            .child(when(
+                move || !panel.lite(),
+                move || {
+                    icon_button(
+                        Lucide::ChevronLeft,
+                        tr("panels.preview_back"),
+                        || false,
+                        || {
+                            send(PreviewInputEvent::Key {
+                                key: "Escape".into(),
+                                down: true,
+                            })
+                        },
+                    )
+                },
+            ))
+            .child(when(
+                move || !panel.lite(),
+                move || {
+                    icon_button(
+                        Lucide::RotateCw,
+                        tr("panels.preview_rotate"),
+                        || false,
+                        move || {
+                            panel.profile(|p| {
+                                std::mem::swap(&mut p.width, &mut p.height);
+                                p.landscape = !p.landscape;
+                            })
+                        },
+                    )
+                },
+            ))
+            .child(icon_button(
+                Lucide::EllipsisVertical,
+                tr("panels.preview_settings"),
+                move || panel.settings.get(),
+                move || panel.settings.update(|v| *v = !*v),
+            ))
+    };
+    let frame = view()
+        .flex_shrink_0()
+        .p(move || px(if panel.mask.get() { 4. } else { 0. }))
+        .rounded(move || px(radius() + if panel.mask.get() { 7. } else { 0. }))
+        .border_color(|| hsla(0.09, 0.08, 0.42, 1.))
+        .border(move || px(if panel.mask.get() { 1. } else { 0. }))
+        .bg(move || {
+            if panel.mask.get() {
+                hsla(0.08, 0.04, 0.19, 1.)
+            } else {
+                hsla(0., 0., 0., 0.)
+            }
+        })
+        .child(
+            view()
+                .rounded(move || px(radius()))
+                .overflow_hidden()
+                .bg(hsla(0., 0., 1., 1.))
+                .child(canvas_view(panel, width)),
+        );
+    scroll().w_full().flex_1().min_h(px(0.)).child(
+        scroll()
+            .horizontal()
+            .w_full()
+            .h(move || {
+                let (w, h) = panel.screen.get();
+                px((width() * h as f32 / w as f32 + 94.).max(height.get()))
+            })
+            .child(
+                view()
+                    .w(move || px(content_width()))
+                    .h_full()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .pb_5()
+                    .child(controls())
+                    .child(frame),
+            ),
+    )
+}
+
+fn project_point(position: Point<Points>, size: (f32, f32), screen: (u32, u32)) -> (u32, u32) {
+    let axis = |point: f32, length: f32, pixels: u32| {
+        ((point / length.max(1.) * pixels as f32).floor() as u32).min(pixels.saturating_sub(1))
+    };
+    (
+        axis(position.x.0, size.0, screen.0),
+        axis(position.y.0, size.1, screen.1),
+    )
+}
+
+fn hit(regions: &[PreviewRegion], x: u32, y: u32) -> Option<&PreviewRegion> {
+    let (x, y) = (x as f32, y as f32);
+    regions.iter().rev().find(|r| {
+        let [left, top, w, h] = r.bounds;
+        x >= left && x < left + w && y >= top && y < top + h
+    })
+}
+
+fn send(event: PreviewInputEvent) {
+    if let Err(e) = app_services().preview.send_input(event) {
+        log::warn!("Preview input: {e}");
+    }
+}
+
+fn keyboard(e: &KeyEvent, down: bool) {
+    if (e.modifiers.cmd || e.modifiers.ctrl) && !e.modifiers.alt_graph {
+        return;
+    }
+    if e.key.chars().count() == 1 {
+        if down {
+            send(PreviewInputEvent::Text(e.key.to_string()));
+        }
+    } else {
+        send(PreviewInputEvent::Key {
+            key: e.key.to_string(),
+            down,
+        });
+    }
+}
+
+// GPUI uploads raw frames asynchronously. Keep the last completed texture visible
+// and coalesce incoming frames while the other slot is loading.
+fn bitmaps(panel: Panel) -> impl IntoElement {
+    let slots = [signal(None::<ImageSrc>), signal(None::<ImageSrc>)];
+    let visible = signal(0usize);
+    let busy = signal(false);
+    effect(move || {
+        if busy.get() {
+            return;
+        }
+        let Some(next) = panel.frame.get() else {
+            return;
+        };
+        let front = visible.get_untracked();
+        if slots[front].with_untracked(|s| s.as_ref() != Some(&next)) {
+            busy.set(true);
+            slots[1 - front].set(Some(next));
+        }
+    });
+    view()
+        .absolute()
+        .inset_0()
+        .children(slots.into_iter().enumerate().map(move |(i, slot)| {
+            when(
+                move || slot.with(Option::is_some),
+                move || {
+                    image(move || slot.get().unwrap_or_else(|| ImageSrc::from("")))
+                        .absolute()
+                        .inset_0()
+                        .w_full()
+                        .h_full()
+                        .opacity(move || {
+                            if visible.get() == i || slots[1 - i].with(Option::is_none) {
+                                1.
+                            } else {
+                                0.01_f32
+                            }
+                        })
+                        .on_load(move |_: &Size<DevicePixels>| {
+                            visible.set(i);
+                            busy.set(false);
+                        })
+                        .on_error(move |message: &str| {
+                            log::warn!("Preview bitmap: {message}");
+                            visible.set(i);
+                            busy.set(false);
+                        })
+                },
+            )
+        }))
+}
+
+fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
+    let size = signal((1., 1.));
+    let focus = element_ref();
+    effect(move || {
+        let w = (size.get().0 * pixel_ratio()).round() as u32;
+        if w > 1 && panel.status.get() == PreviewState::Running {
+            send(PreviewInputEvent::Viewport(w));
+        }
+    });
+    let point = move |pos| project_point(pos, size.get_untracked(), panel.screen.get_untracked());
+    view()
+        .relative()
+        .flex_shrink_0()
+        .w(move || px(scaled()))
+        .aspect_ratio(move || {
+            let (w, h) = panel.screen.get();
+            w as f32 / h as f32
+        })
+        .on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0, b.size.height.0)))
+        .child(bitmaps(panel))
+        .child(dynamic(move || {
+            if !panel.inspect.get() {
+                return view().into_element();
+            }
+            let (w, h) = panel.screen.get();
+            let (line, _) = store::editor_cursor_pos();
+            let file = store::active_file_snapshot().map(|(file, _)| file);
+            let bounds = panel.regions.with(|rs| {
+                rs.iter()
+                    .rev()
+                    .find(|r| r.line == line && file.as_ref() == Some(&r.file))
+                    .map(|r| r.bounds)
+            });
+            let Some([x, y, rw, rh]) = bounds else {
+                return view().into_element();
+            };
+            view()
+                .absolute()
+                .left(relative(x / w as f32))
+                .top(relative(y / h as f32))
+                .w(relative(rw / w as f32))
+                .h(relative(rh / h as f32))
+                .border_2()
+                .border_color(|| theme().primary)
+                .bg(|| theme().primary.opacity(0.12))
+                .into_element()
+        }))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .focusable(true)
+                .element_ref(&focus)
+                .on_touch(move |e: &TouchEvent| {
+                    let Some(touch) = e.points.iter().find(|p| p.changed) else {
+                        return;
+                    };
+                    let (x, y) = point(touch.location);
+                    if panel.inspect.get_untracked() {
+                        if e.phase == TouchPhase::Start
+                            && let Some(r) =
+                                panel.regions.with_untracked(|rs| hit(rs, x, y).cloned())
+                        {
+                            store::open_diagnostic_location(r.file, r.line, r.column);
+                        }
+                        return;
+                    }
+                    send(match e.phase {
+                        TouchPhase::Start => {
+                            focus.focus();
+                            PreviewInputEvent::Press(x, y)
+                        }
+                        TouchPhase::Move => PreviewInputEvent::Move(x, y),
+                        TouchPhase::End | TouchPhase::Cancel => PreviewInputEvent::Release(x, y),
+                    });
+                })
+                .on_wheel(move |e: &WheelEvent| {
+                    let (x, y) = point(e.position);
+                    let delta = e.delta.points(px(32.)).y.0 * panel.screen.get_untracked().1 as f32
+                        / size.get_untracked().1.max(1.);
+                    if delta != 0. {
+                        send(PreviewInputEvent::Scroll {
+                            x,
+                            y,
+                            delta: delta.round() as i32,
+                        });
+                    }
+                })
+                .on_key_down(|e: &KeyEvent| keyboard(e, true))
+                .on_key_up(|e: &KeyEvent| keyboard(e, false)),
+        )
+}
+
+fn outline(panel: Panel) -> impl IntoElement {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .child(
+            text(tr("panels.preview_outline"))
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(dynamic(move || {
+            let snapshot = panel.snapshot.get().unwrap_or_default();
+            let tree = build_preview_tree(&snapshot.nodes);
+            view()
+                .w_full()
+                .flex_col()
+                .gap_2()
+                .child(
+                    view()
+                        .w_full()
+                        .min_h(px(180.))
+                        .rounded(px(8.))
+                        .p_2()
+                        .bg(hsla(0., 0., 1., 1.))
+                        .overflow_hidden()
+                        .flex_col()
+                        .gap_1()
+                        .children(
+                            tree.into_iter()
+                                .map(|node| render_preview_tree_node(node, false, 0)),
+                        ),
+                )
+                .when(!snapshot.state_vars.is_empty(), |v| {
+                    v.child(
+                        view()
                             .flex_row()
                             .flex_wrap()
                             .gap_1()
-                            .child(each(
-                                move || {
-                                    preview_snapshot()
-                                        .map(|s| {
-                                            s.state_vars.into_iter().enumerate().collect::<Vec<_>>()
-                                        })
-                                        .unwrap_or_default()
-                                },
-                                |(idx, (name, val))| format!("{idx}:{name}:{val}"),
-                                |item, _| {
-                                    let (_, (name, val)) = item.get_untracked();
-                                    let label: SharedString = if val.is_empty() {
-                                        format!("@{name}").into()
-                                    } else {
-                                        format!("@{name} = {val}").into()
-                                    };
-                                    version_badge(label)
-                                },
-                            )),
+                            .child(text(tr("panels.preview_state_vars")).text_size(px(11.)))
+                            .children(snapshot.state_vars.into_iter().map(|(key, value)| {
+                                version_badge(SharedString::from(format!("@{key} = {value}")))
+                            })),
                     )
-            },
-        ))
-        // 按机型匹配比例的圆角设备边框画布
-        .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .items_center()
-                .justify_center()
-                .child(preview_device_frame()),
-        )
-        // 底部解析诊断说明
-        .child(when(
-            move || preview_snapshot().is_some_and(|s| !s.notes.is_empty()),
-            || {
-                text(move || preview_snapshot().map(|s| s.notes).unwrap_or_default())
-                    .w_full()
-                    .min_w(px(0.0))
-                    .text_size(px(11.0))
-                    .line_height(LineHeight::Normal)
-                    .text_color(move || theme().muted_foreground)
-            },
-        ))
-}
-
-fn preview_device_frame() -> impl IntoElement {
-    view()
-        .w(move || px(preview_device().width_pt()))
-        .max_w(relative(1.0))
-        .aspect_ratio(move || preview_device().width_pt() / preview_device().height_pt())
-        .p_2()
-        .rounded(move || px(preview_device().bezel_radius_pt()))
-        .bg(hsla(0.62, 0.14, 0.12, 1.0))
-        .border_2()
-        .border_color(move || theme().border)
-        .shadow_md()
-        .flex_col()
-        .overflow_hidden()
-        .child(
-            view()
-                .flex_1()
-                .w_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .rounded(move || px(preview_device().screen_radius_pt()))
-                .bg(hsla(0.60, 0.16, 0.97, 1.0))
-                .overflow_hidden()
-                .flex_col()
-                // 模拟设备顶部状态栏
-                .child(
-                    view()
-                        .h(px(22.0))
-                        .w_full()
-                        .px_2p5()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .bg(hsla(0.60, 0.14, 0.92, 1.0))
-                        .border_b_1()
-                        .border_color(hsla(0.60, 0.12, 0.84, 1.0))
-                        .child(
-                            text("14:50")
-                                .text_size(px(10.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(hsla(0.58, 0.30, 0.22, 1.0)),
-                        )
-                        .child(when(
-                            move || preview_device() == PreviewDeviceProfile::Phone,
-                            || {
-                                view()
-                                    .w(px(48.0))
-                                    .h(px(9.0))
-                                    .rounded_full()
-                                    .bg(hsla(0.62, 0.16, 0.16, 1.0))
-                            },
-                        ))
-                        .child(
-                            text(move || preview_device().badge_label())
-                                .text_size(px(10.0))
-                                .line_height(LineHeight::Normal)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(hsla(0.58, 0.22, 0.36, 1.0)),
-                        ),
-                )
-                // 可滚动的结构化 ArkUI 组件画布
-                .child(
-                    scroll()
-                        .flex_1()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .child(dynamic(move || {
-                            let snap = preview_snapshot();
-                            match snap {
-                                Some(s) if !s.nodes.is_empty() => {
-                                    let roots = build_preview_tree(&s.nodes);
-                                    view()
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .p_2()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .children(
-                                            roots
-                                                .into_iter()
-                                                .map(|n| render_preview_tree_node(n, false, 0)),
-                                        )
-                                        .into_element()
-                                }
-                                _ => view()
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .p_4()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_2()
-                                    .child(lucide_icon(Lucide::Smartphone, 26.0, || {
-                                        hsla(0.60, 0.15, 0.55, 1.0)
-                                    }))
-                                    .child(
-                                        text(tr("panels.preview_stub_subtitle"))
-                                            .w_full()
-                                            .text_center()
-                                            .text_size(px(13.0))
-                                            .line_height(LineHeight::Normal)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(hsla(0.58, 0.30, 0.20, 1.0)),
-                                    )
-                                    .child(
-                                        text(tr("panels.preview_empty_hint"))
-                                            .w_full()
-                                            .text_center()
-                                            .text_size(px(11.0))
-                                            .line_height(LineHeight::Normal)
-                                            .text_color(hsla(0.58, 0.16, 0.42, 1.0)),
-                                    )
-                                    .into_element(),
-                            }
-                        })),
-                )
-                // 底部导航手势条
-                .child(
-                    view()
-                        .h(px(12.0))
-                        .w_full()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            view()
-                                .w(px(64.0))
-                                .h(px(3.0))
-                                .rounded_full()
-                                .bg(hsla(0.60, 0.15, 0.45, 0.40)),
-                        ),
-                ),
-        )
+                })
+        }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1103,6 +1806,26 @@ fn extract_progress_percent(label: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_zoomed_pixels_and_picks_the_innermost_visible_node() {
+        let project = |x, y| project_point(point(px(x), px(y)), (180., 390.), (1080, 2340));
+        assert_eq!(project(90., 195.), (540, 1170));
+        assert_eq!(project(-1., 500.), (0, 2339));
+        let region = |line, bounds| PreviewRegion {
+            file: "page.ets".into(),
+            line,
+            column: 1,
+            bounds,
+        };
+        let nodes = [
+            region(1, [0., 0., 1080., 2340.]),
+            region(2, [500., 1150., 80., 40.]),
+        ];
+        assert_eq!(hit(&nodes, 540, 1170).unwrap().line, 2);
+        assert_eq!(hit(&nodes, 580, 1170).unwrap().line, 1);
+        assert!(hit(&nodes, 1080, 150).is_none());
+    }
 
     #[test]
     fn reconstructs_nested_preview_tree_from_flat_depth_nodes() {

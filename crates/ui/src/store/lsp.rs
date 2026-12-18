@@ -313,14 +313,6 @@ pub fn lookup_definition_async(
     );
 }
 
-fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
-    state().with(|s| {
-        s.active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
-    })
-}
-
 fn is_symbol_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }

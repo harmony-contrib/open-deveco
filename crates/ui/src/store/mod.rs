@@ -295,6 +295,8 @@ pub(super) struct IdeState {
     show_bottom_panel: bool,
     maximized_bottom_tab: Option<BottomTab>,
     selected_module: SharedString,
+    products: Vec<open_deveco_core::ProductSigning>,
+    product: String,
     selected_target: BuildTarget,
     devices: Vec<DeviceInfo>,
     devices_refreshing: bool,
@@ -369,6 +371,7 @@ pub(super) struct IdeState {
     sdk_mirror_url: String,
     sdk_proxy_url: String,
     sdk_active_version: Option<String>,
+    preview_watched: bool,
 }
 
 pub(super) enum BuildJobKind {
@@ -562,6 +565,8 @@ impl Default for IdeState {
             show_bottom_panel: false,
             maximized_bottom_tab: None,
             selected_module: "entry | default".into(),
+            products: Vec::new(),
+            product: "default".into(),
             selected_target: BuildTarget::Hap,
             devices: Vec::new(),
             devices_refreshing: false,
@@ -636,6 +641,7 @@ impl Default for IdeState {
             sdk_mirror_url: String::new(),
             sdk_proxy_url: String::new(),
             sdk_active_version: None,
+            preview_watched: false,
         }
     }
 }

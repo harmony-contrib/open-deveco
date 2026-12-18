@@ -20,6 +20,7 @@ pub struct PreviewNode {
 /// ArkUI Previewer 实时解析快照。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PreviewSnapshot {
+    pub targets: Vec<super::PreviewTarget>,
     pub entry_file: PathBuf,
     pub component_name: String,
     pub state_vars: Vec<(String, String)>,
