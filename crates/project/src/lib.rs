@@ -218,6 +218,26 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
+        self.db.load_keymap()
+    }
+    fn save_keymap(&self, settings: &open_deveco_core::KeymapSettings) -> CoreResult<()> {
+        self.db.save_keymap(settings)
+    }
+    fn load_workspace_session(
+        &self,
+        root: &Path,
+    ) -> CoreResult<Option<open_deveco_core::WorkspaceSession>> {
+        self.db.load_workspace_session(root)
+    }
+    fn save_workspace_session(
+        &self,
+        root: &Path,
+        session: &open_deveco_core::WorkspaceSession,
+    ) -> CoreResult<()> {
+        self.db.save_workspace_session(root, session)
+    }
+
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
         self.db.load_ui_locale().inspect_err(|err| {
             log::warn!("Failed to read ui.locale from SQLite: {err}");
@@ -632,6 +652,63 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_proj_{tag}_{uniq}_{seq}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn workspace_sessions_are_isolated_and_keymap_is_shared() {
+        use open_deveco_core::{
+            KeymapPreset, KeymapSettings, WorkspacePanel, WorkspaceSession, WorkspaceSplit,
+            WorkspaceTab,
+        };
+        let dir = temp_test_dir("workbench");
+        let db = dir.join("history.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        let first = dir.join("one");
+        let second = dir.join("two");
+        fs::create_dir(&first).unwrap();
+        let path = PathBuf::from("entry/src/演示.ets");
+        let session = WorkspaceSession {
+            tabs: vec![WorkspaceTab {
+                path: path.clone(),
+                pinned: true,
+            }],
+            active: Some(path.clone()),
+            cursor: Some((18, 3)),
+            split: Some((WorkspaceSplit::Down, path)),
+            split_ratio: Some(0.4),
+            left: WorkspacePanel {
+                visible: true,
+                tab: "tabs.project".to_owned(),
+                size: Some(273.),
+            },
+            ..Default::default()
+        };
+        project.save_workspace_session(&first, &session).unwrap();
+        let mut bindings = KeymapSettings {
+            preset: KeymapPreset::VsCode,
+            ..Default::default()
+        };
+        bindings
+            .overrides
+            .entry(bindings.preset)
+            .or_default()
+            .insert("build".into(), "mod+shift+b".into());
+        project.save_keymap(&bindings).unwrap();
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(
+            reopened.load_workspace_session(&first.join(".")).unwrap(),
+            Some(session)
+        );
+        assert_eq!(reopened.load_workspace_session(&second).unwrap(), None);
+        assert_eq!(reopened.load_keymap().unwrap(), bindings);
+        reopened
+            .save_workspace_session(&first, &WorkspaceSession::default())
+            .unwrap();
+        assert_eq!(
+            reopened.load_workspace_session(&first).unwrap(),
+            Some(WorkspaceSession::default())
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

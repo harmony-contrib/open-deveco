@@ -17,6 +17,11 @@ use super::{
 
 const PALETTE: &str = "commandPalette";
 
+pub(crate) fn open_everywhere() {
+    show(Some(Page::Everywhere));
+    store::set_workspace_symbol_query(String::new());
+}
+
 pub(crate) fn open_palette() {
     show(Some(Page::Palette));
 }
@@ -304,11 +309,14 @@ fn acceptable_shortcut(key: &str, apple: bool) -> Option<Keystroke> {
 }
 
 pub(crate) fn bind_shortcuts() {
-    crate::bind_main_shortcut("mod+shift+p", open_palette);
+    crate::workbench::bind(false);
     // NSH unbinds handlers as their owner is disposed. Refreshing the
     // catalog disposes the previous effect before installing its new keys.
     effect(move || {
-        let mut used = Vec::new();
+        let mut used: Vec<_> = crate::workbench::bindings()
+            .into_iter()
+            .map(|(_, _, stroke)| stroke)
+            .collect();
         for command in &catalog().commands {
             let key = &command.keybinding;
             let Some(shortcut) = acceptable_shortcut(key, apple_keys()) else {

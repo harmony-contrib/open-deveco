@@ -6,8 +6,9 @@ use crate::store::{self, SettingsPage};
 use nsh_base::{button, theme};
 use nsh_core::{LineHeight, prelude::*};
 
-const PAGES: [SettingsPage; 5] = [
+const PAGES: [SettingsPage; 6] = [
     SettingsPage::Appearance,
+    SettingsPage::Keymap,
     SettingsPage::Plugins,
     SettingsPage::Toolchains,
     SettingsPage::Sdk,
@@ -17,6 +18,7 @@ const PAGES: [SettingsPage; 5] = [
 fn label(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::Appearance => "settings.appearance",
+        SettingsPage::Keymap => "workbench.keymap",
         SettingsPage::Plugins => "plugins.title",
         SettingsPage::Toolchains => "welcome.toolchain_title",
         SettingsPage::Sdk => "settings.sdk_manager",
@@ -35,6 +37,7 @@ fn matches_page(page: SettingsPage, query: &str) -> bool {
             nsh_core::t!("plugins.colors"),
             nsh_core::t!("welcome.language_title")
         ),
+        SettingsPage::Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵".to_owned(),
         SettingsPage::Plugins => format!(
             "plugin wasm {} {}",
             nsh_core::t!("plugins.install"),
@@ -56,6 +59,7 @@ fn item(page: SettingsPage) -> impl IntoElement {
     let selected = move || store::settings_page() == page;
     let icon = match page {
         SettingsPage::Appearance => Lucide::Palette,
+        SettingsPage::Keymap => Lucide::Settings,
         SettingsPage::Plugins => Lucide::Puzzle,
         SettingsPage::Toolchains => Lucide::Wrench,
         SettingsPage::Sdk => Lucide::Package,

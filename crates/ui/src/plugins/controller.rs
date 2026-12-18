@@ -32,6 +32,7 @@ impl Default for Host {
 #[derive(Clone, PartialEq)]
 pub(super) enum Page {
     Palette,
+    Everywhere,
     Picker {
         provider: String,
         title: String,
@@ -118,6 +119,9 @@ pub(crate) fn open_manager() {
 }
 
 pub(super) fn show(page: Option<Page>) {
+    if super::everywhere_open() {
+        crate::store::close_workspace_symbol_modal();
+    }
     ui_state().update(|state| {
         state.revision += 1;
         state.running = false;

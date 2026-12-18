@@ -328,6 +328,10 @@ fn settings_window_content() -> impl IntoElement {
                             || page(appearance()),
                         ))
                         .child(when(
+                            || store::settings_page() == SettingsPage::Keymap,
+                            crate::workbench::settings_page,
+                        ))
+                        .child(when(
                             || store::settings_page() == SettingsPage::Plugins,
                             || page(crate::plugins::settings_plugins()),
                         ))

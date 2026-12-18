@@ -997,7 +997,7 @@ pub(super) fn update_plugin_inventory() {
                 if state().with(|s| {
                     s.screen == AppScreen::Workspace
                         && s.project.root == root
-                        && s.show_workspace_symbol_modal
+                        && (s.show_workspace_symbol_modal || crate::plugins::everywhere_open())
                 }) {
                     set_workspace_symbol_query(workspace_symbol_query());
                 }
@@ -1027,12 +1027,23 @@ pub fn set_workspace_symbol_query(query: String) {
         s.workspace_symbol_query = query.clone();
     });
     let worker_query = query.clone();
+    let fuzzy = crate::plugins::everywhere_open();
     Query::Workspace.schedule(
         move |_, _| {
-            services
+            let symbols = services
                 .lsp
                 .workspace_symbols(&worker_query)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            // A provider may implement only substring matching. Its full inventory
+            // lets Search Everywhere match initials without changing Go to Symbol.
+            if fuzzy && symbols.is_empty() && !worker_query.is_empty() {
+                services
+                    .lsp
+                    .workspace_symbols("")
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(symbols)
+            }
         },
         move |result| {
             if app_services().plugins.catalog().generation != generation {
@@ -1040,7 +1051,7 @@ pub fn set_workspace_symbol_query(query: String) {
             }
             state().update(|s| {
                 if s.screen != AppScreen::Workspace
-                    || !s.show_workspace_symbol_modal
+                    || !(s.show_workspace_symbol_modal || crate::plugins::everywhere_open())
                     || s.project.root != root
                     || s.workspace_symbol_query != query
                 {

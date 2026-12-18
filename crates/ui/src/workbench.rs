@@ -1,0 +1,377 @@
+//! Shared command IDs, availability and key bindings for menus, settings and search.
+use crate::{
+    LanguageOption, plugins,
+    services::app_services,
+    store::{self, BottomTab, LeftToolTab, RightPanelTab, SettingsPage, SplitDirection},
+};
+use nsh_core::{keymap::Keystroke, prelude::*};
+use open_deveco_core::{KeymapPreset, KeymapSettings};
+
+mod keymap;
+pub(crate) use keymap::settings_page;
+
+pub(crate) struct Action {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub enabled: fn() -> bool,
+    pub run: fn(),
+    deveco: &'static str,
+    vscode: &'static str,
+}
+
+fn document() -> bool {
+    store::active_file_index().is_some()
+}
+fn idle() -> bool {
+    !store::build_busy()
+}
+fn always() -> bool {
+    true
+}
+
+pub(crate) fn definition() {
+    let (line, col) = store::editor_cursor_pos();
+    store::lookup_definition_async(line.saturating_sub(1), col.saturating_sub(1), true, |_| {});
+}
+
+fn split(direction: SplitDirection) {
+    if let Some(index) = store::active_file_index() {
+        store::split_tab(index, direction);
+    }
+}
+
+macro_rules! actions {
+    ($($group:literal { $($id:literal, $deveco:literal, $vscode:literal, $enabled:expr, $run:expr;)* })*) => {
+        pub(crate) const ACTIONS: &[Action] = &[$($(Action {id:$id,group:$group,deveco:$deveco,vscode:$vscode,enabled:$enabled,run:$run},)*)*];
+    };
+}
+
+// IDs are stable locale keys, independent of the current language.
+actions! {
+    "menu.navigate" {
+        "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
+        "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
+        "workbench.definition", "mod+b", "f12", document, definition;
+        "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
+        "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
+        "explorer.locate_file", "", "", document, store::locate_active_file;
+    }
+    "menu.file" {
+        "menu.new_project", "", "", always, store::open_new_project_modal;
+        "menu.open_project", "mod+o", "mod+o", always, store::open_project_dialog;
+        "menu.save_file", "mod+s", "mod+s", document, store::save_active_file;
+        "editor.close_tab", "ctrl+f4", "mod+w", document, store::close_active_tab;
+        "menu.back_welcome", "", "", always, store::back_to_welcome;
+        "menu.settings", "ctrl+alt+s", "mod+,", always, store::open_preferences;
+    }
+    "menu.edit" {
+        "lookup.find", "mod+f", "mod+f", document, || crate::editor::find::open(false);
+        "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
+        "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
+        "lookup.files", "mod+shift+r", "mod+shift+h", always, crate::workspace::replace_in_files;
+    }
+    "menu.code" {
+        "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
+        "menu.code_lint", "", "", document, store::trigger_lint;
+        "inspection.inspect", "", "", always, store::inspection::start;
+        "inspection.fix", "", "", document, store::inspection::fix_current;
+        "modals.code_actions_title", "alt+enter", "mod+.", document, store::request_code_actions_at_cursor;
+        "modals.rename_symbol_title", "shift+f6", "f2", document, store::begin_rename_symbol_at_cursor;
+    }
+    "menu.view" {
+        "tabs.project", "alt+1", "mod+shift+e", always, || store::select_left_stripe_tab(LeftToolTab::Project);
+        "tabs.terminal", "alt+f12", "ctrl+`", always, || store::select_bottom_stripe_tab(BottomTab::Terminal);
+        "tabs.structure", "alt+7", "", always, || store::select_left_stripe_tab(LeftToolTab::Structure);
+        "tabs.resource", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Resource);
+        "tabs.search", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Search);
+        "tabs.build", "", "", always, || store::select_bottom_stripe_tab(BottomTab::BuildOutput);
+        "tabs.debug", "alt+5", "mod+shift+d", always, || store::select_bottom_stripe_tab(BottomTab::Debug);
+        "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
+        "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
+        "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
+        "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
+        "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
+        "device_tools.files", "", "", always, crate::windows::device::open_files;
+        "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
+        "tabs.problems", "", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
+        "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
+        "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;
+        "menu.toggle_right_panel", "", "", always, store::toggle_right_panel;
+        "explorer.refresh", "", "", always, store::refresh_workspace_tree;
+        "editor.split_right", "", "mod+\\", document, || split(SplitDirection::Right);
+        "editor.split_down", "", "", document, || split(SplitDirection::Down);
+        "editor.close_split", "", "", || store::split_mode().is_some(), store::close_split;
+        "vcs.open", "mod+9", "", always, plugins::vcs::graph::toggle;
+        "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;
+    }
+    "menu.build" {
+        "menu.sync_project", "mod+alt+y", "mod+shift+y", idle, store::trigger_sync;
+        "menu.build_target", "ctrl+f9", "mod+shift+b", idle, store::trigger_build;
+        "run_config.clean", "", "", idle, store::clean;
+        "run_config.rebuild", "", "", idle, store::rebuild;
+        "panels.build_cancel", "", "", store::can_cancel, store::cancel_active_build;
+    }
+    "menu.run" {
+        "toolbar.run", "shift+f10", "ctrl+f5", idle, store::trigger_run;
+        "toolbar.debug", "shift+f9", "f5", || idle() && !store::debug_active(), store::trigger_debug;
+        "run_config.edit", "", "", always, store::configurations::open;
+        "panels.debug_stop", "ctrl+f2", "shift+f5", store::can_stop_debugging, store::stop_debugging;
+        "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
+        "panels.debug_step_into", "f7", "f11", store::can_resume, store::debug_step_into;
+        "panels.debug_step_out", "shift+f8", "shift+f11", store::can_resume, store::debug_step_out;
+        "debugger.resume", "f9", "", store::can_resume, store::debug_continue;
+        "panels.debug_pause", "", "f6", store::can_pause, store::debug_pause;
+        "debugger.line", "mod+f8", "f9", document, crate::windows::breakpoints::toggle;
+        "debugger.toggle", "", "", document, crate::windows::breakpoints::toggle_enabled;
+        "debugger.view", "mod+shift+f8", "", always, crate::windows::breakpoints::open;
+        "debugger.apply", "", "", store::can_reload, store::apply_changes;
+        "attach.menu", "", "", || idle() && !store::debug_active(), crate::windows::attach::open;
+        "testing.run_all", "", "", store::testing::can_run, store::testing::run_all;
+        "testing.rerun", "", "", store::testing::can_rerun, store::testing::rerun_failed;
+        "testing.with_coverage", "", "", store::testing::can_cover, store::testing::run_coverage;
+    }
+    "menu.tools" {
+        "menu.open_device_manager", "", "", always, store::open_device_window;
+        "menu.refresh_devices", "", "", always, store::refresh_devices;
+        "menu.open_ohpm", "", "", always, store::open_ohpm_window;
+    }
+    "menu.settings" {
+        "settings.appearance", "", "", always, store::open_preferences;
+        "workbench.keymap", "", "", always, || store::select_settings_page(SettingsPage::Keymap);
+        "plugins.title", "", "", always, store::open_plugin_settings;
+        "welcome.toolchain_title", "", "", always, store::open_toolchain_settings;
+        "settings.sdk_manager", "", "", always, store::open_sdk_settings;
+        "settings.logging", "", "", always, || store::select_settings_page(SettingsPage::Logging);
+    }
+    "welcome.language_title" {
+        "workbench.zh_cn", "", "", always, || store::set_ui_language(LanguageOption::ZhCn);
+        "workbench.zh_tw", "", "", always, || store::set_ui_language(LanguageOption::ZhTw);
+        "workbench.en", "", "", always, || store::set_ui_language(LanguageOption::En);
+        "workbench.ru", "", "", always, || store::set_ui_language(LanguageOption::Ru);
+    }
+}
+
+impl Action {
+    fn default_key(&self, preset: KeymapPreset, apple: bool) -> &'static str {
+        if preset == KeymapPreset::VsCode {
+            // F11 belongs to fullscreen on desktop hosts outside macOS.
+            if !apple && self.id == "panels.debug_step_into" {
+                return "alt+f11";
+            }
+            return self.vscode;
+        }
+        if apple {
+            match self.id {
+                "toolbar.run" => "ctrl+r",
+                "toolbar.debug" => "ctrl+d",
+                "tabs.project" => "mod+1",
+                "editor.close_tab" => "mod+w",
+                "menu.code_format" => "mod+alt+l",
+                "menu.build_target" => "mod+f9",
+                "menu.settings" => "mod+,",
+                "modals.workspace_symbol_title" => "mod+alt+o",
+                "tabs.structure" => "mod+7",
+                "tabs.debug" => "mod+5",
+                _ => self.deveco,
+            }
+        } else {
+            self.deveco
+        }
+    }
+
+    fn keys<'a>(&self, prefs: &'a KeymapSettings, apple: bool) -> Vec<&'a str> {
+        if let Some(override_key) = prefs
+            .overrides
+            .get(&prefs.preset)
+            .and_then(|map| map.get(self.id))
+        {
+            return if override_key.is_empty() {
+                Vec::new()
+            } else {
+                vec![override_key]
+            };
+        }
+        let key = self.default_key(prefs.preset, apple);
+        let mut keys = Vec::new();
+        if !key.is_empty() {
+            keys.push(key);
+        }
+        // Preserve the original workbench accelerators until explicitly overridden.
+        if prefs.preset == KeymapPreset::DevEco {
+            match self.id {
+                "editor.close_tab" if apple => keys.push("ctrl+f4"),
+                "menu.code_format" if apple => keys.push("ctrl+alt+l"),
+                "tabs.project" if !apple => keys.push("mod+1"),
+                "menu.references" => keys.push("shift+f12"),
+                "modals.workspace_symbol_title" => keys.push("ctrl+shift+o"),
+                "menu.settings" if !apple => keys.push("mod+,"),
+                "workbench.commands" => keys.push("mod+shift+a"),
+                "modals.rename_symbol_title" => keys.push("f2"),
+                "lookup.find" if apple => keys.push("ctrl+f"),
+                "lookup.replace" => keys.push("ctrl+h"),
+                "lookup.files" => keys.push("ctrl+shift+h"),
+                _ => {}
+            }
+        }
+        keys
+    }
+}
+
+#[derive(Clone)]
+struct Preferences(KeymapSettings);
+impl Default for Preferences {
+    fn default() -> Self {
+        Self(app_services().project.load_keymap().unwrap_or_else(|err| {
+            log::error!("Failed to load keymap: {err}");
+            KeymapSettings::default()
+        }))
+    }
+}
+
+pub(crate) fn settings() -> KeymapSettings {
+    global::<Preferences>().get().0
+}
+
+pub(crate) fn shortcut(id: &str) -> Option<String> {
+    let prefs = settings();
+    ACTIONS
+        .iter()
+        .find(|a| a.id == id)?
+        .keys(&prefs, apple_keys())
+        .first()
+        .filter(|k| {
+            Keystroke::parse_with(k, apple_keys()).is_ok_and(|s| s.reserved(os()).is_none())
+        })
+        .map(|k| k.to_string())
+}
+
+pub(crate) fn bindings() -> Vec<(&'static Action, String, Keystroke)> {
+    let prefs = settings();
+    let mut out = Vec::new();
+    for action in ACTIONS {
+        for key in action.keys(&prefs, apple_keys()) {
+            if let Ok(stroke) = Keystroke::parse_with(key, apple_keys())
+                && stroke.reserved(os()).is_none()
+            {
+                out.push((action, key.to_owned(), stroke));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn bind(welcome: bool) {
+    // Each effect owns its bindings. A preset change disposes the old ones first.
+    effect(move || {
+        for (action, key, _) in bindings() {
+            if !welcome || matches!(action.id, "menu.settings" | "menu.open_project") {
+                crate::bind_main_shortcut(&key, move || {
+                    if (action.enabled)() {
+                        (action.run)()
+                    }
+                });
+            }
+        }
+    });
+}
+
+use nsh_core::keymap::Modifiers;
+use std::time::{Duration, Instant};
+
+#[derive(Default, Copy, Clone, PartialEq)]
+pub(crate) struct DoubleShift {
+    down: bool,
+    first: Option<Instant>,
+}
+
+impl DoubleShift {
+    fn transition(&mut self, m: Modifiers, chord: bool, now: Instant) -> bool {
+        let pressed = m.shift && !self.down;
+        self.down = m.shift;
+        if chord || m.ctrl || m.cmd || m.alt {
+            self.first = None;
+        } else if pressed {
+            if self
+                .first
+                .take()
+                .is_some_and(|first| now.duration_since(first) <= Duration::from_millis(400))
+            {
+                return true;
+            }
+            self.first = Some(now);
+        }
+        false
+    }
+}
+
+pub(crate) fn key(state: Signal<DoubleShift>, e: &nsh_core::KeyEvent) {
+    modifiers(
+        state,
+        e.modifiers,
+        e.key.as_ref() != "Shift" || e.cancelled || e.is_composing,
+    );
+}
+
+// Some desktop hosts deliver modifier-only transitions via pointer events
+// even when the pointer has not moved. Deduplicate them with hardware keys.
+pub(crate) fn modifiers(state: Signal<DoubleShift>, m: Modifiers, chord: bool) {
+    let mut tap = state.get_untracked();
+    if tap.down == m.shift && tap.first.is_none() {
+        return;
+    }
+    let open = tap.transition(m, chord || crate::modals::is_open(), Instant::now());
+    state.set(tap);
+    if open {
+        plugins::open_everywhere()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn presets_have_no_duplicate_or_invalid_shortcuts() {
+        for preset in [KeymapPreset::DevEco, KeymapPreset::VsCode] {
+            for apple in [false, true] {
+                let prefs = KeymapSettings {
+                    preset,
+                    ..Default::default()
+                };
+                let mut seen = Vec::new();
+                for action in ACTIONS {
+                    for key in action.keys(&prefs, apple) {
+                        let stroke = Keystroke::parse_with(key, apple).unwrap();
+                        assert!(!seen.contains(&stroke), "{preset:?} {key} {}", action.id);
+                        seen.push(stroke);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn double_shift_ignores_repeats_chords_and_slow_presses() {
+        let start = Instant::now();
+        let mut state = DoubleShift::default();
+        let mut event = |ms, shift, chord| {
+            state.transition(
+                Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                chord,
+                start + Duration::from_millis(ms),
+            )
+        };
+        assert!(!event(0, true, false));
+        assert!(!event(10, true, false));
+        assert!(!event(20, false, false));
+        assert!(!event(500, true, false));
+        assert!(!event(510, true, true));
+        assert!(!event(520, false, false));
+        assert!(!event(530, true, false));
+        assert!(!event(540, false, false));
+        assert!(event(550, true, false));
+    }
+}

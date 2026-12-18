@@ -11,6 +11,40 @@ pub fn current_screen() -> AppScreen {
     state().with(|s| s.screen)
 }
 
+pub(crate) fn search_files() -> Vec<(String, PathBuf)> {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .map(|f| (f.path.to_string(), f.full_path.clone()))
+            .collect()
+    })
+}
+
+pub(crate) fn search_file_index(path: &Path) -> Option<usize> {
+    state().with_untracked(|s| s.files.iter().position(|f| f.full_path == path))
+}
+
+pub(crate) fn request_search_text(
+    query: String,
+    limit: usize,
+    finish: impl FnOnce(Result<Vec<WorkspaceSearchMatch>, String>) + 'static,
+) {
+    let project = app_services().project;
+    let root = state().with_untracked(|s| s.project.root.clone());
+    super::requests::Query::SearchText.schedule(
+        move |_, _| {
+            project
+                .search_workspace_text(&root, &query, false, limit)
+                .map_err(|error| error.to_string())
+        },
+        finish,
+    );
+}
+
+pub(crate) fn cancel_search_text() {
+    super::requests::Query::SearchText.cancel();
+}
+
 pub fn project_name() -> SharedString {
     state().with(|s| s.project.name.clone().into())
 }
@@ -233,16 +267,24 @@ fn open_folders(paths: Vec<PathBuf>) {
     super::inspection::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
-    let initial_file_idx = pick_initial_file_index(&files);
-    let mut open_tabs = Vec::new();
-    let mut active_file_index = None;
+    let session = services
+        .project
+        .load_workspace_session(&project.root)
+        .unwrap_or_else(|e| {
+            log::warn!("Failed to load workspace session: {e}");
+            None
+        });
+    let (mut open_tabs, mut active_file_index) =
+        super::session::open_tabs(&services, &project.root, &mut files, session.as_ref());
     let mut initial_log = format!(
         "[project] Opened {} ({} entries)",
         project.root.display(),
         tree_nodes.len()
     );
 
-    if let Some(idx) = initial_file_idx
+    if open_tabs.is_empty()
+        && !session.as_ref().is_some_and(|s| s.tabs.is_empty())
+        && let Some(idx) = pick_initial_file_index(&files)
         && let Some(entry) = files.get_mut(idx)
     {
         match services.project.read_project_file(&entry.full_path) {
@@ -362,8 +404,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         if s.active_bottom_tab == BottomTab::Git {
             s.active_bottom_tab = BottomTab::BuildOutput;
         }
-        s.editor_cursor_line = 1;
-        s.editor_cursor_col = 1;
+        super::session::restore_layout(s, session.as_ref());
         s.show_new_project_modal = false;
         s.show_clone_repo_modal = false;
         s.local_history_modal = None;
@@ -614,6 +655,7 @@ pub fn close_clone_repo_modal() {
 }
 
 fn release_workspace_documents(services: &AppServices) {
+    super::session::save();
     crate::windows::signing::close();
     if super::build_busy() {
         super::cancel_active_build();

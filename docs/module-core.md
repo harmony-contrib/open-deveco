@@ -13,6 +13,14 @@
 - `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
 - `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
 
+## 工作台设置和会话
+
+[工作台模型](../crates/core/src/workbench.rs) 与 `ProjectService` 一起从 `open_deveco_core` 导出。
+
+- `load_keymap()` 和 `save_keymap(&KeymapSettings)` 管理全局预设 `DevEco`、`VsCode` 和分预设的命令 ID 映射。缺少覆盖项时使用预设绑定，空字符串表示移除快捷键。
+- `load_workspace_session(root)` 和 `save_workspace_session(root, &WorkspaceSession)` 记录有序标签、固定状态、活动文件、从 1 开始的行列、分屏目标及比例，以及三个工具区的显示状态、选中标签和逻辑点尺寸。
+- `ProjectService` 的默认读取方法返回默认键位和空缺的会话，未实现的保存方法返回 `CoreError::NotImplemented`。
+
 ## 工程变体与增量创建
 
 `ProjectInfo.products` 保存 `Vec<ProductInfo>`。通过 `name` 选取产品后，可读 `signing_config`、`bundle_name`、`compile_sdk_version`、`compatible_sdk_version` 与 `runtime_os`。SDK 的数值和字符串统一以字符串表示。`ModuleInfo.targets` 改用 `Vec<ModuleTargetInfo>`，调用 `target.applies_to(product_name)` 判断可用性，空映射适用于全部产品。插件接口继续提供目标名称和首个适用产品的 SDK。

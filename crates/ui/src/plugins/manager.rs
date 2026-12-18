@@ -319,7 +319,9 @@ fn tool_panel(provider: &str, id: &str, content: &Value) -> AnyElement {
 
 fn title_key() -> &'static str {
     ui_state().with(|w| match &w.page {
-        Some(Page::Palette | Page::Picker { .. }) | None => "plugins.commands",
+        Some(Page::Palette) => "workbench.commands",
+        Some(Page::Everywhere) => "workbench.everywhere",
+        Some(Page::Picker { .. }) | None => "plugins.commands",
         Some(Page::Panel { .. }) => "plugins.output",
     })
 }
@@ -338,43 +340,55 @@ fn content() -> impl IntoElement {
         .bg(|| theme().background)
         .text_color(|| theme().foreground)
         .child(window_title_bar(
-            Lucide::Puzzle,
+            if matches!(page.get(), Some(Page::Palette | Page::Everywhere)) {
+                Lucide::Search
+            } else {
+                Lucide::Puzzle
+            },
             || SharedString::from(nsh_core::t!(title_key())),
             None,
         ))
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .child(dynamic(move || {
-                    page.with(|page| match page {
-                        Some(Page::Palette) => palette(None).into_element(),
-                        Some(Page::Picker {
-                            provider, title, ..
-                        }) => palette(Some((provider, title))).into_element(),
-                        Some(Page::Panel {
-                            provider,
-                            id,
-                            content,
-                        }) => tool_panel(provider, id, content),
-                        None => view().into_element(),
-                    })
-                })),
-        )
-        .child(
-            view()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .bg(|| theme().sidebar)
-                .border_t_1()
-                .border_color(|| theme().border)
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.))),
-        )
+        .child(dynamic(move || {
+            page.with(|page| match page {
+                Some(Page::Palette) => super::search::palette(false).into_element(),
+                Some(Page::Everywhere) => super::search::palette(true).into_element(),
+                Some(Page::Picker {
+                    provider, title, ..
+                }) => scroll()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(palette(Some((provider, title))))
+                    .into_element(),
+                Some(Page::Panel {
+                    provider,
+                    id,
+                    content,
+                }) => scroll()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(tool_panel(provider, id, content))
+                    .into_element(),
+                None => view().into_element(),
+            })
+        }))
+        .child(when(
+            move || !matches!(page.get(), Some(Page::Everywhere)),
+            || {
+                view()
+                    .w_full()
+                    .px_4()
+                    .py_2p5()
+                    .bg(|| theme().sidebar)
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.)))
+            },
+        ))
 }
 
 pub(crate) fn dialog_open() -> bool {
