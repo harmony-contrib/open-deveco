@@ -228,6 +228,29 @@ impl LspManager {
         dirs
     }
 
+    pub(super) fn workspace_root_snapshot(&self) -> Option<PathBuf> {
+        self.workspace_root
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub(super) fn sdk_root_snapshot(&self) -> Option<PathBuf> {
+        let settings = self
+            .sidecars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .clone();
+        settings
+            .sdk_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+    }
+
     pub(super) fn resources_snapshot(&self) -> Vec<ResourceEntry> {
         self.resources
             .read()
