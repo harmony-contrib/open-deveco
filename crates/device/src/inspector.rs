@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 use open_deveco_core::{
     CoreError, CoreResult, FaultLogSummary, ToolchainSettings, UiInspectorNode,
+    UiInspectorSnapshot, UiRect,
 };
 
 use crate::hdc;
 
 const DEVICE_LAYOUT_PATH: &str = "/data/local/tmp/opendeveco_layout.json";
+const DEVICE_SCREEN_PATH: &str = "/data/local/tmp/opendeveco_screen.jpeg";
 const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
 const MAX_JSON_DEPTH: usize = 2048;
 const MAX_INSPECTOR_DEPTH: usize = 128;
@@ -604,6 +606,7 @@ fn flatten_uitest_node(
     );
     let text = lookup_text(&raw_vals, &["text"]);
     let bounds = lookup_text(&raw_vals, &["bounds", "origBounds"]);
+    let rect = UiRect::parse(&bounds);
     let clickable = raw_vals
         .get("clickable")
         .and_then(|v| parse_bool_value(v))
@@ -619,6 +622,7 @@ fn flatten_uitest_node(
         widget_type,
         text,
         bounds,
+        rect,
         clickable,
         visible,
         depth,
@@ -678,6 +682,112 @@ pub fn parse_uitest_layout_json(raw: &str) -> CoreResult<Vec<UiInspectorNode>> {
     Ok(out)
 }
 
+/// Parse a `bounds` string such as `[x1,y1][x2,y2]` into a pixel rectangle.
+pub fn parse_bounds(bounds: &str) -> Option<UiRect> {
+    UiRect::parse(bounds)
+}
+
+/// Return the index of the deepest visible node containing `(x, y)`.
+pub fn hit_test_ui_layout(nodes: &[UiInspectorNode], x: i32, y: i32) -> Option<usize> {
+    open_deveco_core::hit_test_ui_nodes(nodes, x, y)
+}
+
+fn monotonic_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// Pull a device screenshot into memory, normalized to PNG bytes with its
+/// pixel dimensions. The device-side temporary file is always removed.
+fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec<u8>, u32, u32)> {
+    let dir = tempfile::tempdir().map_err(|err| {
+        CoreError::ProcessFailed(format!("failed to create screenshot temp dir: {err}"))
+    })?;
+    let local = dir.path().join("screen.jpeg");
+
+    log::info!("Capturing device screenshot on '{}'", device_id);
+    let capture = hdc::exec_hdc_shell(
+        hdc,
+        device_id,
+        &["snapshot_display", "-f", DEVICE_SCREEN_PATH],
+        true,
+    );
+    if let Err(err) = capture {
+        let _ = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", DEVICE_SCREEN_PATH], false);
+        return Err(CoreError::ProcessFailed(format!(
+            "snapshot_display failed on device '{device_id}': {err}"
+        )));
+    }
+
+    let recv = hdc::exec_hdc_raw(
+        hdc,
+        device_id,
+        &["file", "recv", DEVICE_SCREEN_PATH, &local.to_string_lossy()],
+    );
+    let _ = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", DEVICE_SCREEN_PATH], false);
+    recv?;
+
+    let raw = std::fs::read(&local).map_err(|err| {
+        CoreError::ProcessFailed(format!(
+            "failed to read received screenshot {}: {err}",
+            local.display()
+        ))
+    })?;
+    if raw.is_empty() {
+        return Err(CoreError::ProcessFailed(format!(
+            "snapshot_display produced an empty file at {DEVICE_SCREEN_PATH}"
+        )));
+    }
+
+    let decoded = image::load_from_memory(&raw).map_err(|err| {
+        CoreError::ProcessFailed(format!(
+            "failed to decode screenshot from device '{device_id}': {err}"
+        ))
+    })?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let mut png = Vec::new();
+    decoded
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|err| {
+            CoreError::ProcessFailed(format!(
+                "failed to encode screenshot PNG for device '{device_id}': {err}"
+            ))
+        })?;
+    Ok((png, width, height))
+}
+
+/// Capture the layout tree and a device screenshot as one snapshot.
+pub fn capture_ui_inspector(
+    toolchain: &ToolchainSettings,
+    device_id: &str,
+) -> CoreResult<UiInspectorSnapshot> {
+    let hdc = hdc::resolve_hdc(toolchain)?;
+    let nodes = dump_ui_layout_with_hdc(&hdc, device_id)?;
+    // A device screenshot is supplementary: keep the layout tree usable when
+    // snapshot_display is unavailable or decoding fails.
+    let (screenshot_png, width, height) = match capture_screenshot(&hdc, device_id) {
+        Ok((png, width, height)) => (Some(png), width, height),
+        Err(err) => {
+            log::warn!("UI inspector screenshot unavailable on '{device_id}': {err}");
+            let (width, height) = nodes
+                .first()
+                .and_then(|node| node.rect)
+                .map(|rect| (rect.right.max(0) as u32, rect.bottom.max(0) as u32))
+                .unwrap_or((0, 0));
+            (None, width, height)
+        }
+    };
+    Ok(UiInspectorSnapshot {
+        nodes,
+        screenshot_png,
+        screen_width: width,
+        screen_height: height,
+        captured_at_ms: monotonic_millis(),
+    })
+}
+
 /// 调用 `hdc [-t <id>] shell uitest dumpLayout -p /data/local/tmp/opendeveco_layout.json`
 /// 并读取解析设备当前页面的 ArkUI 布局节点树。
 pub fn dump_ui_layout(
@@ -685,19 +795,25 @@ pub fn dump_ui_layout(
     device_id: &str,
 ) -> CoreResult<Vec<UiInspectorNode>> {
     let hdc = hdc::resolve_hdc(toolchain)?;
+    dump_ui_layout_with_hdc(&hdc, device_id)
+}
 
+fn dump_ui_layout_with_hdc(
+    hdc: &std::path::Path,
+    device_id: &str,
+) -> CoreResult<Vec<UiInspectorNode>> {
     log::info!(
         "Dumping ArkUI layout on device '{}' via uitest dumpLayout",
         device_id
     );
     let _ = hdc::exec_hdc_shell(
-        &hdc,
+        hdc,
         device_id,
         &["uitest", "dumpLayout", "-p", DEVICE_LAYOUT_PATH],
         true,
     )?;
 
-    let raw = hdc::exec_hdc_shell(&hdc, device_id, &["cat", DEVICE_LAYOUT_PATH], false)?;
+    let raw = hdc::exec_hdc_shell(hdc, device_id, &["cat", DEVICE_LAYOUT_PATH], false)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(CoreError::ProcessFailed(format!(
@@ -1356,5 +1472,29 @@ mod tests {
             cpp_summary.summary,
             "[com.example.native] Signal:SIGSEGV(SEGV_MAPERR)@0x00000010"
         );
+    }
+    #[test]
+    fn parses_bounds_and_hit_tests_deepest_visible_node() {
+        assert_eq!(
+            parse_bounds("[0,0][1080,2400]"),
+            Some(UiRect {
+                left: 0,
+                top: 0,
+                right: 1080,
+                bottom: 2400,
+            })
+        );
+        assert_eq!(parse_bounds("bad"), None);
+        let nodes = parse_uitest_layout_json(
+            r#"{"attributes":{"id":"root","type":"Column","bounds":"[0,0][1080,2400]"},
+                "children":[
+                  {"attributes":{"id":"hidden","type":"Button","bounds":"[10,10][50,50]","visible":"false"}},
+                  {"attributes":{"id":"btn","type":"Button","bounds":"[10,20][300,80]","visible":"true"}}
+                ]}"#,
+        )
+        .unwrap();
+        assert_eq!(hit_test_ui_layout(&nodes, 15, 25), Some(2));
+        assert_eq!(hit_test_ui_layout(&nodes, 400, 400), Some(0));
+        assert_eq!(hit_test_ui_layout(&nodes, 5000, 5000), None);
     }
 }

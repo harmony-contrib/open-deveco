@@ -14,8 +14,8 @@ use crate::model::{
     ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
     SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
     SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch,
-    WorkspaceSymbol,
+    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, WorkspaceEdit,
+    WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -524,6 +524,14 @@ pub trait DeviceService: Send + Sync {
     }
     fn dump_ui_layout(&self, _device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         Err(crate::CoreError::NotImplemented("uitest dumpLayout"))
+    }
+    /// Capture the live ArkUI layout tree together with a device screenshot.
+    fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
+        let nodes = self.dump_ui_layout(device_id)?;
+        Ok(UiInspectorSnapshot {
+            nodes,
+            ..UiInspectorSnapshot::default()
+        })
     }
     fn pull_fault_logs(&self, _device_id: &str, _limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         Ok(Vec::new())

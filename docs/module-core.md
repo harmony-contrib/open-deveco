@@ -17,7 +17,7 @@
 | [../crates/core/src/model/project.rs](../crates/core/src/model/project.rs) | 工程与工具链领域 DTO（模块、工程信息、模板配置、全文检索、本地历史、Git 提交、资源索引、大纲、工具链设置、语言工具链报告、OHPM 分作用域依赖与仓库） |
 | [../crates/core/src/model/build.rs](../crates/core/src/model/build.rs) | 构建与签名领域 DTO（`BuildTarget`、`BuildArtifact`、`SigningConfig`、`BuildRequest`、`BuildReport`） |
 | [签名模型](../crates/core/src/model/signing.rs) | `SigningSettings` 与 `ProductSigning` 保存配置和产品映射，`KeyRequest`、`CertificateInfo` 和 `SignatureVerification` 描述密钥请求、证书和验签结果。可选 `SigningProvider` 暴露本地工具，`RemoteSigner` 由宿主注入。 |
-| [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与诊断领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`、`UiInspectorNode`、`FaultLogSummary`） |
+| [../crates/core/src/model/device.rs](../crates/core/src/model/device.rs) | 设备与诊断领域 DTO（`HiLogLevel`、`HiLogEntry`、`LaunchConfig`、`DeviceState`、`DeviceInfo`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`hit_test_ui_nodes`、`FaultLogSummary`） |
 | [../crates/core/src/model/debug.rs](../crates/core/src/model/debug.rs) | 调试领域 DTO（后端类型、断点、栈帧、作用域、变量与调试会话快照/配置/句柄） |
 | [../crates/core/src/model/event.rs](../crates/core/src/model/event.rs) | 事件、预览与性能分析领域 DTO（`IdeEvent`、`LogRecordLevel`、`PreviewState`、`PreviewNode`、`PreviewSnapshot`、`ProfileSampleKind`、`ProfileHotspot`、`ProfileReport`） |
 | [plugin/mod.rs](../crates/core/src/plugin/mod.rs) | `PluginService`、插件目录快照、条件、请求与响应 |
@@ -62,7 +62,7 @@
 - **OHPM 依赖作用域**：`OhpmDepScope`（`Dependencies` / `DevDependencies` / `DynamicDependencies`），`OhpmModuleDeps` 同步扩展 `dev_dependencies` 与 `dynamic_dependencies`。
 - **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
-- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiInspectorNode`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
+- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
 
 ---
 

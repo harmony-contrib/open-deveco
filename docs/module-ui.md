@@ -165,6 +165,16 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 包管理窗口的安装、更新、移除操作调用内置 ohpm-core，后台操作完成后刷新依赖与打开的未修改清单。
 
+## ArkUI Inspector
+
+[Inspector 面板](../crates/ui/src/panels/inspector.rs) 通过 `DeviceService::capture_ui_inspector` 异步抓取 `UiInspectorSnapshot`，在右侧辅助栏依次呈现设备截屏画布、可折叠组件树与属性/盒模型检查器：
+
+- **截屏画布与叠加**：将 `UiInspectorSnapshot::screenshot_png` 编码为 data URI 交给 NSH `image` 渲染，按 `screen_width/screen_height` 与当前缩放（适应窗口、0.8×/1.25× 或当前缩放值）绘制节点矩形叠加层；选中节点使用主题主色高亮，其余可见节点使用警告色细边框，并用徽章显示画布像素尺寸。未捕获到截屏时在画布占位区显示说明。
+- **画布 ↔ 组件树双向联动**：画布 `on_touch` 将点击位置换算回设备像素坐标，调用 `open_deveco_core::hit_test_ui_nodes` 选择最内层可见节点并自动展开其祖先；组件树点击节点后画布同步高亮并滚动到该节点。
+- **折叠树与过滤**：有子节点的行显示折叠按钮（`inspector-toggle-*`），折叠隐藏后代；过滤输入框在检索类型、ID、文本与 bounds 时忽略折叠状态并保留匹配节点。
+- **属性与盒模型**：属性检查器展示节点核心字段，以及由 `rect` 计算的 `x/y/width/height` 与从 `attributes` 读取的 margin/padding/背景/圆角/透明度，并列出全部原始属性。
+- **定位源码**：节点属性栏的「定位源码」按钮通过 `ProjectService::search_workspace_text` 按 `text`、`id`、`widget_type` 查询工程内 `.ets` 文件（优先 `.id()` / `text()` 匹配及 `pages` 目录），命中后调用 `store::open_diagnostic_location` 打开并滚动到对应行，未命中时显示提示。
+
 ## ArkTS 调试交互
 
 从运行菜单打开[断点窗口](../crates/ui/src/windows/breakpoints.rs)，或右键单击行号槽编辑对应位置。左侧可按文件折叠和整组启停断点，也可以单独切换异常断点，右侧编辑条件、正整数命中次数和含 `{表达式}` 的日志消息。点击完成后同步到当前会话。

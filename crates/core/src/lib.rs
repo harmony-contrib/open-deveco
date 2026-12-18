@@ -39,7 +39,8 @@ pub use model::{
     SignatureHelp, SignatureInfo, SignatureVerification, SigningConfig, SigningSettings,
     SourceBreakpoint, TestCase, TestEvent, TestId, TestKind, TestResult, TestRunReport,
     TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition, TextRange, ToolchainSettings,
-    UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
+    UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceEdit, WorkspaceEditSnapshot,
+    WorkspaceSearchMatch, WorkspaceSymbol, hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
 pub use services::{

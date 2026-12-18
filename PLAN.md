@@ -14,7 +14,7 @@
 | **Phase 3** | 构建、签名与设备日志闭环 | 内置 `ohpm-core`、`arkdown`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
-| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、`uitest dumpLayout` Inspector、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、5 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、设备截屏 + `uitest dumpLayout` Inspector（画布叠加、双向选中、盒模型与源码定位）、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、5 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 7** | 深度对标与多端生态演进 | [Rust / Wasm 插件与设置窗口](docs/phase-7-platform.md)、`rich_previewer` 真实帧流与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、QEMU 模拟器管理、多语言深水区、三端 CI 与 `nsh-platform-harmonyos` | `core`, `plugin-sdk`, `plugin`, `ui`, `desktop`, `lsp`, `preview`, `profiler`, `device`, `build`, `cj`/`rs`/`cpp`, `harmonyos` | **进行中** |
 
 ---
@@ -73,7 +73,7 @@
    - `ArkPreviewService` 与 `parser.rs` 提取 `@Entry`/`@Component`、`@State`/`@Prop`/`@Link`/`@Watch` 及 `build()` 声明式节点树与链式修饰符，并自动探测 SDK `rich_previewer` / `lite_previewer`。
    - 右侧 `Previewer` 面板提供 Phone / Foldable / Tablet 设备外框切换、保存自动重绘与状态/节点结构视图。
 2. **ArkUI Inspector 与 Profiler / FaultLog（`crates/device` + `crates/profiler` + `crates/ui`）**：
-   - **Inspector**：`crates/device/src/inspector.rs` 通过 `hdc shell uitest dumpLayout` 抓取布局 JSON 并经自研栈式解析器扁平化为 `UiInspectorNode`，驱动右侧 `Inspector` 面板树与属性检查器。
+   - **Inspector**：`crates/device/src/inspector.rs` 通过 `hdc shell uitest dumpLayout` 抓取布局 JSON 并经自研栈式解析器扁平化为 `UiInspectorNode`，结合 `snapshot_display` 截屏组装 `UiInspectorSnapshot`，驱动右侧 `Inspector` 面板的画布叠加、可折叠组件树、盒模型检查器与源码定位。
    - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；右侧 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - **全文检索**：`scanner::search_workspace_text` + 左侧 `Search` 面板（大小写敏感、后台线程检索、点击定位）。
