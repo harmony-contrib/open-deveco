@@ -411,6 +411,9 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .flex_col()
         .gap_2();
     let field = element_ref();
+    // The editor can still own native focus when a child window is built.
+    // Transfer it after the query field is mounted, just as on tab changes.
+    nsh_core::element::after_render(move || field.focus());
     if everywhere {
         let switch = move |tab: Scope| {
             let current = query.get_untracked();
@@ -481,7 +484,6 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
     }
     .test_id("workbench.query")
     .element_ref(&field)
-    .auto_focus(true)
     .placeholder(move || match active_tab.get() {
         Scope::All => nsh_core::t!("workbench.search"),
         Scope::Actions => nsh_core::t!("workbench.command_query"),
@@ -806,13 +808,13 @@ mod headless {
         ui.wait_for("selected Some(0)")?;
         ui.press_key("mod+p")?;
         ui.wait_for("id:workbench.query")?;
-        ui.type_text("id:workbench.query", "inctrs")?;
+        ui.press_keys(&["i", "n", "c", "t", "r", "s"])?;
         ui.wait_for("inactive.rs")?;
         ui.press_key("enter")?;
         ui.wait_for("selected Some(1)")?;
         ui.press_key("mod+shift+p")?;
         ui.wait_for("id:workbench.query")?;
-        ui.type_text("id:workbench.query", "kymp")?;
+        ui.press_keys(&["k", "y", "m", "p"])?;
         ui.wait_for("Keymap")?;
         ui.press("Keymap")?;
         ui.wait_for("panel Keymap")
