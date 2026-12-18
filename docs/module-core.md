@@ -41,7 +41,7 @@
 - `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
 - `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区全文检索（`search_workspace_text`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
-- `device: Arc<dyn DeviceService>` — `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
+- `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
 - `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
@@ -127,6 +127,8 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 构建与部署契约
 
 `BuildTask` 区分构建、清理、重建和热重载监听，`BuildTarget` 区分 HAP、HSP、HAR、APP。`RunConfigurations` 同时持有运行配置和活动索引。`ProjectService` 加载与保存配置，`BuildService` 接收请求快照，`OhpmOperation` 明确区分模块安装、全工程同步、指定包安装、更新和卸载。`DeviceService::install_packages` 一次接收路径列表、替换策略和安装选项。
+
+`DeviceService::emulators(&self) -> Option<&dyn EmulatorService>` 向支持本地模拟器的宿主开放可选服务。[`EmulatorInventory`](../crates/core/src/model/emulator.rs) 保存实例、镜像、目录、下载进度和扫描警告。`inventory` 读取内存快照，`execute` 接收 `EmulatorCommand` 并在后台执行，`cancel_download` 请求中止传输，`startup_log` 读取日志尾部，`shutdown` 结束托管会话。`EmulatorSpec` 保存持久化的硬件配置，`EmulatorInstance` 补充当前进程和连接状态。
 
 ## 调试会话与运行中更新
 

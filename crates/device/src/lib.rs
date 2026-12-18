@@ -3,6 +3,7 @@
 //! 负责整合 `hdc` CLI / `hdc_rs` 协议适配器、`hilog` 日志流采集、
 //! 设备安装与 Ability 拉起及跨平台 `portable-pty` 终端会话。
 
+mod emulator;
 pub mod hdc;
 pub mod hilog;
 pub mod inspector;
@@ -26,6 +27,7 @@ pub struct DeviceManager {
     toolchain: RwLock<ToolchainSettings>,
     hilog: HiLogStream,
     launches: launch::Launches,
+    emulators: emulator::Manager,
 }
 
 impl DeviceManager {
@@ -34,6 +36,7 @@ impl DeviceManager {
             toolchain: RwLock::new(ToolchainSettings::default()),
             hilog: HiLogStream::new(),
             launches: launch::Launches::default(),
+            emulators: emulator::Manager::default(),
         }
     }
 
@@ -46,16 +49,32 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn emulators(&self) -> Option<&dyn open_deveco_core::EmulatorService> {
+        Some(&self.emulators)
+    }
+
     fn name(&self) -> &'static str {
         "device-manager(hdc+hilog)"
     }
 
     fn configure_toolchain(&self, toolchain: &ToolchainSettings) {
+        self.emulators.configure(toolchain);
         *self.toolchain.write().unwrap_or_else(|e| e.into_inner()) = toolchain.clone();
     }
 
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
-        hdc::list_devices(&self.current_toolchain())
+        use open_deveco_core::EmulatorService;
+        let mut list = hdc::list_devices(&self.current_toolchain())?;
+        let inventory = self.emulators.inventory();
+        for d in &mut list {
+            if let Some(guest) = inventory.instances.iter().find(|i| {
+                i.hdc_port
+                    .is_some_and(|port| d.id == format!("127.0.0.1:{port}"))
+            }) {
+                d.name.clone_from(&guest.spec.name);
+            }
+        }
+        Ok(list)
     }
 
     fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {

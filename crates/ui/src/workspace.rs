@@ -863,7 +863,11 @@ fn device_menu(available: Memo<f32>) -> impl IntoElement {
         vec![
             dynamic(move || {
                 let mut items = Vec::new();
-                for device in devices.get() {
+                for device in devices
+                    .get()
+                    .into_iter()
+                    .filter(|d| d.state == open_deveco_core::DeviceState::Online)
+                {
                     let id = device.id;
                     let selected = id.clone();
                     let label = store::device_label(&device.name, &id);
@@ -888,6 +892,35 @@ fn device_menu(available: Memo<f32>) -> impl IntoElement {
                                     .text_color(|| theme().foreground),
                             )
                             .into_element(),
+                    );
+                }
+                for emulator in store::emulator::instances() {
+                    use open_deveco_core::EmulatorStatus;
+                    if emulator.status == EmulatorStatus::Running {
+                        continue;
+                    }
+                    let ready = matches!(
+                        emulator.status,
+                        EmulatorStatus::Stopped | EmulatorStatus::Error
+                    );
+                    let label = format!(
+                        "{} · {}",
+                        emulator.spec.name,
+                        tr(match emulator.status {
+                            EmulatorStatus::Starting => "emulator.starting",
+                            EmulatorStatus::Stopping => "emulator.stopping",
+                            _ => "emulator.start",
+                        })()
+                    );
+                    items.push(
+                        crate::controls::context_menu_action(
+                            Some(Lucide::Play),
+                            label,
+                            None,
+                            move || !ready || store::emulator::busy(),
+                            move || store::emulator::start(emulator.id.clone(), false),
+                        )
+                        .into_element(),
                     );
                 }
                 if !items.is_empty() {

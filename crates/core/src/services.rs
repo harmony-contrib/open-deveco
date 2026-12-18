@@ -442,8 +442,21 @@ pub trait BuildService: Send + Sync {
     }
 }
 
+/// Commands may block on disk, network or process startup. Snapshots only read memory.
+pub trait EmulatorService: Send + Sync {
+    fn inventory(&self) -> crate::EmulatorInventory;
+    fn execute(&self, command: crate::EmulatorCommand) -> CoreResult<()>;
+    fn cancel_download(&self);
+    fn startup_log(&self, id: &str) -> CoreResult<String>;
+    fn shutdown(&self);
+}
+
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn emulators(&self) -> Option<&dyn EmulatorService> {
+        None
+    }
+
     fn name(&self) -> &'static str;
     fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;

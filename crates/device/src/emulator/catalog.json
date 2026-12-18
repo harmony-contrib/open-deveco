@@ -1,0 +1,29 @@
+{
+  "assets": [
+    {
+      "browser_download_url": "https://github.com/harmony-contrib/ohos-qemu/releases/download/v20261213/openharmony-qemu-arm64-arm64_virt-2in1.tar.gz",
+      "digest": "sha256:ebc9b1613e874730cb24838a48aef98b6248ebb67d4c9a7783a9a42758c1a123",
+      "name": "openharmony-qemu-arm64-arm64_virt-2in1.tar.gz",
+      "size": 1132995384
+    },
+    {
+      "browser_download_url": "https://github.com/harmony-contrib/ohos-qemu/releases/download/v20261213/openharmony-qemu-arm64-arm64_virt-phone.tar.gz",
+      "digest": "sha256:8845bc4b98548f85e9778890911c2295abdb3cec0ff3c51aa24d27038aeb87c6",
+      "name": "openharmony-qemu-arm64-arm64_virt-phone.tar.gz",
+      "size": 1137629525
+    },
+    {
+      "browser_download_url": "https://github.com/harmony-contrib/ohos-qemu/releases/download/v20261213/openharmony-qemu-x86_64-x86_64_virt-2in1.tar.gz",
+      "digest": "sha256:4590dd079e5e8cbe8aa9712cf64226a653c312de79cc5a80f02cfb70ce39a3af",
+      "name": "openharmony-qemu-x86_64-x86_64_virt-2in1.tar.gz",
+      "size": 1156989005
+    },
+    {
+      "browser_download_url": "https://github.com/harmony-contrib/ohos-qemu/releases/download/v20261213/openharmony-qemu-x86_64-x86_64_virt-phone.tar.gz",
+      "digest": "sha256:6c5c07a928dd027cdf21dd4ba44424ecc324139c167cd8390925a8f3bdbe68bb",
+      "name": "openharmony-qemu-x86_64-x86_64_virt-phone.tar.gz",
+      "size": 1161749215
+    }
+  ],
+  "tag_name": "v20261213"
+}

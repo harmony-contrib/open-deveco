@@ -5,6 +5,8 @@ pub use signing::{
 };
 mod debug;
 mod device;
+mod emulator;
+pub use emulator::*;
 mod event;
 mod lsp;
 mod preview;

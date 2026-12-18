@@ -6531,9 +6531,19 @@ dependencies = [
 name = "open-deveco-device"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "dirs 6.0.0",
+ "flate2",
  "log",
  "open-deveco-core",
  "portable-pty",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "ureq",
+ "uuid",
 ]
 
 [[package]]

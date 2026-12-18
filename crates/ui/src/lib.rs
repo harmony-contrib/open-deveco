@@ -46,6 +46,13 @@ pub fn App() -> impl IntoElement {
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
     store::discover_devices(services::app_services().device, false);
+    store::emulator::refresh(false);
+    let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
+    nsh_core::element::desktop::on_app_quit(|| async {
+        if let Some(service) = services::app_services().device.emulators() {
+            service.shutdown();
+        }
+    });
     set_quit_mode(QuitMode::LastWindowClosed);
 
     let mut title_bar = TitleBarOptions::default();
