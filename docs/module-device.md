@@ -1,7 +1,7 @@
 # 模块文档：`open-deveco-device`（`crates/device`）
 
 - **路径**：[../crates/device/](../crates/device/)
-- **定位**：实现 `DeviceService` 与 `TerminalService` Trait，承担真机/模拟器通信、包安装、Ability 拉起（含调试模式）、PID 解析与端口转发、HiLog 实时采集、ArkUI 布局树抓取（`uitest dumpLayout`）、设备 FaultLog 崩溃/冻屏日志拉取以及交互式伪终端会话。
+- **定位**：实现 `DeviceService`、`EmulatorService` 与 `TerminalService` Trait，承担真机/模拟器通信、包安装、Ability 拉起（含调试模式）、PID 解析与端口转发、HiLog 实时采集、ArkUI 布局树抓取（`uitest dumpLayout`）、设备 FaultLog 崩溃/冻屏日志拉取以及交互式伪终端会话。
 - **关键依赖**：`open-deveco-core`、`portable-pty`、`log`。
 
 ---
@@ -11,6 +11,10 @@
 | 文件 | 职责 |
 | :--- | :--- |
 | [../crates/device/src/lib.rs](../crates/device/src/lib.rs) | `DeviceManager` 实现 `DeviceService`（持动态 `ToolchainSettings` 与 `HiLogStream`，对外提供设备、日志、布局抓取与 FaultLog 拉取能力） |
+| [emulator.rs](../crates/device/src/emulator.rs) | 模拟器服务、持久化配置、实例隔离与命令调度 |
+| [emulator/images.rs](../crates/device/src/emulator/images.rs) | 镜像清单、发现、下载、校验与解包 |
+| [emulator/providers.rs](../crates/device/src/emulator/providers.rs) | QEMU 硬件参数、独立磁盘以及本机 DevEco 实例适配 |
+| [emulator/runtime.rs](../crates/device/src/emulator/runtime.rs) | 子进程、启动日志、HDC 就绪检测和终止回收 |
 | [../crates/device/src/hdc.rs](../crates/device/src/hdc.rs) | `hdc` 路径解析、设备列表解析（`list targets -v`）、安装（`install -r`）、`aa start`（含 `-D` 调试模式）、`pidof` 解析、`fport` 端口转发及通用 `exec_hdc_shell` |
 | [../crates/device/src/hilog.rs](../crates/device/src/hilog.rs) | `HiLogStream` 后台子进程采集 `hdc shell hilog` 与 `parse_hilog_line` 结构化解析 |
 | [../crates/device/src/inspector.rs](../crates/device/src/inspector.rs) | 基于 `hdc shell uitest dumpLayout` 抓取与无额外依赖栈式 JSON 解析（产出扁平有序 `Vec<UiInspectorNode>`），以及拉取解析 `/data/log/faultlog/faultlogger` 故障日志摘要（`FaultLogSummary`） |
@@ -27,7 +31,7 @@
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
 - **后续扩展**：
   - 可在 `hdc.rs` 下引入 `hdc_rs` 原生协议客户端作为 `hdc` CLI 的同级传输后端；
-  - 预留设备文件浏览器（Device File Explorer）与 OpenHarmony QEMU 模拟器完整生命周期管理（可结合 [`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib) 开源镜像方案与 `@arkts/image-manager`）。
+  - 预留设备文件浏览器（Device File Explorer）。
 - **测试命令**：`cargo test -p open-deveco-device -j 1`
 
 ## 运行配置
@@ -39,3 +43,29 @@
 ## 3. 应用 HQF
 
 `DeviceService::apply_patch` 接收设备 ID 与本地 HQF 路径。HDC 将文件发往该设备的独立临时路径，再执行 `bm quickfix -a -f`。设备返回成功后才报告应用完成，失败路径同样尝试清理远端文件。补丁的构建和签名由[构建服务](module-build.md)负责。
+
+## 4. 本地模拟器
+
+从工具栏设备菜单打开「设备管理器 → 本地模拟器」。在右下角选择「新建模拟器」，依次选择硬件、已安装的系统镜像和设备参数。未安装时可先下载。可选机型取决于对应架构的镜像，当前内置目录提供 Phone 与 2in1。启动时需要可用的 HDC 和对应架构的 QEMU。工具栏的设备菜单也可以直接启动已有实例。
+
+### 目录与镜像
+
+- 默认目录为平台本地数据目录下的 `open-deveco/emulator`，可用绝对路径 `OPEN_DEVECO_EMULATOR_HOME` 指定。停止所有托管实例后可以在窗口底部更换目录。选择结果写入原默认目录的 `location.json`。原目录的数据保留，切回即可使用。
+- [ohos-qemu](https://github.com/harmony-contrib/ohos-qemu/releases) 镜像可放在 `~/.ohos-qemu` 或 `OHOS_QEMU_PREFIX`。支持直接指定包含 `manifest.json` 和 `images/` 的包目录及按版本组织的包。镜像版本使用发行标签，API 优先读取元数据，连接后通过 `const.ohos.apiversion` 确认。
+- 启动 IDE 时只扫描本地文件与[内置发行清单](../crates/device/src/emulator/catalog.json)。镜像页可刷新 GitHub Releases，刷新失败时保留已知版本。下载在 `downloads/` 保留部分文件，再次下载可续传。校验长度和 SHA-256 后只提取指定文件，验证清单与磁盘，再发布到 `images/<版本>/<包名>`。不执行压缩包中的脚本。只有本目录中由 IDE 安装且没有实例引用的镜像可以删除。
+- 本机 DevEco 适配器扫描 `~/.Huawei/Emulator/deployed`、`HarmonyOSEmulator/deployed` 和平台 Huawei 用户数据目录，也可将 `DEVECO_EMULATOR_HOME` 指向包含各实例子目录的 deployed 目录。适配器读取 `config.ini` 并从已配置 SDK 或本地安装路径查找外部 `Emulator`，不修改、复制或删除用户的 DevEco 配置和镜像。
+
+### 实例与生命周期
+
+1. QEMU 设备配置保存在 `devices/<UUID>/device.json`。每台设备都有独立的 `data/`。克隆复制硬件配置，首次启动生成独立磁盘。停止后可修改配置，数据盘仅允许扩容。清空用户数据会移除实例的可写磁盘，保留配置与基础镜像。
+2. 启动时查找 `qemu-system-aarch64` 或 `qemu-system-x86_64`，按宿主架构和支持情况选择 HVF、KVM、WHPX 或 TCG。QEMU 每次都从内核启动并保留用户数据，不提供内存快照恢复。DevEco 的普通启动与冷启动分别使用 `snapshot` 与 `coldboot`。
+3. 为每个进程分配回环地址上的空闲端口，执行 `hdc tconn`，并以 `hdc list targets -v` 显示在线为就绪条件。等待超过 180 秒会终止进程并报告错误。启动日志位于 `logs/<ID>.log`，界面显示末尾 64 KiB。停止、重启和 IDE 退出只处理本次托管的进程，不终止用户的 HDC 服务。
+
+### 可选集成测试
+
+以下测试分别需要已安装的同架构 Phone 镜像、QEMU 与 HDC，以及对上游校验文件的网络访问。第一条命令在临时目录启动独立实例，`OPEN_DEVECO_QEMU_HEADLESS` 关闭 QEMU 图形输出。
+
+```sh
+OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device -j 1 local_boot_and_hdc -- --ignored --nocapture
+cargo test -p open-deveco-device -j 1 published_catalog_has_digests -- --ignored
+```

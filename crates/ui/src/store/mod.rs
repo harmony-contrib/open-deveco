@@ -24,6 +24,7 @@ pub(crate) use configurations::{active_product, apply_signing, selected_module_l
 mod debug;
 mod device;
 mod editor;
+pub(crate) mod emulator;
 mod execution;
 pub(crate) mod git;
 mod lsp;
@@ -306,6 +307,8 @@ pub(super) struct IdeState {
     devices: Vec<DeviceInfo>,
     devices_refreshing: bool,
     selected_device_id: Option<String>,
+    pending_emulator: Option<String>,
+    emulator_revision: u64,
     hilog_entries: Vec<HiLogEntry>,
     hilog_running: bool,
     hilog_min_level: HiLogLevel,
@@ -584,6 +587,8 @@ impl Default for IdeState {
             devices: Vec::new(),
             devices_refreshing: false,
             selected_device_id: None,
+            pending_emulator: None,
+            emulator_revision: 0,
             hilog_entries: Vec::new(),
             hilog_running: false,
             hilog_min_level: HiLogLevel::Debug,

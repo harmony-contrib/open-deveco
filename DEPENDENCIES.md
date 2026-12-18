@@ -41,7 +41,7 @@
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
-| **`harmony-contrib/ohos-qemu`** | `harmony-contrib` | OpenHarmony 标准系统 QEMU 虚拟机镜像与宿主机启动配置 | **`crates/device` 开源模拟器主用参考 / 闭源模拟器备份**：填补 `PLACEHOLDER-03` 中桌面无真机调试的模拟器运行空白（启动后通过 `hdc` 连接） |
+| **[`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib/ohos-qemu)** | `harmony-contrib` | OpenHarmony 标准系统镜像与启动配置 | `crates/device` 发现本地镜像或按需下载，使用用户安装的 QEMU 启动并通过 HDC 连接 |
 | **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配及 Rust+ArkTS 混合应用工程模板演进 |
 
 ---
@@ -132,7 +132,8 @@
 | **HDC 原生协议可选扩展** | `hdc_rs` | Rust 社区 / crates.io | 纯 Rust HDC 原生协议客户端，可作为 `hdc` CLI 同级传输后端 | 待按最新 HarmonyOS NEXT 协议兼容性评估接入 |
 | **实时日志查看器（HiLog）** | 自研 `HiLogStream` + `parse_hilog_line`（`crates/device/src/hilog.rs`） | 自研 | 解析 `hdc shell hilog` 日志级别（D/I/W/E/F）、PID/TID、Domain、Tag，支撑底部 HiLog 面板过滤高亮 | **已集成**（Phase 3） |
 | **UI 布局抓取与 FaultLog 拉取** | 自研 `crates/device/src/inspector.rs`（`uitest dumpLayout` + 栈式 JSON 解析 + `/data/log/faultlog/faultlogger` 拉取） | 自研 | 抓取设备当前页面 ArkUI 布局树（`UiInspectorNode`）并拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning` 摘要 | **已集成**（Phase 6） |
-| **模拟器镜像与启动管理** | `harmony-contrib/ohos-qemu` + `@arkts/image-manager`（或 Rust 移植版 + QEMU） | `harmony-contrib` / `ohosvscode` | 提供 OpenHarmony QEMU 虚拟机镜像下载、创建、启动/停止控制，配合 `hdc` 连接调试 | 待于 Phase 7 落地生命周期管理；HarmonyOS NEXT 闭源模拟器见第 4 节 |
+| **模拟器镜像与启动管理** | `harmony-contrib/ohos-qemu`、`qemu-system-aarch64` / `qemu-system-x86_64`、`hdc` | OpenHarmony 社区 / QEMU / 用户的 SDK | 镜像发现、下载、虚拟设备配置、启动与进程回收 | 已集成，IDE 不打包系统镜像或模拟器程序 |
+| **镜像下载与解包** | `tar` 0.4.47、`flate2` 1.1.11，复用 `ureq`、`sha2`、`base64`、`tempfile` | crates.io | 断点续传、SHA-256 校验、按白名单解包和初始化独立数据盘 | `tar` 和 `flate2` 均为 MIT OR Apache-2.0，版本由工作区统一管理 |
 | **设备屏幕投屏与控制** | 参考 `hdckit`（支持 screen snapshot）+ `[占位: ohos-screen-mirror-rs]` | `ohosvscode` / 自研 | 在 IDE 中展示设备屏幕实时投屏并发送触摸/按键事件，与 Inspector 联动高亮 | 待于 Phase 7 推进 |
 
 ---
@@ -166,7 +167,7 @@
 | 占位 ID | 模块名称 | 当前状态与剩余原因 | 落地与演进策略 |
 | :--- | :--- | :--- | :--- |
 | **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 仅确认核心关联仓库；其余衍生仓库待进一步核验 | 后续定期复盘 `ohos-rs` / `harmony-contrib` 新仓库并补充至第 2 节 |
-| **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 已支持在设置窗口手动浏览与校验本地 DevEco SDK 路径；Phase 7 基于 `harmony-contrib/ohos-qemu` 补齐开源模拟器管理 |
+| **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK 与模拟器** | 使用用户自行安装和授权的 DevEco 工具链，仓库不分发闭源程序或镜像 | 设置页指定本地 SDK。设备管理器读取已有模拟器配置并通过外部 `Emulator` 管理本次启动的进程。新建和修改闭源实例仍在 DevEco Studio 完成 |
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
@@ -194,7 +195,7 @@
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
    - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（`serde_json` `.cpuprofile` 热点分析 + FaultLog 摘要）
 6. **Phase 7 重点深化方向**：
-   - Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）、QEMU 模拟器管理（`PLACEHOLDER-03`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+   - Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
 
 ### ohpm-core 0.7.0 单独授权记录
 
