@@ -1,9 +1,11 @@
 //! Shared workbench for native Git, project context actions and plugin providers.
 //! A write always opens a host-owned confirmation before it can be applied.
+mod branches;
 mod menus;
 mod panel;
 mod repositories;
-pub(crate) use menus::{branch_menu, compare, file_menu};
+pub(crate) use branches::{branch_menu, status_menu};
+pub(crate) use menus::{compare, file_menu};
 pub(crate) use panel::{change_color, toolbar};
 pub(crate) mod graph;
 pub(crate) mod merge;

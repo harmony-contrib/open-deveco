@@ -258,6 +258,10 @@ fn quick(change: impl FnOnce(&mut RunConfiguration)) {
     persist(profiles);
 }
 
+pub(crate) fn mode() -> BuildMode {
+    state().with(|s| active(s).build_mode.clone())
+}
+
 pub(crate) fn set_mode(mode: BuildMode) {
     quick(|c| c.build_mode = mode);
 }

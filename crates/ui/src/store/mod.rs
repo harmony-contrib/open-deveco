@@ -309,7 +309,7 @@ pub(super) struct IdeState {
     settings_page: SettingsPage,
     show_ohpm_window: bool,
     show_device_window: bool,
-    show_new_entry_modal: bool,
+    creating_entry: bool,
     new_entry_parent_dir: String,
     new_entry_is_dir: bool,
     new_entry_draft: String,
@@ -368,14 +368,15 @@ pub(super) struct IdeState {
     folding_ranges: Vec<FoldingRange>,
     reference_results: Vec<LocationLink>,
     reference_symbol: SharedString,
-    show_rename_symbol_modal: bool,
+    editing_symbol: bool,
     rename_symbol_old_name: String,
     rename_symbol_new_name: String,
     rename_symbol_file: Option<PathBuf>,
     rename_symbol_position: Option<(u32, u32)>,
+    rename_ranges: Vec<open_deveco_core::TextRange>,
     rename_symbol_error: Option<SharedString>,
     code_actions: Vec<CodeAction>,
-    show_code_actions_modal: bool,
+    showing_actions: bool,
     signature_help: Option<SignatureHelp>,
     show_workspace_symbol_modal: bool,
     workspace_symbol_query: String,
@@ -599,7 +600,7 @@ impl Default for IdeState {
             settings_page: SettingsPage::Appearance,
             show_ohpm_window: false,
             show_device_window: false,
-            show_new_entry_modal: false,
+            creating_entry: false,
             new_entry_parent_dir: String::new(),
             new_entry_is_dir: false,
             new_entry_draft: String::new(),
@@ -658,14 +659,15 @@ impl Default for IdeState {
             folding_ranges: Vec::new(),
             reference_results: Vec::new(),
             reference_symbol: SharedString::default(),
-            show_rename_symbol_modal: false,
+            editing_symbol: false,
             rename_symbol_old_name: String::new(),
             rename_symbol_new_name: String::new(),
             rename_symbol_file: None,
             rename_symbol_position: None,
+            rename_ranges: vec![],
             rename_symbol_error: None,
             code_actions: Vec::new(),
-            show_code_actions_modal: false,
+            showing_actions: false,
             signature_help: None,
             show_workspace_symbol_modal: false,
             workspace_symbol_query: String::new(),
@@ -711,11 +713,11 @@ pub(crate) fn dialog_open() -> bool {
             || s.profile_editor.is_some()
             || s.show_new_project_modal
             || s.show_clone_repo_modal
-            || s.show_new_entry_modal
+            || s.creating_entry
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()
-            || s.show_rename_symbol_modal
-            || s.show_code_actions_modal
+            || s.editing_symbol
+            || s.showing_actions
             || s.show_workspace_symbol_modal
             || s.local_history_modal.is_some()
             || s.refactoring.is_some()

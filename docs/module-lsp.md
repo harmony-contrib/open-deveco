@@ -46,7 +46,9 @@
 
 1. **第一层（毫秒级本地离线能力）**：
    - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
-   - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
+   - ArkTS 的本地引用和重命名优先使用 OXC 的声明和引用关系，区分不同作用域中的同名变量。跨文件查询限于已打开文档中的直接命名导入与对应导出。无法绑定的成员表达式只在当前文档回退到全词匹配，仍需核对同名成员。
+   - 本地签名帮助按 UTF-16 列定位调用点，优先使用内置签名，随后查找当前文件与其余已打开文件。只收集首个匹配文件内的不同重载，避免合并其他模块里的同名声明。
+   - **深度 LSP 交互本地兜底**：`references` / `rename`（按已解析的引用生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
    - `.json5`：基于 `json5` 校验语法错误行列，并使用内置 / SDK 可覆盖的 `jsonschema` Schema 对 10 类鸿蒙配置文件进行校验、精确行列诊断、键名/枚举/权限/资源补全与 Hover，同时交叉检查 `srcEntry` 文件、页面路径及 `$string:` / `$color:` / `$media:` 资源引用。
 2. **第二层（JSON-RPC 2.0 Stdio）**
 

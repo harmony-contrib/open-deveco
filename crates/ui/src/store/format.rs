@@ -34,6 +34,7 @@ pub(super) struct Options {
     bom: Option<bool>,
     indent: Option<(u32, bool)>,
     locked: bool,
+    pub(super) language: Option<open_deveco_core::LanguageId>,
 }
 pub(super) type Formats = HashMap<PathBuf, Options>;
 

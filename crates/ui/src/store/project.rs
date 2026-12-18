@@ -418,7 +418,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.local_history_modal = None;
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.preview_watched = watch_err.is_none();
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.delete_target_rel = None;
         s.signing_products = signing
             .map(|settings| settings.products)
@@ -686,7 +686,7 @@ fn release_workspace_documents(services: &AppServices) {
             .set_workspace_files(&s.project.root, Vec::new());
         s.refactoring = None;
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = false;
+        s.editing_symbol = false;
         s.plugin_undo = None;
         s.workspace_symbol_query.clear();
         s.workspace_symbol_results.clear();
@@ -697,7 +697,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.folding_ranges.clear();
         s.signature_help = None;
         s.code_actions.clear();
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         s.reference_results.clear();
     });
 }
@@ -783,6 +783,10 @@ pub(super) fn reveal_active_ancestors(s: &mut IdeState) {
     let Some(idx) = s.active_file_index else {
         return;
     };
+    reveal_ancestors(s, idx);
+}
+
+pub(super) fn reveal_ancestors(s: &mut IdeState, idx: usize) {
     let mut parent = s
         .tree_nodes
         .iter()
@@ -1073,6 +1077,9 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
                 if prev.dirty || old_tabs.contains(&nf.full_path) {
                     nf.content = prev.content.clone();
                 }
+                if let Some(lang) = s.formats.get(&nf.full_path).and_then(|o| o.language) {
+                    nf.language = lang
+                }
                 nf.dirty = prev.dirty;
                 nf.pinned = prev.pinned;
             }
@@ -1089,6 +1096,23 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         let next_active = old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
+        // A filesystem event can reorder rows while a field owns focus.
+        s.rename_target = s
+            .rename_target
+            .and_then(|i| s.files.get(i))
+            .and_then(|old| new_files.iter().position(|f| f.full_path == old.full_path));
+        if !tree_nodes
+            .iter()
+            .any(|n| n.is_dir && n.id.as_str() == s.new_entry_parent_dir)
+        {
+            s.creating_entry = false;
+        }
+        if s.delete_target_rel
+            .as_ref()
+            .is_some_and(|id| !tree_nodes.iter().any(|n| n.id.as_str() == id))
+        {
+            s.delete_target_rel = None;
+        }
         s.tree_nodes = tree_nodes;
         s.native_projects = native::index(&new_files);
         s.files = new_files;
@@ -1117,7 +1141,20 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     state().update(|s| {
-        s.show_new_entry_modal = true;
+        s.rename_target = None;
+        s.show_left_sidebar = true;
+        s.active_left_tab = LeftToolTab::Project;
+        let parent_rel = if parent_rel.is_empty() {
+            s.tree_nodes
+                .first()
+                .map(|n| n.id.to_string())
+                .unwrap_or_default()
+        } else {
+            parent_rel
+        };
+        s.collapsed_dirs
+            .remove(&SharedString::from(parent_rel.clone()));
+        s.creating_entry = true;
         s.new_entry_parent_dir = parent_rel;
         s.new_entry_is_dir = is_dir;
         s.new_entry_draft.clear();
@@ -1125,22 +1162,22 @@ pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     });
 }
 
-pub fn show_new_entry_modal() -> bool {
-    state().with(|s| s.show_new_entry_modal)
+pub fn creating_in(parent: &str) -> bool {
+    state().with(|s| s.creating_entry && s.new_entry_parent_dir == parent)
+}
+
+pub(super) fn name_error(name: &str) -> Option<SharedString> {
+    match name.trim() {
+        "" | "." | ".." => Some(nsh_core::t!("status.err_empty_name").into()),
+        value if value.contains(['/', '\\', '\0']) => {
+            Some(nsh_core::t!("inline.invalid_name").into())
+        }
+        _ => None,
+    }
 }
 
 pub fn new_entry_is_dir() -> bool {
     state().with(|s| s.new_entry_is_dir)
-}
-
-pub fn new_entry_parent_dir() -> SharedString {
-    state().with(|s| {
-        if s.new_entry_parent_dir.is_empty() {
-            nsh_core::t!("status.root_dir_label").into()
-        } else {
-            s.new_entry_parent_dir.clone().into()
-        }
-    })
 }
 
 pub fn new_entry_draft() -> String {
@@ -1153,14 +1190,14 @@ pub fn new_entry_error() -> Option<SharedString> {
 
 pub fn set_new_entry_draft(next: String) {
     state().update(|s| {
+        s.new_entry_error = name_error(&next);
         s.new_entry_draft = next;
-        s.new_entry_error = None;
     });
 }
 
 pub fn cancel_new_entry() {
     state().update(|s| {
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.new_entry_draft.clear();
         s.new_entry_error = None;
     });
@@ -1176,10 +1213,11 @@ pub fn commit_new_entry() {
             s.new_entry_is_dir,
         )
     });
-    if name.is_empty() || name == "." || name == ".." {
-        state().update(|s| {
-            s.new_entry_error = Some(nsh_core::t!("status.err_empty_name").into());
-        });
+    if !creating_in(&parent) {
+        return;
+    }
+    if let Some(error) = name_error(&name) {
+        state().update(|s| s.new_entry_error = Some(error));
         return;
     }
     let rel_str = if parent.is_empty() {
@@ -1206,7 +1244,7 @@ pub fn commit_new_entry() {
         return;
     }
     state().update(|s| {
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.new_entry_draft.clear();
         s.new_entry_error = None;
         let p_id: SharedString = parent.into();
@@ -1231,8 +1269,8 @@ pub fn begin_delete_entry(rel_path: String) {
     });
 }
 
-pub fn delete_target_rel() -> Option<SharedString> {
-    state().with(|s| s.delete_target_rel.clone().map(Into::into))
+pub fn deleting_entry(id: &str) -> bool {
+    state().with(|s| s.delete_target_rel.as_deref() == Some(id))
 }
 
 pub fn cancel_delete_entry() {
@@ -1333,6 +1371,28 @@ mod tests {
             s.selected_device_id = Some("workstation".into());
         });
         crate::workspace::workspace_shell()
+    }
+
+    #[test]
+    fn project_add_menu_offers_both_entries_at_minimum_width() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.viewport = Size::new(px(840.), px(560.));
+        let mut app = Headless::start(config).expect("workspace");
+        for action in ["新建文件", "新建文件夹"] {
+            app.wait_for("新建文件或文件夹")?;
+            app.press("新建文件或文件夹")?;
+            app.wait_for(action)?;
+            app.press(action)?;
+            // The outgoing menu can still intercept a press on a narrow surface.
+            app.wait_for_gone("模块…", Duration::from_secs(1))?;
+            app.wait_for("id:tree-edit")?;
+            app.type_text("id:tree-edit", "../file")?;
+            app.wait_for("名称不能包含路径分隔符")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:tree-edit", Duration::from_secs(1))?;
+            app.wait_for("id:project-node:entry/src/Index.ets")?;
+        }
+        Ok(())
     }
 
     #[test]

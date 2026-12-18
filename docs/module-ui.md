@@ -20,7 +20,7 @@
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
 | [../crates/ui/src/panels/](../crates/ui/src/panels/mod.rs) | 工作区停靠功能面板（`project_tree`、`resource_index`、`structure_outline`、`search`、`build_logs`、`problems`、`hilog`、`debug`、`terminal`、`references`、`previewer`、`inspector`、`profiler`） |
 | [../crates/ui/src/editor/](../crates/ui/src/editor/mod.rs) | 多标签主/分屏代码编辑器（`pane.rs`，绑定 LSP 诊断、补全、Hover、定义跳转、折叠范围、光标行列同步、Code Action 请求、Signature Help 浮层与断点装饰）与标签右键菜单（`tab_menu.rs`） |
-| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 模态弹窗（`entry.rs`：文件重命名/新建/删除确认；`lsp.rs`：符号重命名、Code Actions 菜单与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
+| [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
 | [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 明暗主题 Token（`apply_ide_theme`） |
@@ -31,9 +31,16 @@
 
 ---
 
+### 工作区原地操作
+
+- 通过工程树的加号或节点右键菜单新建文件或目录。文件重命名预选扩展名前的部分。Enter 或失焦提交，Esc 取消，路径有误时在输入框下方显示原因。删除需要在节点旁确认。
+- 标题栏和状态栏共用[分支列表](../crates/ui/src/plugins/vcs/branches.rs)。输入分支名过滤本地和远程引用，用方向键和 Enter 选择。切换、跟踪、创建和拉取沿用 Git 工具窗口的写入确认流程。
+- 状态栏的语言模式切换当前文件的语法高亮和语言服务，选择「按文件名识别」恢复自动判断。行列、编码、行尾和缩进控件从底部展开。
+- 窄栏下，HiLog 的日志级别和 OHPM 的依赖作用域使用下拉框，预览器将缩放操作收进同一个菜单。
+
 ### 工程窗口与工具栏
 
-40 px 标题栏从左到右显示项目切换、Git 分支、同步与构建、模块和设备、运行、调试及检查。点击项目名可查看当前路径、切换最近项目、打开、新建或附加工程，也可返回欢迎页。设备下拉列出当前目标，支持切换、刷新和打开设备管理器。空间足够时右侧显示符号搜索与设置。macOS 在系统菜单栏列出常用命令，运行区右侧的「⋮」保留窗口内菜单及插件入口。Windows 和 Linux 在可用宽度达到 1200 px（俄语 1420 px）时直接显示七组菜单，窄窗口用左侧按钮展开相同命令及插件入口。
+40 px 标题栏从左到右显示项目切换、Git 分支、同步与构建、模块和设备、运行、调试及检查。点击项目名可查看当前路径、切换最近项目、打开、新建或附加工程，也可返回欢迎页。运行配置下拉可直选配置，产品菜单按产品和目标配对，支持切换构建模式。设备列表按连接状态分组，可切换在线设备、启动本地模拟器、刷新或打开设备管理器。空间足够时右侧显示符号搜索与设置。macOS 在系统菜单栏列出常用命令，运行区右侧的「⋮」保留窗口内菜单及插件入口。Windows 和 Linux 在可用宽度达到 1200 px（俄语 1420 px）时直接显示七组菜单，窄窗口用左侧按钮展开相同命令及插件入口。
 
 项目树和编辑器标签栏的标题区均高 40 px，左右工具条各宽 40 px。项目树以 20 px 行高显示可折叠的根节点、工程名和路径。首次打开只展开当前文件的上级目录，点击标签会在项目树中显示对应文件。窄面板将全部展开与折叠移至「项目视图选项」。使用 `⌘1`（Windows 和 Linux 为 `Ctrl+1`）切换项目树。32 px 状态栏左侧的路径支持悬停查看全文。
 
@@ -115,7 +122,7 @@
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
 3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
-4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`F2`，弹窗输入后多文件安全应用 `WorkspaceEdit` 并写入本地历史快照）、Code Actions（编辑器 `Mod+.` 或菜单）、Signature Help（输入 `(` / `,` 自动浮层）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
+4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`Shift+F6` 或 `F2`，行内修改，插件提供的跨文件编辑需要预览后确认）、Code Actions（`Alt+Enter` 或 `Mod+.`，方向键和回车选择，也可使用数字键）、Signature Help（输入 `(` 或 `,` 在光标附近显示当前参数，方向键切换重载）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。
 

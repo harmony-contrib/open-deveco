@@ -201,6 +201,17 @@ pub(crate) fn controls() -> impl IntoElement {
                 .items_center()
                 .gap_1()
                 .child(
+                    popup_menu()
+                        .placement(Placement::Top)
+                        .trigger(trigger(store::active_language_label, "status-language"))
+                        .child(heading("inline.language"))
+                        .children(store::LANGUAGES.map(|(lang, label)| {
+                            menu_action(label, move || store::set_language(Some(lang)))
+                        }))
+                        .child(menu_divider())
+                        .child(menu_action(tr("inline.auto"), || store::set_language(None))),
+                )
+                .child(super::navigation::position(
                     trigger(
                         || {
                             let (l, c) = store::editor_cursor_pos();
@@ -209,11 +220,11 @@ pub(crate) fn controls() -> impl IntoElement {
                         "status-position",
                     )
                     .role(AccessibilityRole::Button)
-                    .tooltip(tooltip().child(text(tr("navigation.goto"))))
-                    .on_press(super::navigation::open),
-                )
+                    .tooltip(tooltip().child(text(tr("navigation.goto")))),
+                ))
                 .child(
                     popup_menu()
+                        .placement(Placement::Top)
                         .trigger(trigger(|| format::ending().label().into(), "status-ending"))
                         .child(heading("navigation.ending"))
                         .children([Ending::Lf, Ending::Crlf, Ending::Cr].into_iter().map(
@@ -235,6 +246,7 @@ pub(crate) fn controls() -> impl IntoElement {
                 )
                 .child(
                     popup_menu()
+                        .placement(Placement::Top)
                         .trigger(trigger(
                             || {
                                 if format::bom() {
@@ -262,6 +274,7 @@ pub(crate) fn controls() -> impl IntoElement {
                 )
                 .child(
                     popup_menu()
+                        .placement(Placement::Top)
                         .trigger(trigger(
                             || {
                                 let (n, spaces) = format::indent(false);

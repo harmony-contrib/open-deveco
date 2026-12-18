@@ -18,6 +18,7 @@ use std::time::Duration;
 pub fn hilog_panel() -> impl IntoElement {
     let _poll = set_interval(Duration::from_secs(1), hilog::poll);
     let entries = computed(store::filtered_hilog_entries);
+    let narrow = signal(false);
     let mut level_buttons = view().flex_row().items_center().gap_1().child(
         scope_chip(
             tr("panels.hilog_all"),
@@ -48,6 +49,7 @@ pub fn hilog_panel() -> impl IntoElement {
     }
 
     view()
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 720.))
         .flex_1()
         .w_full()
         .min_w(px(0.0))
@@ -89,7 +91,26 @@ pub fn hilog_panel() -> impl IntoElement {
                             },
                             store::toggle_hilog,
                         ))
-                        .child(level_buttons)
+                        .child(when(
+                            move || narrow.get(),
+                            || {
+                                crate::controls::compact_select(
+                                    "hilog-level",
+                                    "inline.levels",
+                                    128.,
+                                    [
+                                        (HiLogLevel::Debug, "panels.hilog_all"),
+                                        (HiLogLevel::Info, "panels.hilog_info"),
+                                        (HiLogLevel::Warn, "panels.hilog_warn"),
+                                        (HiLogLevel::Error, "panels.hilog_error"),
+                                        (HiLogLevel::Fatal, "panels.hilog_fatal"),
+                                    ],
+                                    store::hilog_min_level,
+                                    store::set_hilog_min_level,
+                                )
+                            },
+                        ))
+                        .child(level_buttons.style_when(move || narrow.get(), |s| s.hidden()))
                         .child(secondary_icon_button(
                             Lucide::Eraser,
                             tr("panels.hilog_clear"),
@@ -273,6 +294,7 @@ mod tests {
             nsh_testing::windowed_root::<HiLogHarness>(),
         ))
         .expect("start HiLog panel");
+        app.set_viewport(nsh_engine::Size::new(px(1040.), px(560.)))?;
         app.wait_for("信息及以上")?;
         let levels = ["信息及以上", "警告及以上", "错误及以上", "仅致命错误"];
         for selected in levels {
@@ -285,6 +307,15 @@ mod tests {
         for label in levels {
             assert!(!app.screen().selected(label)?);
         }
+        app.set_viewport(nsh_engine::Size::new(px(510.), px(500.)))?;
+        app.wait_for("id:hilog-level")?;
+        app.press("id:hilog-level")?;
+        app.wait_for("仅致命错误")?;
+        app.press("仅致命错误")?;
+        app.wait_for_gone("信息及以上", Duration::from_secs(1))?;
+        app.set_viewport(nsh_engine::Size::new(px(1040.), px(560.)))?;
+        app.wait_for("仅致命错误")?;
+        assert!(app.screen().selected("仅致命错误")?);
         Ok(())
     }
 }

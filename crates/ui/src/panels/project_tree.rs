@@ -422,9 +422,33 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 is_dir,
                             },
                         ));
+                        let renaming =
+                            move || file_idx.is_some() && file_idx == store::rename_target();
+                        let delete_id = snapshot.id.clone();
+                        let label = delete_id.clone();
+                        let id = snapshot.id;
                         view()
+                            .flex_col()
+                            .w_full()
+                            .min_w(px(0.))
                             .element_ref(&anchor)
-                            .child(with_context_menu(row_btn, menu_items))
+                            .child(when(
+                                move || store::deleting_entry(&delete_id),
+                                move || crate::modals::entry::delete(anchor, &label),
+                            ))
+                            .child(
+                                view()
+                                    .h(move || px(if renaming() { 0. } else { 20. }))
+                                    .overflow_hidden()
+                                    .child(with_context_menu(row_btn, menu_items)),
+                            )
+                            .child(when(renaming, move || {
+                                crate::modals::entry::field(snapshot.depth, true)
+                            }))
+                            .child(when(
+                                move || is_dir && store::creating_in(&id),
+                                move || crate::modals::entry::field(snapshot.depth + 1, false),
+                            ))
                     },
                 )),
         )

@@ -90,7 +90,19 @@ pub fn active_content() -> SharedString {
     })
 }
 
-fn editor_language(file: &FileEntry) -> SharedString {
+fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
+    if let Some(mode) = s.formats.get(&file.full_path).and_then(|o| o.language) {
+        return match mode {
+            LanguageId::ArkTs => "arkts",
+            LanguageId::TypeScript => "typescript",
+            LanguageId::Cpp => "cpp",
+            LanguageId::Rust => "rust",
+            LanguageId::Json5 => "json5",
+            LanguageId::Cangjie => "cangjie",
+            _ => "plaintext",
+        }
+        .into();
+    }
     crate::highlighter::editor_language_name(&file.full_path, file.language).into()
 }
 
@@ -137,7 +149,7 @@ pub fn refresh_plugin_languages() {
         // Auxiliary providers may serve native languages too.
         if s.active_file_index.is_some() {
             s.code_actions.clear();
-            s.show_code_actions_modal = false;
+            s.showing_actions = false;
             s.signature_help = None;
             s.reference_results.clear();
             refresh_active_lsp_analysis(&services, s);
@@ -150,7 +162,7 @@ pub fn active_editor_language() -> SharedString {
     state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(editor_language)
+            .map(|file| editor_language(s, file))
             .unwrap_or_else(|| "plaintext".into())
     })
 }
@@ -189,7 +201,7 @@ pub fn split_editor_language() -> SharedString {
     state().with(|s| {
         s.split_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(editor_language)
+            .map(|file| editor_language(s, file))
             .unwrap_or_else(|| "plaintext".into())
     })
 }
@@ -206,38 +218,73 @@ pub fn rename_error() -> Option<SharedString> {
     state().with(|s| s.rename_error.clone())
 }
 
-pub fn rename_target_rel_path() -> SharedString {
-    state().with(|s| {
-        s.rename_target
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.path.clone())
-            .unwrap_or_default()
-    })
-}
-
+pub const LANGUAGES: [(LanguageId, &str); 7] = [
+    (LanguageId::ArkTs, "ArkTS"),
+    (LanguageId::TypeScript, "TypeScript"),
+    (LanguageId::Json5, "JSON5"),
+    (LanguageId::Cpp, "C++"),
+    (LanguageId::Cangjie, "Cangjie"),
+    (LanguageId::Rust, "Rust"),
+    (LanguageId::PlainText, "Plain"),
+];
 pub fn active_language_label() -> SharedString {
     state().with(|s| {
-        let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
+        let Some(file) = s.active_file_index.and_then(|i| s.files.get(i)) else {
             return "Plain".into();
         };
-        match file.language {
-            LanguageId::ArkTs => "ArkTS",
-            LanguageId::TypeScript => "TypeScript",
-            LanguageId::Json5 => "JSON5",
-            LanguageId::Cpp => "C++",
-            LanguageId::Cangjie => "Cangjie",
-            LanguageId::Rust => "Rust",
-            LanguageId::PlainText => "Plain",
-            LanguageId::Plugin => {
-                return app_services()
-                    .plugins
-                    .catalog()
-                    .language_for_path(&file.full_path)
-                    .map(|language| language.name.clone().into())
-                    .unwrap_or_else(|| "Plain".into());
+        if let Some((_, label)) = LANGUAGES.iter().find(|(id, _)| *id == file.language) {
+            return (*label).into();
+        }
+        app_services()
+            .plugins
+            .catalog()
+            .language_for_path(&file.full_path)
+            .map(|l| l.name.clone().into())
+            .unwrap_or_else(|| "Plain".into())
+    })
+}
+pub fn set_language(language: Option<LanguageId>) {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let Some(file) = s.files.get_mut(idx) else {
+            return;
+        };
+        let next = language
+            .unwrap_or_else(|| LanguageId::from_path(&file.full_path, &services.plugins.catalog()));
+        if file.language != next
+            && let Some(body) = &file.content
+        {
+            if let Err(err) = services.lsp.close_document(&file.full_path) {
+                s.status_message = StatusText::Custom(err.to_string().into());
+                return;
+            }
+            if let Err(err) = services.lsp.open_document(&file.full_path, next, body) {
+                if let Err(restore) =
+                    services
+                        .lsp
+                        .open_document(&file.full_path, file.language, body)
+                {
+                    log::warn!("Restoring editor language after failed change: {restore}");
+                }
+                s.status_message = StatusText::Custom(err.to_string().into());
+                return;
             }
         }
-        .into()
+        s.formats
+            .entry(file.full_path.clone())
+            .or_default()
+            .language = language;
+        file.language = next;
+        for n in &mut s.tree_nodes {
+            if n.file_index == Some(idx) {
+                n.language = (next != LanguageId::PlainText).then_some(next);
+            }
+        }
+        s.signature_help = None;
+        refresh_active_lsp_analysis(&services, s);
     })
 }
 
@@ -685,13 +732,17 @@ pub fn begin_rename_tab(index: usize) {
         s.rename_target = Some(index);
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
+        s.creating_entry = false;
+        s.show_left_sidebar = true;
+        s.active_left_tab = LeftToolTab::Project;
+        super::project::reveal_ancestors(s, index);
     });
 }
 
 pub fn set_rename_draft(next: String) {
     state().update(|s| {
+        s.rename_error = super::project::name_error(&next);
         s.rename_draft = next;
-        s.rename_error = None;
     });
 }
 
@@ -710,12 +761,8 @@ pub fn commit_rename_tab() {
             return;
         };
         let new_name = s.rename_draft.trim().to_owned();
-        if new_name.is_empty() || new_name == "." || new_name == ".." {
-            s.rename_error = Some(nsh_core::t!("status.err_empty_name").into());
-            return;
-        }
-        if new_name.contains('/') || new_name.contains('\\') {
-            s.rename_error = Some(nsh_core::t!("status.err_rename_sep").into());
+        if let Some(error) = super::project::name_error(&new_name) {
+            s.rename_error = Some(error);
             return;
         }
         let Some(file) = s.files.get(idx).cloned() else {
@@ -747,7 +794,11 @@ pub fn commit_rename_tab() {
             Some((dir_prefix, _)) => format!("{dir_prefix}/{new_name}").into(),
             None => new_name.clone().into(),
         };
-        let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
+        let new_lang = s
+            .formats
+            .get(&file.full_path)
+            .and_then(|o| o.language)
+            .unwrap_or_else(|| LanguageId::from_path(&new_full_path, &services.plugins.catalog()));
 
         if let Some(entry) = s.files.get_mut(idx) {
             s.navigation.rename(&entry.full_path, &new_full_path);

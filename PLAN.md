@@ -4,6 +4,11 @@
 
 ---
 
+## 工作区原地操作（[#40](https://github.com/harmony-contrib/open-deveco/issues/40)）
+
+- [x] [工作区](docs/module-ui.md)支持工程树行内操作、工具栏配置与设备选择、分支搜索、状态栏跳转和窄面板选项。
+- [x] [语言服务](docs/module-lsp.md)提供本地重载签名，编辑器在光标旁显示签名、快速修复和符号重命名。
+
 ## ArkTS 工程代码检查（[#13](https://github.com/harmony-contrib/open-deveco/issues/13)）
 
 - [x] [语言服务](docs/module-lsp.md)基于 OHOS OXC 的 AST 与作用域实现四组内置规则，读取 `code-linter.json5`，支持可配置的 ArkUI 格式化。
