@@ -515,7 +515,7 @@ pub fn poll_runtime_streams() {
                                     .artifact
                                     .filter(|a| rep.reload_ready && a.target == BuildTarget::Hap)
                                     .map(|a| ReloadTarget {
-                                        device_id,
+                                        device_id: device_id.clone(),
                                         request,
                                         bundle: bundle_name.clone(),
                                         debug: false,
@@ -525,6 +525,8 @@ pub fn poll_runtime_streams() {
                                 push_log(s, format!("[run] {msg}"));
                                 if outcome.started_hilog {
                                     s.hilog_running = true;
+                                    s.hilog_entries.clear();
+                                    super::hilog::started(&device_id, false);
                                     s.active_bottom_tab = BottomTab::HiLog;
                                 }
                             }
@@ -554,6 +556,8 @@ pub fn poll_runtime_streams() {
                         } => {
                             if outcome.started_hilog {
                                 s.hilog_running = true;
+                                s.hilog_entries.clear();
+                                super::hilog::started(&device_id, true);
                             }
                             match outcome.debug_session {
                                 Some(Ok(snap)) => {

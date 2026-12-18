@@ -1036,58 +1036,6 @@ fn keyboard(e: &KeyEvent, down: bool) {
     }
 }
 
-// GPUI uploads raw frames asynchronously. Keep the last completed texture visible
-// and coalesce incoming frames while the other slot is loading.
-fn bitmaps(panel: Panel) -> impl IntoElement {
-    let slots = [signal(None::<ImageSrc>), signal(None::<ImageSrc>)];
-    let visible = signal(0usize);
-    let busy = signal(false);
-    effect(move || {
-        if busy.get() {
-            return;
-        }
-        let Some(next) = panel.frame.get() else {
-            return;
-        };
-        let front = visible.get_untracked();
-        if slots[front].with_untracked(|s| s.as_ref() != Some(&next)) {
-            busy.set(true);
-            slots[1 - front].set(Some(next));
-        }
-    });
-    view()
-        .absolute()
-        .inset_0()
-        .children(slots.into_iter().enumerate().map(move |(i, slot)| {
-            when(
-                move || slot.with(Option::is_some),
-                move || {
-                    image(move || slot.get().unwrap_or_else(|| ImageSrc::from("")))
-                        .absolute()
-                        .inset_0()
-                        .w_full()
-                        .h_full()
-                        .opacity(move || {
-                            if visible.get() == i || slots[1 - i].with(Option::is_none) {
-                                1.
-                            } else {
-                                0.01_f32
-                            }
-                        })
-                        .on_load(move |_: &Size<DevicePixels>| {
-                            visible.set(i);
-                            busy.set(false);
-                        })
-                        .on_error(move |message: &str| {
-                            log::warn!("Preview bitmap: {message}");
-                            visible.set(i);
-                            busy.set(false);
-                        })
-                },
-            )
-        }))
-}
-
 fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
     let size = signal((1., 1.));
     let focus = element_ref();
@@ -1107,7 +1055,10 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
             w as f32 / h as f32
         })
         .on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0, b.size.height.0)))
-        .child(bitmaps(panel))
+        .child(crate::controls::bitmap_stream(
+            move || panel.frame.get(),
+            false,
+        ))
         .child(dynamic(move || {
             if !panel.inspect.get() {
                 return view().into_element();

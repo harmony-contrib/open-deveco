@@ -10,7 +10,6 @@ use open_deveco_core::{
 use crate::hdc;
 
 const DEVICE_LAYOUT_PATH: &str = "/data/local/tmp/opendeveco_layout.json";
-const DEVICE_SCREEN_PATH: &str = "/data/local/tmp/opendeveco_screen.jpeg";
 const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
 const MAX_JSON_DEPTH: usize = 2048;
 const MAX_INSPECTOR_DEPTH: usize = 128;
@@ -699,23 +698,24 @@ fn monotonic_millis() -> u64 {
         .unwrap_or_default()
 }
 
-/// Pull a device screenshot into memory, normalized to PNG bytes with its
-/// pixel dimensions. The device-side temporary file is always removed.
-fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec<u8>, u32, u32)> {
+// Inspector and Screen Mirroring may capture concurrently.
+pub(super) fn capture_image(
+    hdc: &std::path::Path,
+    device_id: &str,
+) -> CoreResult<image::DynamicImage> {
+    let remote = format!(
+        "/data/local/tmp/opendeveco_screen_{}.jpeg",
+        uuid::Uuid::new_v4()
+    );
     let dir = tempfile::tempdir().map_err(|err| {
         CoreError::ProcessFailed(format!("failed to create screenshot temp dir: {err}"))
     })?;
     let local = dir.path().join("screen.jpeg");
 
-    log::info!("Capturing device screenshot on '{}'", device_id);
-    let capture = hdc::exec_hdc_shell(
-        hdc,
-        device_id,
-        &["snapshot_display", "-f", DEVICE_SCREEN_PATH],
-        true,
-    );
+    log::debug!("Capturing device screenshot on '{}'", device_id);
+    let capture = hdc::exec_hdc_shell(hdc, device_id, &["snapshot_display", "-f", &remote], true);
     if let Err(err) = capture {
-        let _ = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", DEVICE_SCREEN_PATH], false);
+        let _ = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", &remote], false);
         return Err(CoreError::ProcessFailed(format!(
             "snapshot_display failed on device '{device_id}': {err}"
         )));
@@ -724,10 +724,11 @@ fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec
     let recv = hdc::exec_hdc_raw(
         hdc,
         device_id,
-        &["file", "recv", DEVICE_SCREEN_PATH, &local.to_string_lossy()],
+        &["file", "recv", &remote, &local.to_string_lossy()],
     );
-    let _ = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", DEVICE_SCREEN_PATH], false);
+    let removed = hdc::exec_hdc_shell(hdc, device_id, &["rm", "-f", &remote], true);
     recv?;
+    removed?;
 
     let raw = std::fs::read(&local).map_err(|err| {
         CoreError::ProcessFailed(format!(
@@ -737,7 +738,7 @@ fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec
     })?;
     if raw.is_empty() {
         return Err(CoreError::ProcessFailed(format!(
-            "snapshot_display produced an empty file at {DEVICE_SCREEN_PATH}"
+            "snapshot_display produced an empty file at {remote}"
         )));
     }
 
@@ -746,6 +747,13 @@ fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec
             "failed to decode screenshot from device '{device_id}': {err}"
         ))
     })?;
+    Ok(decoded)
+}
+
+/// Pull a device screenshot into memory, normalized to PNG bytes with its
+/// pixel dimensions. The device-side temporary file is always removed.
+fn capture_screenshot(hdc: &std::path::Path, device_id: &str) -> CoreResult<(Vec<u8>, u32, u32)> {
+    let decoded = capture_image(hdc, device_id)?;
     let (width, height) = (decoded.width(), decoded.height());
     let mut png = Vec::new();
     decoded

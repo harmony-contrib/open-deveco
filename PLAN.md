@@ -126,7 +126,8 @@
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
    - 通过宿主注入的 `RemoteSigner` 接入实际 AGC 账号、自动申请与分发服务，完善多 Target App Pack 打包；
-   - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。设备文件浏览器（Device File Explorer）待实现。
+   - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。
+   - [x] [#17](https://github.com/harmony-contrib/open-deveco/issues/17) [设备工具](docs/module-device.md)支持浏览和传输设备文件、无线连接、已安装应用管理、截屏与投屏控制、GIF 录制。HiLog 支持跟踪当前应用进程、组合筛选、导出和点击堆栈跳转。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。

@@ -16,6 +16,9 @@
 | [emulator/providers.rs](../crates/device/src/emulator/providers.rs) | QEMU 硬件参数、独立磁盘以及本机 DevEco 实例适配 |
 | [emulator/runtime.rs](../crates/device/src/emulator/runtime.rs) | 子进程、启动日志、HDC 就绪检测和终止回收 |
 | [../crates/device/src/hdc.rs](../crates/device/src/hdc.rs) | `hdc` 路径解析、设备列表解析（`list targets -v`）、安装（`install -r`）、`aa start`（含 `-D` 调试模式）、`pidof` 解析、`fport` 端口转发及通用 `exec_hdc_shell` |
+| [files.rs](../crates/device/src/files.rs) | 解析 `ls -la`、校验远程路径、传输文件、管理目录与生成预览 |
+| [management.rs](../crates/device/src/management.rs) | 无线调试、HDC 重启、已安装应用管理 |
+| [screen.rs](../crates/device/src/screen.rs) | 全分辨率截屏、屏幕镜像、GIF 录制与触控、导航键 |
 | [../crates/device/src/hilog.rs](../crates/device/src/hilog.rs) | `HiLogStream` 后台子进程采集 `hdc shell hilog` 与 `parse_hilog_line` 结构化解析 |
 | [../crates/device/src/inspector.rs](../crates/device/src/inspector.rs) | 基于 `hdc shell uitest dumpLayout` 抓取与无额外依赖栈式 JSON 解析（产出扁平有序 `Vec<UiInspectorNode>`，含 `UiRect` bounds 解析与像素 Hit-Test），通过 `hdc shell snapshot_display` + `hdc file recv` 拉取并规范化设备截屏 PNG（清理端侧临时文件），组装 `UiInspectorSnapshot`，以及拉取解析 `/data/log/faultlog/faultlogger` 故障日志摘要（`FaultLogSummary`） |
 | [../crates/device/src/terminal.rs](../crates/device/src/terminal.rs) | `PtyTerminalManager` 基于 `portable-pty` 的跨平台终端会话管理 |
@@ -30,11 +33,19 @@
 - **工具链同步**：修改设置中的 `hdc_path` / `sdk_path` 后需调用 `DeviceService::configure_toolchain(&settings)` 才会即时切换 `hdc` 查找路径（`ui::store::save_toolchain_modal` 与 `desktop` 入口均已接入）。
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 与 `hdc::exec_hdc_shell` 已做统一检测拦截，同时对 `cat` 布局文件内容关闭正文关键字误判（防止 UI 文本包含 `"Error:"` 触发假失败）。
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
-- **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
-- **后续扩展**：
-  - 可在 `hdc.rs` 下引入 `hdc_rs` 原生协议客户端作为 `hdc` CLI 的同级传输后端；
-  - 预留设备文件浏览器（Device File Explorer）。
+- **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
+- 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
 - **测试命令**：`cargo test -p open-deveco-device -j 1`
+
+## 设备文件与应用
+
+设备文件浏览器按需列出目录，沙箱入口使用当前产品的包名跳到 `/data/app/el2/100/base/<bundle>`。所有操作沿用 HDC 的权限。路径必须为绝对路径，不接受空段、`.`、`..` 或控制字符。Shell 路径逐个加引号，`hdc file send/recv` 使用各自的参数。上传前检查重名，下载到临时目录后再移入用户选定的目标。预览限 8 MiB 以内的普通文件，支持 UTF-8 文本和图片。删除只作用于单个文件、符号链接或空目录。
+
+在线设备支持 `tconn <ip:port>` 和 `tconn <ip:port> -remove`。开启无线调试使用 `tmode port`，默认端口为 5555，会断开连接并重启设备。重启本机 HDC 使用 `kill -r`。应用列表来自 `bm dump -a`，通过 `aa force-stop`、`bm clean -c/-d` 和 `hdc uninstall` 操作已选设备上的包。管理窗口在执行前展示目标和确认框。
+
+## 截屏与屏幕镜像
+
+通过 `snapshot_display` 和 `hdc file recv` 采集屏幕，每次抓取使用独立临时路径，可与 Inspector 并行。截屏保存原分辨率 PNG。屏幕镜像以长边不超过 960 像素的画面连续回调，回调返回 `false` 即结束。录制时按抓取间隔逐帧编码 GIF，结束后发布文件。画面刷新速度取决于设备和 HDC 传输速度。界面将点击和拖动位置换算为设备像素，忽略留白区。点击、滑动、返回和主屏幕操作需要设备允许 `uitest uiInput`。
 
 ## 运行配置
 

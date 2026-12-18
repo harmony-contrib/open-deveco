@@ -194,6 +194,7 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
             Self::Inspector => Lucide::ScanEye,
         }
@@ -205,6 +206,7 @@ impl BottomTab {
         match self {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
+            Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
             Self::Profiler => Lucide::Gauge,
             Self::Debug => Lucide::Bug,
@@ -328,7 +330,14 @@ mod tests {
                 ]
                 .map(LeftToolTab::icon),
             )
-            .chain([RightPanelTab::Previewer, RightPanelTab::Inspector].map(RightPanelTab::icon))
+            .chain(
+                [
+                    RightPanelTab::DeviceFiles,
+                    RightPanelTab::Previewer,
+                    RightPanelTab::Inspector,
+                ]
+                .map(RightPanelTab::icon),
+            )
         {
             assert!(!seen.contains(&glyph), "a tool reuses another tool's icon");
             seen.push(glyph);

@@ -157,6 +157,10 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 `DeviceService::emulators(&self) -> Option<&dyn EmulatorService>` 向支持本地模拟器的宿主开放可选服务。[`EmulatorInventory`](../crates/core/src/model/emulator.rs) 保存实例、镜像、目录、下载进度和扫描警告。`inventory` 读取内存快照，`execute` 接收 `EmulatorCommand` 并在后台执行，`cancel_download` 请求中止传输，`startup_log` 读取日志尾部，`shutdown` 结束托管会话。`EmulatorSpec` 保存持久化的硬件配置，`EmulatorInstance` 补充当前进程和连接状态。
 
+## 设备工具契约
+
+`DeviceService` 以设备 ID 标识文件、应用管理和屏幕操作的目标，连接和断开使用 IP 与端口。文件列表返回 `DeviceFileEntry`，预览为 `DeviceFilePreview::Text` 或 `DeviceFilePreview::Png`。`DeviceScreen` 同时携带 PNG 数据和设备的原始像素尺寸。`save_device_screenshot` 将全分辨率截图保存为 PNG 并返回同一帧。镜像回调返回 `false` 时停止采集并完成可选的 GIF 文件。`DeviceInput` 传递原始坐标或导航键，具体命令由设备后端生成。
+
 ## 调试会话与运行中更新
 
 `DeviceProcessInfo` 描述设备上的 PID、进程名和用户。`DeviceService` 提供进程枚举、文件推送、命令执行与端侧服务句柄 `DebugServer`。`DebugSessionConfig` 可通过 `native_symbol_dirs` 补充符号目录、通过 `lldb_remote_port` 指定设备端口。启用 `dual_mode` 后，`DapService::select_debug_engine` 切换活动引擎，快照的 `peer_status` 提供另一引擎的状态。
