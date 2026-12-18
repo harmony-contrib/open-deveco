@@ -6,18 +6,22 @@
 mod acquisition;
 mod debug;
 mod emulator;
+mod files;
 pub mod hdc;
 pub mod hilog;
 pub mod inspector;
 mod launch;
+mod management;
+mod screen;
 pub mod terminal;
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use open_deveco_core::{
-    CoreResult, DeviceInfo, DeviceService, FaultLogSummary, HiLogEntry, LaunchConfig,
-    ToolchainSettings, UiInspectorNode, UiInspectorSnapshot,
+    CoreResult, DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen,
+    DeviceService, FaultLogSummary, HiLogEntry, LaunchConfig, ToolchainSettings, UiInspectorNode,
+    UiInspectorSnapshot,
 };
 pub use terminal::PtyTerminalManager;
 
@@ -113,6 +117,65 @@ impl DeviceService for DeviceManager {
         Ok(list)
     }
 
+    fn list_device_files(&self, device_id: &str, path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
+        files::list(&self.current_toolchain(), device_id, path)
+    }
+    fn pull_device_file(&self, device_id: &str, remote: &str, local: &Path) -> CoreResult<()> {
+        files::pull(&self.current_toolchain(), device_id, remote, local)
+    }
+    fn push_device_file(&self, device_id: &str, local: &Path, remote: &str) -> CoreResult<()> {
+        files::push(&self.current_toolchain(), device_id, local, remote)
+    }
+    fn create_device_directory(&self, device_id: &str, path: &str) -> CoreResult<()> {
+        files::mkdir(&self.current_toolchain(), device_id, path)
+    }
+    fn delete_device_file(&self, device_id: &str, path: &str) -> CoreResult<()> {
+        files::delete(&self.current_toolchain(), device_id, path)
+    }
+    fn preview_device_file(&self, device_id: &str, path: &str) -> CoreResult<DeviceFilePreview> {
+        files::preview(&self.current_toolchain(), device_id, path)
+    }
+    fn connect_remote_device(&self, addr: &str) -> CoreResult<()> {
+        management::connect(&self.current_toolchain(), addr)
+    }
+    fn disconnect_remote_device(&self, addr: &str) -> CoreResult<()> {
+        management::disconnect(&self.current_toolchain(), addr)
+    }
+    fn enable_wireless_debugging(&self, device_id: &str, port: u16) -> CoreResult<()> {
+        management::wireless(&self.current_toolchain(), device_id, port)
+    }
+    fn restart_hdc(&self) -> CoreResult<()> {
+        management::restart(&self.current_toolchain())
+    }
+    fn list_installed_bundles(&self, device_id: &str) -> CoreResult<Vec<String>> {
+        management::bundles(&self.current_toolchain(), device_id)
+    }
+    fn uninstall_bundle(&self, device_id: &str, bundle: &str) -> CoreResult<()> {
+        management::uninstall(&self.current_toolchain(), device_id, bundle)
+    }
+    fn force_stop_bundle(&self, device_id: &str, bundle: &str) -> CoreResult<()> {
+        management::force_stop(&self.current_toolchain(), device_id, bundle)
+    }
+    fn clean_bundle_data(&self, device_id: &str, bundle: &str, cache_only: bool) -> CoreResult<()> {
+        management::clean(&self.current_toolchain(), device_id, bundle, cache_only)
+    }
+    fn take_screenshot(&self, device_id: &str) -> CoreResult<DeviceScreen> {
+        screen::capture(&self.current_toolchain(), device_id)
+    }
+    fn save_device_screenshot(&self, device_id: &str, local: &Path) -> CoreResult<DeviceScreen> {
+        screen::save(local, self.take_screenshot(device_id)?)
+    }
+    fn mirror_device_screen(
+        &self,
+        device_id: &str,
+        recording: Option<&Path>,
+        present: &mut dyn FnMut(DeviceScreen) -> bool,
+    ) -> CoreResult<()> {
+        screen::mirror(&self.current_toolchain(), device_id, recording, present)
+    }
+    fn send_device_input(&self, device_id: &str, input: DeviceInput) -> CoreResult<()> {
+        screen::input(&self.current_toolchain(), device_id, input)
+    }
     fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {
         hdc::apply_patch(&self.current_toolchain(), device_id, patch)
     }
@@ -339,18 +402,41 @@ case "$cmd" in
     printf '%s\n' '{"attributes":{"id":"root","type":"Column","bounds":"[0,0][1080,2400]","clickable":"false","visible":"true"},"children":[{"attributes":{"id":"err_lbl","type":"Text","text":"Error: failed to connect","bounds":"[10,20][300,80]","clickable":"true","visible":"true"},"children":[]}]}'
     exit 0
     ;;
-  *"shell snapshot_display -f /data/local/tmp/opendeveco_screen.jpeg"*)
-    printf '%s\n' "$cmd" >> "$0.log"
-    echo "snapshot_display save to /data/local/tmp/opendeveco_screen.jpeg"
+  *"shell ls -la '/data/test' && echo __ode_success")
+    echo "-rw-r--r-- 1 root root 5 2026-01-02 03:04 my file.txt"
+    echo "__ode_success"
     exit 0
     ;;
-  *"file recv /data/local/tmp/opendeveco_screen.jpeg "*)
+  *"shell [ -f '/data/test/my file.txt' "*)
+    echo 5
+    echo "__ode_success"
+    exit 0
+    ;;
+  *"file recv /data/test/my file.txt "*)
+    test "$5" = "/data/test/my file.txt" || exit 1
+    printf 'hello' > "$6"
+    exit 0
+    ;;
+  *"shell bm dump -a")
+    echo 'ID: 100:'
+    echo '  com.example.demo'
+    exit 0
+    ;;
+  *"shell uitest uiInput click 1 1")
+    exit 0
+    ;;
+  *"shell snapshot_display -f /data/local/tmp/opendeveco_screen_"*)
+    printf '%s\n' "$cmd" >> "$0.log"
+    echo "snapshot_display save to /data/local/tmp/opendeveco_screen_"
+    exit 0
+    ;;
+  *"file recv /data/local/tmp/opendeveco_screen_"*)
     printf '%s\n' "$cmd" >> "$0.log"
     dest="${cmd##* }"
     cp "$0.fixture.png" "$dest"
     exit 0
     ;;
-  *"shell rm -f /data/local/tmp/opendeveco_screen.jpeg"*)
+  *"shell rm -f /data/local/tmp/opendeveco_screen_"*)
     printf '%s\n' "$cmd" >> "$0.log"
     exit 0
     ;;
@@ -425,8 +511,44 @@ esac
         assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0, [12, 34, 56, 255]);
         let calls = std::fs::read_to_string(format!("{}.log", mock_hdc.display())).unwrap();
         assert!(calls.contains("snapshot_display"));
-        assert!(calls.contains("file recv /data/local/tmp/opendeveco_screen.jpeg"));
-        assert!(calls.contains("shell rm -f /data/local/tmp/opendeveco_screen.jpeg"));
+        assert!(calls.contains("file recv /data/local/tmp/opendeveco_screen_"));
+        assert!(calls.contains("shell rm -f /data/local/tmp/opendeveco_screen_"));
+
+        let target = "dev-mock";
+        let screenshot = dm.take_screenshot(target).unwrap();
+        assert_eq!((screenshot.width, screenshot.height), (2, 2));
+        let captured = dir.join("captured.png");
+        assert_eq!(
+            dm.save_device_screenshot(target, &captured).unwrap(),
+            screenshot
+        );
+        assert_eq!(std::fs::read(captured).unwrap(), screenshot.png);
+        let gif = dir.join("recording.gif");
+        let mut frames = 0;
+        dm.mirror_device_screen(target, Some(&gif), &mut |frame| {
+            assert_eq!(frame, screenshot);
+            frames += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(frames, 1);
+        assert_eq!(image::open(gif).unwrap().width(), 2);
+        dm.send_device_input(target, DeviceInput::Tap(1, 1))
+            .unwrap();
+        let files = dm.list_device_files(target, "/data/test").unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            dm.preview_device_file(target, &files[0].path).unwrap(),
+            DeviceFilePreview::Text("hello".into())
+        );
+        let download = dir.join("saved artifact.txt");
+        dm.pull_device_file(target, &files[0].path, &download)
+            .unwrap();
+        assert_eq!(std::fs::read(download).unwrap(), b"hello");
+        assert_eq!(
+            dm.list_installed_bundles(target).unwrap(),
+            ["com.example.demo"]
+        );
 
         let logs = dm
             .pull_fault_logs("dev-mock", 1)

@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+mod bitmap;
+pub(crate) use bitmap::bitmap_stream;
 mod preferences;
 pub(crate) use preferences::{language_choices, log_choices};
 

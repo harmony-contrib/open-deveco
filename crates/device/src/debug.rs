@@ -7,7 +7,7 @@ fn invalid(s: &str) -> CoreError {
     CoreError::InvalidInput(s.into())
 }
 
-fn device(id: &str) -> CoreResult<()> {
+pub(super) fn device(id: &str) -> CoreResult<()> {
     if id.is_empty() || id.starts_with('-') || id.contains(char::is_whitespace) || id.contains('\0')
     {
         return Err(invalid("Invalid device ID"));

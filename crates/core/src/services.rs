@@ -5,10 +5,11 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CertificateInfo, CodeAction,
     CompletionItem, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugThread,
-    DeviceInfo, Diagnostic, ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry,
-    HiLogEntry, HoverInfo, InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport,
-    LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry,
-    LocationLink, LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen, Diagnostic,
+    ExceptionBreakpoints, FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo,
+    InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+    LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink,
+    LogRecordLevel, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
     OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
     PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
     ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
@@ -571,6 +572,74 @@ pub trait DeviceService: Send + Sync {
     fn name(&self) -> &'static str;
     fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;
+    fn list_device_files(&self, _device_id: &str, _path: &str) -> CoreResult<Vec<DeviceFileEntry>> {
+        Err(crate::CoreError::NotImplemented("list_device_files"))
+    }
+    fn pull_device_file(&self, _device_id: &str, _remote: &str, _local: &Path) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("pull_device_file"))
+    }
+    fn push_device_file(&self, _device_id: &str, _local: &Path, _remote: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("push_device_file"))
+    }
+    fn create_device_directory(&self, _device_id: &str, _path: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("create_device_directory"))
+    }
+    fn delete_device_file(&self, _device_id: &str, _path: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("delete_device_file"))
+    }
+    fn preview_device_file(&self, _device_id: &str, _path: &str) -> CoreResult<DeviceFilePreview> {
+        Err(crate::CoreError::NotImplemented("preview_device_file"))
+    }
+    fn connect_remote_device(&self, _addr: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("connect_remote_device"))
+    }
+    fn disconnect_remote_device(&self, _addr: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("disconnect_remote_device"))
+    }
+    fn enable_wireless_debugging(&self, _device_id: &str, _port: u16) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented(
+            "enable_wireless_debugging",
+        ))
+    }
+    fn restart_hdc(&self) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("restart_hdc"))
+    }
+    fn list_installed_bundles(&self, _device_id: &str) -> CoreResult<Vec<String>> {
+        Err(crate::CoreError::NotImplemented("list_installed_bundles"))
+    }
+    fn uninstall_bundle(&self, _device_id: &str, _bundle: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("uninstall_bundle"))
+    }
+    fn force_stop_bundle(&self, _device_id: &str, _bundle: &str) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("force_stop_bundle"))
+    }
+    fn clean_bundle_data(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+        _cache_only: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("clean_bundle_data"))
+    }
+    fn take_screenshot(&self, _device_id: &str) -> CoreResult<DeviceScreen> {
+        Err(crate::CoreError::NotImplemented("take_screenshot"))
+    }
+    /// Capture a full-size PNG, save it, and return the same frame for display.
+    fn save_device_screenshot(&self, _device_id: &str, _local: &Path) -> CoreResult<DeviceScreen> {
+        Err(crate::CoreError::NotImplemented("save_device_screenshot"))
+    }
+    /// Stop streaming and finalize the optional GIF when the frame callback returns false.
+    fn mirror_device_screen(
+        &self,
+        _device_id: &str,
+        _recording: Option<&Path>,
+        _present: &mut dyn FnMut(DeviceScreen) -> bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("mirror_device_screen"))
+    }
+    fn send_device_input(&self, _device_id: &str, _input: DeviceInput) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("send_device_input"))
+    }
     fn apply_patch(&self, _device_id: &str, _patch: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("apply HQF"))
     }

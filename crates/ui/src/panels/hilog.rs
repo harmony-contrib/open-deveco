@@ -5,12 +5,19 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 use open_deveco_core::HiLogLevel;
 
+use crate::controls::option_checkbox;
 use crate::controls::{icon_button, scope_chip, secondary_icon_button, text_field};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
-use crate::store;
+use crate::store::{
+    self,
+    hilog::{self, filters},
+};
+use std::time::Duration;
 
 pub fn hilog_panel() -> impl IntoElement {
+    let _poll = set_interval(Duration::from_secs(1), hilog::poll);
+    let entries = computed(store::filtered_hilog_entries);
     let mut level_buttons = view().flex_row().items_center().gap_1().child(
         scope_chip(
             tr("panels.hilog_all"),
@@ -87,11 +94,77 @@ pub fn hilog_panel() -> impl IntoElement {
                         .flex_1()
                         .min_w(px(116.0))
                         .max_w(px(210.0))
+                        .test_id("hilog.query")
                         .value(store::hilog_filter)
                         .on_change(move |val: &str| store::set_hilog_filter(val.to_owned()))
                         .placeholder(tr_string("panels.hilog_filter_placeholder")),
                 )
+                .child(
+                    icon_button(
+                        Lucide::Regex,
+                        tr("device_tools.regex"),
+                        || filters().with(|f| f.regex),
+                        || {
+                            filters().update(|f| f.regex = !f.regex);
+                            hilog::compile()
+                        },
+                    )
+                    .test_id("hilog.regex")
+                    .tooltip(nsh_base::tooltip().child(text(tr("device_tools.regex")))),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Download,
+                        tr("device_tools.export"),
+                        || false,
+                        hilog::export,
+                    )
+                    .test_id("hilog.export")
+                    .disabled(move || entries.with(Vec::is_empty))
+                    .tooltip(nsh_base::tooltip().child(text(tr("device_tools.export")))),
+                )
                 .child(super::hide_tool()),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(option_checkbox(
+                    "device_tools.current",
+                    || filters().with(|f| f.current),
+                    hilog::switch_app,
+                ))
+                .child(
+                    text_field()
+                        .w(px(130.))
+                        .test_id("hilog.domain")
+                        .placeholder(tr_string("device_tools.domain"))
+                        .value(|| filters().with(|f| f.domain.clone()))
+                        .on_change(|v: &str| filters().update(|f| f.domain = v.to_string())),
+                )
+                .child(
+                    text_field()
+                        .w(px(145.))
+                        .test_id("hilog.tag")
+                        .placeholder(tr_string("device_tools.tag"))
+                        .value(|| filters().with(|f| f.tag.clone()))
+                        .on_change(|v: &str| filters().update(|f| f.tag = v.to_string())),
+                )
+                .child(
+                    text(hilog::message)
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                ),
         )
         .child(
             scroll().flex_1().w_full().min_h(px(0.0)).child(
@@ -101,7 +174,7 @@ pub fn hilog_panel() -> impl IntoElement {
                     .flex_col()
                     .gap_0p5()
                     .child(when(
-                        move || store::filtered_hilog_entries().is_empty(),
+                        move || entries.with(Vec::is_empty),
                         || {
                             text(tr("panels.hilog_waiting"))
                                 .text_size(px(12.5))
@@ -110,12 +183,7 @@ pub fn hilog_panel() -> impl IntoElement {
                         },
                     ))
                     .child(each(
-                        move || {
-                            store::filtered_hilog_entries()
-                                .into_iter()
-                                .enumerate()
-                                .collect::<Vec<_>>()
-                        },
+                        move || entries.get().into_iter().enumerate().collect::<Vec<_>>(),
                         |(idx, entry)| format!("{}:{}", idx, entry.raw),
                         |item, _| {
                             let (_, entry) = item.get_untracked();
@@ -133,7 +201,8 @@ pub fn hilog_panel() -> impl IntoElement {
                                     entry.message
                                 )
                             };
-                            text(line_str)
+                            let link = hilog::location(&line_str);
+                            let label = text(line_str)
                                 .text_size(px(11.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || match lvl {
@@ -143,7 +212,18 @@ pub fn hilog_panel() -> impl IntoElement {
                                     HiLogLevel::Warn => color(crate::theme::WARNING),
                                     HiLogLevel::Info => color(theme().foreground),
                                     HiLogLevel::Debug => color(theme().muted_foreground),
-                                })
+                                });
+                            if let Some(link) = link {
+                                nsh_base::button()
+                                    .on_press(move || hilog::jump(&link))
+                                    .w_full()
+                                    .items_start()
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .child(label.text_color(|| theme().primary))
+                                    .into_element()
+                            } else {
+                                label.into_element()
+                            }
                         },
                     )),
             ),
@@ -161,6 +241,23 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
         hilog_panel()
+    }
+
+    #[test]
+    fn regular_expression_errors_follow_the_toggle() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(
+            nsh_testing::windowed_root::<HiLogHarness>(),
+        ))
+        .unwrap();
+        app.wait_for("id:hilog.query")?;
+        app.press("id:hilog.regex")?;
+        app.type_text("id:hilog.query", "[")?;
+        app.wait_for("正则表达式无效")?;
+        app.press("id:hilog.regex")?;
+        app.wait_for_gone("正则表达式无效", Duration::from_secs(1))?;
+        app.type_text("id:hilog.domain", "a03D00")?;
+        app.type_text("id:hilog.tag", "JSApp")?;
+        Ok(())
     }
 
     #[test]

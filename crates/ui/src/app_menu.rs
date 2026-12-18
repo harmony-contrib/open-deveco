@@ -149,6 +149,7 @@ fn view_menu() -> Item {
         BottomTab::BuildOutput,
         BottomTab::Debug,
         BottomTab::Tests,
+        BottomTab::ScreenMirroring,
         BottomTab::HiLog,
         BottomTab::Profiler,
         BottomTab::Problems,
@@ -165,7 +166,11 @@ fn view_menu() -> Item {
         .shortcut("alt+f12"),
     );
     items.push(Item::separator());
-    for tab in [RightPanelTab::Previewer, RightPanelTab::Inspector] {
+    for tab in [
+        RightPanelTab::DeviceFiles,
+        RightPanelTab::Previewer,
+        RightPanelTab::Inspector,
+    ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
         }));
@@ -457,6 +462,8 @@ pub(crate) fn install() {
             ];
             if workspace {
                 tools.extend([
+                    action("device_tools.files", crate::windows::device::open_files),
+                    action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
                     action("plugins.commands", plugins::open_palette).shortcut("mod+shift+p"),
                 ]);
