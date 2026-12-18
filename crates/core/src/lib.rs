@@ -27,11 +27,13 @@ pub use model::{
     LanguageBuildReport, LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig,
     LocalHistoryEntry, LocationLink, LogRecordLevel, ModuleInfo, ModuleKind, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ParameterInfo, PluginHighlight, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,
-    ProfileReport, ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, SignatureHelp, SignatureInfo, SigningConfig,
-    SourceBreakpoint, TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode,
-    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
+    ParameterInfo, PluginHighlight, PreviewDevice, PreviewDeviceProfile, PreviewFrame,
+    PreviewInputEvent, PreviewNode, PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState,
+    PreviewTarget, PreviewUpdate, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
+    SignatureInfo, SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange,
+    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{

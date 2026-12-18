@@ -829,6 +829,7 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
     let constrained = signal(false);
     // Set an initial proportion once. NSH owns subsequent user resizing.
     let project_width = signal(None::<Points>);
+    let preview_width = signal(px(300.));
     let compact =
         move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
     view()
@@ -847,6 +848,7 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                     let width = bounds.size.width.0;
                     if width > 0. && project_width.get_untracked().is_none() {
                         project_width.set(Some(px((width * 0.35).clamp(252., 462.))));
+                        preview_width.set(px((width * 0.35).clamp(268., 462.)));
                     }
                     constrained.set(width < 814.0);
                 })
@@ -872,7 +874,13 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
-                                .size(px(300.0))
+                                .size(move || {
+                                    if store::active_right_tab() == RightPanelTab::Previewer {
+                                        preview_width.get()
+                                    } else {
+                                        px(300.)
+                                    }
+                                })
                                 .min_size(px(220.0))
                                 .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
                                 .child(right_auxiliary_panel().element_ref(&right)),
@@ -991,6 +999,16 @@ fn bottom_dock() -> View {
 
 /// 右侧辅助栏（Previewer / Inspector / Profiler）。
 fn right_auxiliary_panel() -> View {
+    view().w_full().h_full().flex_col().child(
+        when(
+            || store::active_right_tab() == RightPanelTab::Previewer,
+            || when(store::show_right_panel, previewer_body),
+        )
+        .otherwise(auxiliary_tools),
+    )
+}
+
+fn auxiliary_tools() -> View {
     view()
         .w_full()
         .h_full()
@@ -1029,13 +1047,6 @@ fn right_auxiliary_panel() -> View {
                     .w_full()
                     .p_3()
                     .flex_col()
-                    .child(when(
-                        || {
-                            store::show_right_panel()
-                                && store::active_right_tab() == RightPanelTab::Previewer
-                        },
-                        previewer_body,
-                    ))
                     .child(when(
                         move || store::active_right_tab() == RightPanelTab::Inspector,
                         inspector_body,

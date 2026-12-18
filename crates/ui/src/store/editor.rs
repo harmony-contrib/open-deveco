@@ -875,7 +875,9 @@ pub fn save_active_file() {
                     snapshot.as_str(),
                     None,
                 );
-                s.preview_revision = s.preview_revision.wrapping_add(1);
+                if !s.preview_watched {
+                    s.preview_revision = s.preview_revision.wrapping_add(1);
+                }
                 refresh_active_lsp_analysis(&services, s);
                 s.status_message = StatusText::Custom(
                     format!("{}{rel_path}", nsh_core::t!("status.saved_file")).into(),
@@ -999,17 +1001,11 @@ pub fn open_tab_by_path(full_path: &Path) {
     }
 }
 
-pub fn active_file_info() -> Option<(usize, PathBuf, String, LanguageId, String)> {
+pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     state().with(|s| {
-        let idx = s.active_file_index?;
-        let f = s.files.get(idx)?;
-        Some((
-            idx,
-            f.full_path.clone(),
-            f.path.to_string(),
-            f.language,
-            f.content.as_deref().unwrap_or("").to_owned(),
-        ))
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
     })
 }
 
@@ -1062,7 +1058,9 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
             .lsp
             .change_document(&full_path, language, &new_content);
         refresh_active_lsp_analysis(&services, s);
-        s.preview_revision = s.preview_revision.wrapping_add(1);
+        if !s.preview_watched {
+            s.preview_revision = s.preview_revision.wrapping_add(1);
+        }
         s.status_message = StatusText::Custom(status_msg.clone().into());
         push_log(s, status_msg);
     });

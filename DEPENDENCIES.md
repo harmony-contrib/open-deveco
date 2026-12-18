@@ -150,7 +150,7 @@
 
 | 模块 | 所需库 / 现状 | 状态 | 说明与后续深化路径 |
 | :--- | :--- | :--- | :--- |
-| **ArkUI 实时预览器（Previewer）** | `crates/preview`（`ArkPreviewService` + `parser.rs` 零依赖 ArkUI 声明式解析器）+ OpenHarmony SDK `rich_previewer` / `lite_previewer` 路径探测；参考 `ohosvscode/previewer-frontend` | **`[结构化预览已落地 / rich_previewer 帧流待深化]`** | **Phase 6 已落地**：零依赖解析 `@Entry`/`@Component`、`@State`/`@Prop`/`@Link`/`@Watch` 与 `build()` 节点树及链式修饰符，探测 SDK `rich_previewer`/`lite_previewer`，并在右侧 `Previewer` 面板提供 Phone/Foldable/Tablet 设备外框预览与保存自动刷新。<br>**Phase 7 深化**：对接 SDK `rich_previewer` 进程图像帧流、双向交互事件回传与热重载。 |
+| **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。SDK 由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector.rs`（`hdc shell uitest dumpLayout` + 自研栈式 JSON 解析）+ `crates/ui` 右侧 `Inspector` 面板 | **`[核心闭环已落地 / 截屏高亮待深化]`** | **Phase 6 已落地**：拉取设备真实页面布局树并在右侧 `Inspector` 面板提供节点树过滤与全量属性查看器。<br>**Phase 7 深化**：结合设备截屏（参考 `hdckit`）叠加节点边框可视化选中。 |
 | **性能与内存分析器（Profiler）** | `crates/profiler`（`ArkProfilerService` + `serde_json` 解析 V8/ArkCompiler `.cpuprofile` 及 CDP 包装格式）+ `crates/ui` 右侧 `Profiler` 面板 | **`[CPU 热点解析已落地 / Heap 与 Trace 待深化]`** | **Phase 6 已落地**：支持 CPU/Heap/Trace 采样会话管理、本地 `.cpuprofile` 导入与热点函数 `self_ms`/`total_ms`/`percent` 降序分析展示。<br>**Phase 7 深化**：补齐 `.heapsnapshot`/`rawheap`、`hitrace`/SmartPerf 帧率与能耗时间轴及 NSH `canvas` 火焰图。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs`（拉取 `/data/log/faultlog/faultlogger`）+ `crates/profiler/src/faultlog.rs`（摘要解析） | **`[拉取与摘要已落地 / 符号反解待深化]`** | **Phase 6 已落地**：通过 HDC 自动拉取并分类摘要 `jscrash`/`cppcrash`/`appfreeze`/`syswarning` 日志并在 `Profiler` 面板展示。<br>**Phase 7 深化**：联动 `sourcemap.json` 与 `llvm-addr2line` 自动还原源码堆栈。 |
@@ -164,7 +164,6 @@
 | 占位 ID | 模块名称 | 当前状态与剩余原因 | 落地与演进策略 |
 | :--- | :--- | :--- | :--- |
 | **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 仅确认核心关联仓库；其余衍生仓库待进一步核验 | 后续定期复盘 `ohos-rs` / `harmony-contrib` 新仓库并补充至第 2 节 |
-| **`PLACEHOLDER-02`** | **ArkUI Previewer 真实离屏帧流** | **Phase 6 已落地** `ArkPreviewService` AST 结构化预览与 SDK `rich_previewer` 探测；尚未对接 `rich_previewer` 像素帧渲染与交互回传 | 保持 `PreviewService` Trait 稳定，在 `crates/preview` 内部增补 `rich_previewer` 子进程协议与帧流输出 |
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 已支持在设置窗口手动浏览与校验本地 DevEco SDK 路径；Phase 7 基于 `harmony-contrib/ohos-qemu` 补齐开源模拟器管理 |
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 当前通过静态 JSON5 解析 + `hvigorw` CLI 输出满足日常开发，后续按需适配 Hvigor Tooling Model |
@@ -191,6 +190,6 @@
 5. **设备、调试与可视化分析（`crates/device` + `crates/dap` + `crates/preview` + `crates/profiler`）**：
    - `hdc` CLI Wrapper + `HiLogStream` + `uitest dumpLayout` Inspector + FaultLog 拉取 + `portable-pty` 终端
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
-   - `ArkPreviewService`（ArkUI AST 预览 + SDK Previewer 探测）与 `ArkProfilerService`（`serde_json` `.cpuprofile` 热点分析 + FaultLog 摘要）
+   - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（`serde_json` `.cpuprofile` 热点分析 + FaultLog 摘要）
 6. **Phase 7 重点深化方向**：
-   - `rich_previewer` 真实帧流（`PLACEHOLDER-02`）、Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）、QEMU 模拟器管理（`PLACEHOLDER-03`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+   - Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）、QEMU 模拟器管理（`PLACEHOLDER-03`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。

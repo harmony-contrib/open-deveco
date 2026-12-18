@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use open_deveco_core::PreviewNode;
+use open_deveco_core::{PreviewDevice, PreviewDeviceProfile, PreviewNode, PreviewTarget};
 
 /// 解析后的 ArkTS 单组件预览摘要。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -15,6 +15,7 @@ pub struct ParsedArkUiComponent {
 #[derive(Debug, Clone)]
 struct StructCandidate {
     name: String,
+    previews: Vec<String>,
     is_entry: bool,
     is_component: bool,
     body_start: usize,
@@ -23,14 +24,44 @@ struct StructCandidate {
 
 /// 解析 ArkTS 源码中的组件名称、状态变量与 `build()` 声明式节点树。
 pub fn parse_arkui_source(source: &str, fallback_name: &str) -> ParsedArkUiComponent {
+    parse_targets(source, fallback_name).0
+}
+
+pub(super) fn parse_targets(
+    source: &str,
+    fallback_name: &str,
+) -> (ParsedArkUiComponent, Vec<PreviewTarget>) {
     let structs = find_structs(source);
+    let mut targets = Vec::new();
+    for st in &structs {
+        if st.is_entry {
+            targets.insert(
+                0,
+                PreviewTarget {
+                    title: st.name.clone(),
+                    card: fallback_name == "WidgetCard",
+                    ..Default::default()
+                },
+            );
+        }
+        for args in &st.previews {
+            targets.push(annotation(&st.name, args));
+        }
+    }
+    if targets.is_empty() {
+        targets.push(PreviewTarget {
+            title: fallback_name.to_owned(),
+            card: fallback_name == "WidgetCard",
+            ..Default::default()
+        });
+    }
     let chosen = structs
         .iter()
         .find(|s| s.is_entry)
         .or_else(|| structs.iter().find(|s| s.is_component))
         .or_else(|| structs.first());
 
-    match chosen {
+    let parsed = match chosen {
         Some(st) => {
             let body = &source[st.body_start..st.body_end];
             let state_vars = extract_state_vars(body);
@@ -67,7 +98,8 @@ pub fn parse_arkui_source(source: &str, fallback_name: &str) -> ParsedArkUiCompo
                 nodes,
             }
         }
-    }
+    };
+    (parsed, targets)
 }
 
 struct Scanner<'a> {
@@ -294,9 +326,82 @@ fn is_ident_continue(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
 }
 
+// ArkTS permits enum literals in decorator parameters. Decode recognized
+// tokens without substituting text inside strings or running project code.
+fn annotation_data(args: &str) -> serde_json::Value {
+    if let Ok(value) = json5::from_str(args) {
+        return value;
+    }
+    let mut scanner = Scanner::new(args);
+    let mut normalized = String::new();
+    let mut offset = 0;
+    while !scanner.is_eof() {
+        scanner.skip_ws_and_comments();
+        if scanner.skip_string_literal() {
+            continue;
+        }
+        let start = scanner.pos;
+        if scanner.read_ident().as_deref() != Some("ColorMode") || scanner.peek_byte() != Some(b'.')
+        {
+            if start == scanner.pos {
+                scanner.bump_char();
+            }
+            continue;
+        }
+        scanner.bump_char();
+        let color = match scanner.read_ident().as_deref() {
+            Some("DARK" | "COLOR_MODE_DARK") => "'dark'",
+            Some("LIGHT" | "COLOR_MODE_LIGHT") => "'light'",
+            _ => continue,
+        };
+        normalized.push_str(&args[offset..start]);
+        normalized.push_str(color);
+        offset = scanner.pos;
+    }
+    normalized.push_str(&args[offset..]);
+    json5::from_str(&normalized).unwrap_or_default()
+}
+
+fn annotation(name: &str, args: &str) -> PreviewTarget {
+    // Preview parameters are data. Do not evaluate expressions in project source.
+    let data = annotation_data(args);
+    let string = |key: &str| data[key].as_str().unwrap_or_default();
+    let mut profile =
+        PreviewDeviceProfile::new(match string("deviceType").to_ascii_lowercase().as_str() {
+            "tablet" => PreviewDevice::Tablet,
+            "foldable" | "unfolded" => PreviewDevice::Unfolded,
+            "folded" => PreviewDevice::Folded,
+            "2in1" | "pc" => PreviewDevice::TwoInOne,
+            "wearable" | "watch" => PreviewDevice::Wearable,
+            _ => PreviewDevice::Phone,
+        });
+    for (key, out, min, max) in [
+        ("width", &mut profile.width, 20, 3000),
+        ("height", &mut profile.height, 20, 3000),
+        ("dpi", &mut profile.dpi, 120, 640),
+    ] {
+        if let Some(n) = data[key].as_u64().filter(|v| (min..=max).contains(v)) {
+            *out = n as u32;
+        }
+    }
+    profile.landscape = profile.width > profile.height;
+    if !string("locale").is_empty() {
+        profile.locale = string("locale").replace('-', "_");
+    }
+    profile.dark =
+        string("colorMode").eq_ignore_ascii_case("dark") || data["colorMode"].as_i64() == Some(0);
+    PreviewTarget {
+        title: data["title"].as_str().unwrap_or(name).to_owned(),
+        component: Some(name.to_owned()),
+        profile,
+        card: false,
+    }
+}
+
 fn find_structs(source: &str) -> Vec<StructCandidate> {
     let mut sc = Scanner::new(source);
     let mut out = Vec::new();
+    let mut previews = Vec::new();
     let mut decorators: Vec<String> = Vec::new();
 
     while !sc.is_eof() {
@@ -306,6 +411,7 @@ fn find_structs(source: &str) -> Vec<StructCandidate> {
         }
         if sc.skip_string_literal() {
             decorators.clear();
+            previews.clear();
             continue;
         }
         let Some(b) = sc.peek_byte() else {
@@ -314,17 +420,26 @@ fn find_structs(source: &str) -> Vec<StructCandidate> {
         if b == b'@' {
             sc.pos += 1;
             if let Some(dec) = sc.read_ident() {
-                decorators.push(dec);
                 sc.skip_ws_and_comments();
-                if sc.peek_byte() == Some(b'(') {
-                    let _ = sc.read_balanced_range(b'(', b')');
+                let args = if sc.peek_byte() == Some(b'(') {
+                    sc.read_balanced_range(b'(', b')')
+                } else {
+                    None
+                };
+                if dec == "Preview" {
+                    previews.push(
+                        args.map(|(a, b)| source[a..b].to_owned())
+                            .unwrap_or_default(),
+                    );
                 }
+                decorators.push(dec);
             }
             continue;
         }
         if b == b'{' {
             let _ = sc.read_balanced_range(b'{', b'}');
             decorators.clear();
+            previews.clear();
             continue;
         }
         if b == b'(' {
@@ -360,6 +475,7 @@ fn find_structs(source: &str) -> Vec<StructCandidate> {
                             .any(|d| d == "Component" || d == "ComponentV2" || d == "Preview");
                         out.push(StructCandidate {
                             name,
+                            previews: std::mem::take(&mut previews),
                             is_entry,
                             is_component,
                             body_start,
@@ -368,15 +484,18 @@ fn find_structs(source: &str) -> Vec<StructCandidate> {
                     }
                 }
                 decorators.clear();
+                previews.clear();
                 continue;
             }
             // 其他顶层语句，清除装饰器
             decorators.clear();
+            previews.clear();
             continue;
         }
         sc.bump_char();
         if b == b';' {
             decorators.clear();
+            previews.clear();
         }
     }
 
@@ -1234,4 +1353,37 @@ fn normalize_whitespace(input: &str) -> String {
     }
 
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn separates_pages_and_decorated_components() {
+        let (_, targets) = parse_targets(
+            r#"
+            // @Preview struct Fake {}
+            const sample = '@Preview';
+            @Preview({title:'ColorMode.DARK',deviceType:'tablet',
+                width:720,height:440,locale:'en-US',colorMode:ColorMode.DARK})
+            @Preview({title:'Portrait',width:400,height:820,colorMode:1})
+            @ComponentV2 struct Card { build() { Text('Hi') } }
+            @Entry @Component struct Page { build() { Card() } }
+        "#,
+            "Index",
+        );
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].title, "Page");
+        assert_eq!(targets[0].component, None);
+        assert_eq!(targets[1].title, "ColorMode.DARK");
+        assert_eq!(targets[1].component.as_deref(), Some("Card"));
+        let p = &targets[1].profile;
+        assert_eq!(p.device, PreviewDevice::Tablet);
+        assert_eq!((p.width, p.height), (720, 440));
+        assert_eq!(p.locale, "en_US");
+        assert!(p.dark && p.landscape);
+        assert!(!targets[2].profile.dark);
+        assert!(!targets[2].profile.landscape);
+        assert!(parse_targets("@Entry @Component struct Tile {}", "WidgetCard").1[0].card);
+    }
 }

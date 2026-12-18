@@ -31,7 +31,7 @@
 - **工程、构建、语言与调试主干（`project` / `build` / `device` / `lsp` / `dap` / `log` / `cj` / `rs` / `cpp`）**：
   - 打通工程解析、5 套模板新建、Git CLI 隔离操作、工作区全文检索、SQLite 最近项目/配置/本地历史、OHPM 多作用域依赖管理、`hvigorw` 构建与零 JRE `hapsigner` 本地签名、`hdc` 设备管理与 `hilog` 流、`portable-pty` 终端、`oxc` + Sidecar 双层 LSP、标准 DAP + 内置 ArkJS CDP 调试以及三级文件日志。
 - **可视化分析引擎（`preview` / `profiler` / `device::inspector`）**：
-  - `crates/preview` 落地 `ArkPreviewService`（ArkUI 声明式 AST 解析 + SDK `rich_previewer`/`lite_previewer` 探测）；
+  - `crates/preview` 落地 `ArkPreviewService`（ArkUI 结构解析、SDK 帧流与交互）；
   - `crates/device` 落地 `uitest dumpLayout` 布局抓取与设备 FaultLog 拉取；
   - `crates/profiler` 落地 `ArkProfilerService`（采样会话状态机、`.cpuprofile` 热点聚合与 FaultLog 摘要解析）。
 
@@ -101,8 +101,9 @@
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
 - [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。市场和 MCP 另行跟踪，AI 助手仍由 #23 单独跟踪。
 
-1. **Previewer 真实离屏帧渲染与交互热重载（`PLACEHOLDER-02` 深化）**：
-   - 参考 `ohosvscode/previewer-frontend` 协议托管 `rich_previewer` 子进程，通过 NSH `image`/`canvas` 渲染真实像素帧并转发点击/滚动交互，支持保存增量热重载、多设备联屏与深色/字号实时切换。
+1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
+   - [x] 支持 SDK 预览进程、页面与组件、卡片、设备形态切换、输入回传、源码双向定位和保存增量重载。无匹配引擎时保留结构化预览。
+   - [ ] 保留运行时状态的快速更新、多设备同屏和独立字体缩放。
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
    - 支持 `.heapsnapshot` / `rawheap` 内存快照分析、`hdc shell hitrace` / SmartPerf 帧率（ArkUI Jank）、冷启动、网络与能耗时间轴及交互式火焰图；
    - 结合构建产物 `sourcemap.json` 与 NDK `llvm-addr2line` 自动还原 `jscrash` / `cppcrash` 源码行号与符号栈。

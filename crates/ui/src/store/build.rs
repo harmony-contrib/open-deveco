@@ -719,32 +719,10 @@ pub fn poll_runtime_streams() {
 }
 
 pub fn trigger_preview() {
-    let services = app_services();
     state().update(|s| {
         s.show_right_panel = true;
         s.active_right_tab = RightPanelTab::Previewer;
-        let path = s
-            .active_file_index
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.full_path.clone())
-            .unwrap_or_else(|| s.project.root.join("entry/src/main/ets/pages/Index.ets"));
-        match services.preview.start_preview(&path) {
-            Ok(()) => {
-                s.status_message = StatusText::Key("status.preview_running");
-                push_log(s, "[preview] Previewer started");
-            }
-            Err(err) => {
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}: {}",
-                        nsh_core::t!("status.preview_prefix"),
-                        format_err_detail(&err)
-                    )
-                    .into(),
-                );
-                push_log(s, format!("[preview] Placeholder: {err}"));
-            }
-        }
+        s.preview_revision = s.preview_revision.wrapping_add(1);
     });
 }
 
