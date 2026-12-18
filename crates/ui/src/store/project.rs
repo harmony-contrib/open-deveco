@@ -24,6 +24,27 @@ pub(crate) fn search_file_index(path: &Path) -> Option<usize> {
     state().with_untracked(|s| s.files.iter().position(|f| f.full_path == path))
 }
 
+pub(crate) fn request_search_text(
+    query: String,
+    limit: usize,
+    finish: impl FnOnce(Result<Vec<WorkspaceSearchMatch>, String>) + 'static,
+) {
+    let project = app_services().project;
+    let root = state().with_untracked(|s| s.project.root.clone());
+    super::requests::Query::SearchText.schedule(
+        move |_, _| {
+            project
+                .search_workspace_text(&root, &query, false, limit)
+                .map_err(|error| error.to_string())
+        },
+        finish,
+    );
+}
+
+pub(crate) fn cancel_search_text() {
+    super::requests::Query::SearchText.cancel();
+}
+
 pub fn project_name() -> SharedString {
     state().with(|s| s.project.name.clone().into())
 }

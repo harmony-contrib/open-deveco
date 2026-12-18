@@ -373,19 +373,22 @@ fn content() -> impl IntoElement {
                 None => view().into_element(),
             })
         }))
-        .child(
-            view()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .bg(|| theme().sidebar)
-                .border_t_1()
-                .border_color(|| theme().border)
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.))),
-        )
+        .child(when(
+            move || !matches!(page.get(), Some(Page::Everywhere)),
+            || {
+                view()
+                    .w_full()
+                    .px_4()
+                    .py_2p5()
+                    .bg(|| theme().sidebar)
+                    .border_t_1()
+                    .border_color(|| theme().border)
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .child(secondary_button(tr("plugins.done"), || show(None)).min_w(px(72.)))
+            },
+        ))
 }
 
 pub(crate) fn dialog_open() -> bool {

@@ -5,35 +5,55 @@ use super::{
     controller::show,
 };
 use crate::{
-    controls::{item_background, lucide_icon, secondary_button, text_field},
-    i18n::{tr, tr_string},
+    controls::{
+        field_frame, inline_input, item_background, lucide_icon, secondary_button, text_field,
+    },
+    i18n::tr,
     icons::Lucide,
     store, workbench,
 };
-use nsh_base::{button, theme};
+use nsh_base::{
+    button,
+    editor::{EditorPosition, EditorSelection},
+    theme,
+};
 use nsh_core::{
     keymap::{Keystroke, OverFocused, When},
     prelude::*,
 };
+use open_deveco_core::{CompletionKind, WorkspaceSearchMatch};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     All,
+    Classes,
     Files,
     Symbols,
     Actions,
+    Text,
     Settings,
 }
 
 impl Scope {
-    const TABS: [(Self, &'static str); 5] = [
+    const TABS: [(Self, &'static str); 7] = [
         (Self::All, "workbench.all"),
+        (Self::Classes, "workbench.classes"),
         (Self::Files, "workbench.files"),
         (Self::Symbols, "workbench.symbols"),
         (Self::Actions, "workbench.actions"),
-        (Self::Settings, "menu.settings"),
+        (Self::Text, "workbench.text"),
+        (Self::Settings, "workbench.settings"),
     ];
+    fn resolve(self, query: &str) -> (Self, &str) {
+        if self == Self::All
+            && let Some(command) = query.strip_prefix('/')
+        {
+            return (Self::Actions, command);
+        }
+        (self, query)
+    }
+
     fn includes(self, scope: Self) -> bool {
         self == Self::All || self == scope
     }
@@ -42,7 +62,7 @@ impl Scope {
 #[derive(Clone, PartialEq)]
 enum Target {
     File(PathBuf),
-    Symbol(PathBuf, u32, u32),
+    Location(PathBuf, u32, u32),
     Command(usize),
     Plugin(String),
 }
@@ -56,6 +76,47 @@ struct Row {
 }
 
 impl Row {
+    fn status(&self) -> String {
+        match &self.target {
+            Target::File(_) if self.detail.is_empty() => self.label.clone(),
+            Target::File(_) => format!("{}/{}", self.detail, self.label),
+            _ => self.detail.clone(),
+        }
+    }
+
+    fn split_index(&self) -> Option<usize> {
+        match &self.target {
+            Target::File(path) | Target::Location(path, ..) => store::search_file_index(path),
+            _ => None,
+        }
+    }
+
+    fn split(&self) {
+        let Some(index) = self.split_index() else {
+            return;
+        };
+        let position = match self.target {
+            Target::Location(_, line, column) => Some(EditorPosition::new(
+                line.saturating_sub(1),
+                column.saturating_sub(1),
+            )),
+            _ => None,
+        };
+        show(None);
+        store::split_tab(index, store::SplitDirection::Right);
+        nsh_core::element::after_render(move || {
+            if store::split_file_index() == Some(index)
+                && let Some((_, api)) = super::EditorTarget::Split.api()
+            {
+                if let Some(pos) = position {
+                    api.scroll_to_line(pos.line);
+                    api.set_selections(vec![EditorSelection::caret(pos)]);
+                }
+                api.focus();
+            }
+        });
+    }
+
     fn run(&self) {
         if !self.enabled {
             return;
@@ -70,7 +131,7 @@ impl Row {
                     crate::editor::activate_file(index)
                 }
             }
-            Target::Symbol(path, row, col) => {
+            Target::Location(path, row, col) => {
                 store::open_diagnostic_location(path.clone(), *row, *col)
             }
             Target::Command(index) => {
@@ -108,12 +169,27 @@ fn score(query: &str, text: &str) -> Option<usize> {
     Some(60 + end)
 }
 
+fn text_results(hits: Vec<WorkspaceSearchMatch>, limit: usize) -> (Vec<Row>, bool) {
+    let more = hits.len() > limit;
+    let rows = hits
+        .into_iter()
+        .take(limit)
+        .map(|hit| Row {
+            label: hit.preview.trim().to_owned(),
+            detail: format!("{}:{}:{}", hit.relative_path, hit.line, hit.column),
+            target: Target::Location(hit.full_path, hit.line, hit.column),
+            enabled: true,
+        })
+        .collect();
+    (rows, more)
+}
+
 fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -> (Vec<Row>, bool) {
     let query = raw.trim().to_lowercase();
     let mut hits = Vec::new();
     if scope.includes(Scope::Files) {
         for (path, file) in files {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", path));
             let Some(rank) = score(&query, name).or_else(|| score(&query, path).map(|v| v + 40))
             else {
                 continue;
@@ -122,7 +198,7 @@ fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -
                 rank,
                 Row {
                     label: name.to_owned(),
-                    detail: path.clone(),
+                    detail: dir.replace('\\', "/"),
                     target: Target::File(file.clone()),
                     enabled: true,
                 },
@@ -132,8 +208,17 @@ fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -
             }
         }
     }
-    if scope.includes(Scope::Symbols) {
+    if scope.includes(Scope::Symbols) || scope == Scope::Classes {
+        let root = store::current_project_root();
         for symbol in store::workspace_symbol_results() {
+            if scope == Scope::Classes
+                && !matches!(
+                    symbol.kind,
+                    CompletionKind::Class | CompletionKind::Struct | CompletionKind::Interface
+                )
+            {
+                continue;
+            }
             let Some(rank) = score(&query, &symbol.name) else {
                 continue;
             };
@@ -141,8 +226,16 @@ fn results(scope: Scope, raw: &str, files: &[(String, PathBuf)], limit: usize) -
                 rank,
                 Row {
                     label: symbol.name,
-                    detail: format!("{}:{}", symbol.file.display(), symbol.range.start.line + 1),
-                    target: Target::Symbol(
+                    detail: format!(
+                        "{}:{}",
+                        symbol
+                            .file
+                            .strip_prefix(&root)
+                            .unwrap_or(&symbol.file)
+                            .display(),
+                        symbol.range.start.line + 1
+                    ),
+                    target: Target::Location(
                         symbol.file,
                         symbol.range.start.line + 1,
                         symbol.range.start.column + 1,
@@ -249,7 +342,43 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
     } else {
         Vec::new()
     };
-    let model = computed(move || results(scope.get(), &query.get(), &files, limit.get()));
+    let active_tab = computed(move || query.with(|q| scope.get().resolve(q).0));
+    let matches = signal((Vec::<Row>::new(), false));
+    let message = signal(String::new());
+    if everywhere {
+        effect(move || {
+            if active_tab.get() != Scope::Text {
+                return;
+            }
+            let q = query.get();
+            let count = limit.get();
+            matches.set((Vec::new(), false));
+            if q.is_empty() {
+                message.set(nsh_core::t!("workbench.find_text"));
+                return;
+            }
+            message.set(nsh_core::t!("workbench.searching"));
+            store::request_search_text(q, count + 1, move |result| match result {
+                Ok(hits) => {
+                    message.set(String::new());
+                    matches.set(text_results(hits, count));
+                }
+                Err(error) => message.set(error),
+            });
+            cleanup(store::cancel_search_text);
+        });
+    }
+    let model = computed(move || {
+        if active_tab.get() == Scope::Text {
+            matches.get()
+        } else {
+            query.with(|q| {
+                let (tab, term) = scope.get().resolve(q);
+                results(tab, term, &files, limit.get())
+            })
+        }
+    });
+    let current_row = computed(move || model.with(|(rows, _)| rows.get(selected.get()).cloned()));
     for (key, back) in [("up", true), ("down", false)] {
         nsh_core::element::on_key_with(
             key,
@@ -283,7 +412,17 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .gap_2();
     let field = element_ref();
     if everywhere {
-        let switch = move |tab| {
+        let switch = move |tab: Scope| {
+            let current = query.get_untracked();
+            let (_, term) = scope.get_untracked().resolve(&current);
+            if term != current {
+                query.set(term.to_owned());
+            }
+            if matches!(tab, Scope::All | Scope::Classes | Scope::Symbols)
+                && store::workspace_symbol_query() != term
+            {
+                store::set_workspace_symbol_query(term.to_owned());
+            }
             scope.set(tab);
             reset();
             field.focus();
@@ -299,7 +438,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 move |_| {
                     let current = Scope::TABS
                         .iter()
-                        .position(|(tab, _)| *tab == scope.get())
+                        .position(|(tab, _)| *tab == active_tab.get())
                         .unwrap_or_default();
                     let count = Scope::TABS.len();
                     let next = (current + if back { count - 1 } else { 1 }) % count;
@@ -309,9 +448,10 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         }
         let mut tabs = view().flex_row().items_center().gap_1();
         for (tab, label) in Scope::TABS {
-            let active = move || scope.get() == tab;
+            let active = move || active_tab.get() == tab;
             tabs = tabs.child(
                 button()
+                    .test_id(label)
                     .selected(active)
                     .h(px(28.))
                     .px_2()
@@ -334,32 +474,50 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         }
         body = body.child(tabs);
     }
-    body.child(
-        text_field()
-            .w_full()
-            .test_id("workbench.query")
-            .element_ref(&field)
-            .auto_focus(true)
-            .placeholder(tr_string(if everywhere {
-                "workbench.search"
-            } else {
-                "workbench.command_query"
-            }))
-            .value(move || query.get())
-            .on_change(move |next: &str| {
-                reset();
-                query.set(next.to_owned());
-                if everywhere {
-                    store::set_workspace_symbol_query(next.to_owned());
-                }
-            })
-            .on_submit(move |_: &str| {
-                if let Some(row) = model.with(|(rows, _)| rows.get(selected.get()).cloned()) {
-                    row.run()
-                }
-            }),
-    )
-    .child(
+    let field_view = if everywhere {
+        inline_input().flex_1().h(px(28.))
+    } else {
+        text_field().w_full()
+    }
+    .test_id("workbench.query")
+    .element_ref(&field)
+    .auto_focus(true)
+    .placeholder(move || match active_tab.get() {
+        Scope::All => nsh_core::t!("workbench.search"),
+        Scope::Actions => nsh_core::t!("workbench.command_query"),
+        _ => String::new(),
+    })
+    .value(move || query.get())
+    .on_change(move |next: &str| {
+        reset();
+        query.set(next.to_owned());
+        if everywhere
+            && matches!(
+                scope.get_untracked().resolve(next).0,
+                Scope::All | Scope::Classes | Scope::Symbols
+            )
+        {
+            store::set_workspace_symbol_query(next.to_owned());
+        }
+    })
+    .on_submit(move |_: &str| {
+        if let Some(row) = current_row.get() {
+            row.run()
+        }
+    });
+    body = if everywhere {
+        body.child(
+            field_frame()
+                .w_full()
+                .child(lucide_icon(Lucide::Search, 15., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(field_view),
+        )
+    } else {
+        body.child(field_view)
+    };
+    body = body.child(
         scroll()
             .element_ref(&results_view)
             .test_id("workbench.results")
@@ -372,22 +530,29 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 let (rows, more) = model.get();
                 if rows.is_empty() {
                     return vec![
-                        text(tr("plugins.no_matches"))
-                            .text_color(|| theme().muted_foreground)
-                            .into_element(),
+                        text(
+                            if active_tab.get() == Scope::Text && !message.get().is_empty() {
+                                message.get()
+                            } else {
+                                nsh_core::t!("plugins.no_matches")
+                            },
+                        )
+                        .text_color(|| theme().muted_foreground)
+                        .into_element(),
                     ];
                 }
                 let mut items = Vec::new();
                 for (index, row) in rows.into_iter().enumerate() {
                     let icon = match &row.target {
                         Target::File(_) => Lucide::FileText,
-                        Target::Symbol(..) => Lucide::Search,
+                        Target::Location(..) => Lucide::Search,
                         Target::Command(i) if workbench::ACTIONS[*i].group == "menu.settings" => {
                             Lucide::Settings
                         }
                         Target::Command(_) => Lucide::Play,
                         Target::Plugin(_) => Lucide::Puzzle,
                     };
+                    let action = matches!(row.target, Target::Command(_) | Target::Plugin(_));
                     let active = move || selected.get() == index;
                     let tint = move || {
                         if active() {
@@ -425,11 +590,12 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                                     .child(lucide_icon(icon, 15., move || color(tint())))
                                     .child(
                                         text(SharedString::from(row.label.clone()))
+                                            .min_w(px(0.))
+                                            .flex_grow(if action { 1. } else { 0. })
                                             .text_size(px(13.))
                                             .text_color(tint)
                                             .truncate(),
                                     )
-                                    .child(view().flex_1())
                                     .child(
                                         text(SharedString::from(row.detail.clone()))
                                             .min_w(px(0.))
@@ -454,7 +620,53 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
                 }
                 items
             })),
-    )
+    );
+    if everywhere {
+        body = body.child(
+            view()
+                .w_full()
+                .h(px(32.))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(move || {
+                        current_row.with(|row| row.as_ref().map(Row::status).unwrap_or_default())
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(when(
+                    move || {
+                        current_row.with(|row| row.as_ref().and_then(Row::split_index).is_some())
+                    },
+                    move || {
+                        button()
+                            .test_id("workbench.open_right")
+                            .h(px(26.))
+                            .px_2()
+                            .hover(|s| s.bg(|| theme().accent))
+                            .child(
+                                text(tr("workbench.open_right"))
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().foreground),
+                            )
+                            .on_press(move || {
+                                if let Some(row) = current_row.get() {
+                                    row.split();
+                                }
+                            })
+                    },
+                )),
+        );
+    }
+    body
 }
 
 #[cfg(test)]
@@ -472,6 +684,37 @@ mod tests {
         assert_eq!(last, 60. * ROW_HEIGHT - height);
         assert_eq!(visible_offset(0, last, height), 0.);
         assert_eq!(visible_offset(7, 350., height), 7. * ROW_HEIGHT);
+    }
+
+    #[test]
+    fn commands_only_override_the_all_tab_and_paths_stay_relative() {
+        assert!(Scope::All.resolve("/run") == (Scope::Actions, "run"));
+        assert!(Scope::Text.resolve("/run") == (Scope::Text, "/run"));
+        let files = vec![(
+            "entry/src/Main.ets".to_owned(),
+            "/project/entry/src/Main.ets".into(),
+        )];
+        let (rows, _) = results(Scope::Files, "main", &files, 1);
+        assert_eq!(rows[0].label, "Main.ets");
+        assert_eq!(rows[0].detail, "entry/src");
+        assert_eq!(rows[0].status(), "entry/src/Main.ets");
+    }
+
+    #[test]
+    fn text_search_keeps_the_exact_match_location_and_paginates() {
+        let hit = WorkspaceSearchMatch {
+            relative_path: "src/index.ets".to_owned(),
+            full_path: "/project/src/index.ets".into(),
+            line: 5,
+            column: 2,
+            preview: "  build() {".to_owned(),
+        };
+        let (rows, more) = text_results(vec![hit.clone(), hit], 1);
+        assert!(more);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "build() {");
+        assert_eq!(rows[0].status(), "src/index.ets:5:2");
+        assert!(matches!(rows[0].target, Target::Location(_, 5, 2)));
     }
 
     #[test]
@@ -502,6 +745,7 @@ mod headless {
                 format!("selected {:?}", store::active_file_index())
             }))
             .child(text(|| format!("panel {:?}", store::settings_page())))
+            .child(text(|| format!("split {:?}", store::split_file_index())))
             .child(crate::plugins::plugin_window())
     }
 
@@ -527,6 +771,31 @@ mod headless {
         assert!(!ui.screen().layout(first)?.unwrap().clipped);
         ui.press_key("enter")?;
         ui.wait_for("selected Some(1)")
+    }
+
+    #[test]
+    fn tabs_switch_with_the_keyboard_and_split_keeps_the_primary_editor() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Navigation>());
+        config.viewport = nsh_engine::Size::new(px(1100.), px(700.));
+        let mut ui = nsh_testing::Headless::start(config).unwrap();
+        ui.wait_for("selected Some(0)")?;
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.press_key("tab")?;
+        assert!(ui.screen().selected("id:workbench.classes")?);
+        ui.press("id:workbench.text")?;
+        ui.wait_for("Type text to find")?;
+        ui.press("id:workbench.files")?;
+        ui.type_text("id:workbench.query", "inctrs")?;
+        ui.press("id:workbench.open_right")?;
+        ui.wait_for("split Some(1)")?;
+        ui.wait_for("selected Some(0)")?;
+        ui.press_key("mod+p")?;
+        ui.wait_for("id:workbench.query")?;
+        ui.type_text("id:workbench.query", "/kymp")?;
+        assert!(ui.screen().selected("id:workbench.actions")?);
+        ui.press_key("enter")?;
+        ui.wait_for("panel Keymap")
     }
 
     #[test]
