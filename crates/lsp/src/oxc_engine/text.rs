@@ -15,35 +15,6 @@ pub fn byte_offset_to_line_col_1based(source: &str, byte_offset: usize) -> (u32,
     (line, col)
 }
 
-pub(super) fn strip_simple_strings(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut quote: Option<char> = None;
-    let mut escape = false;
-    for ch in line.chars() {
-        if escape {
-            escape = false;
-            out.push(' ');
-            continue;
-        }
-        if let Some(q) = quote {
-            if ch == '\\' {
-                escape = true;
-            } else if ch == q {
-                quote = None;
-            }
-            out.push(' ');
-            continue;
-        }
-        if ch == '\'' || ch == '"' || ch == '`' {
-            quote = Some(ch);
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 pub(super) fn take_ident(s: &str) -> Option<&str> {
     let trimmed = s.trim_start();
     let len = trimmed

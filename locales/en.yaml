@@ -477,6 +477,27 @@ settings:
   sdk_not_installed: "Not installed"
   sdk_immediate: "Online SDK operations apply immediately and persist to local SQLite"
 
+inspection:
+  undone: "Workspace edit undone"
+  fix_project: "Fix All Files in Report"
+  undo: "Undo Workspace Edit"
+  inspect: "Inspect Code"
+  current: "Current File"
+  project: "Project"
+  fix: "Fix All in Current File"
+  fix_file: "Fix This File in Editor"
+  filter: "Filter by rule"
+  clear: "Clear Filters"
+  stop: "Stop Inspection"
+  running: "Inspecting project code…"
+  stopped: "Inspection stopped"
+  empty: "No problems match the filters"
+  export: "Export Inspection Report"
+  exported: "Inspection report exported"
+  changed: "File changed. Run the fix again."
+  applied: "Fixes applied in the editor. Review before saving."
+  no_fixes: "No automatic fixes available for this file"
+
 panels:
   device_name: "Device"
   device_status: "Status"

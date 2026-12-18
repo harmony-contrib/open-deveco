@@ -1,186 +1,544 @@
 use std::path::Path;
 
-use open_deveco_core::{Diagnostic, DiagnosticSeverity, LanguageId};
+use open_deveco_core::{
+    Diagnostic, DiagnosticSeverity, LanguageId, TextEdit, TextPosition, TextRange,
+};
 use oxc_allocator::Allocator;
+use oxc_ast::{AstKind, ast::*};
 use oxc_parser::{ParseOptions, Parser};
+use oxc_semantic::{IsGlobalReference, Semantic, SemanticBuilder};
+use oxc_span::{GetSpan, Span};
 
-use super::text::{byte_offset_to_line_col_1based, strip_simple_strings};
+use super::policy::{Policy, Rule};
 
-/// 运行 `oxc_parser` + ArkTS Code Linter 检查，返回精确行列号诊断列表。
+pub(crate) struct Fix {
+    pub title: &'static str,
+    pub edit: TextEdit,
+    pub automatic: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Inspection {
+    pub diagnostics: Vec<Diagnostic>,
+    pub fixes: Vec<Fix>,
+}
+
 pub fn lint_arkts_or_ts(path: &Path, language: LanguageId, content: &str) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    let is_ets = language == LanguageId::ArkTs;
-    let source_type = super::source_type(path, language);
+    inspect(path, language, content, &Policy::default(), true).diagnostics
+}
+
+struct Checker<'s> {
+    path: &'s Path,
+    text: &'s str,
+    policy: &'s Policy,
+    lines: Vec<usize>,
+    out: Inspection,
+    ark: bool,
+}
+
+pub(crate) fn inspect(
+    path: &Path,
+    language: LanguageId,
+    content: &str,
+    policy: &Policy,
+    syntax: bool,
+) -> Inspection {
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, content, source_type)
+    let parsed = Parser::new(&allocator, content, super::source_type(path, language))
         .with_options(ParseOptions {
             parse_regular_expression: true,
-            ..ParseOptions::default()
+            ..Default::default()
         })
         .parse();
-
-    for err in &ret.diagnostics {
-        let offset = err.labels.first().map(|l| l.offset() as usize).unwrap_or(0);
-        let (line, column) = byte_offset_to_line_col_1based(content, offset);
-        let msg = err.to_string();
-        diags.push(Diagnostic {
-            file: path.to_path_buf(),
-            line,
-            column,
-            severity: DiagnosticSeverity::Error,
-            code: err
-                .code
-                .is_some()
-                .then(|| err.code.to_string())
-                .or_else(|| Some("oxc-parse".to_owned())),
-            message: msg,
-            range: None,
-        });
-    }
-
-    // ArkTS Code Linter 规则检查
-    run_arkts_lint_rules(path, is_ets, content, &mut diags);
-    diags
-}
-
-fn run_arkts_lint_rules(path: &Path, is_ets: bool, content: &str, out: &mut Vec<Diagnostic>) {
-    let mut has_entry = false;
-    let mut has_build = false;
-    let mut entry_line = 1u32;
-
-    for (idx, raw_line) in content.lines().enumerate() {
-        let line_num = (idx + 1) as u32;
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
-            if trimmed.contains("@ts-ignore") {
-                out.push(Diagnostic {
-                    file: path.to_path_buf(),
-                    line: line_num,
-                    column: 1,
-                    severity: DiagnosticSeverity::Warning,
-                    code: Some("arkts-no-ts-ignore".to_owned()),
-                    message: "Avoid '@ts-ignore' in ArkTS/TypeScript; use explicit types instead."
-                        .to_owned(),
-                    range: None,
-                });
-            }
-            continue;
-        }
-
-        if trimmed.starts_with("@Entry") {
-            has_entry = true;
-            entry_line = line_num;
-        }
-        if trimmed.contains("build()") || trimmed.contains("build ()") {
-            has_build = true;
-        }
-
-        // Strip quoted strings roughly before token heuristics
-        let code_only = strip_simple_strings(raw_line);
-
-        if let Some(col) = find_keyword_token(&code_only, "var") {
-            out.push(Diagnostic {
-                file: path.to_path_buf(),
-                line: line_num,
-                column: col,
+    let mut check = Checker {
+        path,
+        text: content,
+        policy,
+        ark: language == LanguageId::ArkTs,
+        lines: std::iter::once(0)
+            .chain(content.match_indices('\n').map(|(i, _)| i + 1))
+            .collect(),
+        out: Inspection::default(),
+    };
+    if syntax {
+        for err in &parsed.diagnostics {
+            let offset = err.labels.first().map_or(0, |l| l.offset());
+            let (pos, col) = check.position(offset);
+            check.out.diagnostics.push(Diagnostic {
+                file: path.to_owned(),
+                line: pos.line + 1,
+                column: col + 1,
                 severity: DiagnosticSeverity::Error,
-                code: Some("arkts-no-var".to_owned()),
-                message: "Use 'let' or 'const' instead of 'var' (arkts-no-var).".to_owned(),
-                range: None,
-            });
-        }
-
-        if is_ets && let Some(col) = find_type_annotation_keyword(&code_only, "any") {
-            out.push(Diagnostic {
-                file: path.to_path_buf(),
-                line: line_num,
-                column: col,
-                severity: DiagnosticSeverity::Warning,
-                code: Some("arkts-no-any-unknown".to_owned()),
-                message: "Explicit 'any' violates strict ArkTS typing (arkts-no-any-unknown)."
-                    .to_owned(),
-                range: None,
-            });
-        }
-
-        if let Some(col) = find_loose_equality(&code_only) {
-            out.push(Diagnostic {
-                file: path.to_path_buf(),
-                line: line_num,
-                column: col,
-                severity: DiagnosticSeverity::Warning,
-                code: Some("arkts-no-loose-eq".to_owned()),
-                message: "Prefer strict equality ('===' / '!==') over '==' / '!='.".to_owned(),
+                code: Some(if err.code.is_some() {
+                    err.code.to_string()
+                } else {
+                    "oxc-parse".into()
+                }),
+                message: err.to_string(),
                 range: None,
             });
         }
     }
+    if !parsed.fatal_error && policy.accepts(path) {
+        let semantic = SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&parsed.program)
+            .semantic;
+        check.run(&semantic);
+    }
+    if !parsed.diagnostics.is_empty() {
+        check.out.fixes.clear();
+    }
+    check.out.diagnostics.sort_by_key(|d| (d.line, d.column));
+    check
+        .out
+        .fixes
+        .sort_by_key(|f| (f.edit.range.start.line, f.edit.range.start.column));
+    check.out
+}
 
-    if is_ets && has_entry && !has_build {
-        out.push(Diagnostic {
-            file: path.to_path_buf(),
-            line: entry_line,
-            column: 1,
-            severity: DiagnosticSeverity::Error,
-            code: Some("arkui-entry-build".to_owned()),
-            message: "@Entry component must define a 'build()' method.".to_owned(),
-            range: None,
+impl Checker<'_> {
+    fn position(&self, offset: u32) -> (TextPosition, u32) {
+        let offset = self
+            .text
+            .floor_char_boundary((offset as usize).min(self.text.len()));
+        let line = self.lines.partition_point(|&i| i <= offset) - 1;
+        let prefix = &self.text[self.lines[line]..offset];
+        (
+            TextPosition {
+                line: line as u32,
+                column: prefix.encode_utf16().count() as u32,
+            },
+            prefix.chars().count() as u32,
+        )
+    }
+
+    fn emit(
+        &mut self,
+        rule: Rule,
+        span: Span,
+        message: &'static str,
+        fix: Option<(&'static str, &'static str, bool)>,
+    ) {
+        let Some(setting) = self.policy.rule(rule) else {
+            return;
+        };
+        let (start, col) = self.position(span.start);
+        let range = TextRange {
+            start,
+            end: self.position(span.end).0,
+        };
+        self.out.diagnostics.push(Diagnostic {
+            file: self.path.into(),
+            line: start.line + 1,
+            column: col + 1,
+            severity: setting.level,
+            code: Some(setting.code.to_string()),
+            message: message.into(),
+            range: Some(range),
         });
+        if let Some((title, replacement, automatic)) = fix {
+            self.out.fixes.push(Fix {
+                title,
+                edit: TextEdit {
+                    range,
+                    new_text: replacement.into(),
+                },
+                automatic,
+            });
+        }
     }
-}
 
-fn find_keyword_token(line: &str, kw: &str) -> Option<u32> {
-    let bytes = line.as_bytes();
-    let kw_bytes = kw.as_bytes();
-    let mut i = 0;
-    while i + kw_bytes.len() <= bytes.len() {
-        if &bytes[i..i + kw_bytes.len()] == kw_bytes {
-            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
-            let next_ok = i + kw_bytes.len() == bytes.len()
-                || (!bytes[i + kw_bytes.len()].is_ascii_alphanumeric()
-                    && bytes[i + kw_bytes.len()] != b'_');
-            if prev_ok && next_ok {
-                return Some(i as u32 + 1);
+    fn run(&mut self, sem: &Semantic<'_>) {
+        for comment in sem.comments() {
+            let text = comment.span.source_text(self.text);
+            if let Some(start) = text.find("@ts-ignore") {
+                let from = comment.span.start + start as u32;
+                self.emit(
+                    Rule::Ignore,
+                    Span::new(from, from + 10),
+                    "Avoid suppressing type checks with @ts-ignore.",
+                    Some(("Remove '@ts-ignore'", "", false)),
+                );
             }
         }
-        i += 1;
-    }
-    None
-}
-
-fn find_type_annotation_keyword(line: &str, kw: &str) -> Option<u32> {
-    let bytes = line.as_bytes();
-    let kw_bytes = kw.as_bytes();
-    let mut i = 0;
-    while i + kw_bytes.len() <= bytes.len() {
-        if &bytes[i..i + kw_bytes.len()] == kw_bytes {
-            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
-            let next_ok = i + kw_bytes.len() == bytes.len()
-                || (!bytes[i + kw_bytes.len()].is_ascii_alphanumeric()
-                    && bytes[i + kw_bytes.len()] != b'_');
-            if prev_ok && next_ok {
-                let prefix = line[..i].trim_end();
-                if prefix.ends_with(':') || prefix.ends_with("as") {
-                    return Some(i as u32 + 1);
+        for node in sem.nodes().iter() {
+            match node.kind() {
+                AstKind::VariableDeclaration(decl) => self.declaration(sem, decl),
+                AstKind::TSAnyKeyword(it) if self.ark || self.policy.configured => self.emit(
+                    Rule::Any,
+                    it.span,
+                    "Replace explicit 'any' with a concrete type.",
+                    Some(("Replace 'any' with 'Object'", "Object", false)),
+                ),
+                AstKind::TSUnknownKeyword(it) if self.ark => self.emit(
+                    Rule::Unknown,
+                    it.span,
+                    "Use a concrete ArkTS type instead of 'unknown'.",
+                    None,
+                ),
+                AstKind::TSNonNullExpression(it) => self.emit(
+                    Rule::NonNull,
+                    Span::new(it.span.end - 1, it.span.end),
+                    "Narrow the type instead of using a non-null assertion.",
+                    None,
+                ),
+                AstKind::TSIntersectionType(it) if self.ark => self.emit(
+                    Rule::Intersection,
+                    it.span,
+                    "Declare an interface instead of an intersection type.",
+                    None,
+                ),
+                AstKind::TSTypeLiteral(it) if self.ark => self.emit(
+                    Rule::TypeLiteral,
+                    it.span,
+                    "Define a named class or interface for this object type.",
+                    None,
+                ),
+                AstKind::TSMappedType(it) if self.ark => self.emit(
+                    Rule::Mapped,
+                    it.span,
+                    "Declare explicit properties instead of a mapped type.",
+                    None,
+                ),
+                AstKind::TSSymbolKeyword(it) if self.ark => self.emit(
+                    Rule::Symbol,
+                    it.span,
+                    "Use a concrete ArkTS key type instead of symbol.",
+                    None,
+                ),
+                AstKind::DebuggerStatement(it) => {
+                    let keyword = Span::new(it.span.start, it.span.start + 8);
+                    let replacement = if it.span.source_text(self.text).ends_with(';') {
+                        ""
+                    } else {
+                        ";"
+                    };
+                    self.emit(
+                        Rule::Debugger,
+                        keyword,
+                        "Remove the debugger statement.",
+                        Some(("Remove debugger", replacement, true)),
+                    );
                 }
+                AstKind::WithStatement(it) => self.emit(
+                    Rule::With,
+                    it.span,
+                    "Avoid dynamic name resolution with 'with'.",
+                    None,
+                ),
+                AstKind::ForInStatement(it) if self.ark => self.emit(
+                    Rule::ForIn,
+                    it.span,
+                    "Iterate typed keys instead of using for-in.",
+                    None,
+                ),
+                AstKind::UnaryExpression(it) if self.ark && it.operator.as_str() == "delete" => {
+                    self.emit(
+                        Rule::Delete,
+                        it.span,
+                        "Avoid deleting ArkTS object properties.",
+                        None,
+                    )
+                }
+                AstKind::BinaryExpression(it) if matches!(it.operator.as_str(), "==" | "!=") => {
+                    self.equality(sem, it)
+                }
+                AstKind::StructStatement(it) => self.component(it),
+                AstKind::NewExpression(it) => {
+                    if it.callee.is_specific_id("Function")
+                        && it.callee.is_global_reference(sem.scoping())
+                    {
+                        self.emit(
+                            Rule::NewFunction,
+                            it.span,
+                            "Avoid constructing executable code from strings.",
+                            None,
+                        );
+                    }
+                    if self.ark && in_build(sem, node.id()) {
+                        self.emit(
+                            Rule::NewInBuild,
+                            it.span,
+                            "Move object construction out of build() to avoid repeated allocations.",
+                            None,
+                        );
+                    }
+                }
+                AstKind::CallExpression(it) => self.call(sem, it),
+                AstKind::ArkUIComponentExpression(it)
+                    if it.callee.is_specific_id("ForEach") && in_build(sem, node.id()) =>
+                {
+                    self.iteration(it.callee.span(), it.arguments.len());
+                }
+                AstKind::ObjectProperty(it) if sensitive(&it.key) => self.credential(&it.value),
+                AstKind::PropertyDefinition(it)
+                    if let Some(value) = &it.value
+                        && sensitive(&it.key) =>
+                {
+                    self.credential(value)
+                }
+                _ => {}
             }
         }
-        i += 1;
     }
-    None
+
+    fn equality(&mut self, sem: &Semantic<'_>, it: &BinaryExpression<'_>) {
+        let op = it.operator.as_str();
+        let between = Span::new(it.left.span().end, it.right.span().start);
+        if let Some(index) = between
+            .source_text(self.text)
+            .match_indices(op)
+            .map(|(i, _)| between.start + i as u32)
+            .find(|&i| !sem.is_inside_comment(i))
+        {
+            let replacement = if op == "==" { "===" } else { "!==" };
+            // A loose null check also tests undefined. Leave that choice to the user.
+            let automatic = ![&it.left, &it.right]
+                .iter()
+                .any(|e| e.without_parentheses().is_null_or_undefined());
+            self.emit(
+                Rule::Equality,
+                Span::new(index, index + 2),
+                "Prefer strict equality to avoid implicit conversion.",
+                Some(("Use strict equality", replacement, automatic)),
+            );
+        }
+    }
+
+    fn component(&mut self, it: &StructStatement<'_>) {
+        let Some(entry) = it.decorators.iter().find(|d| {
+            d.expression.is_specific_id("Entry")
+                || matches!(&d.expression, Expression::CallExpression(call)
+                    if call.callee.is_specific_id("Entry"))
+        }) else {
+            return;
+        };
+        let has_build = it.body.body.iter().any(|el| {
+            matches!(el, StructElement::MethodDefinition(m)
+                if m.key.is_specific_static_name("build") && m.value.body.is_some())
+        });
+        if !has_build {
+            self.emit(
+                Rule::Entry,
+                entry.span,
+                "An @Entry component must define its own build() method.",
+                None,
+            );
+        }
+    }
+
+    fn call(&mut self, sem: &Semantic<'_>, it: &CallExpression<'_>) {
+        let callee = &it.callee;
+        if callee.is_specific_id("eval") && callee.is_global_reference(sem.scoping()) {
+            self.emit(
+                Rule::Eval,
+                callee.span(),
+                "Avoid executing strings as code.",
+                None,
+            );
+        }
+        if (callee.is_specific_id("setTimeout") || callee.is_specific_id("setInterval"))
+            && matches!(it.arguments.first(), Some(Argument::StringLiteral(_)))
+            && callee.is_global_reference(sem.scoping())
+        {
+            self.emit(
+                Rule::ImpliedEval,
+                callee.span(),
+                "Pass a callback to the timer instead of a string.",
+                None,
+            );
+        }
+        if self.ark && callee.is_specific_id("ForEach") && in_build(sem, it.node_id.get()) {
+            self.iteration(callee.span(), it.arguments.len());
+        }
+        if self.ark
+            && let Expression::StaticMemberExpression(m) = callee
+            && matches!(
+                m.property.name.as_str(),
+                "readSync" | "readTextSync" | "writeSync" | "openSync" | "getPreferencesSync"
+            )
+            && in_build(sem, it.node_id.get())
+        {
+            self.emit(
+                Rule::SyncInBuild,
+                callee.span(),
+                "Avoid synchronous I/O while building the UI.",
+                None,
+            );
+        }
+        self.crypto(callee, &it.arguments);
+    }
+
+    fn iteration(&mut self, span: Span, count: usize) {
+        self.emit(
+            Rule::ForEach,
+            span,
+            "Consider LazyForEach for large collections in build().",
+            None,
+        );
+        if count == 2 {
+            self.emit(
+                Rule::Key,
+                span,
+                "Supply a stable key generator to ForEach.",
+                None,
+            );
+        }
+    }
+
+    fn credential(&mut self, value: &Expression<'_>) {
+        if matches!(value, Expression::StringLiteral(s) if !s.value.is_empty())
+            || matches!(value, Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.span.size() > 2)
+        {
+            self.emit(
+                Rule::Credential,
+                value.span(),
+                "Move hardcoded credentials to secure storage.",
+                None,
+            );
+        }
+    }
+
+    fn crypto(&mut self, callee: &Expression<'_>, args: &[Argument<'_>]) {
+        let Expression::StaticMemberExpression(member) = callee else {
+            return;
+        };
+        if matches!(
+            member.property.name.as_str(),
+            "createMd" | "createHash" | "digest" | "createCipher" | "createMac"
+        ) && let Some(Argument::StringLiteral(s)) = args.first()
+            && let Some(algorithm) = s.value.as_str()
+            && matches!(
+                algorithm.to_ascii_uppercase().split('|').next(),
+                Some("MD5" | "SHA1" | "SHA-1" | "DES" | "RC4")
+            )
+        {
+            self.emit(
+                Rule::Crypto,
+                s.span,
+                "Replace this deprecated cryptographic algorithm.",
+                None,
+            );
+        }
+    }
+
+    fn declaration(&mut self, sem: &Semantic<'_>, decl: &VariableDeclaration<'_>) {
+        if decl.declare {
+            return;
+        }
+        let scoping = sem.scoping();
+        let mut constant = true;
+        let mut lexical = matches!(
+            sem.nodes().parent_kind(decl.node_id.get()),
+            AstKind::Program(_) | AstKind::FunctionBody(_)
+        );
+        for binding in &decl.declarations {
+            let Some(id) = binding.id.get_binding_identifier() else {
+                constant = false;
+                lexical = false;
+                continue;
+            };
+            if let Some(value) = &binding.init
+                && secret_key(id.name.as_str())
+            {
+                self.credential(value);
+            }
+            let Some(symbol) = id.symbol_id.get() else {
+                constant = false;
+                lexical = false;
+                continue;
+            };
+            constant &= binding.init.is_some() && !scoping.symbol_is_mutated(symbol);
+            lexical &= scoping.symbol_redeclarations(symbol).is_empty()
+                && scoping.get_resolved_references(symbol).all(|r| {
+                    sem.nodes().get_node(r.node_id()).kind().span().start >= decl.span.end
+                });
+            if scoping.symbol_is_unused(symbol)
+                && !id.name.starts_with('_')
+                && !matches!(
+                    sem.nodes().parent_kind(decl.node_id.get()),
+                    AstKind::ExportNamedDeclaration(_)
+                )
+            {
+                self.emit(
+                    Rule::Unused,
+                    id.span,
+                    "This variable is never referenced.",
+                    None,
+                );
+            }
+        }
+        let keyword = Span::new(decl.span.start, decl.span.start + 3);
+        match decl.kind {
+            VariableDeclarationKind::Var => {
+                let new = if constant && self.policy.rule(Rule::Const).is_some() {
+                    "const"
+                } else {
+                    "let"
+                };
+                self.emit(
+                    Rule::Var,
+                    keyword,
+                    "Use 'let' or 'const' instead of 'var'.",
+                    lexical.then_some(("Replace 'var' with a block-scoped declaration", new, true)),
+                );
+            }
+            VariableDeclarationKind::Let if constant => self.emit(
+                Rule::Const,
+                keyword,
+                "This binding is never reassigned.",
+                Some(("Use 'const'", "const", true)),
+            ),
+            _ => {}
+        }
+    }
 }
 
-fn find_loose_equality(line: &str) -> Option<u32> {
-    let bytes = line.as_bytes();
-    for i in 0..bytes.len().saturating_sub(1) {
-        let pair = &bytes[i..i + 2];
-        if pair == b"==" || pair == b"!=" {
-            let next_is_eq = bytes.get(i + 2) == Some(&b'=');
-            let prev_is_eq = i > 0 && (bytes[i - 1] == b'=' || bytes[i - 1] == b'!');
-            if !next_is_eq && !prev_is_eq {
-                return Some(i as u32 + 1);
+fn sensitive(key: &PropertyKey<'_>) -> bool {
+    key.static_name()
+        .is_some_and(|k| k.into_cow_str().is_some_and(|s| secret_key(&s)))
+}
+
+fn secret_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "password"
+            | "passwd"
+            | "secret"
+            | "apikey"
+            | "api_key"
+            | "accesstoken"
+            | "access_token"
+            | "clientsecret"
+            | "client_secret"
+            | "privatekey"
+            | "private_key"
+            | "token"
+    )
+}
+
+fn in_build(sem: &Semantic<'_>, node: oxc_semantic::NodeId) -> bool {
+    for parent in sem.nodes().ancestor_kinds(node) {
+        match parent {
+            AstKind::ArrowFunctionExpression(_) => return false,
+            AstKind::MethodDefinition(m) => {
+                return m.key.is_specific_static_name("build")
+                    && matches!(
+                        sem.nodes().parent_kind(m.node_id.get()),
+                        AstKind::StructBody(_)
+                    );
             }
+            AstKind::Function(f)
+                if !matches!(
+                    sem.nodes().parent_kind(f.node_id.get()),
+                    AstKind::MethodDefinition(_)
+                ) =>
+            {
+                return false;
+            }
+            _ => {}
         }
     }
-    None
+    false
 }

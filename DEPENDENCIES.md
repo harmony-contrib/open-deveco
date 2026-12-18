@@ -27,7 +27,7 @@
 
 | 模块类别 | 仓库 / 包名 | 来源 | 能力与在 `open-deveco` 中的定位 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过 `oxc_*` (`OHOS 1526b2c9`) 落地本地解析/格式化/Lint，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
+| **ArkTS 解析 / Lint / 格式化** | `ohos-rs/oxc-ark` (`oxk` / `@ohos-rs/oxk`) | `ohos-rs` / `richerfu` 参与 | 基于 **OXC**（Oxidation Compiler）改造的 Rust 工具链，运行在桌面宿主机上，支持 ArkTS/ArkUI 语法解析、极速格式化（`oxk format`）及内嵌 `oxlint`（包含 `arkts` 迁移/语法规则插件、`ets-static` 模式） | **IDE 核心参考与规则来源**；当前已通过同一提交的 OHOS OXC 库完成本地解析、格式化与语义规则检查，桌面端也可通过 LSP 接入外部 `oxk`，语义类型检查由同一 OXC 提交与 tsrs 构建的 `arkts-lsp` 提供 |
 | **用户侧 Rust-ArkTS 模板参考** | `napi-ohos`、`napi-derive-ohos` | `ohos-rs` | 鸿蒙应用通过 Rust 编写动态库并暴露给 ArkTS | 仅用于用户侧模板，IDE 通过外部 `ohpm-rs build` 生成产物 |
 | **待补全仓库清单** | `[占位: ohos-rs 其余 ~20+ 仓库及 richerfu 个人仓库]` | `ohos-rs` / `richerfu` | 需拉取 GitHub 组织仓库列表确认是否已有适用于桌面宿主机的 `hdc`、LSP Wrapper、脚手架等独立仓库 | **`[占位 / 待核验]`** |
 
@@ -85,7 +85,9 @@
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
+| **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span` / `oxc_ast` / `oxc_semantic` / `oxc_ast_visit`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
+| **工程检查** | `globset` 0.4.22、`walkdir` 2.5.1（MIT / Unlicense） | crates.io | 编译 `code-linter.json5` 路径模式、按目录剪枝和扫描脚本 | 复用工作区锁定版本，测试用 `tempfile` |
+| **语义分析间接依赖** | `itertools` 0.15.0（MIT / Apache-2.0） | crates.io | `oxc_semantic` 的迭代器操作 | 由 Cargo.lock 锁定 |
 | **格式化器辅助依赖** | `fast-glob` 1.1.2、`natord` 1.0.9、`nodejs-built-in-modules` 1.0.0（MIT） | crates.io | OHOS `oxc_formatter` 的匹配与排序逻辑 | 按 Cargo.lock 锁定 |
 | **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |

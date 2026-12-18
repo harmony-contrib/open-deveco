@@ -197,6 +197,8 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.code",
             vec![
                 menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
+                menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
+                menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
                 menu_action(tr("menu.code_format"), store::format_active_file).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("menu.find_references"), store::find_references_at_cursor)

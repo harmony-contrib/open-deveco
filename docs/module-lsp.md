@@ -4,7 +4,7 @@
 - **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + JSON-RPC 2.0 Sidecar 第二层”的混合多语言智能引擎，支持离线零依赖响应与外挂完整语义服务扩展。
 [原生服务构建说明](arkts-server.md)记录了 OXC 锁定规则。IDE 离线解析和原生服务都使用 OHOS OXC 提交 `1526b2c9`。`oxc_span`、`oxc_allocator`、`oxc_parser` 为 0.159.0。`oxc_formatter` 的包版本为 0.79.0，与解析器来自同一提交。`cargo tree --locked -i oxc_span` 可检查工作区中的实际使用方。
 
-- **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`jsonschema` 0.66.1（MIT）、`serde`、`serde_json`、`toml`、`log`。
+- **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_ast` / `oxc_semantic` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`jsonschema` 0.66.1（MIT）、`serde`、`serde_json`、`toml`、`log`。
 
 ---
 
@@ -16,7 +16,9 @@
 | [../crates/lsp/src/manager.rs](../crates/lsp/src/manager.rs) | `LspManager` 状态与 `OpenDoc` / `Sidecars` 定义，提供语言推断、打开文档快照、嵌入式 `arkts-lsp` 惰性启动（含 SDK/HMS 路径归一化与打开文档重放）及 `clangd` Sidecar 探测 |
 | [../crates/lsp/src/service.rs](../crates/lsp/src/service.rs) | `impl LspService for LspManager`，实现文档生命周期、格式化、诊断、补全、悬浮与跳转接口，并协调双层结果聚合 |
 | [../crates/lsp/src/oxc_engine/mod.rs](../crates/lsp/src/oxc_engine/mod.rs) | 第一层 Rust 原生引擎入口：声明各职责子模块并 `pub use` 重导出 `lint_arkts_or_ts` / `format_source_code` / `complete_arkts` / `hover_arkts` / `goto_definition_local` / `references_local` / `rename_local` / `code_actions_local` / `signature_help_local` / `inlay_hints_local` / `folding_ranges_arkts` / `workspace_symbols_local` / `byte_offset_to_line_col_1based` |
-| [../crates/lsp/src/oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | `SourceType::ets()` 直接解析 ArkUI、`oxc_parser` 解析诊断与 ArkTS Code Linter 规则检查（`arkts-no-var` / `arkts-no-any-unknown` / `arkts-no-loose-eq` / `arkts-no-ts-ignore` / `arkui-entry-build`） |
+| [inspection.rs](../crates/lsp/src/inspection.rs) | 确定配置根目录、遍历工程、合并编辑器快照、校验修复结果 |
+| [oxc_engine/policy.rs](../crates/lsp/src/oxc_engine/policy.rs) | 解析与缓存配置，编译路径模式，注册规则及别名，生成格式化选项 |
+| [oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | 用 OXC 分析 ArkUI 结构、作用域、引用及注释，生成诊断和修复补丁 |
 | [../crates/lsp/src/oxc_engine/format.rs](../crates/lsp/src/oxc_engine/format.rs) | OHOS `oxc_formatter` 格式化 ArkTS、TS、JS、TSX、JSX，保留注释和组件链 |
 | [../crates/lsp/src/oxc_engine/complete.rs](../crates/lsp/src/oxc_engine/complete.rs) | ArkTS / ArkUI 本地补全：装饰器、组件、链式属性、资源 `$r` / `$rawfile` 真实索引补全、ArkUI Live Templates（`@Entry @Component`、`@State`、`ForEach`、`LazyForEach`、`aboutToAppear`）、关键字与工作区符号索引 |
 | [../crates/lsp/src/oxc_engine/hover.rs](../crates/lsp/src/oxc_engine/hover.rs) | 悬浮提示：`$r()` / `$rawfile()` 资源多限定符值、装饰器、组件、链式方法、关键字、工作区符号与导入模块说明 |
@@ -29,7 +31,7 @@
 | [../crates/lsp/src/oxc_engine/actions.rs](../crates/lsp/src/oxc_engine/actions.rs) | 本地 Code Actions 快速修复与 Auto-Import、函数参数签名帮助（`signature_help_local`）、字面量类型推断 Inlay Hints（`inlay_hints_local`） |
 | [../crates/lsp/src/oxc_engine/folding.rs](../crates/lsp/src/oxc_engine/folding.rs) | ArkTS / ArkUI 折叠范围：基于 `tree-sitter-arkts` AST 计算 struct / class / function / block / comment 范围，失败时回退括号与注释扫描 |
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
-| [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、字符串剥离、单词/标识符与补全前缀提取等通用文本工具 |
+| [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、单词/标识符与补全前缀提取等通用文本工具 |
 | [../crates/lsp/src/json5_validator.rs](../crates/lsp/src/json5_validator.rs) | JSON5 语法解析与美化格式化；基于 `jsonschema` 的 Schema 校验与精确行列诊断、上下文键名/枚举/权限/资源补全、字段 Hover，以及 `abilities[*].srcEntry`、`main_pages.json` 页面路径与 `$string:` / `$color:` / `$media:` 资源引用交叉检查 |
 | [../crates/lsp/src/json5_validator/schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置 HarmonyOS 全量配置文件 Schema（`app.json5`、`module.json5`、根/模块 `build-profile.json5`、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 及 `resources/*/element/{string,color,float,plural}.json`），支持从 SDK `schemas/` 目录加载同配置覆盖；`requestPermissions[*].name` 使用从 SDK 声明提取的权限枚举校验与补全 |
 | [../crates/lsp/src/json5_validator/locate.rs](../crates/lsp/src/json5_validator/locate.rs) | JSON5 词法扫描器：生成 JSON Pointer → 源码字节区间的映射（支持注释、单引号、无引号键与尾逗号），将 Schema 路径定位为 UTF-16 行列范围，并解析光标所在对象路径用于补全 |
@@ -41,7 +43,7 @@
 ## 2. 双层运行与容错设计
 
 1. **第一层（毫秒级本地离线能力）**：
-   - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并叠加 ArkTS Code Linter 规则（`arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`）；折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
+   - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
    - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
    - `.json5`：基于 `json5` 校验语法错误行列，并使用内置 / SDK 可覆盖的 `jsonschema` Schema 对 10 类鸿蒙配置文件进行校验、精确行列诊断、键名/枚举/权限/资源补全与 Hover，同时交叉检查 `srcEntry` 文件、页面路径及 `$string:` / `$color:` / `$media:` 资源引用。
 2. **第二层（JSON-RPC 2.0 Stdio）**
@@ -64,7 +66,7 @@
 
    通过 [构建脚本](../scripts/build-arkts-lsp.sh) 可将独立的 `arkts-lsp` 放到 IDE 可执行文件旁。`LspManager::with_arkts_lsp(self, executable: PathBuf, hms_path: Option<PathBuf>) -> Self` 接受绝对路径，显式路径无效时回退本地能力。未指定时，[探测器](../crates/lsp/src/jsonrpc/discovery.rs) 依次检查 `ARKTS_LSP_PATH`、IDE 同目录、`PATH` 中的可执行文件。仅在无原生服务且设置了 `OPEN_DEVECO_ARKTS_LS` 绝对脚本路径时，才使用旧版 Node 服务。打开项目不会自动执行其 `node_modules` 下的脚本。
 
-   [Oxk 启动器](../crates/lsp/src/oxk.rs) 支持显式配置 `OXK_PATH` 绝对路径。桌面端调用 `LspManager::with_system_oxk(self) -> Self` 启用同目录和系统 `PATH` 自动探测。独立使用 `LspManager` 时默认只接受显式配置。ArkTS 与 TypeScript 系列优先采用语言服务器返回的类型诊断，包括空结果。服务未就绪或响应失败时才使用本地语法诊断。Oxk 的规则诊断合并到结果中。
+   [Oxk 启动器](../crates/lsp/src/oxk.rs) 支持显式配置 `OXK_PATH` 绝对路径。桌面端调用 `LspManager::with_system_oxk(self) -> Self` 启用同目录和系统 `PATH` 自动探测。独立使用 `LspManager` 时默认只接受显式配置。ArkTS 与 TypeScript 系列优先采用语言服务器返回的类型诊断，包括空结果。服务未就绪或响应失败时才使用本地语法诊断。未配置 `code-linter.json5` 时合并 Oxk 规则诊断。存在工程配置时由内置规则决定诊断级别与开关。
 
    `ToolchainSettings.sdk_path` 支持直接指向 OpenHarmony SDK 或含 `default/openharmony`、`openharmony` 的上层目录。初始化选项 `ets.sdkPath` 使用解析后的路径，`ets.hmsPath` 优先使用显式 HMS 目录，否则尝试 SDK 旁的 `hms` 目录。未指定时，原生服务可读取 `SDK_HOME`、`OHOS_SDK_HOME`、`HMS_HOME` 和 `HMS_SDK_HOME`。
 
@@ -73,6 +75,48 @@
    高亮由独立的 [语法模块](../crates/syntax/src/lib.rs) 和 `SyntaxService::highlight` 负责。语言服务无需启动即可使用 Tree-sitter 渲染。`LspService` 通过 `SyntaxService::structure` 复用插件语法生成的折叠和符号。
 
 ---
+
+### 工程检查与格式化
+
+在工程根目录创建 `code-linter.json5`。配置保存后，编辑器诊断和已生成的工程报告会刷新。每次工程扫描使用同一份配置快照。下面的例子启用严格、性能和安全检查，并指定格式化样式。
+
+```json5
+{
+  files: ['**/*.{ets,ts,tsx,js,jsx}'],
+  ignore: ['**/generated/**', 'entry/src/mock'],
+  ruleSet: ['strict', 'performance', 'security'],
+  rules: {
+    'arkts-no-var': 'error',
+    'eqeqeq': 'warn',
+    '@typescript-eslint/no-explicit-any': 'off',
+  },
+  formatter: {
+    indentWidth: 2,
+    lineWidth: 100,
+    quoteStyle: 'single',
+    trailingComma: 'es5',
+    semi: false,
+  },
+}
+```
+
+- `files` 和 `ignore` 使用相对工程根目录的 glob 路径，分隔符为 `/`。省略 `files` 或设置空数组会包含所有支持的脚本。`ignore` 可排除目录或文件。扫描跳过符号链接、`oh_modules`、`node_modules`、`build`、`target`、`.git` 等目录。编辑器保留被排除文件的语法和类型诊断。
+- 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。`plugin:@performance/*`、`plugin:@security/*` 支持 `recommended` 和 `all`。
+- `rules` 按规则名或别名覆盖预设。`off`、`warn`、`error` 也可写为 `0`、`1`、`2`，数组只读取首项。`eqeqeq` 对应 `arkts-no-loose-eq`。显式指定 `arkts-no-any-unknown` 会同时覆盖 `any` 和 `unknown`，更具体的单项设置优先。使用别名覆盖后，报告显示配置中的名称。未知规则名会跳过，不支持的预设、无效级别、非法 glob 或格式化参数会返回配置错误。
+- `formatter` 是 Open-DevEco 的可选配置。设置后由本地 OHOS OXC 处理 ArkUI 尾随闭包、注释和修饰符链。`quoteStyle` 支持 `single`、`double`，`trailingComma` 支持 `all`、`es5`、`none`。省略该节时沿用原有格式化服务选择。
+
+#### 内置规则
+
+下表列出 26 条本地规则。预设别名仅映射到表中规则，外部工具可能实现更多检查。
+
+| 规则集 | 本组新增规则 |
+| --- | --- |
+| `recommended` | `arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`、`no-debugger` |
+| `strict` | `@arkts/no-unknown`、`@typescript-eslint/no-non-null-assertion`、`@typescript-eslint/no-unused-vars`、`prefer-const`、`@arkts/no-delete`、`@arkts/no-with`、`@arkts/no-for-in`、`@arkts/no-intersection-types`、`@arkts/no-mapped-types`、`@arkts/no-obj-literals-as-types`、`@arkts/no-symbol` |
+| `performance` | `@performance/no-sync-in-build`、`@performance/no-new-in-build`、`@performance/prefer-lazy-foreach`、`@arkui/foreach-key` |
+| `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval` |
+
+工程扫描与编辑器快速修复共用分析结果的生成逻辑。批量修复会检查 `var` 声明所在作用域、重声明和声明前引用，并可处理未重新赋值的 `let`、`debugger` 和宽松相等运算。与 `null` 或 `undefined` 的宽松比较、`any` 类型替换以及移除 `@ts-ignore` 留给单项操作。存在语法错误时停用修复，批量修改后重新解析以校验语法。严格相等和块级声明可能改变运行时行为，保存前应检查改动。
 
 ### 语言服务的注册、组合和替换
 
@@ -143,6 +187,8 @@ patterns = { "constant.numeric" = '[0-9]+' }
 cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 ```
 
+
+[工程检查测试](../crates/lsp/tests/inspection.rs) 覆盖配置重载、作用域、路径过滤、未保存文档、UTF-16 修复范围、注释保留和格式化幂等性。
 
 [协议回归测试](../crates/lsp/tests/builtin_sidecar.rs) 通过测试程序本身模拟两个真实子进程，覆盖语言标识、服务端配置回调、进程复用、切换工程与文本同步，无需 SDK。真实服务测试需要先准备对应的可执行文件，然后分别执行以下命令。
 

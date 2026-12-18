@@ -2,6 +2,8 @@
 //! ArkTS Code Linter 静态规则检查、代码格式化与本地补全/悬浮/跳转符号解析。
 
 mod actions;
+pub(crate) use actions::configured_actions;
+pub(crate) use format::format_with_options;
 mod complete;
 mod constants;
 mod folding;
@@ -9,7 +11,8 @@ mod format;
 mod goto;
 mod hover;
 mod imports;
-mod lint;
+pub(crate) mod lint;
+pub(crate) mod policy;
 mod references;
 mod resources;
 mod snippets;
@@ -28,7 +31,7 @@ pub use symbols::workspace_symbols_local;
 pub use text::byte_offset_to_line_col_1based;
 
 /// Keep native ArkUI parsing consistent with the OXC parser used by arkts-lsp.
-fn source_type(
+pub(crate) fn source_type(
     path: &std::path::Path,
     language: open_deveco_core::LanguageId,
 ) -> oxc_span::SourceType {

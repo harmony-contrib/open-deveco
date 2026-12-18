@@ -78,6 +78,7 @@ fn query_document<T: Send + 'static>(
 }
 
 pub fn trigger_lint() {
+    super::inspection::show_current();
     state().update(|s| {
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::Problems;
@@ -430,6 +431,12 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
     s.outline.clear();
     s.code_actions.clear();
     s.show_code_actions_modal = false;
+    schedule_active_analysis(services, s);
+}
+
+// A disk event can change the inspection policy without changing the buffer.
+// Keep the current outline and editor interactions until new results arrive.
+pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
     let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
         Query::Analysis.cancel();
         return;
@@ -1064,14 +1071,14 @@ pub fn jump_to_workspace_symbol(index: usize) {
 }
 
 #[derive(Clone)]
-struct PluginBuffer {
-    index: usize,
-    path: PathBuf,
-    before: SharedString,
-    after: SharedString,
-    was_dirty: bool,
-    after_dirty: bool,
-    was_open: bool,
+pub(super) struct PluginBuffer {
+    pub(super) index: usize,
+    pub(super) path: PathBuf,
+    pub(super) before: SharedString,
+    pub(super) after: SharedString,
+    pub(super) was_dirty: bool,
+    pub(super) after_dirty: bool,
+    pub(super) was_open: bool,
 }
 
 #[derive(Clone)]
@@ -1258,6 +1265,47 @@ impl PluginUndo {
         }
         refresh_active_lsp_analysis(services, s);
     }
+}
+
+/// Publish local fixes as a single undo step. Leave unopened files in
+/// editor buffers for review without ever writing to disk.
+pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
+    let services = app_services();
+    let generation = services.plugins.catalog().generation;
+    let mut applied = false;
+    state().update(|s| {
+        if s.screen != AppScreen::Workspace
+            || changes.iter().any(|c| {
+                !s.files.get(c.index).is_some_and(|f| {
+                    f.full_path == c.path
+                        && f.dirty == c.was_dirty
+                        && s.open_tabs.contains(&c.index) == c.was_open
+                        && match &f.content {
+                            Some(text) => std::ptr::eq(c.before.as_str(), text.as_str()),
+                            None => !c.was_open && !f.dirty,
+                        }
+                })
+            })
+        {
+            return;
+        }
+        let batch = PluginUndo {
+            generation,
+            root: s.project.root.clone(),
+            inventory: None,
+            changes,
+        };
+        batch.commit(s, false);
+        batch.notify(&services, s);
+        s.plugin_undo
+            .get_or_insert_with(Default::default)
+            .record(batch);
+        applied = true;
+    });
+    if applied {
+        super::inspection::changed();
+    }
+    applied
 }
 
 pub use history::{

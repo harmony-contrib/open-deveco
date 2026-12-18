@@ -9,6 +9,7 @@ pub mod jsonrpc;
 pub mod oxc_engine;
 
 mod dispatch;
+mod inspection;
 mod manager;
 mod oxk;
 mod plugin;

@@ -4,6 +4,11 @@
 
 ---
 
+## ArkTS 工程代码检查（[#13](https://github.com/harmony-contrib/open-deveco/issues/13)）
+
+- [x] [语言服务](docs/module-lsp.md)基于 OHOS OXC 的 AST 与作用域实现四组内置规则，读取 `code-linter.json5`，支持可配置的 ArkUI 格式化。
+- [x] [核心接口](docs/module-core.md)支持工程扫描与文档修复。[问题面板](docs/module-ui.md)提供文件分组、筛选、跳转、批量修复、撤销与 JSON 导出。
+
 ## 既有工程增量创建（[#10](https://github.com/harmony-contrib/open-deveco/issues/10)）
 
 - [x] [工程模型](docs/module-core.md)按 Product 保存 SDK、包名、运行系统和签名配置，按 Target 保存产品适用范围。
