@@ -177,13 +177,7 @@ fn scaffold_template_files(
     write_template_file(
         root,
         "build-profile.json5",
-        "{\n  \"app\": {\n    \"signingConfigs\": [],\n    \"products\": [\n      {\n        \"name\": \"default\",\n        \"signingConfig\": \"default\",\n        \"compatibleSdkVersion\": \"5.0.0(12)\",\n        \"runtimeOS\": \"HarmonyOS\"\n      }\n    ]\n  },\n  \"modules\": [\n    {\n      \"name\": \"entry\",\n      \"srcPath\": \"./entry\",\n      \"targets\": [\n        {\n          \"name\": \"default\",\n          \"applyToProducts\": [\n            \"default\"\n          ]\n        }\n      ]\n    }\n  ]\n}\n",
-    )?;
-
-    write_template_file(
-        root,
-        "hvigorfile.ts",
-        "import { appTasks } from '@ohos/hvigor-ohos-plugin';\n\nexport default {\n  system: appTasks,\n  plugins: []\n}\n",
+        "{\n  \"app\": {\n    \"signingConfigs\": [],\n    \"products\": [\n      {\n        \"name\": \"default\",\n        \"compatibleSdkVersion\": \"5.0.0(12)\",\n        \"runtimeOS\": \"HarmonyOS\"\n      }\n    ]\n  },\n  \"modules\": [\n    {\n      \"name\": \"entry\",\n      \"srcPath\": \"./entry\",\n      \"targets\": [\n        {\n          \"name\": \"default\",\n          \"applyToProducts\": [\n            \"default\"\n          ]\n        }\n      ]\n    }\n  ]\n}\n",
     )?;
 
     let app_json = if template == ProjectTemplateKind::AtomicService {
@@ -196,6 +190,11 @@ fn scaffold_template_files(
         )
     };
     write_template_file(root, "AppScope/app.json5", &app_json)?;
+    write_template_file(
+        root,
+        "AppScope/resources/base/media/app_icon.svg",
+        include_str!("../../../../assets/app-icon.svg"),
+    )?;
 
     write_template_file(
         root,
@@ -203,12 +202,6 @@ fn scaffold_template_files(
         &format!(
             "{{\n  \"string\": [\n    {{\n      \"name\": \"app_name\",\n      \"value\": {project_json}\n    }}\n  ]\n}}\n"
         ),
-    )?;
-
-    write_template_file(
-        root,
-        "entry/hvigorfile.ts",
-        "import { hapTasks } from '@ohos/hvigor-ohos-plugin';\n\nexport default {\n  system: hapTasks,\n  plugins: []\n}\n",
     )?;
 
     let entry_build_profile = if template == ProjectTemplateKind::NativeCpp {
@@ -250,9 +243,9 @@ fn scaffold_template_files(
     )?;
 
     let module_json5 = if template == ProjectTemplateKind::AtomicService {
-        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": true,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ],\n    \"extensionAbilities\": [\n      {\n        \"name\": \"EntryFormAbility\",\n        \"srcEntry\": \"./ets/entryformability/EntryFormAbility.ets\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"type\": \"form\",\n        \"metadata\": [\n          {\n            \"name\": \"ohos.extension.form\",\n            \"resource\": \"$profile:form_config\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
+        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": true,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"icon\": \"$media:app_icon\",\n        \"startWindowIcon\": \"$media:app_icon\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ],\n    \"extensionAbilities\": [\n      {\n        \"name\": \"EntryFormAbility\",\n        \"srcEntry\": \"./ets/entryformability/EntryFormAbility.ets\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"type\": \"form\",\n        \"metadata\": [\n          {\n            \"name\": \"ohos.extension.form\",\n            \"resource\": \"$profile:form_config\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
     } else {
-        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": false,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ]\n  }\n}\n"
+        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": false,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"icon\": \"$media:app_icon\",\n        \"startWindowIcon\": \"$media:app_icon\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ]\n  }\n}\n"
     };
     write_template_file(root, "entry/src/main/module.json5", module_json5)?;
 

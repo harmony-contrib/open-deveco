@@ -17,7 +17,7 @@
 | --- | --- |
 | [lib.rs](../crates/preview/src/lib.rs) | 根据工具链的 `sdk_path` 和入口选择引擎。ArkTS 使用 `Previewer` 或 `rich_previewer`，Lite 使用 `Simulator` 或 `lite_previewer`。 |
 | [parser.rs](../crates/preview/src/parser.rs) | 从源文本提取组件、状态变量、声明式节点和预览目标。没有匹配的引擎时提供结构化视图。 |
-| [project.rs](../crates/preview/src/project.rs) | 解析模块、产品、路由和资源，调用 Hvigor 的 `PreviewBuild` 或 SDK 的 Lite 构建工具。Stage 优先使用模块首个 target 绑定的首个产品。 |
+| [project.rs](../crates/preview/src/project.rs) | 解析模块、产品、路由和资源，通过工具链中的「Stage 预览」路径调用 Hvigor 的 `PreviewBuild` 或 SDK 的 Lite 构建工具。Stage 优先使用模块首个 target 绑定的首个产品。 |
 | [session.rs](../crates/preview/src/session.rs) | 在后台管理编译、进程、命令通道、回环 WebSocket 和心跳。新请求替换旧任务。已收到帧的会话异常断开时，用原产物重新启动一次。 |
 | [protocol.rs](../crates/preview/src/protocol.rs) | 校验并解码整帧 RGBA、JPEG 或 PNG，转换输入事件和组件位置。 |
 | [previewer.rs](../crates/ui/src/panels/previewer.rs) | 通过 NSH 展示最新画面，处理焦点、选取、缩放、设备设置和结构视图。 |

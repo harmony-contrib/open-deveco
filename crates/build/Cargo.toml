@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ohpm-core.workspace = true
+tokio.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
 json5.workspace = true
 log.workspace = true
@@ -17,3 +19,6 @@ sha2.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 x509-cert.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

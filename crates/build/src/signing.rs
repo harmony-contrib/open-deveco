@@ -666,18 +666,17 @@ mod tests {
                 .push(runner.generate_debug(name, "org.test.example").unwrap());
         }
         runner.save(root, &settings).unwrap();
-        let wrapper = root.join("hvigorw");
+        let wrapper = root.join("arkdown");
         fs::write(
             &wrapper,
             r#"#!/bin/sh
 case "$*" in
-  *"-c properties.enableSignTask=false"*) ;;
+  *"--product one --build-target-name default"*"--module entry"*) output=one/outputs/default ;;
+  *"--product two --build-target-name custom"*"--module entry"*) output=two/outputs/custom ;;
   *) exit 1 ;;
 esac
-case "$*" in
-  *"product=one"*"module=entry@default"*|*"product=two"*"module=entry@custom"*) ;;
-  *) exit 1 ;;
-esac
+echo "Build outputs (1):"
+echo "  entry/build/$output/entry-unsigned.hap"
 echo 'legacy testStore123'
 echo 'testKey987' >&2
 echo 'storePassword=otherSecret'
@@ -703,6 +702,10 @@ echo 'KEYPASSWORD = differentSecret' >&2
             let request = BuildRequest {
                 workspace_root: root.to_owned(),
                 product_name: product.into(),
+                toolchain: open_deveco_core::ToolchainSettings {
+                    arkdown_path: Some(wrapper.display().to_string()),
+                    ..Default::default()
+                },
                 sign: true,
                 ..Default::default()
             };

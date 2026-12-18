@@ -49,3 +49,7 @@ pub fn start_adapter(
 ```bash
 cargo test --offline -p open-deveco-dap -j 1 -- --test-threads=1
 ```
+
+## 运行配置中的原生调试
+
+指定 Native 时，通过 HDC 映射用户指定的设备端口，LLDB DAP 使用 gdb-remote 连接该本机端口。符号目录按配置顺序加入搜索路径，可切换全局变量和 gdb-remote 报文日志。禁止把远端 PID 作为本机进程 ID 附加。

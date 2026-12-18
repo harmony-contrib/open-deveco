@@ -2,7 +2,7 @@
 //!
 //! 严格遵守 `AGENTS.md` 模块边界约定：
 //! - 仅通过 `crate::store` / `open-deveco-core` 抽象与后端交互，不直接调用 `ohpm` CLI；
-//! - 顶部：模块快速切换条、`oh-package.json5` 打开入口、`ohpm install` 执行按钮与 Scope 作用域选择器；
+//! - 顶部：模块快速切换条、`oh-package.json5` 打开入口、`ohpm-core install` 执行按钮与 Scope 作用域选择器；
 //! - 左侧：在线仓库关键词检索、快捷热门包标签、自定义私服地址、富信息包卡片与上下分页；
 //! - 右侧：手动添加依赖表单、已安装依赖实时过滤与按 `OhpmDepScope` 分组管理。
 
@@ -16,8 +16,8 @@ use open_deveco_core::{OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage};
 
 use crate::controls::{
     badge_pill, empty_state_card, field_frame, icon_button, inline_input, lucide_icon,
-    primary_button, primary_icon_button, progress_bar, scope_chip, secondary_icon_button,
-    section_header, text_field, version_badge,
+    primary_button, primary_icon_button, scope_chip, secondary_icon_button, section_header,
+    text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -152,8 +152,12 @@ fn open_active_manifest() {
     }
 }
 
+fn package_actions_disabled() -> bool {
+    store::ohpm_busy() || store::build_busy() || store::ohpm_active_module().is_none()
+}
+
 fn submit_manual_add() {
-    if store::ohpm_busy() {
+    if package_actions_disabled() {
         return;
     }
     let (scope, pkg, ver) = local_state().with_untracked(|st| {
@@ -167,9 +171,8 @@ fn submit_manual_add() {
     if pkg_trimmed.is_empty() {
         return;
     }
-    let has_module = store::ohpm_active_module().is_some();
     store::ohpm_install_or_update_scoped(scope, pkg_trimmed, ver);
-    if has_module {
+    if store::activity() == Some(store::Activity::Packages) {
         local_state().update(|st| {
             st.manual_pkg.clear();
             st.manual_ver.clear();
@@ -283,7 +286,7 @@ fn ohpm_top_toolbar() -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
-        // 第一行：模块切换条 + 打开清单 + 执行 ohpm install
+        // 第一行：模块切换条 + 打开清单 + 执行 ohpm-core install
         .child(
             view()
                 .w_full()
@@ -381,8 +384,15 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                             Lucide::Download,
                             "panels.ohpm_run_install",
                             true,
-                            || store::ohpm_busy() || store::ohpm_active_module().is_none(),
+                            package_actions_disabled,
                             store::ohpm_run_install_active,
+                        ))
+                        .child(compact_toolbar_button(
+                            Lucide::RefreshCw,
+                            "panels.ohpm_update_module",
+                            false,
+                            package_actions_disabled,
+                            store::ohpm_update_active,
                         )),
                 ),
         )
@@ -467,6 +477,11 @@ fn status_notice_banner() -> impl IntoElement {
                         }))
                         .child(
                             text(move || -> SharedString {
+                                if store::activity() == Some(store::Activity::Packages)
+                                    && store::cancelling()
+                                {
+                                    return store::progress_label();
+                                }
                                 store::ohpm_notice()
                                     .unwrap_or_else(|| nsh_core::t!("status.ohpm_searching").into())
                             })
@@ -476,9 +491,19 @@ fn status_notice_banner() -> impl IntoElement {
                             .text_size(px(11.5))
                             .line_height(LineHeight::Normal)
                             .text_color(move || theme().foreground),
-                        ),
+                        )
+                        .child(when(
+                            || store::activity() == Some(store::Activity::Packages),
+                            || {
+                                secondary_icon_button(
+                                    Lucide::Square,
+                                    tr("panels.build_cancel"),
+                                    store::cancel_active_build,
+                                )
+                                .disabled(store::cancelling)
+                            },
+                        )),
                 )
-                .child(progress_bar(|| 100.0, move || theme().primary))
         }))
         .child(when(
             move || !store::ohpm_busy() && store::ohpm_notice().is_some(),
@@ -1070,6 +1095,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                     );
                                 },
                             )
+                            .disabled(package_actions_disabled)
                         }
                     },
                 ))
@@ -1095,6 +1121,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                     );
                                 },
                             )
+                            .disabled(package_actions_disabled)
                         }
                     },
                 ))
@@ -1116,6 +1143,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                     );
                                 },
                             )
+                            .disabled(package_actions_disabled)
                         }
                     },
                 )),
@@ -1380,11 +1408,10 @@ fn manual_add_form() -> impl IntoElement {
                         })
                         .placeholder(tr_string("panels.ohpm_manual_ver_placeholder")),
                 )
-                .child(primary_icon_button(
-                    Lucide::Plus,
-                    tr("panels.ohpm_add_btn"),
-                    submit_manual_add,
-                )),
+                .child(
+                    primary_icon_button(Lucide::Plus, tr("panels.ohpm_add_btn"), submit_manual_add)
+                        .disabled(package_actions_disabled),
+                ),
         )
 }
 
@@ -1552,13 +1579,12 @@ fn scope_deps_card(scope: OhpmDepScope) -> impl IntoElement {
                                     .child(version_badge(scope.short_label())),
                             ),
                     )
-                    .child(secondary_icon_button(
-                        Lucide::Trash,
-                        tr("panels.ohpm_remove"),
-                        move || {
+                    .child(
+                        secondary_icon_button(Lucide::Trash, tr("panels.ohpm_remove"), move || {
                             store::ohpm_remove_dependency_scoped(scope, name_for_remove.clone());
-                        },
-                    ))
+                        })
+                        .disabled(package_actions_disabled),
+                    )
             },
         ))
 }
@@ -1603,6 +1629,7 @@ mod tests {
         assert_eq!(sample_pkg.name, "@ohos/axios");
 
         let sample_mod = OhpmModuleDeps {
+            local_dependency_roots: Vec::new(),
             module_name: "entry".to_owned(),
             oh_package_path: Path::new("/tmp/app/entry/oh-package.json5").to_path_buf(),
             package_dir: Path::new("/tmp/app/entry").to_path_buf(),

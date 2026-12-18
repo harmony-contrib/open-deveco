@@ -843,6 +843,36 @@ pub fn empty_state_card(
         )
 }
 
+pub(crate) fn option_checkbox(
+    key: &'static str,
+    checked: impl Fn() -> bool + Copy + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    nsh_base::checkbox()
+        .checked(checked)
+        .accessibility_label(crate::i18n::tr(key))
+        .on_change(move |value: &bool| set(*value))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .indicator_style(|s| {
+            s.size(px(16.))
+                .rounded(px(3.))
+                .border_1()
+                .items_center()
+                .justify_center()
+        })
+        .indicator_class("border-input checked:bg-primary checked:border-primary")
+        .indicator(when(checked, || {
+            lucide_icon(Lucide::Check, 13., || color(theme().primary_foreground))
+        }))
+        .child(
+            text(crate::i18n::tr(key))
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};

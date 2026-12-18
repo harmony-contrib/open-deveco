@@ -439,6 +439,8 @@ mod tests {
                 root: root.to_path_buf(),
                 bundle_name: None,
                 modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {

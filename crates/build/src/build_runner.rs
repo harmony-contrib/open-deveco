@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -32,50 +32,36 @@ impl BuildRunner {
         self
     }
 
-    pub(super) fn resolve_hvigorw(
-        workspace_root: &Path,
-        toolchain: &ToolchainSettings,
-        extra_path_dirs: &[PathBuf],
+    pub(super) fn resolve_arkdown(
+        tools: &ToolchainSettings,
+        dirs: &[PathBuf],
     ) -> CoreResult<PathBuf> {
-        let local_candidates = if cfg!(target_os = "windows") {
-            vec![
-                workspace_root.join("hvigorw.bat"),
-                workspace_root.join("hvigorw.cmd"),
-                workspace_root.join("hvigorw"),
-            ]
+        let names = if cfg!(windows) {
+            &["arkdown.exe", "arkdown.cmd", "arkdown.bat"][..]
         } else {
-            vec![workspace_root.join("hvigorw")]
+            &["arkdown"][..]
         };
-        for candidate in local_candidates {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-
-        let names = if cfg!(target_os = "windows") {
-            &["hvigorw.bat", "hvigorw.cmd", "hvigorw"][..]
-        } else {
-            &["hvigorw"][..]
-        };
-        resolve_executable(toolchain.hvigorw_path.as_deref(), names, extra_path_dirs).ok_or_else(
-            || {
-                CoreError::ProcessFailed(
-                    "hvigorw not found in workspace root, configured Toolchain Settings, or PATH"
-                        .to_owned(),
-                )
-            },
-        )
+        resolve_tool(tools.arkdown_path.as_deref(), "arkdown", names, dirs)
     }
+}
 
-    pub(super) fn resolve_ohpm(
-        toolchain: &ToolchainSettings,
-        extra_path_dirs: &[PathBuf],
-    ) -> Option<PathBuf> {
-        let names = if cfg!(target_os = "windows") {
-            &["ohpm.bat", "ohpm.cmd", "ohpm", "ohpm-rs.exe", "ohpm-rs"][..]
-        } else {
-            &["ohpm", "ohpm-rs"][..]
-        };
-        resolve_executable(toolchain.ohpm_path.as_deref(), names, extra_path_dirs)
+fn resolve_tool(
+    explicit: Option<&str>,
+    tool: &str,
+    names: &[&str],
+    dirs: &[PathBuf],
+) -> CoreResult<PathBuf> {
+    if let Some(path) = explicit
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != tool && !names.contains(v))
+    {
+        return std::fs::canonicalize(path).map_err(|e| {
+            CoreError::ProcessFailed(format!("configured {tool} executable {path}: {e}"))
+        });
     }
+    resolve_executable(None, names, dirs).ok_or_else(|| {
+        CoreError::ProcessFailed(format!(
+            "{tool} not found. Install {tool} or configure its path in Toolchains"
+        ))
+    })
 }

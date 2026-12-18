@@ -39,11 +39,13 @@ struct BuildProfileJson5 {
 #[serde(rename_all = "camelCase")]
 struct BuildProfileApp {
     products: Option<Vec<BuildProfileProduct>>,
+    build_mode_set: Option<Vec<BuildProfileTarget>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BuildProfileProduct {
+    name: Option<String>,
     compile_sdk_version: Option<Value>,
     compatible_sdk_version: Option<Value>,
 }
@@ -60,6 +62,13 @@ struct BuildProfileModule {
 #[serde(rename_all = "camelCase")]
 struct BuildProfileTarget {
     name: String,
+    #[serde(default)]
+    apply_to_products: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModuleProfile {
+    targets: Option<Vec<BuildProfileTarget>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,9 +142,37 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         .and_then(|scope| scope.app)
         .and_then(|app| app.bundle_name);
 
-    let modules = parse_modules(&root);
-
+    let profile = parse_json5::<BuildProfileJson5>(&root.join("build-profile.json5"));
+    let app = profile.as_ref().and_then(|p| p.app.as_ref());
+    let mut products = Vec::new();
+    for name in app
+        .and_then(|a| a.products.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.name.as_ref())
+    {
+        if !products.contains(name) {
+            products.push(name.clone());
+        }
+    }
+    if products.is_empty() {
+        products.push("default".into());
+    }
+    let mut build_modes = vec!["debug".to_owned(), "release".to_owned()];
+    for mode in app
+        .and_then(|a| a.build_mode_set.as_deref())
+        .unwrap_or_default()
+    {
+        if !build_modes.contains(&mode.name) {
+            build_modes.push(mode.name.clone());
+        }
+    }
+    let modules = profile
+        .map(|p| modules_from_profile(&root, p))
+        .unwrap_or_default();
     Ok(ProjectInfo {
+        products,
+        build_modes,
         name: package_name.unwrap_or(folder_name),
         root,
         bundle_name,
@@ -147,6 +184,10 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
     let Some(profile) = parse_json5::<BuildProfileJson5>(&root.join("build-profile.json5")) else {
         return Vec::new();
     };
+    modules_from_profile(root, profile)
+}
+
+fn modules_from_profile(root: &Path, profile: BuildProfileJson5) -> Vec<ModuleInfo> {
     let (compile_sdk_version, compatible_sdk_version) = profile
         .app
         .and_then(|app| app.products)
@@ -170,13 +211,25 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
     mods.into_iter()
         .map(|m| {
             let rel = m.src_path.unwrap_or_else(|| format!("./{}", m.name));
-            let module_root = root.join(rel.trim_start_matches("./"));
-            let mut targets: Vec<String> = m
+            let module_root = root.join(rel.strip_prefix("./").unwrap_or(&rel));
+            let local = parse_json5::<ModuleProfile>(&module_root.join("build-profile.json5"));
+            let mut targets = Vec::new();
+            let mut target_products = std::collections::BTreeMap::new();
+            for target in m
                 .targets
-                .unwrap_or_default()
                 .into_iter()
-                .map(|t| t.name)
-                .collect();
+                .flatten()
+                .chain(local.and_then(|p| p.targets).into_iter().flatten())
+            {
+                if !targets.contains(&target.name) {
+                    targets.push(target.name.clone());
+                }
+                if !target.apply_to_products.is_empty() {
+                    target_products
+                        .entry(target.name)
+                        .or_insert(target.apply_to_products);
+                }
+            }
             if targets.is_empty() {
                 targets.push("default".to_owned());
             }
@@ -186,6 +239,7 @@ pub(super) fn parse_modules(root: &Path) -> Vec<ModuleInfo> {
                 kind,
                 root: module_root,
                 targets,
+                target_products,
                 abilities,
                 device_types,
                 compile_sdk_version: compile_sdk_version.clone(),
@@ -205,7 +259,7 @@ fn parse_module_metadata(module_root: &Path) -> (ModuleKind, Vec<String>, Vec<St
     let kind = match inner.kind.as_deref() {
         Some("feature") => ModuleKind::Feature,
         Some("har") => ModuleKind::Har,
-        Some("hsp") => ModuleKind::Hsp,
+        Some("hsp" | "shared") => ModuleKind::Hsp,
         _ => ModuleKind::Entry,
     };
     let device_types = inner.device_types.unwrap_or_default();

@@ -111,9 +111,9 @@ pub fn toolchain_summary() -> SharedString {
         let not_configured = nsh_core::t!("settings.not_configured");
         let not_detected = nsh_core::t!("settings.not_detected");
         let sdk = s.toolchain.sdk_path.as_deref().unwrap_or(&not_configured);
-        let ohpm = s.toolchain.ohpm_path.as_deref().unwrap_or(&not_detected);
+        let arkdown = s.toolchain.arkdown_path.as_deref().unwrap_or(&not_detected);
         let hdc = s.toolchain.hdc_path.as_deref().unwrap_or(&not_detected);
-        format!("SDK: {sdk} · ohpm: {ohpm} · hdc: {hdc}").into()
+        format!("SDK: {sdk} · Arkdown: {arkdown} · hdc: {hdc}").into()
     })
 }
 
@@ -122,6 +122,13 @@ pub fn draft_sdk_path() -> String {
 }
 pub fn set_draft_sdk_path(v: String) {
     state().update(|s| s.toolchain_draft.sdk_path = (!v.trim().is_empty()).then_some(v));
+}
+
+pub fn draft_arkdown_path() -> String {
+    state().with(|s| s.toolchain_draft.arkdown_path.clone().unwrap_or_default())
+}
+pub fn set_draft_arkdown_path(v: String) {
+    state().update(|s| s.toolchain_draft.arkdown_path = (!v.trim().is_empty()).then_some(v));
 }
 
 pub fn draft_ohpm_path() -> String {
@@ -159,11 +166,37 @@ pub fn set_draft_java_home(v: String) {
     state().update(|s| s.toolchain_draft.java_home = (!v.trim().is_empty()).then_some(v));
 }
 
+pub(crate) fn build_cache() -> bool {
+    state().with(|s| !s.toolchain_draft.disable_build_cache)
+}
+
+pub(crate) fn set_build_cache(value: bool) {
+    state().update(|s| s.toolchain_draft.disable_build_cache = !value);
+}
+
+pub(crate) fn build_jobs() -> SharedString {
+    state().with(|s| {
+        s.toolchain_draft
+            .build_jobs
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| nsh_core::t!("run_config.auto"))
+            .into()
+    })
+}
+
+pub(crate) fn set_build_jobs(value: u16) {
+    state().update(|s| s.toolchain_draft.build_jobs = std::num::NonZeroU16::new(value));
+}
+
 pub fn detect_toolchain_draft() {
     let services = app_services();
     if let Ok(detected) = services.project.detect_toolchain_settings() {
         state().update(|s| {
-            s.toolchain_draft = detected;
+            s.toolchain_draft = ToolchainSettings {
+                build_jobs: s.toolchain_draft.build_jobs,
+                disable_build_cache: s.toolchain_draft.disable_build_cache,
+                ..detected
+            };
             s.status_message = StatusText::Key("status.detected_toolchain");
         });
     }

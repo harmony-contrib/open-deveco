@@ -3,6 +3,7 @@
 //! - 桌面端通过 `nsh_core::element::desktop::window()` 渲染独立 OS 窗口（可同时开启、独立调尺寸与拖动）；
 //! - 非桌面端 / 终端由 NSH 自动回退内联渲染，保持 `crates/ui` 不绑定具体平台后端。
 
+pub(crate) mod configurations;
 pub mod device;
 pub mod ohpm;
 pub mod settings;

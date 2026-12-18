@@ -4,10 +4,11 @@
 
 use std::time::Duration;
 
+use crate::store::configurations as profiles;
 use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
-use open_deveco_core::LogRecordLevel;
+use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
 
 use crate::controls::{
     app_icon, config_menu, context_submenu, icon_button, lucide_icon, menu_action, menu_divider,
@@ -24,7 +25,7 @@ use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
     problems_panel, profiler_body, references_panel, terminal_panel,
 };
-use crate::store::{self, BottomTab, LeftToolTab, RightPanelTab};
+use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 
 pub(crate) fn find_in_files() {
     if !store::show_left_sidebar() || store::active_left_tab() != LeftToolTab::Search {
@@ -127,13 +128,13 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.new_project"), store::create_project_stub).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
-                menu_action(tr("menu.settings"), store::open_preferences).into_element(),
-                menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                 menu_action(
                     tr("signing.structure"),
                     crate::windows::signing::open_structure,
                 )
                 .into_element(),
+                menu_action(tr("menu.settings"), store::open_preferences).into_element(),
+                menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
                 crate::plugins::main_menu("menu.file"),
             ],
         ),
@@ -193,15 +194,53 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.build",
             vec![
-                menu_action(tr("menu.sync_project"), store::trigger_sync).into_element(),
-                menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
-                menu_action(tr("menu.cycle_target"), store::cycle_build_target).into_element(),
-                native_actions(),
+                menu_action(tr("menu.sync_project"), store::trigger_sync)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("menu.build_target"), store::trigger_build)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                context_submenu(
+                    Some(Lucide::Package),
+                    tr("run_config.build_as"),
+                    BuildTarget::ALL.map(|target| {
+                        menu_action(target.as_str().to_uppercase(), move || {
+                            store::build_as(target)
+                        })
+                        .disabled(store::build_busy)
+                        .into_element()
+                    }),
+                )
+                .into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
+                    .disabled(store::build_busy)
                     .into_element(),
                 menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
+                    .disabled(store::build_busy)
                     .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("run_config.clean"), store::clean)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("run_config.rebuild"), store::rebuild)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("run_config.debug"), || {
+                    profiles::set_mode(BuildMode::Debug)
+                })
+                .into_element(),
+                menu_action(tr("run_config.release"), || {
+                    profiles::set_mode(BuildMode::Release)
+                })
+                .into_element(),
+                menu_action(profiles::sign_action, profiles::toggle_sign).into_element(),
+                menu_action(tr("run_config.edit"), profiles::open).into_element(),
+                menu_action(tr("panels.build_cancel"), store::cancel_active_build)
+                    .disabled(|| !store::can_cancel())
+                    .into_element(),
+                native_actions(),
                 crate::plugins::main_menu("menu.build"),
             ],
         ),
@@ -212,12 +251,24 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     || store::run_action_label("toolbar.run"),
                     store::trigger_run,
                 )
+                .disabled(store::build_busy)
                 .into_element(),
                 menu_action(
                     || store::run_action_label("toolbar.debug"),
                     store::trigger_debug,
                 )
+                .disabled(|| store::build_busy() || store::debug_active())
                 .into_element(),
+                menu_action(tr("panels.debug_pause"), store::debug_pause)
+                    .disabled(|| !store::can_pause())
+                    .into_element(),
+                menu_action(tr("panels.debug_continue"), store::debug_continue)
+                    .disabled(|| !store::can_resume())
+                    .into_element(),
+                menu_action(tr("panels.debug_stop"), store::stop_debugging)
+                    .disabled(|| !store::can_stop_debugging())
+                    .into_element(),
+                menu_action(tr("run_config.edit"), profiles::open).into_element(),
                 crate::plugins::main_menu("menu.run"),
                 crate::plugins::native_tools(true),
             ],
@@ -292,7 +343,7 @@ fn main_menu(icon: Lucide) -> impl IntoElement {
     )
 }
 
-fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> impl IntoElement {
+fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::ButtonElement {
     nsh_base::button()
         .test_id(key)
         .accessibility_label(tr(key))
@@ -308,6 +359,7 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> impl IntoE
         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(lucide_icon(icon, 17., move || {
             color(match icon {
+                Lucide::Square => theme().destructive,
                 Lucide::Play | Lucide::Bug => crate::icons::Tone::Success.color(),
                 _ => theme().sidebar_foreground,
             })
@@ -646,35 +698,111 @@ fn breadcrumbs() -> impl IntoElement {
         }))
 }
 
+fn task_action(
+    icon: Lucide,
+    key: &'static str,
+    run: fn(),
+    active: fn(Option<Activity>) -> bool,
+) -> impl IntoElement {
+    when(
+        move || active(store::activity()),
+        move || {
+            view()
+                .test_id(&format!("{key}.progress"))
+                .accessible(true)
+                .label(store::progress_label)
+                .tooltip(nsh_base::tooltip().child(text(store::progress_label)))
+                .size(px(30.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| theme().radius)
+                .bg(|| theme().ring.opacity(0.12))
+                .child(spinner_icon(17., || color(theme().ring)))
+        },
+    )
+    .otherwise(move || {
+        toolbar_action(icon, key, run)
+            .disabled(store::build_busy)
+            .style_when(store::build_busy, |s| s.opacity(0.38))
+    })
+}
+
 fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
     view()
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap_0p5()
-        .child(toolbar_action(
+        .child(task_action(
             Lucide::RefreshCw,
             "toolbar.sync",
             store::trigger_sync,
+            |job| matches!(job, Some(Activity::Sync | Activity::Packages)),
         ))
-        .child(toolbar_action(
+        .child(task_action(
             Lucide::Hammer,
             "toolbar.build",
             store::trigger_build,
+            |job| matches!(job, Some(Activity::Build(_) | Activity::Native(_))),
         ))
+        .child(when(store::build_busy, || {
+            toolbar_action(
+                Lucide::Square,
+                "panels.build_cancel",
+                store::cancel_active_build,
+            )
+            .disabled(store::cancelling)
+            .style_when(store::cancelling, |s| s.opacity(0.4))
+        }))
         .child(separator())
         .child(module_config_menu())
         .child(device_menu(available))
-        .child(toolbar_action(
+        .child(task_action(
             Lucide::Play,
             "toolbar.run",
             store::trigger_run,
+            |job| job == Some(Activity::Run),
         ))
-        .child(toolbar_action(
-            Lucide::Bug,
-            "toolbar.debug",
-            store::trigger_debug,
-        ))
+        .child(
+            when(
+                || store::debug_active() && store::activity() != Some(Activity::Debug),
+                || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            when(store::can_resume, || {
+                                toolbar_action(
+                                    Lucide::Play,
+                                    "panels.debug_continue",
+                                    store::debug_continue,
+                                )
+                            })
+                            .otherwise(|| {
+                                toolbar_action(
+                                    Lucide::Pause,
+                                    "panels.debug_pause",
+                                    store::debug_pause,
+                                )
+                                .disabled(|| !store::can_pause())
+                            }),
+                        )
+                        .child(toolbar_action(
+                            Lucide::Square,
+                            "panels.debug_stop",
+                            store::stop_debugging,
+                        ))
+                },
+            )
+            .otherwise(|| {
+                task_action(Lucide::Bug, "toolbar.debug", store::trigger_debug, |job| {
+                    job == Some(Activity::Debug)
+                })
+            }),
+        )
+        .child(variant_menu())
         .child(toolbar_action(
             Lucide::ShieldCheck,
             "toolbar.lint",
@@ -748,7 +876,7 @@ fn native_actions() -> AnyElement {
             let entries = project.actions().map(|(action, key)| {
                 let target = project.clone();
                 menu_action(tr(key), move || store::native::start(&target, action))
-                    .disabled(store::build_busy())
+                    .disabled(store::build_busy)
                     .into_element()
             });
             items.push(
@@ -761,59 +889,100 @@ fn native_actions() -> AnyElement {
 }
 
 fn module_config_menu() -> impl IntoElement {
-    let mut items: Vec<AnyElement> = store::module_choices()
-        .into_iter()
-        .map(|choice| {
-            let label = choice.clone();
-            menu_action(choice, move || store::select_module_choice(label.clone())).into_element()
-        })
-        .collect();
-    items.push(menu_divider().into_element());
-    items.push(
-        crate::controls::context_menu_action(
-            Some(Lucide::Tag),
-            || {
-                SharedString::from(format!(
-                    "{} · {}",
-                    store::build_target_label(),
-                    nsh_core::t!("menu.cycle_target")
-                ))
-            },
-            None,
-            || false,
-            store::cycle_build_target,
-        )
-        .into_element(),
-    );
-    items.push(
-        dynamic(|| {
-            let choices = store::products();
-            if choices.len() < 2 {
-                return Vec::new();
-            }
-            let mut options = vec![menu_divider().into_element()];
-            for p in choices {
-                let selected = p.name == store::active_product();
-                let name = p.name;
-                options.push(
-                    menu_action(
-                        format!("{} {name}", if selected { "✓" } else { "  " }),
-                        move || store::select_product(name.clone()),
-                    )
-                    .into_element(),
-                );
-            }
-            options
-        })
-        .into_element(),
-    );
-    items.push(native_actions());
+    let choices = computed(profiles::choices);
     config_menu(
         Lucide::Blocks,
         store::selected_module_label,
-        || px(164.),
-        items,
+        || px(144.),
+        vec![
+            dynamic(move || {
+                let (active, names) = choices.get();
+                names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        crate::controls::context_menu_action(
+                            (index == active).then_some(Lucide::Check),
+                            name,
+                            None,
+                            || false,
+                            move || profiles::choose(index),
+                        )
+                        .into_element()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .into_element(),
+            menu_divider().into_element(),
+            crate::controls::context_menu_action(
+                Some(Lucide::SlidersHorizontal),
+                tr("run_config.edit"),
+                None,
+                || false,
+                profiles::open,
+            )
+            .into_element(),
+            native_actions(),
+        ],
     )
+}
+
+fn variant_menu() -> impl IntoElement {
+    let variants = computed(profiles::variants);
+    crate::controls::popup_menu()
+        .trigger(
+            view()
+                .test_id("select-product")
+                .accessible(true)
+                .label(tr("run_config.product_menu"))
+                .h(px(28.))
+                .px_1p5()
+                .gap_1()
+                .flex_row()
+                .items_center()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .tooltip(nsh_base::tooltip().child(text(profiles::summary)))
+                .child(lucide_icon(Lucide::Layers, 16., || {
+                    color(theme().sidebar_foreground)
+                })),
+        )
+        .child(project_menu_heading("run_config.product_menu"))
+        .child(dynamic(move || {
+            variants
+                .get()
+                .into_iter()
+                .map(|(product, target)| {
+                    menu_action(format!("{product} · {target}"), move || {
+                        profiles::switch_variant(&product, &target)
+                    })
+                    .into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
+        .child(menu_divider())
+        .child(menu_action(tr("run_config.debug"), || {
+            profiles::set_mode(BuildMode::Debug)
+        }))
+        .child(menu_action(tr("run_config.release"), || {
+            profiles::set_mode(BuildMode::Release)
+        }))
+        .child(menu_action(profiles::sign_action, profiles::toggle_sign))
+        .child(menu_divider())
+        .child(context_submenu(
+            Some(Lucide::Package),
+            tr("run_config.build_as"),
+            BuildTarget::ALL.map(|target| {
+                menu_action(target.as_str().to_uppercase(), move || {
+                    store::build_as(target)
+                })
+                .disabled(store::build_busy)
+                .into_element()
+            }),
+        ))
+        .child(menu_action(tr("run_config.clean"), store::clean).disabled(store::build_busy))
+        .child(menu_action(tr("run_config.rebuild"), store::rebuild).disabled(store::build_busy))
+        .child(menu_action(tr("run_config.edit"), profiles::open))
 }
 
 /// An open tool stays selected when another pane has keyboard focus.
@@ -1250,6 +1419,7 @@ fn status_bar() -> impl IntoElement {
                 ))
                 .child(
                     text(store::status_message)
+                        .test_id("workspace-status")
                         .tooltip(nsh_base::tooltip().child(text(store::status_message)))
                         .max_w(relative(0.32))
                         .min_w(px(0.0))
@@ -1447,6 +1617,84 @@ mod tests {
             .child(menu_bar_row())
             .child(view().flex_1())
             .child(status_bar())
+    }
+
+    #[component]
+    fn ExecutionHarness() -> impl IntoElement {
+        use crate::controls::secondary_button;
+        use open_deveco_core::{BuildTask, DebugSessionStatus};
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        store::seed_plugin_editor();
+        let show = |label: &'static str, job, session: Option<DebugSessionStatus>| {
+            secondary_button(label, move || store::simulate(job, session.clone()))
+        };
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(
+                view()
+                    .flex_row()
+                    .child(show("Sync", Some(Activity::Sync), None))
+                    .child(show("Build", Some(Activity::Build(BuildTask::Build)), None))
+                    .child(show("Deploy", Some(Activity::Run), None))
+                    .child(show("Attach", Some(Activity::Debug), None))
+                    .child(show("Running", None, Some(DebugSessionStatus::Running)))
+                    .child(show(
+                        "Break",
+                        None,
+                        Some(DebugSessionStatus::Paused {
+                            thread_id: 1,
+                            reason: "breakpoint".into(),
+                        }),
+                    ))
+                    .child(show("End", None, Some(DebugSessionStatus::Stopped))),
+            )
+            .child(crate::panels::logs_panel())
+            .child(status_bar())
+    }
+
+    #[test]
+    fn toolbar_follows_the_active_job_and_live_debug_session() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ExecutionHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(840.), px(560.));
+        let mut app = Headless::start(config).expect("start execution toolbar");
+        let timeout = Duration::from_secs(1);
+        app.wait_for("id:toolbar.build")?;
+        for (action, id) in [
+            ("Sync", "sync"),
+            ("Build", "build"),
+            ("Deploy", "run"),
+            ("Attach", "debug"),
+        ] {
+            app.press(action)?;
+            app.wait_for(&format!("id:toolbar.{id}.progress"))?;
+            app.wait_for_gone(&format!("id:toolbar.{id}"), timeout)?;
+            app.wait_for("id:build-panel-progress")?;
+            app.wait_for("id:panels.build_cancel")?;
+            assert!(!app.screen().layout("id:toolbar.lint")?.unwrap().clipped);
+            if action == "Build" {
+                app.press("id:panels.build_cancel")?;
+                app.wait_for("正在停止任务…")?;
+            }
+        }
+        app.press("Running")?;
+        app.wait_for("id:panels.debug_pause")?;
+        app.wait_for("id:panels.debug_stop")?;
+        app.wait_for("调试运行中")?;
+        app.wait_for_gone("id:build-panel-progress", timeout)?;
+        app.wait_for_gone("id:panels.build_cancel", timeout)?;
+        app.press("Break")?;
+        app.wait_for("id:panels.debug_continue")?;
+        app.wait_for("调试已暂停")?;
+        app.wait_for_gone("id:panels.debug_pause", timeout)?;
+        app.press("End")?;
+        app.wait_for("id:toolbar.debug")?;
+        app.wait_for_gone("id:panels.debug_stop", timeout)?;
+        Ok(())
     }
 
     #[test]

@@ -114,7 +114,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
 | [src/windows/mod.rs](src/windows/mod.rs) | 窗口宿主层：`tool_window`、`window_title_bar` 与 `ohpm` / `device` / `settings` 窗口导出。 |
 | [src/windows/ohpm.rs](src/windows/ohpm.rs) | `ohpm_window()`：独立 OHPM 包管理窗口（`880 x 620`，左右双栏可拖拽）。左侧在线仓库检索、快捷词、自定义私服地址持久化、上一页/下一页分页与已安装/可更新徽章；右侧支持模块芯片切换、`dependencies`/`devDependencies`/`dynamicDependencies` 分作用域、手动添加依赖、已安装过滤与快速打开 `oh-package.json5`。 |
 | [src/windows/device.rs](src/windows/device.rs) | `device_window()`：独立设备管理窗口（`740 x 500`）。设备列表与在线/离线/未授权状态、目标设备选择、刷新、HiLog 启停以及跳转到底部 HiLog 面板。 |
-| [src/windows/settings.rs](src/windows/settings.rs) | `settings_window()`：独立 SDK 与工具链设置窗口（`600 x 560`，`WindowKind::Dialog`）。分组卡片编辑 `SDK / ohpm / hvigorw / hdc / node / JAVA_HOME`，集成原生 `OpenDialog` 浏览选择、实时路径校验状态徽章、自动探测、取消与保存。 |
+| [src/windows/settings.rs](src/windows/settings.rs) | `settings_window()`：独立 SDK 与工具链设置窗口（`600 x 560`，`WindowKind::Dialog`）。分组卡片编辑 `SDK / arkdown / hdc / node / JAVA_HOME`，集成原生 `OpenDialog` 浏览选择、实时路径校验状态徽章、自动探测、取消与保存。 |
 
 独立窗口的开合状态保存在 `store` 中：`show_ohpm_window` / `show_device_window` / `show_settings_modal`。
 
@@ -184,3 +184,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
    - 状态与操作放入 `src/store/` 对应领域子模块。
 4. **验证命令**：`cargo test -p open-deveco-ui -j 1`（含无头界面、4 语种实时切换与独立设置窗口测试）。
 5. **相关文档**：[docs/module-ui.md](../../docs/module-ui.md)（模块协作说明）、[AGENTS.md](../../AGENTS.md)（架构边界）、[PLAN.md](../../PLAN.md)（路线图）。
+
+## 运行配置
+
+[src/windows/configurations.rs](src/windows/configurations.rs) 与 [src/store/configurations.rs](src/store/configurations.rs) 分别负责独立配置窗口与草稿、联动和请求快照。参见[运行配置说明](../../docs/module-ui.md#运行与调试配置)。

@@ -12,8 +12,8 @@
 
 1. **IDE 宿主与编辑器 UI 层**（窗口、多面板工作区、独立工具窗口、代码编辑器、终端、树视图、设置）
 2. **语言智能层（LSP / AST / Formatter / Linter）**（ArkTS `.ets`、TS/JS、JSON5、C/C++、Rust、Cangjie）
-3. **工程、版本控制与包管理层**（Hvigor 工程识别、模板脚手架、`oh-package.json5`、资源索引 `$r()`、全文检索、本地历史、Git）
-4. **构建、资源编译与签名流水线**（`hvigorw`、`ohpm`、`restool`、ArkCompiler、`hapsigner`）
+3. **工程、版本控制与包管理层**（HarmonyOS 工程识别、模板脚手架、`oh-package.json5`、资源索引 `$r()`、全文检索、本地历史、Git）
+4. **构建、资源编译与签名流水线**（`arkdown`、`ohpm-core`、`restool`、ArkCompiler、`hapsigner`）
 5. **设备通信与模拟器管理层**（`hdc` 协议/客户端、模拟器镜像管理、真机日志 `hilog`、布局抓取与崩溃日志拉取）
 6. **调试与协议桥接层（DAP）**（ArkTS 断点调试、Native C++ LLDB 调试、SourceMap）
 7. **UI 实时预览与可视化检查层**（ArkUI Previewer、组件树 Inspector）
@@ -38,7 +38,7 @@
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
-| **`harmony-contrib/ohpm-rs`** | `harmony-contrib` | 纯 Rust 重写的 OpenHarmony 包管理器 CLI（注意：其内部 `ohpm-core/LICENSE` 为 `All rights reserved` 未开源授权，严禁以 Rust Crate 形式内嵌至本项目 GPL-3.0 核心源码中） | **`crates/build` 外部 CLI 备份替代方案**：通过 `ToolchainSettings::ohpm_path` / `$CARGO_HOME/bin` / `PATH` 以外部子进程方式调度 `ohpm-rs` CLI 替代 Node.js 版官方 `ohpm` |
+| **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
 | **`harmony-contrib/ohos-qemu`** | `harmony-contrib` | OpenHarmony 标准系统 QEMU 虚拟机镜像与宿主机启动配置 | **`crates/device` 开源模拟器主用参考 / 闭源模拟器备份**：填补 `PLACEHOLDER-03` 中桌面无真机调试的模拟器运行空白（启动后通过 `hdc` 连接） |
 | **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配及 Rust+ArkTS 混合应用工程模板演进 |
@@ -70,7 +70,7 @@
 | **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
 | **无头 UI 测试框架** | `nsh-testing`（`0.10.0`，Apache-2.0，`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、多窗口、视图状态与布局 |
 | **终端模拟与渲染** | `nsh-ghostty`（`0.10.0`，Apache-2.0） | [richerfu/nsh-ghostty](https://github.com/richerfu/nsh-ghostty) / crates.io | UI 采用 Canvas 渲染。通过 `ghostty-vt` 和 `ghostty-vt-sys`（0.9.0，MIT 或 Apache-2.0）链接 `libghostty-vt`（1.0.1，MIT）。关闭默认特性，沿用工程 PTY 服务。 |
-| **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `hvigorw`、`ohpm`、`hdc shell` 终端会话 |
+| **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `arkdown`、`hdc shell` 终端会话 |
 | **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
 | **文件监听与全文检索** | `notify`（`8.2`）+ 自研文本扫描（未来可选 `ignore` / `grep-searcher`） | crates.io / 自研 | `notify` 已用于工作区文件变更监听；`crates/project/src/scanner/search.rs` 已实现工作区全文检索，后续可按需接入 `ignore` / `grep-searcher` 支持 `.gitignore` 与正则替换 |
@@ -103,7 +103,7 @@
 | **工程结构探测与模板脚手架** | 自研 Rust 扫描器（`crates/project/src/scanner/`，未来可参考 `ohosvscode/project-detector` 增强） | 自研 / `ohosvscode` | 扫描工作区、解析 `build-profile.json5` / `app.json5` / `module.json5`、多模块识别与 5 套内置工程模板脚手架（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`） | **已集成**（Phase 2 + Phase 6） |
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
-| **包管理集成（OHPM）** | 官方 `ohpm` CLI / 外部 `ohpm-rs` CLI + `ureq` (`3`) Registry 客户端 + `json5` 清单编辑 | Huawei Command Line Tools / `dove-ohos/ohpm_dashboard`（参考） | `crates/project/src/ohpm.rs` 实现官方及私有 OHPM 仓库检索、私服地址持久化与多模块三作用域（`dependencies`/`devDependencies`/`dynamicDependencies`）读写；`crates/build` 外部子进程调用 `ohpm`/`ohpm-rs` 安装；`crates/ui` 提供独立桌面工具窗口 `windows/ohpm.rs` | **已集成**（仅外部 CLI 调度，严禁直连未授权 `ohpm-core` crate） |
+| **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、清单读取和私服设置，build 进程内调用 install、update、uninstall | 已集成 |
 | **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区全文检索（`search_workspace_text`）、保存自动快照本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 
 ---
@@ -113,10 +113,10 @@
 | 组件 | 所需工具 / 库 | 来源 | 职责 | 集成方式 |
 | :--- | :--- | :--- | :--- | :--- |
 | **SDK 下载与版本管理** | `ohosvscode/sdk-downloader`（或 Rust 自研下载器） | `ohosvscode` | 断点续传下载 OpenHarmony SDK、API 版本切换、`ets.sdkPath` 管理 | OpenHarmony SDK 可开源获取；当前支持本地自动探测与路径浏览校验，**内置下载器与 HarmonyOS NEXT 闭源 SDK 见第 4 节** |
-| **构建任务编排（Hvigor）** | `hvigor` / `hvigorw` | Huawei Command Line Tools / 工程自带 | 执行 `assembleHap`、`assembleHsp`、`assembleApp`、Clean、Sync 等 | **已集成**：`crates/build` 流式子进程调用 `./hvigorw`，解析构建日志与错误诊断定位 |
-| **Hvigor Sync 模型解析** | `[占位: hvigor-sync-adapter]` | 需适配 Hvigor 模型输出 | 解析 Hvigor daemon/tooling 输出的模块依赖图、编译产物路径、NDK CMake 参数 | **`[占位 / 当前以静态 JSON5 + CLI 输出解析为主]`** |
-| **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Hvigor 内部自动调用） | SDK 自带二进制 |
-| **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Hvigor 内部调用） | SDK 自带二进制 |
+| **构建任务编排** | @ohos-rs/arkdown | richerfu/arkdown | 通过 CLI 独立进程执行 check、build 和 clean | 已集成 |
+| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
+| **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Arkdown 内部自动调用） | SDK 自带二进制 |
+| **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Arkdown 内部调用） | SDK 自带二进制 |
 | **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，`hapsigner` crate 已集成） | `harmony-contrib` | 使用 `.p12` / `.jks` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.app` 执行 V2/V3 签名与 `fs-verity` 代码签名，生成本地调试证书和签名 Profile，通过 `ExternalSigner` 调度远端签名 | **已集成至 `crates/build`**（零 JRE 依赖） |
 | **证书与凭据** | `x509-cert` 0.2.5、`uuid` 1（Apache-2.0 或 MIT），复用 `ring`、`sha2`、`dirs`、`tempfile` 和 `regex` | [工作区依赖](Cargo.toml) | 读取证书有效期和指纹，生成 Profile 标识，保护本地密码和更新 JSON5 | [构建与签名](docs/module-build.md) |
 | **密钥与证书生成** | `openssl`（或 Rust `rcgen` / `p12` / `x509-cert`）+ `keytool` | 开源密码学库 / JDK | 生成本地调试用的 `.p12` 密钥库与 `.csr` 请求文件 | 后续可集成纯 Rust 密码学向导 |
@@ -167,7 +167,7 @@
 | **`PLACEHOLDER-01`** | **`ohos-rs` / `richerfu` 全量仓库盘点** | 仅确认核心关联仓库；其余衍生仓库待进一步核验 | 后续定期复盘 `ohos-rs` / `harmony-contrib` 新仓库并补充至第 2 节 |
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK & 闭源模拟器镜像** | 受华为商业授权协议限制，开源仓库仅覆盖 **OpenHarmony** SDK 与 QEMU 镜像 | 已支持在设置窗口手动浏览与校验本地 DevEco SDK 路径；Phase 7 基于 `harmony-contrib/ohos-qemu` 补齐开源模拟器管理 |
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
-| **`PLACEHOLDER-05`** | **Hvigor 工程同步（Project Sync）协议适配器** | Hvigor 内部模型导出逻辑随 DevEco 版本变动，无稳定公开规范 | 当前通过静态 JSON5 解析 + `hvigorw` CLI 输出满足日常开发，后续按需适配 Hvigor Tooling Model |
+| **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
 | **`PLACEHOLDER-07`** | **Profiler 深度可视化（Heap/Trace/火焰图）与符号反解** | **Phase 6 已落地** Inspector 布局抓取、`.cpuprofile` 热点分析与 FaultLog 拉取摘要；尚未覆盖 `.heapsnapshot`、`hitrace` 时间轴与 `sourcemap`/`llvm-addr2line` 反解 | 在 `crates/profiler` 增量扩展解析器，配合 NSH `canvas` 绘制交互式火焰图与多轨时间轴 |
 | **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | **Phase 6 已内置 5 套基础模板**（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）；更丰富的多设备/卡片/ArkWeb 模板与代码片段待扩充 | 在保持 `ProjectService::create_project` 不变的前提下支持加载外置开源模板仓库与自定义片段 |
@@ -187,10 +187,18 @@
 3. **工程、包管理与版本控制（`crates/project`）**：
    - `rusqlite`（`bundled`）+ `json5` + `notify` + `ureq` + 隔离封装的 `git` CLI
 4. **构建与签名（`crates/build`）**：
-   - 外部流式调用 `ohpm` / `ohpm-rs` + `./hvigorw`，使用纯 Rust 零 JRE `hapsigner`（`harmony-contrib/hapsigner-rs`）完成 V2/V3 与 `fs-verity` 本地签名
+   - 进程内调用 ohpm-core，独立启动 Arkdown 构建并由 hapsigner 补签。
 5. **设备、调试与可视化分析（`crates/device` + `crates/dap` + `crates/preview` + `crates/profiler`）**：
    - `hdc` CLI Wrapper + `HiLogStream` + `uitest dumpLayout` Inspector + FaultLog 拉取 + `portable-pty` 终端
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
    - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（`serde_json` `.cpuprofile` 热点分析 + FaultLog 摘要）
 6. **Phase 7 重点深化方向**：
    - Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）、QEMU 模拟器管理（`PLACEHOLDER-03`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+
+### ohpm-core 0.7.0 单独授权记录
+
+2026-12-18，权利人代表在本次开发会话中明确授权并同意记录原文。
+
+> 我代表权利人，授权 Open-DevEco 按 GPL-3.0 使用、修改和再分发 ohpm-core 0.7.0，可将此授权记录在仓库
+
+本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。

@@ -7,20 +7,23 @@ use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
-    BuildReport, BuildTarget, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState,
-    Diagnostic, DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
+    BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
+    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
     LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, RecentProjectRecord, ResourceEntry, SignatureHelp, SourceBreakpoint,
-    ToolchainSettings, WorkspaceSymbol,
+    ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, SignatureHelp,
+    SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
 use crate::services::app_services;
 
 mod build;
+pub(crate) mod configurations;
+pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
 mod device;
 mod editor;
+mod execution;
 pub(crate) mod git;
 mod lsp;
 pub(crate) mod native;
@@ -36,6 +39,7 @@ pub use build::*;
 pub use debug::*;
 pub use device::*;
 pub use editor::*;
+pub use execution::*;
 pub(crate) use lsp::refactor;
 pub use lsp::*;
 pub use ohpm::*;
@@ -292,10 +296,9 @@ pub(super) struct IdeState {
     show_right_panel: bool,
     show_bottom_panel: bool,
     maximized_bottom_tab: Option<BottomTab>,
-    selected_module: SharedString,
-    products: Vec<open_deveco_core::ProductSigning>,
-    product: String,
-    selected_target: BuildTarget,
+    signing_products: Vec<open_deveco_core::ProductSigning>,
+    profiles: RunConfigurations,
+    profile_editor: Option<configurations::Editor>,
     devices: Vec<DeviceInfo>,
     devices_refreshing: bool,
     selected_device_id: Option<String>,
@@ -303,7 +306,7 @@ pub(super) struct IdeState {
     hilog_running: bool,
     hilog_min_level: HiLogLevel,
     hilog_filter: String,
-    build_busy: bool,
+    job: Option<execution::Job>,
     status_message: StatusText,
     output_logs: Vec<SharedString>,
     native_projects: Vec<native::NativeProject>,
@@ -312,7 +315,6 @@ pub(super) struct IdeState {
     diagnostics: Vec<Diagnostic>,
     pending_jump: Option<(u32, u32)>,
     breakpoints: Vec<SourceBreakpoint>,
-    debug_session_id: Option<String>,
     debug_snapshot: Option<DebugSessionSnapshot>,
     debug_eval_input: String,
     debug_eval_result: Option<SharedString>,
@@ -400,6 +402,7 @@ pub(super) struct OhpmSearchOutcome {
 }
 
 pub(super) struct OhpmOpOutcome {
+    manifest: PathBuf,
     pkg_name: String,
     report: Result<BuildReport, String>,
 }
@@ -425,6 +428,8 @@ impl Default for IdeState {
             root: workspace_root,
             bundle_name: None,
             modules: Vec::new(),
+            products: Vec::new(),
+            build_modes: Vec::new(),
         };
 
         let mut notice: Option<SharedString> = None;
@@ -441,6 +446,7 @@ impl Default for IdeState {
             .load_toolchain_settings()
             .unwrap_or_default();
         if (toolchain.sdk_path.is_none()
+            || toolchain.arkdown_path.is_none()
             || toolchain.ohpm_path.is_none()
             || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
@@ -450,6 +456,9 @@ impl Default for IdeState {
         {
             if toolchain.sdk_path.is_none() {
                 toolchain.sdk_path = detected.sdk_path;
+            }
+            if toolchain.arkdown_path.is_none() {
+                toolchain.arkdown_path = detected.arkdown_path;
             }
             if toolchain.ohpm_path.is_none() {
                 toolchain.ohpm_path = detected.ohpm_path;
@@ -505,6 +514,7 @@ impl Default for IdeState {
             format!("[log] Backend: {}", services.log.name()).into(),
         ];
 
+        let profiles = configurations::defaults(&project);
         Self {
             ui_language,
             log_level,
@@ -545,10 +555,9 @@ impl Default for IdeState {
             show_right_panel: false,
             show_bottom_panel: false,
             maximized_bottom_tab: None,
-            selected_module: "entry | default".into(),
-            products: Vec::new(),
-            product: "default".into(),
-            selected_target: BuildTarget::Hap,
+            signing_products: Vec::new(),
+            profiles,
+            profile_editor: None,
             devices: Vec::new(),
             devices_refreshing: false,
             selected_device_id: None,
@@ -556,7 +565,7 @@ impl Default for IdeState {
             hilog_running: false,
             hilog_min_level: HiLogLevel::Debug,
             hilog_filter: String::new(),
-            build_busy: false,
+            job: None,
             status_message: StatusText::Key("status.ready"),
             output_logs,
             native_projects: Vec::new(),
@@ -565,7 +574,6 @@ impl Default for IdeState {
             diagnostics: Vec::new(),
             pending_jump: None,
             breakpoints: Vec::new(),
-            debug_session_id: None,
             debug_snapshot: None,
             debug_eval_input: String::new(),
             debug_eval_result: None,
@@ -628,6 +636,7 @@ pub(super) fn record_to_recent(rec: RecentProjectRecord) -> RecentProject {
 pub(crate) fn dialog_open() -> bool {
     state().with(|s| {
         s.show_settings_modal
+            || s.profile_editor.is_some()
             || s.show_new_project_modal
             || s.show_clone_repo_modal
             || s.show_new_entry_modal

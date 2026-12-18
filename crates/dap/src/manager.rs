@@ -67,11 +67,29 @@ impl DapManager {
         let _ = client.initialize(adapter_id)?;
 
         let attach_args = if backend == DebugBackendKind::LldbDap {
-            json!({
-                "request": "attach",
-                "pid": config.pid,
-                "bundleName": config.bundle_name,
-            })
+            let mut commands = Vec::new();
+            for dir in &config.symbol_directories {
+                if dir.contains(['\n', '\r', '\0', '`']) {
+                    return Err(CoreError::InvalidInput("Invalid symbol directory".into()));
+                }
+                commands.push(format!(
+                    "settings append target.debug-file-search-paths {}",
+                    serde_json::to_string(dir).expect("string")
+                ));
+            }
+            if config.lldb_log_packets {
+                commands.push("log enable gdb-remote packets".into());
+            }
+            let mut attach = json!({"request":"attach","initCommands":commands,
+                "displayGlobals":config.show_globals,"bundleName":config.bundle_name});
+            if let Some(port) = config.local_debug_port {
+                attach["attachCommands"] = json!([format!("gdb-remote 127.0.0.1:{port}")]);
+            } else if config.device_id.is_empty() {
+                attach["pid"] = json!(config.pid);
+            } else {
+                return Err(CoreError::InvalidInput("Missing LLDB remote port".into()));
+            }
+            attach
         } else {
             json!({
                 "request": "attach",

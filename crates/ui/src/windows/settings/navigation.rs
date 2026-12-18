@@ -38,7 +38,9 @@ fn matches_page(page: SettingsPage, query: &str) -> bool {
             nsh_core::t!("plugins.install"),
             nsh_core::t!("plugins.permissions")
         ),
-        SettingsPage::Toolchains => "sdk node.js ohpm hvigorw java_home hdc toolchain".to_owned(),
+        SettingsPage::Toolchains => {
+            "sdk node.js arkdown java_home hdc toolchain rust ohpm-rs stage previewbuild".to_owned()
+        }
         SettingsPage::Logging => format!(
             "log debug info error warning {}",
             nsh_core::t!("welcome.log_level_title")

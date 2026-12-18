@@ -53,6 +53,9 @@ pub struct LaunchConfig {
     pub ability_name: String,
     pub module_name: Option<String>,
     pub debug_mode: bool,
+    pub auto_webview: bool,
+    pub allow_multiple: bool,
+    pub launch_args: Vec<String>,
 }
 
 /// 设备连接状态。

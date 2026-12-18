@@ -34,11 +34,20 @@ pub fn logs_panel() -> impl IntoElement {
                         .items_center()
                         .gap_2()
                         .child(spinner_icon(15., || color(theme().ring)))
-                        .child(secondary_icon_button(
-                            Lucide::Square,
-                            tr("panels.build_cancel"),
-                            store::cancel_active_build,
-                        ))
+                        .child(
+                            text(store::progress_label)
+                                .test_id("build-panel-progress")
+                                .text_size(px(12.))
+                                .text_color(|| theme().ring),
+                        )
+                        .child(
+                            secondary_icon_button(
+                                Lucide::Square,
+                                tr("panels.build_cancel"),
+                                store::cancel_active_build,
+                            )
+                            .disabled(store::cancelling),
+                        )
                 }))
                 .child(secondary_icon_button(
                     Lucide::Eraser,

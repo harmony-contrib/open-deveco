@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`hvigorw` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
@@ -28,7 +28,7 @@
   - 从构建菜单或工具栏模块下拉菜单选择清单，独立构建[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C/C++](docs/module-cpp.md) 子工程。Rust 原生构建需要支持 `build` 的 `ohpm-rs` 0.7.0 或更新版本。
 - **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
   - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
-  - 异步执行 `ohpm` / `ohpm-rs` 与 `./hvigorw` Sync/Build 并提取诊断；本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
+  - 使用内置 `ohpm-core` 同步依赖，通过 [Arkdown](docs/module-build.md) 检查和构建 HAP、HSP、HAR 与 APP。本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
 - **设备管理、终端与调试（`crates/device` + `crates/dap`）**
   - 基于 `hdc` CLI 实现设备枚举、端口转发、安装启动、`hilog` 实时日志流过滤着色。
   - 内置终端通过 `portable-pty` 启动 Shell，使用 `nsh-ghostty` 渲染。按 `Alt+F12` 或点击左侧终端图标打开全宽面板，支持多会话和历史查找。
@@ -104,8 +104,8 @@ open-deveco/
     ├── cj/                       # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
     ├── rs/                       # 鸿蒙 Rust 原生工具链（ohpm-rs / rust-analyzer）适配
     ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
-    ├── project/                  # Hvigor 工程模型、5 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
-    ├── build/                    # hvigorw / ohpm / ohpm-rs 与纯 Rust hapsigner 签名流水线
+    ├── project/                  # HarmonyOS 工程模型、5 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
+    ├── build/                    # Arkdown / ohpm-core 与纯 Rust hapsigner 签名流水线
     ├── device/                   # hdc 设备管理、hilog 采集、uitest dumpLayout、FaultLog 拉取与 PTY 终端
     ├── dap/                      # 标准 DAP 与内置 ArkJS CDP WebSocket 调试引擎
     ├── log/                      # 三级文件日志（Info/Warning/Error）与轮转管理
