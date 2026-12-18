@@ -26,6 +26,7 @@
 
 - **终端生命周期**。Unix 从系统 Shell 列表和 `SHELL` 获取候选程序。Windows 检查 `COMSPEC`、命令提示符和 PowerShell。通过 `CommandBuilder::cwd` 设置工作目录，按网格尺寸创建与缩放 PTY。读取线程保留原始字节，退出后先返回剩余输出，再报告 EOF。关闭时从会话表移除，在后台终止并回收进程。
 
+- 选中设备上的故障记录时，`DeviceService::read_fault_log_full` 只接受故障目录中受支持的文件名，通过同一设备的 HDC 读取全文。摘要和全文共用文件名检查。
 - **工具链同步**：修改设置中的 `hdc_path` / `sdk_path` 后需调用 `DeviceService::configure_toolchain(&settings)` 才会即时切换 `hdc` 查找路径（`ui::store::save_toolchain_modal` 与 `desktop` 入口均已接入）。
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 与 `hdc::exec_hdc_shell` 已做统一检测拦截，同时对 `cat` 布局文件内容关闭正文关键字误判（防止 UI 文本包含 `"Error:"` 触发假失败）。
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。

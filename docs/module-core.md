@@ -147,6 +147,10 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 - `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
 - 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。
 
+## 故障日志
+
+[FaultLog 模型](../crates/core/src/faultlog.rs) 中，`FaultLogOptions` 指定符号目录、Source Map 和取消标记。`ProfilerService::symbolicate_faultlog` 返回 `SymbolicatedFaultLog`，每个 `CrashStackFrame` 保留原始帧、符号及可用的 1 基行列。`in_project` 表示该文件已解析到当前工程内。
+
 ## 构建与部署契约
 
 `BuildTask` 区分构建、清理、重建和热重载监听，`BuildTarget` 区分 HAP、HSP、HAR、APP。`RunConfigurations` 同时持有运行配置和活动索引。`ProjectService` 加载与保存配置，`BuildService` 接收请求快照，`OhpmOperation` 明确区分模块安装、全工程同步、指定包安装、更新和卸载。`DeviceService::install_packages` 一次接收路径列表、替换策略和安装选项。

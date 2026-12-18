@@ -477,6 +477,28 @@ settings:
   sdk_not_installed: "Not installed"
   sdk_immediate: "Online SDK operations apply immediately and persist to local SQLite"
 
+fault:
+  title: "FaultLog"
+  refresh: "Refresh FaultLog"
+  import: "Import log"
+  export: "Export selected log"
+  filter: "Filter by bundle or process"
+  all: "All"
+  js: "JS"
+  native: "Native"
+  freeze: "Freeze"
+  empty: "No matching FaultLog records"
+  analyze: "Analyze Stack Trace"
+  placeholder: "Paste a stack trace or a full crash report"
+  start: "Start analysis"
+  map: "Source Map"
+  symbols: "Symbols"
+  reset: "Reset to automatic detection"
+  auto: "Auto-detect"
+  info: "Fault Info"
+  analysis: "Fault Analysis"
+  no_frames: "No stack frames found"
+
 inspection:
   undone: "Workspace edit undone"
   fix_project: "Fix All Files in Report"

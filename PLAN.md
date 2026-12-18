@@ -121,7 +121,7 @@
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
    - [x] [Profiler](docs/module-profiler.md) 接入 Ark CDP 与 HDC，支持 CPU 火焰图、堆快照支配树及对比、PSS、帧与启动时间轴和整机网络速率。
    - [ ] 扩展 `rawheap` 与能耗分析。
-   - 结合构建产物 `sourcemap.json` 与 NDK `llvm-addr2line` 自动还原 `jscrash` / `cppcrash` 源码行号与符号栈。
+   - [x] [#19](https://github.com/harmony-contrib/open-deveco/issues/19) [FaultLog 堆栈分析](docs/module-profiler.md) 支持完整日志、离线导入、ArkTS Source Map 与 Native LLVM 反解、工程帧源码跳转。
 3. **测试与代码质量体系**：
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：

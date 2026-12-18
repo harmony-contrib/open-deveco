@@ -2,6 +2,7 @@
 
 pub mod build_logs;
 pub mod debug;
+mod faultlog;
 pub mod hilog;
 pub mod inspector;
 pub mod previewer;
@@ -17,7 +18,7 @@ pub(crate) mod testing;
 
 pub use build_logs::logs_panel;
 pub use debug::debug_panel;
-pub use hilog::hilog_panel;
+pub(crate) use faultlog::log_panel as hilog_panel;
 pub use inspector::inspector_body;
 pub use previewer::previewer_body;
 pub use problems::problems_panel;
@@ -26,9 +27,6 @@ pub use project_tree::left_explorer_panel;
 pub use references::references_panel;
 pub use terminal::terminal_panel;
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
@@ -36,12 +34,6 @@ use nsh_core::prelude::*;
 use crate::controls::lucide_icon;
 use crate::i18n::tr;
 use crate::icons::Lucide;
-
-pub(super) fn hash_str(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
 
 pub(crate) fn hide_tool() -> impl IntoElement {
     crate::controls::icon_button(

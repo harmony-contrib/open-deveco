@@ -648,6 +648,9 @@ pub trait DeviceService: Send + Sync {
             ..UiInspectorSnapshot::default()
         })
     }
+    fn read_fault_log_full(&self, _device_id: &str, _file_name: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("read full FaultLog"))
+    }
     fn pull_fault_logs(&self, _device_id: &str, _limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         Ok(Vec::new())
     }
@@ -836,6 +839,23 @@ pub trait ProfilerService: Send + Sync {
     }
     fn parse_cpuprofile(&self, _raw_json: &str) -> CoreResult<ProfileReport> {
         Err(crate::CoreError::NotImplemented("cpuprofile parser"))
+    }
+    fn symbolicate_faultlog(
+        &self,
+        raw: &str,
+        workspace_root: &Path,
+        toolchain: &ToolchainSettings,
+    ) -> CoreResult<crate::SymbolicatedFaultLog> {
+        self.symbolicate_faultlog_with_options(raw, workspace_root, toolchain, &Default::default())
+    }
+    fn symbolicate_faultlog_with_options(
+        &self,
+        _raw: &str,
+        _workspace_root: &Path,
+        _toolchain: &ToolchainSettings,
+        _options: &crate::FaultLogOptions,
+    ) -> CoreResult<crate::SymbolicatedFaultLog> {
+        Err(crate::CoreError::NotImplemented("FaultLog symbolication"))
     }
 }
 
