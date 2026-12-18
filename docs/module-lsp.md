@@ -31,8 +31,9 @@
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
 | [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、字符串剥离、单词/标识符与补全前缀提取等通用文本工具 |
 | [../crates/lsp/src/json5_validator.rs](../crates/lsp/src/json5_validator.rs) | JSON5 语法解析与美化格式化；基于 `jsonschema` 的 Schema 校验与精确行列诊断、上下文键名/枚举/权限/资源补全、字段 Hover，以及 `abilities[*].srcEntry`、`main_pages.json` 页面路径与 `$string:` / `$color:` / `$media:` 资源引用交叉检查 |
-| [../crates/lsp/src/json5_validator/schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置 HarmonyOS 全量配置文件 Schema（`app.json5`、`module.json5`、根/模块 `build-profile.json5`、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json`），支持从 SDK `schemas/` 目录加载同配置覆盖 |
+| [../crates/lsp/src/json5_validator/schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置 HarmonyOS 全量配置文件 Schema（`app.json5`、`module.json5`、根/模块 `build-profile.json5`、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 及 `resources/*/element/{string,color,float,plural}.json`），支持从 SDK `schemas/` 目录加载同配置覆盖；`requestPermissions[*].name` 使用从 SDK 声明提取的权限枚举校验与补全 |
 | [../crates/lsp/src/json5_validator/locate.rs](../crates/lsp/src/json5_validator/locate.rs) | JSON5 词法扫描器：生成 JSON Pointer → 源码字节区间的映射（支持注释、单引号、无引号键与尾逗号），将 Schema 路径定位为 UTF-16 行列范围，并解析光标所在对象路径用于补全 |
+| [../crates/lsp/src/json5_validator/permissions.rs](../crates/lsp/src/json5_validator/permissions.rs) | 从 SDK 声明提取的 OpenHarmony 系统权限清单（862 项），供 `module.json5` 权限枚举校验与补全使用 |
 | [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 `Content-Length` JSON-RPC 2.0 Stdio 客户端（`LspClient`），处理服务端配置请求、带版本的诊断与取消，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求与响应解析 |
 
 ---

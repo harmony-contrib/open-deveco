@@ -112,6 +112,30 @@ fn all_builtin_schema_kinds_accept_valid_and_reject_invalid_payloads() {
             r#"{"devices":{"general":["not-a-device"]}}"#,
             true,
         ),
+        (
+            "entry/src/main/resources/base/element/string.json",
+            r#"{"string":[{"name":"app_name","value":"Demo"}]}"#,
+            r#"{"string":[{"name":"bad-name","value":1}]}"#,
+            true,
+        ),
+        (
+            "entry/src/main/resources/base/element/color.json",
+            r##"{"color":[{"name":"bg","value":"#FFFFFF"}]}"##,
+            r##"{"color":[{"name":"bg","value":"not-a-color"}]}"##,
+            true,
+        ),
+        (
+            "entry/src/main/resources/base/element/float.json",
+            r#"{"float":[{"name":"gap","value":"12vp"}]}"#,
+            r#"{"float":[{"name":"gap","value":true}]}"#,
+            true,
+        ),
+        (
+            "entry/src/main/resources/base/element/plural.json",
+            r#"{"plural":[{"name":"count","value":[{"quantity":"one","value":"%d item"}]}]}"#,
+            r#"{"plural":[{"name":"count","value":[{"quantity":"many_bad","value":"x"}]}]}"#,
+            true,
+        ),
     ];
     for (file, valid, invalid, expect_invalid) in cases {
         let valid_diags = lsp.lint_document(Path::new(file), valid).unwrap();
@@ -273,6 +297,109 @@ fn semantic_cross_checks_validate_src_entry_pages_and_resource_refs() {
         .find(|d| d.code.as_deref() == Some("ohos-page-not-found"))
         .expect("missing page diagnostic");
     assert_eq!(missing.line, 4, "{diags:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn json5_permission_names_are_validated_against_sdk_permission_list() {
+    let lsp = LspManager::new();
+    let valid = "{\n  module: {\n    name: 'entry',\n    type: 'entry',\n    requestPermissions: [{ name: 'ohos.permission.INTERNET' }]\n  }\n}";
+    assert!(
+        lsp.lint_document(Path::new("entry/src/main/module.json5"), valid)
+            .unwrap()
+            .is_empty()
+    );
+    let invalid = "{\n  module: {\n    name: 'entry',\n    type: 'entry',\n    requestPermissions: [{ name: 'ohos.permission.NOT_REAL' }]\n  }\n}";
+    let diags = lsp
+        .lint_document(Path::new("entry/src/main/module.json5"), invalid)
+        .unwrap();
+    let diag = diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("ohos-module-schema"))
+        .expect("unknown permission diagnostic");
+    assert_eq!(diag.line, 5, "{diags:?}");
+    assert!(
+        diag.message.contains("Invalid value") || diag.message.contains("ohos.permission.NOT_REAL"),
+        "{diag:?}"
+    );
+}
+
+#[test]
+fn json5_completion_covers_sign_alg_and_runtime_os_enums() {
+    let lsp = LspManager::new();
+    let content = "{\n  app: {\n    signingConfigs: [{\n      material: { signAlg: 'SHA256' }\n    }],\n    products: [{ name: 'default', runtimeOS: '' }]\n  }\n}";
+    let sign_alg_pos = {
+        let prefix = content.split_once("signAlg: 'SHA256").unwrap().0;
+        pos(
+            prefix.bytes().filter(|b| *b == b'\n').count() as u32,
+            prefix.rsplit('\n').next().unwrap().encode_utf16().count() as u32 + 8,
+        )
+    };
+    let items = lsp
+        .complete(Path::new("build-profile.json5"), content, sign_alg_pos)
+        .unwrap();
+    assert!(
+        items.iter().any(|i| i.label == "SHA256withECDSA"),
+        "{items:?}"
+    );
+    let runtime_pos = {
+        let prefix = content.split_once("runtimeOS: ''").unwrap().0;
+        pos(
+            prefix.bytes().filter(|b| *b == b'\n').count() as u32,
+            prefix.rsplit('\n').next().unwrap().encode_utf16().count() as u32 + 12,
+        )
+    };
+    let items = lsp
+        .complete(Path::new("build-profile.json5"), content, runtime_pos)
+        .unwrap();
+    assert!(items.iter().any(|i| i.label == "HarmonyOS"), "{items:?}");
+    assert!(items.iter().any(|i| i.label == "OpenHarmony"), "{items:?}");
+}
+
+#[test]
+fn semantic_cross_checks_report_precise_lines_for_resources() {
+    let lsp = LspManager::new();
+    let root = std::env::temp_dir().join(format!("ode-json5-refs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("entry/src/main/resources/base/element")).unwrap();
+    let string_path = root.join("entry/src/main/resources/base/element/string.json");
+    std::fs::write(
+        &string_path,
+        r#"{"string":[{"name":"app_name","value":"Demo"}]}"#,
+    )
+    .unwrap();
+    let toolchain = open_deveco_core::ToolchainSettings {
+        sdk_path: Some(root.display().to_string()),
+        ..Default::default()
+    };
+    lsp.configure_workspace(&root, &toolchain);
+    lsp.update_resource_index(vec![ResourceEntry {
+        module_name: "entry".into(),
+        kind: "string".into(),
+        name: "app_name".into(),
+        resource_expr: "$r('app.string.app_name')".into(),
+        value: "Demo".into(),
+        qualifier: "base".into(),
+        file_path: string_path,
+        line: 1,
+    }]);
+    let app = "{\n  app: {\n    bundleName: 'com.a.b',\n    versionCode: 1,\n    versionName: '1.0.0',\n    label: '$string:app_name',\n    icon: '$media:missing_icon'\n  }\n}";
+    let diags = lsp
+        .lint_document(
+            Path::new(&format!("{}/AppScope/app.json5", root.display())),
+            app,
+        )
+        .unwrap();
+    assert!(
+        diags.iter().all(|d| d.message
+            != "Resource '$string:app_name' does not exist in the workspace resource index."),
+        "{diags:?}"
+    );
+    let missing = diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("APP_RESOURCE_NOT_FOUND"))
+        .expect("missing media resource diagnostic");
+    assert_eq!(missing.line, 7, "{diags:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

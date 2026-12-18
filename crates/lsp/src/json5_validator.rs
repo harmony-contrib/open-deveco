@@ -1,6 +1,7 @@
 //! HarmonyOS JSON5 配置文件语法校验、Schema 检查、格式化、智能补全与 Hover 模块。
 
 mod locate;
+mod permissions;
 mod schema;
 
 use std::path::Path;
@@ -47,9 +48,10 @@ pub fn lint_json5_with(
         return diags;
     };
     let schema = schema::schema_for_with_sdk(kind, sdk_root);
+    let schema = schema.as_ref();
     let locations = locate::scan_objects(content);
 
-    let Some(validator) = build_validator(&schema) else {
+    let Some(validator) = build_validator(schema) else {
         return diags;
     };
     for error in validator.iter_errors(&parsed) {
@@ -118,6 +120,7 @@ pub fn complete_json5_with(
         return Vec::new();
     };
     let schema = schema::schema_for_with_sdk(kind, sdk_root);
+    let schema = schema.as_ref();
     let offset = offset_at(content, pos);
     let Some(context) = locate::cursor_context(content, offset) else {
         return Vec::new();
@@ -130,7 +133,7 @@ pub fn complete_json5_with(
     let mut items = Vec::new();
     match context.kind {
         ContextKind::Key => {
-            let object_schema = schema_at_pointer(&schema, &context.path);
+            let object_schema = schema_at_pointer(schema, &context.path);
             let Some(properties) = object_schema
                 .and_then(|s| s.get("properties"))
                 .and_then(Value::as_object)
@@ -169,7 +172,7 @@ pub fn complete_json5_with(
             }
         }
         ContextKind::Value => {
-            let value_schema = schema_at_pointer(&schema, &context.path);
+            let value_schema = schema_at_pointer(schema, &context.path);
             let permission_context = context.path.len() >= 3
                 && matches!(&context.path[context.path.len() - 3], Segment::Key(k) if k == "requestPermissions")
                 && matches!(last_key(&context.path), Some("name"));
@@ -299,13 +302,14 @@ pub fn hover_json5(
 ) -> Option<HoverInfo> {
     let kind = schema_kind_for_path(path, content)?;
     let schema = schema::schema_for_with_sdk(kind, sdk_root);
+    let schema = schema.as_ref();
     let offset = offset_at(content, pos);
     let locations = locate::scan_objects(content);
     let key_location = locate::path_at(&locations, offset, true);
     if let Some(location) = key_location {
         let parent = location.path.split_last().map(|(_, rest)| rest.to_vec())?;
         let key = last_key(&location.path)?;
-        let prop = schema_at_pointer(&schema, &parent)
+        let prop = schema_at_pointer(schema, &parent)
             .and_then(|s| s.get("properties"))
             .and_then(|props| props.get(key))?;
         let description = prop
@@ -338,7 +342,7 @@ pub fn hover_json5(
     }
     let location = locate::path_at(&locations, offset, false)?;
     let raw_value = location.value.clone();
-    let value_schema = schema_at_pointer(&schema, &location.path)?;
+    let value_schema = schema_at_pointer(schema, &location.path)?;
     let mut lines = Vec::new();
     if let Some(description) = value_schema.get("description").and_then(Value::as_str) {
         lines.push(description.to_owned());
