@@ -6457,6 +6457,7 @@ dependencies = [
  "tokio",
  "uuid",
  "x509-cert",
+ "zip 9.9.0",
 ]
 
 [[package]]

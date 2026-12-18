@@ -240,9 +240,18 @@ pub struct BuildRequest {
 /// 同步或构建流水线执行结果报告。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildReport {
+    /// The deployed HAP has a fresh ArkTS symbol table for quick fixes.
+    pub reload_ready: bool,
     pub success: bool,
     pub artifact: Option<BuildArtifact>,
     pub logs: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub elapsed_ms: u64,
+}
+
+/// Signed quick fix and the optional map of its changed scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotReloadPatch {
+    pub package: PathBuf,
+    pub source_map: Option<Vec<u8>>,
 }

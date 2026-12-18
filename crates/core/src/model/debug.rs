@@ -19,7 +19,38 @@ pub struct SourceBreakpoint {
     pub file: PathBuf,
     pub line: u32,
     pub condition: Option<String>,
+    pub hit_condition: Option<String>,
+    pub log_message: Option<String>,
+    pub enabled: bool,
     pub verified: bool,
+}
+
+impl Default for SourceBreakpoint {
+    fn default() -> Self {
+        Self {
+            file: PathBuf::new(),
+            line: 1,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+            enabled: true,
+            verified: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExceptionBreakpoints {
+    #[default]
+    None,
+    Uncaught,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugThread {
+    pub id: i64,
+    pub name: String,
 }
 
 /// 调试调用栈帧。
@@ -74,6 +105,12 @@ pub struct DebugSessionSnapshot {
     pub frames: Vec<DebugStackFrame>,
     pub scopes: Vec<DebugScope>,
     pub variables: Vec<DebugVariable>,
+    /// All roots and lazily loaded children, keyed by parent reference.
+    pub children: std::collections::BTreeMap<i64, Vec<DebugVariable>>,
+    pub threads: Vec<DebugThread>,
+    pub watches: Vec<DebugVariable>,
+    /// Changes on pause, resume, frame selection and variable assignment.
+    pub revision: u64,
     pub breakpoints: Vec<SourceBreakpoint>,
     pub console_lines: Vec<String>,
 }
@@ -92,6 +129,9 @@ pub struct DebugSessionConfig {
     pub pid: Option<u32>,
     pub local_debug_port: Option<u16>,
     pub toolchain: Option<ToolchainSettings>,
+    pub product: Option<String>,
+    pub exceptions: ExceptionBreakpoints,
+    pub watches: Vec<String>,
     pub initial_breakpoints: Vec<SourceBreakpoint>,
 }
 

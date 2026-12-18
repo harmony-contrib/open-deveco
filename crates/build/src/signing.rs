@@ -645,6 +645,101 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn reload_uses_a_fresh_hap_and_the_same_product_identity_for_the_patch() {
+        use open_deveco_core::{BuildRequest, BuildService};
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runner = BuildRunner {
+            signing_dir: Some(root.join("private")),
+            ..Default::default()
+        };
+        fs::write(root.join("build-profile.json5"), r#"{app:{products:[{name:'demo',signingConfig:'debug'}]},modules:[{name:'entry',srcPath:'entries/app'}]}"#).unwrap();
+        let mut settings = runner.settings(&root).unwrap();
+        settings
+            .configs
+            .push(runner.generate_debug("debug", "org.test.demo").unwrap());
+        runner.save(&root, &settings).unwrap();
+        fs::write(root.join("base.hap"), tiny_stored_hap()).unwrap();
+        let wrapper = root.join("arkdown");
+        fs::write(&wrapper,r#"#!/bin/sh
+set -eu
+dir=entries/app/build/demo
+out="$dir/outputs/mobile"
+mkdir -p "$out"
+case "$*" in
+  *"--action hot-reload-compile")
+    case "$*" in *"--no-cache"*) ;; *) exit 1 ;; esac
+    echo symbol > "$dir/intermediates/loader_out/mobile/ets/symbolMap.map"
+    echo "[arkdown] watching for changes"
+    ;;
+  *"--action package-quickfix")
+    grep -q 'Index.ets' "$dir/intermediates/patch/mobile/changedFileList.json"
+    cp patch.hqf "$out/entry-unsigned.hqf"
+    ;;
+  *)
+    case "$*" in
+      *"--no-cache"*) cp base.hap "$out/entry-unsigned.hap" ;;
+      *) echo "[arkdown] package cache hit" ;;
+    esac
+    echo "[arkdown] hap packaging completed module=entry"
+    echo "error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters"
+    exit 1
+    ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let module = root.join("entries/app");
+        let pages = module.join("src/main/ets/pages");
+        fs::create_dir_all(&pages).unwrap();
+        let req = BuildRequest {
+            workspace_root: root.clone(),
+            module_name: "entry".into(),
+            module_root: Some(module.clone()),
+            product_name: "demo".into(),
+            target_name: "mobile".into(),
+            target: Some(BuildTarget::Hap),
+            toolchain: open_deveco_core::ToolchainSettings {
+                arkdown_path: Some(wrapper.display().to_string()),
+                ..Default::default()
+            },
+            sign: true,
+            ..Default::default()
+        };
+        let report = runner.run_reloadable(&req).unwrap();
+        assert!(report.success && report.reload_ready);
+        assert!(!report.logs.iter().any(|line| line.contains("password")));
+        let hap = report.artifact.unwrap().output_path;
+        let mut zip = zip::ZipWriter::new(fs::File::create(root.join("patch.hqf")).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in [
+            (
+                "patch.json",
+                r#"{"app":{"patchVersionCode":3000000,"bundleName":"org.test.demo"},"module":{"name":"entry","type":"patch"}}"#,
+            ),
+            ("ets/modules.abc", "abc"),
+            ("ets/sourceMaps.map", "{}"),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        fs::write(pages.join("Index.ets"), "let count=1").unwrap();
+        let patch = runner.build_patch(&req, &hap).unwrap();
+        assert_eq!(patch.source_map.as_deref(), Some(b"{}".as_slice()));
+        assert_eq!(
+            runner.verify(&hap).unwrap().certificate,
+            runner.verify(&patch.package).unwrap().certificate
+        );
+        assert!(!module.join("build/config/buildConfig.json").exists());
+        // A regular cached build must never silently sign the earlier HAP.
+        assert!(!runner.run_build(&req).unwrap().success);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn builds_use_distinct_product_signers_and_redact_both_streams() {
         use open_deveco_core::{BuildRequest, BuildService};
         use std::os::unix::fs::PermissionsExt;

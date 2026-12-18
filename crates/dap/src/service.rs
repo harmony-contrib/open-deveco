@@ -7,7 +7,18 @@ use open_deveco_core::{
 };
 
 use crate::dap_client::{DapClient, resolve_dap_adapter};
+use crate::inspection::{Inspector, invalid, pending};
 use crate::manager::{DapManager, TransportHandle};
+use open_deveco_core::{DebugThread, DebugVariable, ExceptionBreakpoints};
+
+impl TransportHandle {
+    fn inspector(&self) -> &dyn Inspector {
+        match self {
+            Self::Dap(c) => c.as_ref(),
+            Self::ArkCdp(c) => c.as_ref(),
+        }
+    }
+}
 
 impl DapService for DapManager {
     fn name(&self) -> &'static str {
@@ -88,10 +99,32 @@ impl DapService for DapManager {
         file: &Path,
         lines: &[u32],
     ) -> CoreResult<Vec<SourceBreakpoint>> {
+        self.set_source_breakpoints(
+            session_id,
+            file,
+            &lines
+                .iter()
+                .map(|&line| SourceBreakpoint {
+                    file: file.into(),
+                    line,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+    fn set_source_breakpoints(
+        &self,
+        session_id: &str,
+        file: &Path,
+        points: &[SourceBreakpoint],
+    ) -> CoreResult<Vec<SourceBreakpoint>> {
+        if points.iter().any(|p| p.file != file || p.line == 0) {
+            return Err(CoreError::InvalidInput("Invalid source breakpoint".into()));
+        }
         let session = self.get_session(session_id)?;
         let updated = match &session.transport {
-            TransportHandle::Dap(client) => client.set_breakpoints(file, lines)?,
-            TransportHandle::ArkCdp(client) => client.set_breakpoints(file, lines)?,
+            TransportHandle::Dap(c) => c.set_points(file, points)?,
+            TransportHandle::ArkCdp(c) => c.set_points(file, points)?,
         };
         let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.breakpoints.retain(|bp| bp.file != file);
@@ -100,28 +133,18 @@ impl DapService for DapManager {
     }
 
     fn continue_execution(&self, session_id: &str) -> CoreResult<()> {
-        let session = self.get_session(session_id)?;
-        let thread_id = session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_thread_id
-            .unwrap_or(1);
-        match &session.transport {
-            TransportHandle::Dap(c) => c.continue_thread(thread_id)?,
-            TransportHandle::ArkCdp(c) => c.resume()?,
-        }
-        let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        snap.status = DebugSessionStatus::Running;
-        Ok(())
+        self.resume_with(
+            session_id,
+            DapClient::continue_thread,
+            crate::cdp_bridge::CdpClient::resume,
+        )
     }
-
     fn pause_execution(&self, session_id: &str) -> CoreResult<()> {
         let session = self.get_session(session_id)?;
         let thread_id = session
             .snapshot
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap()
             .active_thread_id
             .unwrap_or(1);
         match &session.transport {
@@ -129,66 +152,136 @@ impl DapService for DapManager {
             TransportHandle::ArkCdp(c) => c.pause(),
         }
     }
-
     fn step_over(&self, session_id: &str) -> CoreResult<()> {
-        let session = self.get_session(session_id)?;
-        let thread_id = session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_thread_id
-            .unwrap_or(1);
-        match &session.transport {
-            TransportHandle::Dap(c) => c.next_step(thread_id),
-            TransportHandle::ArkCdp(c) => c.step_over(),
-        }
+        self.resume_with(
+            session_id,
+            DapClient::next_step,
+            crate::cdp_bridge::CdpClient::step_over,
+        )
     }
-
     fn step_into(&self, session_id: &str) -> CoreResult<()> {
-        let session = self.get_session(session_id)?;
-        let thread_id = session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_thread_id
-            .unwrap_or(1);
-        match &session.transport {
-            TransportHandle::Dap(c) => c.step_in(thread_id),
-            TransportHandle::ArkCdp(c) => c.step_into(),
-        }
+        self.resume_with(
+            session_id,
+            DapClient::step_in,
+            crate::cdp_bridge::CdpClient::step_into,
+        )
     }
-
     fn step_out(&self, session_id: &str) -> CoreResult<()> {
-        let session = self.get_session(session_id)?;
-        let thread_id = session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_thread_id
-            .unwrap_or(1);
-        match &session.transport {
-            TransportHandle::Dap(c) => c.step_out(thread_id),
-            TransportHandle::ArkCdp(c) => c.step_out(),
-        }
+        self.resume_with(
+            session_id,
+            DapClient::step_out,
+            crate::cdp_bridge::CdpClient::step_out,
+        )
     }
 
     fn select_frame(&self, session_id: &str, frame_id: i64) -> CoreResult<()> {
         let session = self.get_session(session_id)?;
-        if let TransportHandle::Dap(c) = &session.transport {
-            let scopes = c.scopes(frame_id).unwrap_or_default();
-            let variables = scopes
-                .first()
-                .and_then(|sc| c.variables(sc.variables_reference).ok())
-                .unwrap_or_default();
-            let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.selected_frame_id = Some(frame_id);
-            snap.scopes = scopes;
-            snap.variables = variables;
-        } else {
-            let mut snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.selected_frame_id = Some(frame_id);
+        session
+            .transport
+            .inspector()
+            .select(&session.snapshot, frame_id)
+    }
+
+    fn update_source_map(&self, sid: &str, data: &[u8]) -> CoreResult<()> {
+        let session = self.get_session(sid)?;
+        match &session.transport {
+            TransportHandle::Dap(c) => c.maps.lock().unwrap().overlay(data)?,
+            TransportHandle::ArkCdp(c) => c.maps.lock().unwrap().overlay(data)?,
+        }
+        let points = session.snapshot.lock().unwrap().breakpoints.clone();
+        for (path, group) in crate::manager::group_breakpoints(&points) {
+            self.set_source_breakpoints(sid, &path, &group)?;
         }
         Ok(())
+    }
+    fn set_exception_breakpoints(&self, sid: &str, mode: ExceptionBreakpoints) -> CoreResult<()> {
+        match &self.get_session(sid)?.transport {
+            TransportHandle::Dap(c) => c.exceptions(mode),
+            TransportHandle::ArkCdp(c) => c.exceptions(mode),
+        }
+    }
+    fn list_threads(&self, sid: &str) -> CoreResult<Vec<DebugThread>> {
+        let session = self.get_session(sid)?;
+        let threads = session.transport.inspector().threads_named()?;
+        session.snapshot.lock().unwrap().threads = threads.clone();
+        Ok(threads)
+    }
+    fn switch_thread(&self, sid: &str, id: i64) -> CoreResult<()> {
+        let session = self.get_session(sid)?;
+        match &session.transport {
+            TransportHandle::ArkCdp(c) => c.switch(id, &session.snapshot),
+            TransportHandle::Dap(c) => {
+                if !c.threads_named()?.iter().any(|t| t.id == id) {
+                    return Err(invalid());
+                }
+                if matches!(
+                    session.snapshot.lock().unwrap().status,
+                    DebugSessionStatus::Paused { .. }
+                ) {
+                    c.pause(&session.snapshot, id, "thread".into());
+                } else {
+                    session.snapshot.lock().unwrap().active_thread_id = Some(id);
+                }
+                Ok(())
+            }
+        }
+    }
+    fn expand_variables(&self, sid: &str, parent: i64) -> CoreResult<Vec<DebugVariable>> {
+        let session = self.get_session(sid)?;
+        let revision = {
+            let s = session.snapshot.lock().unwrap();
+            if s.selected_frame_id.is_none() || parent <= 0 {
+                return Err(invalid());
+            }
+            s.revision
+        };
+        let vars = session.transport.inspector().children(parent)?;
+        let mut s = session.snapshot.lock().unwrap();
+        if revision != s.revision {
+            return Err(invalid());
+        }
+        s.children.insert(parent, vars.clone());
+        Ok(vars)
+    }
+    fn set_variable(&self, sid: &str, parent: i64, name: &str, value: &str) -> CoreResult<()> {
+        let session = self.get_session(sid)?;
+        let frame = session
+            .snapshot
+            .lock()
+            .unwrap()
+            .selected_frame_id
+            .ok_or_else(invalid)?;
+        let inspector = session.transport.inspector();
+        inspector.assign(frame, parent, name, value)?;
+        inspector.select(&session.snapshot, frame)
+    }
+    fn set_watches(&self, sid: &str, expressions: &[String]) -> CoreResult<()> {
+        let session = self.get_session(sid)?;
+        let mut values = pending(expressions);
+        let (revision, frame) = {
+            let mut s = session.snapshot.lock().unwrap();
+            s.watches = values.clone();
+            (s.revision, s.selected_frame_id)
+        };
+        if let Some(frame) = frame {
+            values = session.transport.inspector().watch_values(frame, values);
+            let mut s = session.snapshot.lock().unwrap();
+            if revision == s.revision && s.watches.iter().map(|w| &w.name).eq(expressions.iter()) {
+                s.watches = values;
+            }
+        }
+        Ok(())
+    }
+    fn hover(&self, sid: &str, frame: i64, expr: &str) -> CoreResult<String> {
+        let session = self.get_session(sid)?;
+        if session.snapshot.lock().unwrap().selected_frame_id != Some(frame) {
+            return Err(invalid());
+        }
+        Ok(session
+            .transport
+            .inspector()
+            .inspect(frame, expr, "hover")?
+            .value)
     }
 
     fn evaluate(
@@ -232,5 +325,35 @@ impl DapService for DapManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
         )
+    }
+}
+
+impl DapManager {
+    fn resume_with(
+        &self,
+        sid: &str,
+        dap: fn(&DapClient, i64) -> CoreResult<()>,
+        cdp: fn(&crate::cdp_bridge::CdpClient) -> CoreResult<()>,
+    ) -> CoreResult<()> {
+        let session = self.get_session(sid)?;
+        let (revision, thread) = {
+            let s = session.snapshot.lock().unwrap();
+            if !matches!(s.status, DebugSessionStatus::Paused { .. }) {
+                return Err(invalid());
+            }
+            (s.revision, s.active_thread_id.ok_or_else(invalid)?)
+        };
+        match &session.transport {
+            TransportHandle::Dap(c) => dap(c, thread)?,
+            TransportHandle::ArkCdp(c) => cdp(c)?,
+        }
+        // DAP doesn't require a continued event for user-requested resumes.
+        // Don't erase an early stop from an adapter that responds afterwards.
+        let mut snap = session.snapshot.lock().unwrap();
+        if snap.revision == revision {
+            crate::inspection::clear(&mut snap);
+            snap.status = DebugSessionStatus::Running;
+        }
+        Ok(())
     }
 }

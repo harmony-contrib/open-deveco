@@ -305,12 +305,28 @@ fn open_folders(paths: Vec<PathBuf>) {
     }
 
     let root_display = project.root.display().to_string();
+    let watches = services
+        .project
+        .load_watches(&project.root)
+        .unwrap_or_else(|e| {
+            log::warn!("load watches: {e}");
+            Vec::new()
+        });
+    if current_project_root() != project.root
+        && state().with_untracked(|s| s.live_session_id().is_some())
+    {
+        debug_stop();
+    }
 
     state().update(|s| {
         if !recent_projects.is_empty() {
             s.recent_projects = recent_projects;
         }
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
+            s.reload = None;
+            s.watches = watches;
+            s.exceptions = Default::default();
+            s.breakpoints.clear();
             s.show_left_sidebar = true;
             s.active_left_tab = LeftToolTab::Project;
             s.show_right_panel = false;

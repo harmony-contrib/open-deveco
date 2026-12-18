@@ -292,12 +292,49 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     !busy && !store::debug_active(),
                     store::trigger_debug,
                 ),
-                action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
-                action_if(
-                    store::can_resume(),
-                    "panels.debug_continue",
-                    store::debug_continue,
+                menu(
+                    "debugger.actions",
+                    [
+                        action_if(
+                            store::can_resume(),
+                            "panels.debug_step_over",
+                            store::debug_step_over,
+                        ),
+                        action_if(
+                            store::can_resume(),
+                            "panels.debug_step_into",
+                            store::debug_step_into,
+                        ),
+                        action_if(
+                            store::can_resume(),
+                            "panels.debug_step_out",
+                            store::debug_step_out,
+                        ),
+                        action_if(
+                            store::can_resume(),
+                            "debugger.resume",
+                            store::debug_continue,
+                        ),
+                        action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
+                    ],
                 ),
+                menu(
+                    "debugger.toggle_point",
+                    [
+                        action_if(
+                            document,
+                            "debugger.line",
+                            crate::windows::breakpoints::toggle,
+                        ),
+                        action_if(
+                            document,
+                            "debugger.toggle",
+                            crate::windows::breakpoints::toggle_enabled,
+                        ),
+                    ],
+                ),
+                action("debugger.view", crate::windows::breakpoints::open),
+                action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(
                     store::can_stop_debugging(),
                     "panels.debug_stop",
@@ -350,6 +387,7 @@ pub(crate) fn install() {
                 store::activity(),
                 store::cancelling(),
                 store::debug_controls(),
+                store::can_reload(),
             ),
             store::split_mode().is_some(),
             (store::selected_module_label(), profiles::sign_action()),

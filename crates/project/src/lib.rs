@@ -11,9 +11,9 @@ mod watcher;
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig, OhpmDepScope,
-    OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
+    CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
+    OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol, ProjectInfo, ProjectService,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
     SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
 };
 
@@ -198,6 +198,23 @@ impl ProjectService for ProjectManager {
             .inspect_err(|err| {
                 log::error!("Failed to save toolchain settings: {err}");
             })
+    }
+
+    fn load_watches(&self, root: &Path) -> CoreResult<Vec<String>> {
+        self.db
+            .load_setting_pub(&format!("debug.watches.{}", root.display()))?
+            .map(|json| serde_json::from_str(&json).map_err(|e| CoreError::Internal(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn save_watches(&self, root: &Path, expressions: &[String]) -> CoreResult<()> {
+        let value =
+            serde_json::to_string(expressions).map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.db.save_setting_pub(
+            &format!("debug.watches.{}", root.display()),
+            (!expressions.is_empty()).then_some(value.as_str()),
+        )
     }
 
     fn load_ui_locale(&self) -> CoreResult<Option<String>> {
@@ -547,6 +564,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_proj_{tag}_{uniq}_{seq}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn watches_survive_reopen_and_stay_with_their_project() {
+        let dir = temp_test_dir("watches");
+        let root = dir.join("one");
+        let db = dir.join("history.db");
+        let expressions = vec!["count > 5".to_string(), "map.get('值')".to_string()];
+        ProjectManager::with_db_path(db.clone())
+            .save_watches(&root, &expressions)
+            .unwrap();
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.load_watches(&root).unwrap(), expressions);
+        assert!(reopened.load_watches(&dir.join("two")).unwrap().is_empty());
+        reopened.save_watches(&root, &[]).unwrap();
+        assert!(reopened.load_watches(&root).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn run_git_test_cmd(cwd: &Path, args: &[&str]) {

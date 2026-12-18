@@ -19,6 +19,8 @@ pub(crate) struct CommandSpec {
     pub extra_env: Vec<(String, String)>,
     pub extra_path_dirs: Vec<PathBuf>,
     pub timeout: Duration,
+    /// Stop a persistent watch after the first successful compilation.
+    pub initial_compile_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +234,20 @@ pub(crate) fn run_streaming_command(
             );
             break;
         }
+        // Arkdown signals the end of the first compilation by entering watch
+        // mode. The caller also verifies the newly generated symbol table.
+        if spec.initial_compile_only
+            && collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .rev()
+                .any(|line| line.trim() == "[arkdown] watching for changes")
+        {
+            terminate(&mut child);
+            exit_code = Some(0);
+            break;
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 exit_code = status.code();
@@ -289,7 +305,14 @@ fn terminate(child: &mut std::process::Child) {
     }
 }
 
+pub(super) const LOCAL_SIGNING_REQUIRED: &str =
+    "[sign] Arkdown could not decode the local signing credentials";
+
 fn redact(mut line: String, secrets: &[String]) -> String {
+    // Classify before redaction. Never retain any part of a credential-bearing line.
+    if line.trim().starts_with("error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters") {
+        return LOCAL_SIGNING_REQUIRED.into();
+    }
     let lower = line.to_ascii_lowercase();
     if lower.contains("password") {
         return "[sign] [redacted]".into();

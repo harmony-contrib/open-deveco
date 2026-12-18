@@ -12,18 +12,33 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use crate::{
+    inspection::{Inspector, clear, invalid},
+    source_map::Maps,
+};
 use open_deveco_core::{
     CoreError, CoreResult, DebugScope, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame,
     DebugVariable, SourceBreakpoint,
 };
+use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub struct CdpClient {
     stream: Arc<Mutex<TcpStream>>,
     next_id: AtomicI64,
     pending: Arc<Mutex<HashMap<i64, mpsc::Sender<CoreResult<Value>>>>>,
-    call_frame_ids: Mutex<HashMap<i64, String>>,
-    breakpoint_ids: Mutex<HashMap<PathBuf, Vec<String>>>,
+    next_handle: AtomicI64,
+    state: Mutex<Runtime>,
+    pub(super) maps: Mutex<Maps>,
+    breakpoint_lock: Mutex<()>,
+}
+
+impl Drop for CdpClient {
+    fn drop(&mut self) {
+        if let Ok(stream) = self.stream.lock() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
 }
 
 impl CdpClient {
@@ -88,8 +103,10 @@ impl CdpClient {
             stream: Arc::clone(&pong_stream),
             next_id: AtomicI64::new(1),
             pending,
-            call_frame_ids: Mutex::new(HashMap::new()),
-            breakpoint_ids: Mutex::new(HashMap::new()),
+            next_handle: AtomicI64::new(2),
+            state: Mutex::new(Runtime::main()),
+            maps: Mutex::default(),
+            breakpoint_lock: Mutex::default(),
         });
 
         thread::spawn(move || {
@@ -144,6 +161,20 @@ impl CdpClient {
     }
 
     pub fn request(&self, method: &str, params: Value) -> CoreResult<Value> {
+        let thread = self.state.lock().unwrap().active;
+        self.send(thread, method, params)
+    }
+
+    fn send(&self, thread: i64, method: &str, params: Value) -> CoreResult<Value> {
+        let session = self
+            .state
+            .lock()
+            .unwrap()
+            .targets
+            .get(&thread)
+            .ok_or_else(invalid)?
+            .session
+            .clone();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         self.pending
@@ -151,12 +182,16 @@ impl CdpClient {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
 
-        let body = serde_json::to_vec(&json!({
+        let mut payload = json!({
             "id": id,
             "method": method,
             "params": params,
-        }))
-        .map_err(|e| CoreError::Internal(format!("failed to serialize CDP call: {e}")))?;
+        });
+        if let Some(session) = session {
+            payload["sessionId"] = json!(session)
+        }
+        let body = serde_json::to_vec(&payload)
+            .map_err(|e| CoreError::Internal(format!("failed to serialize CDP call: {e}")))?;
 
         {
             let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
@@ -178,363 +213,793 @@ impl CdpClient {
         })?
     }
 
+    fn handle(&self) -> i64 {
+        self.next_handle.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(super) fn prepare(&self, root: Option<&Path>, product: Option<&str>) -> CoreResult<()> {
+        *self.maps.lock().unwrap() = Maps::load(root, product);
+        self.enable_target(1)?;
+        // Some Ark builds only expose a single debugger, without the Target domain.
+        if let Err(e) = self.send(
+            1,
+            "Target.setAutoAttach",
+            json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}),
+        ) {
+            log::info!("CDP worker auto-attach unavailable: {e}");
+        }
+        Ok(())
+    }
+
+    fn enable_target(&self, id: i64) -> CoreResult<()> {
+        self.send(id, "Debugger.enable", json!({}))?;
+        self.send(id, "Runtime.enable", json!({}))?;
+        Ok(())
+    }
+
     pub fn enable(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.enable", json!({}))?;
-        let _ = self.request("Runtime.enable", json!({}));
-        let _ = self.request("Runtime.runIfWaitingForDebugger", json!({}));
+        self.prepare(None, None)?;
+        self.run(1)
+    }
+
+    pub(super) fn run(&self, id: i64) -> CoreResult<()> {
+        self.send(id, "Runtime.runIfWaitingForDebugger", json!({}))?;
         Ok(())
     }
 
     pub fn set_breakpoints(&self, file: &Path, lines: &[u32]) -> CoreResult<Vec<SourceBreakpoint>> {
-        if let Some(old_ids) = self
-            .breakpoint_ids
+        self.set_points(
+            file,
+            &lines
+                .iter()
+                .map(|line| SourceBreakpoint {
+                    file: file.into(),
+                    line: *line,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    pub(super) fn set_points(
+        &self,
+        file: &Path,
+        points: &[SourceBreakpoint],
+    ) -> CoreResult<Vec<SourceBreakpoint>> {
+        let _lock = self.breakpoint_lock.lock().unwrap();
+        let ids = self
+            .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(file)
-        {
-            for bp_id in old_ids {
-                let _ = self.request(
-                    "Debugger.removeBreakpoint",
-                    json!({ "breakpointId": bp_id }),
-                );
+            .unwrap()
+            .targets
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        let mut points = points.to_vec();
+        for point in &mut points {
+            point.verified = false;
+            if point.enabled {
+                hit_count(point)?;
             }
         }
-
-        let file_name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("source.ets");
-        let url_regex = format!(".*{}$", regex_escape_literal(file_name));
-
-        let mut new_ids = Vec::new();
-        let mut results = Vec::new();
-        for &line1 in lines {
-            let line0 = line1.saturating_sub(1);
-            match self.request(
-                "Debugger.setBreakpointByUrl",
-                json!({
-                    "lineNumber": line0,
-                    "columnNumber": 0,
-                    "urlRegex": url_regex,
-                }),
-            ) {
-                Ok(res) => {
-                    if let Some(bp_id) = res.get("breakpointId").and_then(Value::as_str) {
-                        new_ids.push(bp_id.to_owned());
-                    }
-                    let locs = res
-                        .get("locations")
-                        .and_then(Value::as_array)
-                        .map(|a| !a.is_empty())
-                        .unwrap_or(false);
-                    results.push(SourceBreakpoint {
-                        file: file.to_path_buf(),
-                        line: line1,
-                        condition: None,
-                        verified: locs || res.get("breakpointId").is_some(),
-                    });
-                }
-                Err(_) => {
-                    results.push(SourceBreakpoint {
-                        file: file.to_path_buf(),
-                        line: line1,
-                        condition: None,
-                        verified: false,
-                    });
-                }
-            }
+        for id in ids {
+            self.install(id, file, &mut points)?;
         }
+        Ok(points)
+    }
 
-        if !new_ids.is_empty() {
-            self.breakpoint_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(file.to_path_buf(), new_ids);
+    fn install(&self, id: i64, file: &Path, points: &mut [SourceBreakpoint]) -> CoreResult<()> {
+        // A worker may detach after set_points collected the target IDs.
+        let old: Vec<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .target(id)?
+            .points
+            .iter()
+            .filter(|(_, p)| p.file == file)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in old {
+            self.send(id, "Debugger.removeBreakpoint", json!({"breakpointId":key}))?;
+            self.state.lock().unwrap().target(id)?.points.remove(&key);
         }
-        Ok(results)
+        for bp in points.iter_mut().filter(|p| p.enabled) {
+            let args = {
+                let maps = self.maps.lock().unwrap();
+                let line = bp.line.saturating_sub(1);
+                let mut args = if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
+                    json!({"url":url,"lineNumber":l,"columnNumber":c})
+                } else {
+                    let path = file
+                        .strip_prefix(&maps.root)
+                        .unwrap_or(file)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    json!({"urlRegex":format!("(?:^|/|\\|){}$",regex_escape_literal(path.trim_start_matches('/'))),"lineNumber":line,"columnNumber":0})
+                };
+                if let Some(condition) = condition(bp) {
+                    args["condition"] = json!(condition)
+                }
+                args
+            };
+            let response = self.send(id, "Debugger.setBreakpointByUrl", args)?;
+            let key = response["breakpointId"]
+                .as_str()
+                .ok_or_else(|| CoreError::ProcessFailed("Missing breakpointId".into()))?;
+            self.state.lock().unwrap().target(id)?.points.insert(
+                key.into(),
+                Hit {
+                    file: file.into(),
+                    count: 0,
+                    limit: hit_count(bp)?,
+                    log: bp.log_message.clone(),
+                },
+            );
+            bp.verified |= response["locations"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty());
+        }
+        Ok(())
+    }
+
+    pub(super) fn exceptions(&self, mode: ExceptionBreakpoints) -> CoreResult<()> {
+        let _lock = self.breakpoint_lock.lock().unwrap();
+        let ids = self
+            .state
+            .lock()
+            .unwrap()
+            .targets
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.set_mode(id, mode)?
+        }
+        self.state.lock().unwrap().exceptions = mode;
+        Ok(())
+    }
+    fn set_mode(&self, id: i64, mode: ExceptionBreakpoints) -> CoreResult<()> {
+        let state = match mode {
+            ExceptionBreakpoints::None => "none",
+            ExceptionBreakpoints::Uncaught => "uncaught",
+            ExceptionBreakpoints::All => "all",
+        };
+        self.send(id, "Debugger.setPauseOnExceptions", json!({"state":state}))?;
+        Ok(())
     }
 
     pub fn resume(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.resume", json!({}))?;
+        self.request("Debugger.resume", json!({}))?;
         Ok(())
     }
-
     pub fn pause(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.pause", json!({}))?;
+        self.request("Debugger.pause", json!({}))?;
         Ok(())
     }
-
     pub fn step_over(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.stepOver", json!({}))?;
+        self.request("Debugger.stepOver", json!({}))?;
         Ok(())
     }
-
     pub fn step_into(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.stepInto", json!({}))?;
+        self.request("Debugger.stepInto", json!({}))?;
+        Ok(())
+    }
+    pub fn step_out(&self) -> CoreResult<()> {
+        self.request("Debugger.stepOut", json!({}))?;
         Ok(())
     }
 
-    pub fn step_out(&self) -> CoreResult<()> {
-        let _ = self.request("Debugger.stepOut", json!({}))?;
-        Ok(())
+    fn variable(
+        &self,
+        thread: i64,
+        name: &str,
+        value: &Value,
+        scope: Option<(i64, usize)>,
+    ) -> CoreResult<DebugVariable> {
+        let reference = if let Some(id) = value["objectId"].as_str() {
+            let mut state = self.state.lock().unwrap();
+            let target = state.target(thread)?;
+            let key = Object {
+                id: id.into(),
+                scope,
+            };
+            if let Some(reference) = target.references.get(&key) {
+                *reference
+            } else {
+                let reference = self.handle();
+                target.references.insert(key.clone(), reference);
+                target.objects.insert(reference, key);
+                reference
+            }
+        } else {
+            0
+        };
+        Ok(DebugVariable {
+            name: name.into(),
+            value: display(value),
+            var_type: value["subtype"]
+                .as_str()
+                .or(value["type"].as_str())
+                .map(String::from),
+            variables_reference: reference,
+        })
     }
 
     pub fn object_properties(&self, object_id: &str) -> CoreResult<Vec<DebugVariable>> {
-        let res = self.request(
-            "Runtime.getProperties",
-            json!({
-                "objectId": object_id,
-                "ownProperties": true,
-            }),
-        )?;
-        let vars = res
-            .get("result")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|prop| {
-                        let name = prop.get("name").and_then(Value::as_str)?.to_owned();
-                        let val_obj = prop.get("value")?;
-                        let var_type = val_obj
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let value = val_obj
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .or_else(|| val_obj.get("value").map(|v| v.to_string()))
-                            .unwrap_or_else(|| {
-                                var_type.clone().unwrap_or_else(|| "undefined".to_owned())
-                            });
-                        Some(DebugVariable {
-                            name,
-                            value,
-                            var_type,
-                            variables_reference: 0,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(vars)
+        let thread = self.state.lock().unwrap().active;
+        self.properties(thread, object_id)
     }
 
-    pub fn evaluate(&self, frame_id: Option<i64>, expression: &str) -> CoreResult<String> {
-        let cdp_frame_id = frame_id.and_then(|id| {
-            self.call_frame_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&id)
-                .cloned()
-        });
-        let res = if let Some(fid) = cdp_frame_id {
-            self.request(
-                "Debugger.evaluateOnCallFrame",
-                json!({
-                    "callFrameId": fid,
-                    "expression": expression,
-                    "returnByValue": false,
-                }),
-            )?
+    fn properties(&self, thread: i64, id: &str) -> CoreResult<Vec<DebugVariable>> {
+        let data = self.send(
+            thread,
+            "Runtime.getProperties",
+            json!({"objectId":id,"ownProperties":true}),
+        )?;
+        let mut variables = Vec::new();
+        for key in ["result", "internalProperties", "privateProperties"] {
+            for prop in data[key].as_array().into_iter().flatten() {
+                if let (Some(name), Some(value)) = (prop["name"].as_str(), prop.get("value")) {
+                    variables.push(self.variable(thread, name, value, None)?);
+                }
+            }
+        }
+        Ok(variables)
+    }
+
+    fn eval(&self, thread: i64, frame: Option<i64>, expr: &str, hover: bool) -> CoreResult<Value> {
+        let mut args = json!({"expression":expr,"returnByValue":false});
+        if hover {
+            args["throwOnSideEffect"] = json!(true);
+            args["silent"] = json!(true);
+        }
+        let method = if let Some(frame) = frame {
+            let mut state = self.state.lock().unwrap();
+            args["callFrameId"] = state.target(thread)?.frame(frame)?.raw.clone();
+            "Debugger.evaluateOnCallFrame"
         } else {
-            self.request(
-                "Runtime.evaluate",
-                json!({
-                    "expression": expression,
-                    "returnByValue": false,
-                }),
-            )?
+            "Runtime.evaluate"
         };
-        let result_obj = res.get("result").unwrap_or(&Value::Null);
-        let text = result_obj
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| result_obj.get("value").map(|v| v.to_string()))
-            .or_else(|| {
-                result_obj
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| "<undefined>".to_owned());
-        Ok(text)
+        result(self.send(thread, method, args)?)
+    }
+
+    pub fn evaluate(&self, frame: Option<i64>, expr: &str) -> CoreResult<String> {
+        let thread = self.state.lock().unwrap().active;
+        Ok(display(&self.eval(thread, frame, expr, false)?))
     }
 
     pub fn close(&self) {
-        if let Ok(mut s) = self.stream.lock() {
-            let _ = write_ws_frame(&mut *s, 0x8, &[]);
-            let _ = s.shutdown(Shutdown::Both);
+        if let Ok(mut stream) = self.stream.lock() {
+            let _ = write_ws_frame(&mut *stream, 0x8, &[]);
+            let _ = stream.shutdown(Shutdown::Both);
         }
+    }
+}
+
+#[derive(Default)]
+struct Runtime {
+    active: i64,
+    targets: std::collections::BTreeMap<i64, Target>,
+    exceptions: ExceptionBreakpoints,
+}
+
+impl Runtime {
+    fn main() -> Self {
+        let mut state = Self {
+            active: 1,
+            ..Default::default()
+        };
+        state.targets.insert(
+            1,
+            Target {
+                name: "main".into(),
+                ..Default::default()
+            },
+        );
+        state
+    }
+    fn target(&mut self, id: i64) -> CoreResult<&mut Target> {
+        self.targets.get_mut(&id).ok_or_else(invalid)
+    }
+}
+
+#[derive(Default)]
+struct Target {
+    session: Option<String>,
+    name: String,
+    scripts: HashMap<String, String>,
+    frames: Vec<Frame>,
+    references: HashMap<Object, i64>,
+    objects: HashMap<i64, Object>,
+    points: HashMap<String, Hit>,
+}
+impl Target {
+    fn reset(&mut self) {
+        self.frames.clear();
+        self.references.clear();
+        self.objects.clear();
+    }
+    fn frame(&self, id: i64) -> CoreResult<&Frame> {
+        self.frames
+            .iter()
+            .find(|f| f.info.id == id)
+            .ok_or_else(invalid)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Object {
+    id: String,
+    scope: Option<(i64, usize)>,
+}
+struct Frame {
+    info: DebugStackFrame,
+    raw: Value,
+    scopes: Vec<DebugScope>,
+}
+struct Hit {
+    file: PathBuf,
+    count: u64,
+    limit: Option<u64>,
+    log: Option<String>,
+}
+
+fn result(body: Value) -> CoreResult<Value> {
+    if let Some(error) = body.get("exceptionDetails") {
+        return Err(CoreError::ProcessFailed(
+            error["exception"]["description"]
+                .as_str()
+                .or(error["text"].as_str())
+                .unwrap_or("Evaluation failed")
+                .into(),
+        ));
+    }
+    Ok(body["result"].clone())
+}
+
+fn display(value: &Value) -> String {
+    value["description"]
+        .as_str()
+        .or(value["unserializableValue"].as_str())
+        .map(String::from)
+        .or_else(|| value.get("value").map(Value::to_string))
+        .unwrap_or_else(|| value["type"].as_str().unwrap_or("undefined").to_string())
+}
+
+impl Inspector for CdpClient {
+    fn threads_named(&self) -> CoreResult<Vec<DebugThread>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .targets
+            .iter()
+            .map(|(&id, t)| DebugThread {
+                id,
+                name: t.name.clone(),
+            })
+            .collect())
+    }
+    fn stack(&self, id: i64) -> CoreResult<Vec<DebugStackFrame>> {
+        let mut state = self.state.lock().unwrap();
+        let frames = state
+            .target(id)?
+            .frames
+            .iter()
+            .map(|f| f.info.clone())
+            .collect();
+        state.active = id;
+        Ok(frames)
+    }
+    fn scopes_for(&self, frame: i64) -> CoreResult<Vec<DebugScope>> {
+        let state = self.state.lock().unwrap();
+        Ok(state.targets[&state.active].frame(frame)?.scopes.clone())
+    }
+    fn children(&self, parent: i64) -> CoreResult<Vec<DebugVariable>> {
+        let (thread, obj) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.active,
+                state.targets[&state.active]
+                    .objects
+                    .get(&parent)
+                    .ok_or_else(invalid)?
+                    .clone(),
+            )
+        };
+        self.properties(thread, &obj.id)
+    }
+    fn inspect(&self, frame: i64, expr: &str, context: &str) -> CoreResult<DebugVariable> {
+        let thread = self.state.lock().unwrap().active;
+        let value = self.eval(thread, Some(frame), expr, context == "hover")?;
+        self.variable(thread, expr, &value, None)
+    }
+    fn assign(&self, frame: i64, parent: i64, name: &str, value: &str) -> CoreResult<()> {
+        let (thread, raw, obj) = {
+            let state = self.state.lock().unwrap();
+            let target = &state.targets[&state.active];
+            (
+                state.active,
+                target.frame(frame)?.raw.clone(),
+                target.objects.get(&parent).ok_or_else(invalid)?.clone(),
+            )
+        };
+        let val = self.eval(thread, Some(frame), value, false)?;
+        let mut arg = json!({});
+        for k in ["objectId", "unserializableValue", "value"] {
+            if let Some(v) = val.get(k) {
+                arg[k] = v.clone();
+                break;
+            }
+        }
+        if let Some((owner, index)) = obj.scope {
+            if owner != frame {
+                return Err(invalid());
+            }
+            self.send(
+                thread,
+                "Debugger.setVariableValue",
+                json!({"scopeNumber":index,"variableName":name,"newValue":arg,"callFrameId":raw}),
+            )?;
+        } else {
+            result(self.send(thread,"Runtime.callFunctionOn",json!({"objectId":obj.id,"functionDeclaration":"function(k,v){'use strict';this[k]=v;}","arguments":[{"value":name},arg]}))?)?;
+        }
+        Ok(())
+    }
+}
+
+fn hit_count(bp: &SourceBreakpoint) -> CoreResult<Option<u64>> {
+    bp.hit_condition
+        .as_deref()
+        .map(|s| {
+            s.trim()
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| CoreError::InvalidInput("Expected a positive hit count".into()))
+        })
+        .transpose()
+}
+
+/// Compile DAP-style text with {expression} substitutions. Literal text is
+/// always JSON quoted, including backticks, dollar signs and backslashes.
+fn log_expression(mut text: &str) -> String {
+    let mut parts = Vec::new();
+    while let Some((prefix, tail)) = text.split_once('{') {
+        let Some((expr, rest)) = tail.split_once('}') else {
+            break;
+        };
+        if expr.trim().is_empty() {
+            break;
+        }
+        parts.push(json!(prefix).to_string());
+        parts.push(format!("String(({expr}))"));
+        text = rest;
+    }
+    parts.push(json!(text).to_string());
+    parts.join("+")
+}
+
+fn condition(bp: &SourceBreakpoint) -> Option<String> {
+    if bp.hit_condition.is_none()
+        && let Some(log) = &bp.log_message
+    {
+        // Evaluated in the target. The final false keeps the VM running.
+        let expr = log_expression(log);
+        return Some(format!(
+            "({}) && (console.log({expr}), false)",
+            bp.condition.as_deref().unwrap_or("true")
+        ));
+    }
+    bp.condition.clone()
+}
+
+impl CdpClient {
+    fn filter_hits(
+        &self,
+        id: i64,
+        params: &Value,
+        snapshot: &Mutex<DebugSessionSnapshot>,
+    ) -> CoreResult<bool> {
+        let Some(hits) = params["hitBreakpoints"]
+            .as_array()
+            .filter(|h| !h.is_empty())
+        else {
+            return Ok(false);
+        };
+        if matches!(
+            params["reason"].as_str(),
+            Some("exception" | "promiseRejection")
+        ) {
+            return Ok(false);
+        }
+        let mut stop = false;
+        let mut logs = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            for key in hits {
+                let Some(hit) = state
+                    .target(id)?
+                    .points
+                    .get_mut(key.as_str().unwrap_or_default())
+                else {
+                    stop = true;
+                    continue;
+                };
+                hit.count = hit.count.saturating_add(1);
+                if hit.limit.is_some_and(|limit| hit.count != limit) {
+                    continue;
+                }
+                if let Some(text) = &hit.log {
+                    logs.push(log_expression(text))
+                } else {
+                    stop = true
+                }
+            }
+        }
+        for expr in logs {
+            let response = self.send(
+                id,
+                "Debugger.evaluateOnCallFrame",
+                json!({"callFrameId":params["callFrames"][0]["callFrameId"],"expression":expr}),
+            );
+            let line = response
+                .and_then(result)
+                .map(|v| display(&v))
+                .unwrap_or_else(|e| e.to_string());
+            snapshot.lock().unwrap().console_lines.push(line);
+        }
+        if !stop {
+            self.send(id, "Debugger.resume", json!({}))?;
+        }
+        Ok(!stop)
+    }
+
+    fn receive_frames(&self, id: i64, params: &Value, root: Option<&Path>) -> CoreResult<()> {
+        self.state.lock().unwrap().target(id)?.reset();
+        let mut frames = Vec::new();
+        for cf in params["callFrames"].as_array().into_iter().flatten() {
+            let fid = self.handle();
+            let loc = &cf["location"];
+            let url = cf["url"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .targets
+                        .get(&id)?
+                        .scripts
+                        .get(loc["scriptId"].as_str()?)
+                        .cloned()
+                })
+                .unwrap_or_default();
+            let pos = (
+                loc["lineNumber"].as_u64().unwrap_or(0) as u32,
+                loc["columnNumber"].as_u64().unwrap_or(0) as u32,
+            );
+            let (file, (line, column)) =
+                if let Some((file, pos)) = self.maps.lock().unwrap().original(&url, pos) {
+                    (Some(file), pos)
+                } else {
+                    let path = Path::new(url.trim_start_matches("file://"));
+                    let file = if url.is_empty() {
+                        None
+                    } else if let Some(root) = root {
+                        let path = root.join(path);
+                        (path.starts_with(root)
+                            && !path
+                                .components()
+                                .any(|c| c == std::path::Component::ParentDir))
+                        .then_some(path)
+                    } else {
+                        Some(path.into())
+                    };
+                    (file, pos)
+                };
+            let mut scopes = Vec::new();
+            for (index, scope) in cf["scopeChain"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let name = scope["type"].as_str().unwrap_or("local");
+                let object = self.variable(id, name, &scope["object"], Some((fid, index)))?;
+                if object.variables_reference != 0 {
+                    scopes.push(DebugScope {
+                        name: name.into(),
+                        variables_reference: object.variables_reference,
+                        expensive: name == "global",
+                    });
+                }
+            }
+            frames.push(Frame {
+                raw: cf["callFrameId"].clone(),
+                scopes,
+                info: DebugStackFrame {
+                    id: fid,
+                    name: cf["functionName"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("(anonymous)")
+                        .into(),
+                    file,
+                    line: line.saturating_add(1),
+                    column: column.saturating_add(1),
+                },
+            });
+        }
+        self.state.lock().unwrap().target(id)?.frames = frames;
+        Ok(())
+    }
+
+    fn event(
+        &self,
+        root: Option<&Path>,
+        event: &Value,
+        snapshot: &Mutex<DebugSessionSnapshot>,
+    ) -> CoreResult<()> {
+        let method = event["method"].as_str().unwrap_or_default();
+        let params = &event["params"];
+        let session = if method == "Target.detachedFromTarget" {
+            params["sessionId"].as_str()
+        } else {
+            event["sessionId"].as_str()
+        };
+        let id = self
+            .state
+            .lock()
+            .unwrap()
+            .targets
+            .iter()
+            .find_map(|(&id, t)| (t.session.as_deref() == session).then_some(id))
+            .ok_or_else(invalid)?;
+        match method {
+            "Target.attachedToTarget" => {
+                let id = self.handle();
+                let info = &params["targetInfo"];
+                let name = ["title", "url", "type"]
+                    .into_iter()
+                    .find_map(|k| info[k].as_str().filter(|s| !s.is_empty()))
+                    .unwrap_or("Worker");
+                let session = params["sessionId"].as_str().ok_or_else(invalid)?;
+                self.state.lock().unwrap().targets.insert(
+                    id,
+                    Target {
+                        name: name.into(),
+                        session: Some(session.into()),
+                        ..Default::default()
+                    },
+                );
+                let setup = (|| -> CoreResult<()> {
+                    self.enable_target(id)?;
+                    let _lock = self.breakpoint_lock.lock().unwrap();
+                    let mode = self.state.lock().unwrap().exceptions;
+                    if mode != ExceptionBreakpoints::None {
+                        self.set_mode(id, mode)?;
+                    }
+                    let points = snapshot.lock().unwrap().breakpoints.clone();
+                    for (path, mut group) in crate::manager::group_breakpoints(&points) {
+                        self.install(id, &path, &mut group)?
+                    }
+                    Ok(())
+                })();
+                let run = self.run(id);
+                snapshot.lock().unwrap().threads = self.threads_named()?;
+                setup?;
+                run?;
+            }
+            "Target.detachedFromTarget" if id != 1 => {
+                let active = {
+                    let mut state = self.state.lock().unwrap();
+                    state.targets.remove(&id);
+                    let active = state.active == id;
+                    if active {
+                        state.active = 1
+                    }
+                    active
+                };
+                snapshot.lock().unwrap().threads = self.threads_named()?;
+                if active {
+                    self.switch(1, snapshot)?
+                }
+            }
+            "Debugger.scriptParsed" => {
+                if let (Some(script), Some(url)) =
+                    (params["scriptId"].as_str(), params["url"].as_str())
+                {
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .target(id)?
+                        .scripts
+                        .insert(script.into(), url.into());
+                }
+            }
+            "Debugger.paused" => {
+                match self.filter_hits(id, params, snapshot) {
+                    Ok(true) => return Ok(()),
+                    Err(e) => snapshot.lock().unwrap().console_lines.push(e.to_string()),
+                    _ => {}
+                }
+                self.receive_frames(id, params, root)?;
+                Inspector::pause(
+                    self,
+                    snapshot,
+                    id,
+                    params["reason"].as_str().unwrap_or("breakpoint").into(),
+                );
+            }
+            "Debugger.resumed" => {
+                let mut state = self.state.lock().unwrap();
+                state.target(id)?.reset();
+                if state.active == id {
+                    let mut s = snapshot.lock().unwrap();
+                    clear(&mut s);
+                    s.status = DebugSessionStatus::Running;
+                }
+            }
+            "Runtime.consoleAPICalled" => {
+                let args = params["args"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|a| {
+                        a["value"]
+                            .as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| display(a))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut s = snapshot.lock().unwrap();
+                s.console_lines.push(format!("[console] {args}"));
+                if s.console_lines.len() > 1000 {
+                    s.console_lines.remove(0);
+                }
+            }
+            "Debugger.closed" => {
+                let mut s = snapshot.lock().unwrap();
+                clear(&mut s);
+                s.status = DebugSessionStatus::Stopped;
+                s.console_lines
+                    .push("[ark-cdp] Debugger connection closed".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn switch(&self, id: i64, snapshot: &Mutex<DebugSessionSnapshot>) -> CoreResult<()> {
+        if self.stack(id)?.is_empty() {
+            let mut s = snapshot.lock().unwrap();
+            clear(&mut s);
+            s.active_thread_id = Some(id);
+            s.status = DebugSessionStatus::Running;
+        } else {
+            Inspector::pause(self, snapshot, id, "thread".into());
+        }
+        Ok(())
     }
 }
 
 pub fn apply_cdp_event(
     client: &CdpClient,
-    workspace_root: Option<&Path>,
+    root: Option<&Path>,
     event: &Value,
     snapshot: &Arc<Mutex<DebugSessionSnapshot>>,
 ) {
-    let method = event.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = event.get("params").cloned().unwrap_or(Value::Null);
-    match method {
-        "Debugger.paused" => {
-            let reason = params
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("breakpoint")
-                .to_owned();
-            let call_frames = params
-                .get("callFrames")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-
-            let mut frames = Vec::new();
-            let mut id_map = HashMap::new();
-            let mut first_scopes = Vec::new();
-            let mut first_vars = Vec::new();
-
-            for (idx, cf) in call_frames.iter().enumerate() {
-                let fid = (idx as i64) + 1;
-                if let Some(raw_id) = cf.get("callFrameId").and_then(Value::as_str) {
-                    id_map.insert(fid, raw_id.to_owned());
-                }
-                let name = cf
-                    .get("functionName")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("(anonymous)")
-                    .to_owned();
-                let url = cf.get("url").and_then(Value::as_str).unwrap_or("");
-                let line0 = cf
-                    .get("location")
-                    .and_then(|l| l.get("lineNumber"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
-                let col0 = cf
-                    .get("location")
-                    .and_then(|l| l.get("columnNumber"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32;
-                let file = resolve_cdp_url_to_path(url, workspace_root);
-                frames.push(DebugStackFrame {
-                    id: fid,
-                    name,
-                    file,
-                    line: line0 + 1,
-                    column: col0 + 1,
-                });
-
-                if idx == 0
-                    && let Some(scope_arr) = cf.get("scopeChain").and_then(Value::as_array)
-                {
-                    for (sidx, sc) in scope_arr.iter().enumerate() {
-                        let sname = sc
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("local")
-                            .to_owned();
-                        let obj_id = sc
-                            .get("object")
-                            .and_then(|o| o.get("objectId"))
-                            .and_then(Value::as_str);
-                        first_scopes.push(DebugScope {
-                            name: sname.clone(),
-                            variables_reference: (sidx as i64) + 1,
-                            expensive: sname == "global",
-                        });
-                        if sidx == 0
-                            && let Some(oid) = obj_id
-                        {
-                            first_vars = client.object_properties(oid).unwrap_or_default();
-                        }
-                    }
-                }
-            }
-
-            *client
-                .call_frame_ids
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = id_map;
-
-            let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.status = DebugSessionStatus::Paused {
-                thread_id: 1,
-                reason: reason.clone(),
-            };
-            snap.active_thread_id = Some(1);
-            snap.selected_frame_id = frames.first().map(|f| f.id);
-            snap.frames = frames;
-            snap.scopes = first_scopes;
-            snap.variables = first_vars;
-            snap.console_lines
-                .push(format!("[ark-cdp] Paused (reason={reason})"));
-        }
-        "Debugger.resumed" => {
-            let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.status = DebugSessionStatus::Running;
-            snap.frames.clear();
-            snap.scopes.clear();
-            snap.variables.clear();
-        }
-        "Runtime.consoleAPICalled" => {
-            let args = params
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|a| {
-                            a.get("value")
-                                .map(|v| v.to_string().trim_matches('"').to_owned())
-                                .or_else(|| {
-                                    a.get("description")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_owned)
-                                })
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
-            if !args.is_empty() {
-                let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                snap.console_lines.push(format!("[console] {args}"));
-            }
-        }
-        "Debugger.closed" => {
-            let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.status = DebugSessionStatus::Stopped;
-            snap.console_lines
-                .push("[ark-cdp] Debugger connection closed".to_owned());
-        }
-        _ => {}
+    if let Err(e) = client.event(root, event, snapshot) {
+        snapshot
+            .lock()
+            .unwrap()
+            .console_lines
+            .push(format!("[ark-cdp] {e}"));
     }
-}
-
-fn resolve_cdp_url_to_path(url: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
-    let stripped = url.strip_prefix("file://").unwrap_or(url);
-    if stripped.is_empty() {
-        return None;
-    }
-    let direct = PathBuf::from(stripped);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    if let Some(root) = workspace_root {
-        let joined = root.join(stripped.trim_start_matches('/'));
-        if joined.is_file() {
-            return Some(joined);
-        }
-        if let Some(name) = Path::new(stripped).file_name().and_then(|n| n.to_str()) {
-            let entry_ets = root.join("entry/src/main/ets/pages").join(name);
-            if entry_ets.is_file() {
-                return Some(entry_ets);
-            }
-        }
-    }
-    Some(direct)
 }
 
 fn regex_escape_literal(raw: &str) -> String {
