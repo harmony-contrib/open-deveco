@@ -140,6 +140,8 @@ pub fn check_hdc_output_error(stdout: &str, stderr: &str) -> Option<String> {
             || lower.contains("fail to ")
             || lower.contains("failed to ")
             || lower.contains("unauthorized")
+            || lower.contains("permission denied")
+            || lower.contains("operation not permitted")
         {
             return Some(t.to_owned());
         }

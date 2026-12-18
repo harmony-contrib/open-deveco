@@ -515,7 +515,7 @@ pub fn poll_runtime_streams() {
                                     .artifact
                                     .filter(|a| rep.reload_ready && a.target == BuildTarget::Hap)
                                     .map(|a| ReloadTarget {
-                                        device_id,
+                                        device_id: device_id.clone(),
                                         request,
                                         bundle: bundle_name.clone(),
                                         debug: false,
@@ -525,6 +525,8 @@ pub fn poll_runtime_streams() {
                                 push_log(s, format!("[run] {msg}"));
                                 if outcome.started_hilog {
                                     s.hilog_running = true;
+                                    s.hilog_entries.clear();
+                                    super::hilog::started(&device_id, false);
                                     s.active_bottom_tab = BottomTab::HiLog;
                                 }
                             }
@@ -554,6 +556,8 @@ pub fn poll_runtime_streams() {
                         } => {
                             if outcome.started_hilog {
                                 s.hilog_running = true;
+                                s.hilog_entries.clear();
+                                super::hilog::started(&device_id, true);
                             }
                             match outcome.debug_session {
                                 Some(Ok(snap)) => {
@@ -646,30 +650,10 @@ pub fn trigger_preview() {
 }
 
 pub fn trigger_profiler() {
-    let services = app_services();
     state().update(|s| {
-        s.show_right_panel = true;
-        s.active_right_tab = RightPanelTab::Profiler;
-        match services.profiler.start_capture(
-            s.selected_device_id.as_deref().unwrap_or_default(),
-            ProfileSampleKind::Cpu,
-        ) {
-            Ok(()) => {
-                s.status_message = StatusText::Key("status.profiler_capturing");
-                push_log(s, "[profiler] CPU capture started");
-            }
-            Err(err) => {
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}: {}",
-                        nsh_core::t!("status.profiler_prefix"),
-                        format_err_detail(&err)
-                    )
-                    .into(),
-                );
-                push_log(s, format!("[profiler] Placeholder: {err}"));
-            }
-        }
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Profiler;
+        s.maximized_bottom_tab = None;
     });
 }
 

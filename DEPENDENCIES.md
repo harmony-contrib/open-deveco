@@ -55,7 +55,7 @@
 | 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
-| **设备截屏解码（`crates/device`）** | `image` 0.25（MIT OR Apache-2.0，`jpeg`/`png`） | crates.io | 将 `hdc snapshot_display` 拉回的 JPEG/PNG 截屏统一解码并重编码为 PNG，供 `UiInspectorSnapshot` 与 NSH 图像加载器消费 |
+| **设备图像与录制（`crates/device`）** | `image` 0.25（MIT OR Apache-2.0，`jpeg`/`png`/`gif`） | crates.io | 为设备文件预览、Inspector 及屏幕镜像提供 PNG 图像，通过 `GifEncoder` 增量编码录制文件 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
 | **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
@@ -162,7 +162,7 @@
 | :--- | :--- | :--- | :--- |
 | **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。SDK 由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector.rs`（`hdc shell uitest dumpLayout` + 自研栈式 JSON 解析）+ `crates/ui` 右侧 `Inspector` 面板 | **`[核心闭环已落地 / 截屏高亮待深化]`** | **Phase 6 已落地**：拉取设备真实页面布局树并在右侧 `Inspector` 面板提供节点树过滤与全量属性查看器。<br>**Phase 7 深化**：结合设备截屏（参考 `hdckit`）叠加节点边框可视化选中。 |
-| **性能与内存分析器（Profiler）** | `crates/profiler`（`ArkProfilerService` + `serde_json` 解析 V8/ArkCompiler `.cpuprofile` 及 CDP 包装格式）+ `crates/ui` 右侧 `Profiler` 面板 | **`[CPU 热点解析已落地 / Heap 与 Trace 待深化]`** | **Phase 6 已落地**：支持 CPU/Heap/Trace 采样会话管理、本地 `.cpuprofile` 导入与热点函数 `self_ms`/`total_ms`/`percent` 降序分析展示。<br>**Phase 7 深化**：补齐 `.heapsnapshot`/`rawheap`、`hitrace`/SmartPerf 帧率与能耗时间轴及 NSH `canvas` 火焰图。 |
+| **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs`（拉取 `/data/log/faultlog/faultlogger`）+ `crates/profiler/src/faultlog.rs`（摘要解析） | **`[拉取与摘要已落地 / 符号反解待深化]`** | **Phase 6 已落地**：通过 HDC 自动拉取并分类摘要 `jscrash`/`cppcrash`/`appfreeze`/`syswarning` 日志并在 `Profiler` 面板展示。<br>**Phase 7 深化**：联动 `sourcemap.json` 与 `llvm-addr2line` 自动还原源码堆栈。 |
 
 ---
@@ -178,7 +178,7 @@
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
-| **`PLACEHOLDER-07`** | **Profiler 深度可视化（Heap/Trace/火焰图）与符号反解** | **Phase 6 已落地** Inspector 布局抓取、`.cpuprofile` 热点分析与 FaultLog 拉取摘要；尚未覆盖 `.heapsnapshot`、`hitrace` 时间轴与 `sourcemap`/`llvm-addr2line` 反解 | 在 `crates/profiler` 增量扩展解析器，配合 NSH `canvas` 绘制交互式火焰图与多轨时间轴 |
+| **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 摘要 | 后续扩展 `rawheap`、能耗分析、`sourcemap` 和 `llvm-addr2line` 符号反解 |
 | **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | **Phase 6 已内置 5 套基础模板**（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）；更丰富的多设备/卡片/ArkWeb 模板与代码片段待扩充 | 在保持 `ProjectService::create_project` 不变的前提下支持加载外置开源模板仓库与自定义片段 |
 
 ---
@@ -200,9 +200,9 @@
 5. **设备、调试与可视化分析（`crates/device` + `crates/dap` + `crates/preview` + `crates/profiler`）**：
    - `hdc` CLI Wrapper + `HiLogStream` + `uitest dumpLayout` Inspector + FaultLog 拉取 + `portable-pty` 终端
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
-   - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（`serde_json` `.cpuprofile` 热点分析 + FaultLog 摘要）
+   - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（设备采样、CPU 与堆分析、帧及启动时间轴、FaultLog 摘要）
 6. **Phase 7 重点深化方向**：
-   - Heap/HiTrace/火焰图与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+   - `rawheap`、能耗与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
 
 ### ohpm-core 0.7.0 单独授权记录
 

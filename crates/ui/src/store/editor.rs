@@ -897,6 +897,31 @@ pub fn save_active_file() {
     super::inspection::changed();
 }
 
+/// Accept only an unambiguous source already indexed by the open project.
+/// Ark runtime URLs can prepend a device path or a bundle/module prefix.
+pub(crate) fn open_profile_source(module: &str, line: u32, column: u32) -> bool {
+    let path = module
+        .rsplit('|')
+        .next()
+        .unwrap_or_default()
+        .replace('\\', "/");
+    let path = std::path::Path::new(&path);
+    let file = state().with_untracked(|s| {
+        let mut candidates = s.files.iter().filter(|file| {
+            let rel = std::path::Path::new(file.path.as_str());
+            path.ends_with(rel) || rel.ends_with(path)
+        });
+        let first = candidates.next()?;
+        candidates.next().is_none().then(|| first.full_path.clone())
+    });
+    if let Some(file) = file {
+        open_diagnostic_location(file, line, column);
+        true
+    } else {
+        false
+    }
+}
+
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     // Use the normal open path for indexed files as well. This registers
     // the formerly unopened buffer with the LSP and reloads clean stale tabs.

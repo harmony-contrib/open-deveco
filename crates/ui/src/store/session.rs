@@ -160,7 +160,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     s.active_right_tab = [
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
-        RightPanelTab::Profiler,
+        RightPanelTab::DeviceFiles,
     ]
     .into_iter()
     .find(|t| t.i18n_key() == saved.right.tab)

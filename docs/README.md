@@ -41,7 +41,7 @@
 | [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
-| [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局与截屏快照抓取、bounds 解析与 Hit-Test、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
+| [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 无线连接、文件与应用管理、截屏与投屏控制、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局与截屏快照抓取、bounds 解析与 Hit-Test、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 工程检查、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
@@ -51,7 +51,7 @@
 | [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 构建、编译数据库与 clang-format | 已集成 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
 | [module-preview.md](./module-preview.md) | `open-deveco-preview` | SDK 实时帧、交互、设备切换、保存重载与结构化预览 | 可用 |
-| [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | CPU/Heap/Trace 采集状态机、V8/ArkCompiler `.cpuprofile` 热点聚合与 FaultLog 摘要解析 | 核心可用（Heap/Trace 待深化） |
+| [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | ArkTS 与原生 CPU 采样、内存与堆快照对比、HiTrace 帧与启动分析、网络速率及 FaultLog 摘要 | 可用 |
 
 ---
 

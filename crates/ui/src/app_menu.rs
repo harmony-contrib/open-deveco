@@ -154,7 +154,9 @@ fn view_menu() -> Item {
         BottomTab::BuildOutput,
         BottomTab::Debug,
         BottomTab::Tests,
+        BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Profiler,
         BottomTab::Problems,
         BottomTab::References,
     ] {
@@ -167,9 +169,9 @@ fn view_menu() -> Item {
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
-        RightPanelTab::Profiler,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -472,7 +474,11 @@ pub(crate) fn install() {
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
-                tools.push(action("menu.open_ohpm", store::open_ohpm_window));
+                tools.extend([
+                    action("device_tools.files", crate::windows::device::open_files),
+                    action("device_tools.mirror", crate::windows::device::open_mirror),
+                    action("menu.open_ohpm", store::open_ohpm_window),
+                ]);
             }
             bar.push(menu("menu.tools", tools).disabled(blocked));
             if workspace {

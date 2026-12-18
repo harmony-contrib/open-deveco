@@ -97,10 +97,10 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         project,
         sdk,
         build,
-        device,
+        device: device.clone(),
         dap: dap.clone(),
         preview: Arc::new(ArkPreviewService::new()),
-        profiler: Arc::new(ArkProfilerService::new()),
+        profiler: Arc::new(ArkProfilerService::with_sources(device, dap.clone())),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
         cj,
@@ -166,6 +166,7 @@ fn main() -> ExitCode {
     }
 
     let device = services.device.clone();
+    let profiler = services.profiler.clone();
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(
@@ -180,6 +181,7 @@ fn main() -> ExitCode {
             ..Default::default()
         },
     );
+    profiler.cancel_capture();
     dap.shutdown_device_sessions();
     if let Some(emulators) = device.emulators() {
         emulators.shutdown();

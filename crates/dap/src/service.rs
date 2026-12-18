@@ -21,6 +21,12 @@ impl TransportHandle {
 }
 
 impl DapService for DapManager {
+    fn record_ark_profile(
+        &self,
+        target: &open_deveco_core::ProfileTarget,
+    ) -> CoreResult<Box<dyn open_deveco_core::ProfileRecorder>> {
+        self.ark_recording(target)
+    }
     fn name(&self) -> &'static str {
         "dap-manager(dap+ark-cdp)"
     }

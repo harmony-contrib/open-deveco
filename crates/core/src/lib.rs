@@ -9,6 +9,13 @@ pub mod error;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub mod profile;
+#[cfg(feature = "ide")]
+pub use profile::{
+    FlameNode, FrameMetric, HeapClass, HeapDominator, HeapSnapshotReport, LaunchStage,
+    ProfilePoint, ProfileRecorder, ProfileTarget,
+};
+#[cfg(feature = "ide")]
 pub mod services;
 #[cfg(feature = "ide")]
 mod workbench;
@@ -28,15 +35,16 @@ pub use model::{
     AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
     CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
     DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
-    DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceInfo,
-    DeviceProcessInfo, DeviceState, Diagnostic, DiagnosticSeverity, EmulatorBackend,
-    EmulatorCommand, EmulatorDownload, EmulatorImageInfo, EmulatorInstance, EmulatorInventory,
-    EmulatorSpec, EmulatorStatus, ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit,
-    FoldingRange, GitCommitEntry, HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent,
-    InlayHint, KeyRequest, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
-    LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink,
-    LogRecordLevel, ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig,
-    NewModuleConfig, NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceFileEntry,
+    DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen, DeviceState,
+    Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload,
+    EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorSpec, EmulatorStatus,
+    ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry,
+    HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest,
+    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
+    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
+    ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig,
+    NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
     OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight,
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
     PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate,

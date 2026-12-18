@@ -91,7 +91,9 @@ actions! {
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
-        "tabs.profiler", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Profiler);
+        "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
+        "device_tools.files", "", "", always, crate::windows::device::open_files;
+        "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
         "tabs.problems", "", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;

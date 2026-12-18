@@ -23,7 +23,7 @@ use crate::modals::{
 };
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
-    problems_panel, profiler_body, references_panel, terminal_panel,
+    problems_panel, profiler_panel, references_panel, terminal_panel,
 };
 use crate::store::{self, Activity, BottomTab, LeftToolTab, RightPanelTab};
 
@@ -370,6 +370,13 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.sdk_settings"), store::open_toolchain_settings).into_element(),
                 menu_action(tr("menu.open_device_manager"), store::open_device_window)
                     .into_element(),
+                menu_action(tr("device_tools.files"), crate::windows::device::open_files)
+                    .into_element(),
+                menu_action(
+                    tr("device_tools.mirror"),
+                    crate::windows::device::open_mirror,
+                )
+                .into_element(),
                 menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                 menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
                 menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),
@@ -843,7 +850,9 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         }))
         .child(separator())
         .child(module_config_menu())
-        .child(device_menu(available))
+        .child(device_menu(move || {
+            px(((available.get() - 800.) * 0.55 + 152.).clamp(132., 436.))
+        }))
         .child(task_action(
             Lucide::Play,
             "toolbar.run",
@@ -901,12 +910,12 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         ))
 }
 
-fn device_menu(available: Memo<f32>) -> impl IntoElement {
+pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let devices = computed(store::devices);
     config_menu(
         Lucide::Smartphone,
         store::device_summary,
-        move || px(((available.get() - 800.) * 0.55 + 152.).clamp(132., 436.)),
+        max_width,
         vec![
             dynamic(move || {
                 let mut items = Vec::new();
@@ -1228,8 +1237,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
                                         px(width)
-                                    } else if store::active_right_tab() == RightPanelTab::Previewer
-                                    {
+                                    } else if matches!(
+                                        store::active_right_tab(),
+                                        RightPanelTab::Previewer | RightPanelTab::DeviceFiles
+                                    ) {
                                         preview_width.get()
                                     } else {
                                         px(300.)
@@ -1282,8 +1293,10 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
+        .child(dock_button(dock, BottomTab::Profiler))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
+        .child(dock_button(dock, BottomTab::ScreenMirroring))
         .child(dock_button(dock, BottomTab::HiLog))
         .child(dock_button(dock, BottomTab::Terminal))
         .child(dock_button(dock, BottomTab::Problems))
@@ -1329,8 +1342,16 @@ fn bottom_dock() -> View {
             problems_panel,
         ))
         .child(when(
+            crate::windows::device::mirror_visible,
+            crate::windows::device::mirror_panel,
+        ))
+        .child(when(
             move || store::active_bottom_tab() == BottomTab::HiLog,
             hilog_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Profiler,
+            profiler_panel,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Debug,
@@ -1356,14 +1377,25 @@ fn bottom_dock() -> View {
         ))
 }
 
-/// 右侧辅助栏（Previewer / Inspector / Profiler）。
+/// 右侧辅助栏。
 fn right_auxiliary_panel() -> View {
     view().w_full().h_full().flex_col().child(
         when(
             || store::active_right_tab() == RightPanelTab::Previewer,
             || when(store::show_right_panel, previewer_body),
         )
-        .otherwise(auxiliary_tools),
+        .otherwise(|| {
+            when(
+                || store::active_right_tab() == RightPanelTab::DeviceFiles,
+                || {
+                    when(
+                        crate::windows::device::files_visible,
+                        crate::windows::device::files_panel,
+                    )
+                },
+            )
+            .otherwise(auxiliary_tools)
+        }),
     )
 }
 
@@ -1400,22 +1432,12 @@ fn auxiliary_tools() -> View {
                     store::toggle_right_panel,
                 )),
         )
-        .child(
-            scroll().flex_1().w_full().min_h(px(0.0)).child(
-                view()
-                    .w_full()
-                    .p_3()
-                    .flex_col()
-                    .child(when(
-                        move || store::active_right_tab() == RightPanelTab::Inspector,
-                        inspector_body,
-                    ))
-                    .child(when(
-                        move || store::active_right_tab() == RightPanelTab::Profiler,
-                        profiler_body,
-                    )),
-            ),
-        )
+        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
+            view().w_full().p_3().flex_col().child(when(
+                move || store::active_right_tab() == RightPanelTab::Inspector,
+                inspector_body,
+            )),
+        ))
 }
 
 fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
@@ -1438,9 +1460,9 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
-        .child(right(RightPanelTab::Profiler))
         .child(
             view()
                 .w(px(20.0))
@@ -1757,6 +1779,39 @@ mod tests {
         app.wait_for("刷新预览")?;
         app.press("收起右侧辅助栏")?;
         app.wait_for_gone("刷新预览", Duration::from_secs(1))
+    }
+
+    #[test]
+    fn profiler_shares_the_bottom_dock_and_keeps_the_previewer_open() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1160.), px(740.));
+        let mut app = Headless::start(config).expect("workspace");
+        app.wait_for("预览器")?;
+        app.press("预览器")?;
+        app.wait_for("刷新预览")?;
+        app.press("Profiler")?;
+        app.wait_for("采集 CPU")?;
+        app.wait_for("刷新预览")?;
+        let dock = "id:profiler-dock";
+        let original = app.screen().layout(dock)?.unwrap().bounds;
+        assert_eq!(original.origin.x, px(40.));
+        assert_eq!(original.size.width, px(1080.));
+        let session = app.screen().layout("id:profiler-session")?.unwrap().bounds;
+        let report = app.screen().layout("id:profiler-report")?.unwrap().bounds;
+        assert_eq!(session.origin.y, report.origin.y);
+        assert!(report.size.width > session.size.width);
+        app.press("助手")?;
+        app.wait_for("连续抓取或导入两份堆快照即可对比。")?;
+        app.press("会话")?;
+        app.wait_for("实时监控")?;
+        app.press("最大化工具窗口")?;
+        assert!(app.screen().layout(dock)?.unwrap().bounds.size.height > original.size.height);
+        app.press("恢复工具窗口")?;
+        assert_eq!(app.screen().layout(dock)?.unwrap().bounds, original);
+        app.press("隐藏工具窗口")?;
+        app.wait_for_gone(dock, Duration::from_secs(1))?;
+        app.wait_for("刷新预览")
     }
 
     #[test]

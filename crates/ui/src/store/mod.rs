@@ -27,6 +27,7 @@ mod editor;
 pub(crate) mod emulator;
 mod execution;
 pub(crate) mod git;
+pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;
@@ -128,7 +129,9 @@ impl LeftToolTab {
 pub enum BottomTab {
     BuildOutput,
     Problems,
+    ScreenMirroring,
     HiLog,
+    Profiler,
     Debug,
     Terminal,
     References,
@@ -138,11 +141,13 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
+        Self::ScreenMirroring,
         Self::HiLog,
+        Self::Profiler,
         Self::Debug,
         Self::Terminal,
         Self::References,
@@ -154,7 +159,9 @@ impl BottomTab {
         match self {
             Self::BuildOutput => "tabs.build",
             Self::Problems => "tabs.problems",
+            Self::ScreenMirroring => "device_tools.mirror",
             Self::HiLog => "tabs.hilog",
+            Self::Profiler => "tabs.profiler",
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
@@ -171,17 +178,17 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    DeviceFiles,
     Previewer,
     Inspector,
-    Profiler,
 }
 
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
-            Self::Profiler => "tabs.profiler",
         }
     }
 
