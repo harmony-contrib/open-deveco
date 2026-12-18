@@ -50,7 +50,7 @@ jobs:
       - name: Lint all targets
         run: cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
       - name: Run workspace tests
-        run: cargo test --workspace --locked -j 1 -- --test-threads=1
+        run: cargo test --workspace --locked --no-fail-fast -j 1 -- --test-threads=1
       - name: Build desktop host
         run: cargo build -p open-deveco-desktop --locked -j 1
       - name: Verify headless service assembly
