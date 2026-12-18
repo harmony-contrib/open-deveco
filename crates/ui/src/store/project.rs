@@ -793,31 +793,7 @@ pub fn outline_symbols() -> Vec<OutlineSymbol> {
 }
 
 pub fn open_resource_entry(entry: ResourceEntry) {
-    let services = app_services();
-    state().update(|s| {
-        if let Some(idx) = s.files.iter().position(|f| f.full_path == entry.file_path) {
-            if let Some(file) = s.files.get_mut(idx)
-                && file.content.is_none()
-                && let Ok(text) = services.project.read_project_file(&file.full_path)
-            {
-                file.content = Some(text.into());
-            }
-            if !s.open_tabs.contains(&idx) {
-                s.open_tabs.push(idx);
-            }
-            s.active_file_index = Some(idx);
-            s.status_message = StatusText::Custom(
-                format!(
-                    "{} ({}:{})",
-                    entry.resource_expr, entry.qualifier, entry.line
-                )
-                .into(),
-            );
-        } else {
-            s.status_message =
-                StatusText::Custom(format!("{} -> {}", entry.resource_expr, entry.value).into());
-        }
-    });
+    open_diagnostic_location(entry.file_path, entry.line, 1);
 }
 
 pub fn poll_workspace_fs_changes() {
@@ -831,6 +807,58 @@ pub fn poll_workspace_fs_changes() {
     } else if git_changed {
         super::git::rescan();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_dirty_project_file(relative: &str) {
+    seed_plugin_editor();
+    state().update(|s| {
+        s.files[0].full_path = s.project.root.join(relative);
+        s.files[0].dirty = true;
+    });
+}
+
+pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {
+    state().with_untracked(|s| {
+        s.files
+            .iter()
+            .any(|file| file.dirty && matches(&file.full_path))
+    })
+}
+
+/// Bring clean editor buffers and the LSP up to date after an explicit disk edit.
+/// A new unsaved edit made during the background job always wins.
+pub(crate) fn files_written(paths: &[PathBuf]) {
+    let services = app_services();
+    let wanted = state().with_untracked(|s| {
+        s.files
+            .iter()
+            .filter(|f| !f.dirty && f.content.is_some() && paths.contains(&f.full_path))
+            .map(|f| f.full_path.clone())
+            .collect::<Vec<_>>()
+    });
+    let mut contents = Vec::new();
+    for path in wanted {
+        match services.project.read_project_file(&path) {
+            Ok(value) => contents.push((path, value)),
+            Err(err) => set_status_custom(err.to_string()),
+        }
+    }
+    if !contents.is_empty() {
+        state().update(|s| {
+            for (path, value) in contents {
+                if let Some(file) = s.files.iter_mut().find(|f| f.full_path == path && !f.dirty) {
+                    if let Err(err) = services.lsp.change_document(&path, file.language, &value) {
+                        log::warn!("LSP refresh after edit: {err}");
+                    }
+                    file.content = Some(value.into());
+                }
+            }
+            s.plugin_undo = None;
+            refresh_active_lsp_analysis(&services, s);
+        });
+    }
+    refresh_workspace_tree();
 }
 
 pub fn refresh_workspace_tree() {

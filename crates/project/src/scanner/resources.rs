@@ -12,37 +12,7 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
         return Ok(Vec::new());
     }
     let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let mut resource_roots: Vec<(String, PathBuf)> = Vec::new();
-
-    let app_res = root.join("AppScope").join("resources");
-    if app_res.is_dir() {
-        resource_roots.push(("AppScope".to_owned(), app_res));
-    }
-
-    let modules = parse_modules(&root);
-    if modules.is_empty() {
-        let fallback_entry = root
-            .join("entry")
-            .join("src")
-            .join("main")
-            .join("resources");
-        if fallback_entry.is_dir() {
-            resource_roots.push(("entry".to_owned(), fallback_entry));
-        }
-    } else {
-        for module in modules {
-            let src_dir = module.root.join("src");
-            if let Ok(rd) = fs::read_dir(&src_dir) {
-                for sub in rd.flatten() {
-                    let res_dir = sub.path().join("resources");
-                    if res_dir.is_dir() {
-                        resource_roots.push((module.name.clone(), res_dir));
-                    }
-                }
-            }
-        }
-    }
-
+    let resource_roots = directories(&root);
     let mut out = Vec::new();
     for (module_name, res_dir) in resource_roots {
         let Ok(qualifiers) = fs::read_dir(&res_dir) else {
@@ -50,7 +20,7 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
         };
         for q_entry in qualifiers.flatten() {
             let q_path = q_entry.path();
-            if !q_path.is_dir() {
+            if !q_entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
             let qualifier = q_entry.file_name().to_string_lossy().to_string();
@@ -67,12 +37,14 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
             }
 
             let element_dir = q_path.join("element");
-            if element_dir.is_dir()
+            if !element_dir.is_symlink()
+                && element_dir.is_dir()
                 && let Ok(files) = fs::read_dir(&element_dir)
             {
                 for f in files.flatten() {
                     let path = f.path();
-                    if path.is_file()
+                    if !path.is_symlink()
+                        && path.is_file()
                         && matches!(
                             path.extension().and_then(|e| e.to_str()),
                             Some("json" | "json5")
@@ -84,7 +56,7 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
             }
 
             let media_dir = q_path.join("media");
-            if media_dir.is_dir() {
+            if !media_dir.is_symlink() && media_dir.is_dir() {
                 collect_asset_dir(
                     &module_name,
                     "media",
@@ -160,6 +132,9 @@ fn collect_asset_dir(
     };
     for entry in rd.flatten() {
         let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             collect_asset_dir(module_name, kind, qualifier, base_dir, &path, out);
         } else if path.is_file() {
@@ -192,10 +167,10 @@ fn collect_asset_dir(
 }
 
 fn find_key_line(raw: &str, name: &str) -> u32 {
-    let needle = format!("\"{name}\"");
+    let needles = [format!("\"{name}\""), format!("'{name}'")];
     raw.lines()
         .enumerate()
-        .find(|(_, line)| line.contains(&needle))
+        .find(|(_, line)| needles.iter().any(|s| line.contains(s)))
         .map(|(i, _)| (i + 1) as u32)
         .unwrap_or(1)
 }
@@ -219,4 +194,34 @@ pub fn resolve_resource(workspace_root: &Path, resource_expr: &str) -> CoreResul
         .find(|e| e.kind == kind && e.name == name)
         .map(|e| format!("{} ({}:{})", e.value, e.file_path.display(), e.line));
     Ok(found)
+}
+
+pub(super) fn directories(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut dirs = Vec::new();
+    let mut add = |name: &str, path: PathBuf| {
+        if path.is_dir()
+            && path.starts_with(root)
+            && path.canonicalize().as_deref().ok() == Some(path.as_path())
+        {
+            dirs.push((name.to_owned(), path));
+        }
+    };
+    add("AppScope", root.join("AppScope/resources"));
+    let modules = parse_modules(root);
+    if modules.is_empty() {
+        add("entry", root.join("entry/src/main/resources"));
+    }
+    for module in modules {
+        let src = module.root.join("src");
+        if !src.starts_with(root) || src.canonicalize().as_deref().ok() != Some(&src) {
+            continue;
+        }
+        if let Ok(sets) = fs::read_dir(src) {
+            for entry in sets.flatten() {
+                add(&module.name, entry.path().join("resources"));
+            }
+        }
+    }
+    dirs.sort();
+    dirs
 }

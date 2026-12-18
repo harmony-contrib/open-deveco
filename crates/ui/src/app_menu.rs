@@ -119,7 +119,10 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
+            action("lookup.find", || crate::editor::find::open(false)).shortcut("mod+f"),
+            action("lookup.replace", || crate::editor::find::open(true)).shortcut("ctrl+h"),
             action("menu.find_in_files", crate::workspace::find_in_files).shortcut("mod+shift+f"),
+            action("lookup.files", crate::workspace::replace_in_files).shortcut("mod+shift+r"),
         ]);
     }
     menu("menu.edit", items)

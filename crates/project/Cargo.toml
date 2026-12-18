@@ -8,6 +8,10 @@ license.workspace = true
 open-deveco-json5-edit.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
+regex.workspace = true
+ignore.workspace = true
+globset.workspace = true
+image.workspace = true
 imara-diff.workspace = true
 tempfile.workspace = true
 dirs.workspace = true

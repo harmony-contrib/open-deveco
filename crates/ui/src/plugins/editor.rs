@@ -80,7 +80,7 @@ impl EditorTarget {
         }
     }
 
-    pub(super) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
+    pub(crate) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
         global::<Editors>().with_untracked(|editors| {
             let editor = &editors.0[self as usize];
             Some((editor.revision, editor.handle?.api()?))
