@@ -93,7 +93,13 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_json5(path, content),
+                LanguageId::Json5 => json5_validator::lint_json5_with(
+                    path,
+                    content,
+                    &self.resources_snapshot(),
+                    self.workspace_root_snapshot().as_deref(),
+                    self.sdk_root_snapshot().as_deref(),
+                ),
                 kind if route.script() && !authoritative.get() => {
                     oxc_engine::lint_arkts_or_ts(path, kind, content)
                 }
@@ -124,7 +130,13 @@ impl LspService for LspManager {
             |d| d.complete(pos),
             |native| match route.kind {
                 _ if native => vec![],
-                LanguageId::Json5 => json5_validator::complete_json5(path, content, pos),
+                LanguageId::Json5 => json5_validator::complete_json5_with(
+                    path,
+                    content,
+                    pos,
+                    &self.resources_snapshot(),
+                    self.sdk_root_snapshot().as_deref(),
+                ),
                 _ if route.script() => {
                     let sidecar = sidecar_items.borrow();
                     if let Some(items) = oxc_engine::refine_import_completions(
@@ -167,6 +179,15 @@ impl LspService for LspManager {
     ) -> CoreResult<Option<HoverInfo>> {
         let route = self.dispatch(path, content);
         let result = route.first(Method::Hover, |c| c.hover(path, pos), |d| d.hover(pos))?;
+        if result.is_none() && route.kind == LanguageId::Json5 && route.local_enabled() {
+            return Ok(json5_validator::hover_json5(
+                path,
+                content,
+                pos,
+                &self.resources_snapshot(),
+                self.sdk_root_snapshot().as_deref(),
+            ));
+        }
         if result.is_none() && route.script() {
             return Ok(oxc_engine::hover_arkts(
                 path,
