@@ -264,6 +264,16 @@ fn open_folders(paths: Vec<PathBuf>) {
         Err(_) => Vec::new(),
     };
 
+    let signing = services.build.signing_provider().and_then(|provider| {
+        match provider.settings(&project.root) {
+            Ok(settings) => Some(settings),
+            Err(err) => {
+                initial_log.push_str(&format!("\n[sign] {err}"));
+                None
+            }
+        }
+    });
+    crate::windows::signing::close();
     let module_label: SharedString = project
         .modules
         .first()
@@ -340,6 +350,14 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
         s.selected_module = module_label;
+        s.products.clear();
+        s.product = "default".into();
+        if let Some(settings) = signing
+            && !settings.products.is_empty()
+        {
+            s.product = settings.selected_product;
+            s.products = settings.products;
+        }
         s.screen = AppScreen::Workspace;
         s.welcome_notice = db_err
             .as_ref()
@@ -605,6 +623,7 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    crate::windows::signing::close();
     let services = app_services();
     release_workspace_documents(&services);
     if let Err(error) = services.lsp.shutdown() {

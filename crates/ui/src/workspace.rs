@@ -129,6 +129,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_divider().into_element(),
                 menu_action(tr("menu.settings"), store::open_preferences).into_element(),
                 menu_action(tr("menu.back_welcome"), store::back_to_welcome).into_element(),
+                menu_action(
+                    tr("signing.structure"),
+                    crate::windows::signing::open_structure,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.file"),
             ],
         ),
@@ -192,6 +197,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
                 menu_action(tr("menu.cycle_target"), store::cycle_build_target).into_element(),
                 native_actions(),
+                menu_divider().into_element(),
+                menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
+                    .into_element(),
+                menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
+                    .into_element(),
                 crate::plugins::main_menu("menu.build"),
             ],
         ),
@@ -537,6 +547,11 @@ fn menu_bar_row() -> impl IntoElement {
                             .gap_1()
                             .child(separator())
                             .child(toolbar_action(
+                                Lucide::FolderCog,
+                                "signing.structure",
+                                crate::windows::signing::open_structure,
+                            ))
+                            .child(toolbar_action(
                                 Lucide::Search,
                                 "menu.workspace_symbol",
                                 store::open_workspace_symbol_modal,
@@ -768,6 +783,28 @@ fn module_config_menu() -> impl IntoElement {
             || false,
             store::cycle_build_target,
         )
+        .into_element(),
+    );
+    items.push(
+        dynamic(|| {
+            let choices = store::products();
+            if choices.len() < 2 {
+                return Vec::new();
+            }
+            let mut options = vec![menu_divider().into_element()];
+            for p in choices {
+                let selected = p.name == store::active_product();
+                let name = p.name;
+                options.push(
+                    menu_action(
+                        format!("{} {name}", if selected { "✓" } else { "  " }),
+                        move || store::select_product(name.clone()),
+                    )
+                    .into_element(),
+                );
+            }
+            options
+        })
         .into_element(),
     );
     items.push(native_actions());
