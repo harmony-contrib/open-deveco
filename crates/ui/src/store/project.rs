@@ -375,6 +375,7 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.watches = watches;
             s.exceptions = Default::default();
             s.breakpoints.clear();
+            s.compact_pane = None;
             s.show_left_sidebar = true;
             s.active_left_tab = LeftToolTab::Project;
             s.show_right_panel = false;
@@ -804,7 +805,7 @@ pub(super) fn reveal_ancestors(s: &mut IdeState, idx: usize) {
 
 pub fn locate_active_file() {
     state().update(|s| {
-        s.show_left_sidebar = true;
+        s.open_left();
         s.active_left_tab = LeftToolTab::Project;
         reveal_active_ancestors(s);
         let Some(idx) = s.active_file_index else {
@@ -1142,7 +1143,7 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     state().update(|s| {
         s.rename_target = None;
-        s.show_left_sidebar = true;
+        s.open_left();
         s.active_left_tab = LeftToolTab::Project;
         let parent_rel = if parent_rel.is_empty() {
             s.tree_nodes

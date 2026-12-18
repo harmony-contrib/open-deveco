@@ -288,12 +288,59 @@ pub fn set_language(language: Option<LanguageId>) {
     })
 }
 
+/// Temporary narrow layout. Do not write collapsed panes to the desktop session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompactPane {
+    Editor,
+    Left,
+    Right,
+}
+
+pub(crate) fn compact_workspace(compact: bool) {
+    if state().with(|s| s.compact_pane.is_some()) != compact {
+        state().update(|s| s.compact_pane = compact.then_some(CompactPane::Editor));
+    }
+}
+
+impl IdeState {
+    pub(super) fn open_left(&mut self) {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Left;
+        } else {
+            self.show_left_sidebar = true;
+        }
+    }
+
+    pub(super) fn open_right(&mut self) {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Right;
+        } else {
+            self.show_right_panel = true;
+        }
+    }
+
+    fn dismiss_side(&mut self) -> bool {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Editor;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub fn show_left_sidebar() -> bool {
-    state().with(|s| s.show_left_sidebar)
+    state().with(|s| {
+        s.compact_pane
+            .map_or(s.show_left_sidebar, |p| p == CompactPane::Left)
+    })
 }
 
 pub fn show_right_panel() -> bool {
-    state().with(|s| s.show_right_panel)
+    state().with(|s| {
+        s.compact_pane
+            .map_or(s.show_right_panel, |p| p == CompactPane::Right)
+    })
 }
 
 pub fn show_bottom_panel() -> bool {
@@ -313,11 +360,11 @@ pub fn active_right_tab() -> RightPanelTab {
 }
 
 pub fn toggle_left_sidebar() {
-    state().update(|s| s.show_left_sidebar = !s.show_left_sidebar);
+    select_left_stripe_tab(active_left_tab());
 }
 
 pub fn toggle_right_panel() {
-    state().update(|s| s.show_right_panel = !s.show_right_panel);
+    select_right_stripe_tab(active_right_tab());
 }
 
 pub fn toggle_bottom_panel() {
@@ -339,23 +386,29 @@ pub(crate) fn toggle_bottom_maximize() {
 }
 
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
+    let closing = show_left_sidebar() && active_left_tab() == tab;
     state().update(|s| {
-        if s.show_left_sidebar && s.active_left_tab == tab {
-            s.show_left_sidebar = false;
+        if closing {
+            if !s.dismiss_side() {
+                s.show_left_sidebar = false;
+            }
         } else {
             s.active_left_tab = tab;
-            s.show_left_sidebar = true;
+            s.open_left();
         }
     });
 }
 
 pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    let closing = show_right_panel() && active_right_tab() == tab;
     state().update(|s| {
-        if s.show_right_panel && s.active_right_tab == tab {
-            s.show_right_panel = false;
+        if closing {
+            if !s.dismiss_side() {
+                s.show_right_panel = false;
+            }
         } else {
             s.active_right_tab = tab;
-            s.show_right_panel = true;
+            s.open_right();
         }
     });
 }
@@ -375,6 +428,7 @@ pub fn select_file(index: usize) {
 pub(super) fn select(index: usize, record: bool) {
     let services = app_services();
     state().update(|s| {
+        s.dismiss_side();
         let (full_path, rel_path, language, loaded_text) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
@@ -733,7 +787,7 @@ pub fn begin_rename_tab(index: usize) {
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
         s.creating_entry = false;
-        s.show_left_sidebar = true;
+        s.open_left();
         s.active_left_tab = LeftToolTab::Project;
         super::project::reveal_ancestors(s, index);
     });

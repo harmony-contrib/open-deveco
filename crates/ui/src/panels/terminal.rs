@@ -342,6 +342,7 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
 
 fn find_bar(dock: Dock) -> impl IntoElement {
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     let editing = signal(false);
     field.on_focus_in(move || editing.set(true));
     field.on_focus_out(move || editing.set(false));

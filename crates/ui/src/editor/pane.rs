@@ -395,6 +395,7 @@ fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let source = computed(store::active_content);
     let focused = super::find::source_focus();
+    reveal_on_keyboard(EditorTarget::Primary, focused);
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -456,6 +457,7 @@ fn primary_editor_view() -> impl IntoElement {
         )
         .child(
             editor()
+                .test_id("workspace-editor")
                 .font_family(|| {
                     store::editor_pref(|p| {
                         (!p.editor_font.is_empty())
@@ -652,10 +654,26 @@ fn primary_editor_view() -> impl IntoElement {
         ))
 }
 
+fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
+    effect(move || {
+        if focused.get() && nsh_core::element::keyboard_height().0 > 0. {
+            nsh_core::element::after_render(move || {
+                if focused.get_untracked()
+                    && let Some((_, api)) = target.api()
+                    && let Some(selection) = api.selections().first()
+                {
+                    api.reveal_position(selection.head, false);
+                }
+            });
+        }
+    });
+}
+
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
     let source = computed(store::split_content);
     let focused = super::find::source_focus();
+    reveal_on_keyboard(EditorTarget::Split, focused);
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
     let hypium = store::testing::decorations(true);

@@ -229,29 +229,23 @@ fn ohpm_window_content() -> impl IntoElement {
         .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
         .child(ohpm_top_toolbar())
         .child(status_notice_banner())
-        .child(
-            view()
-                .flex_1()
-                .w_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
+        .child(crate::controls::viewport::horizontal(
+            660.,
+            h_resizable()
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
-                    h_resizable()
-                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                        .child(
-                            resizable_panel()
-                                .min_size(px(360.0))
-                                .child(ohpm_online_column()),
-                        )
-                        .child(
-                            resizable_panel()
-                                .fixed(true)
-                                .size(px(390.0))
-                                .size_range(px(280.0)..px(560.0))
-                                .child(ohpm_installed_column()),
-                        ),
+                    resizable_panel()
+                        .min_size(px(360.0))
+                        .child(ohpm_online_column()),
+                )
+                .child(
+                    resizable_panel()
+                        .fixed(true)
+                        .size(px(390.0))
+                        .size_range(px(280.0)..px(560.0))
+                        .child(ohpm_installed_column()),
                 ),
-        )
+        ))
 }
 
 fn compact_toolbar_button(

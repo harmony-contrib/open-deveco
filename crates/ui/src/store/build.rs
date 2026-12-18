@@ -643,7 +643,7 @@ pub fn poll_runtime_streams() {
 
 pub fn trigger_preview() {
     state().update(|s| {
-        s.show_right_panel = true;
+        s.open_right();
         s.active_right_tab = RightPanelTab::Previewer;
         s.preview_revision = s.preview_revision.wrapping_add(1);
     });

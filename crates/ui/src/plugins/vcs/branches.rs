@@ -190,6 +190,7 @@ fn list(
     });
     let selected = popup_selection(move || rows.with(Vec::len));
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     popup_tabs(vec![field]);
     let choose = move |index: usize| {
         let Some(choice) = rows.with(|v| v.get(index).cloned()) else {

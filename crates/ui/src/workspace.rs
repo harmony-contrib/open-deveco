@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::store::configurations as profiles;
-use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
+use nsh_base::{h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
@@ -86,24 +86,35 @@ pub fn workspace_shell() -> impl IntoElement {
 }
 
 fn hover_tooltip_popup() -> impl IntoElement {
-    view()
-        .absolute()
-        .z_index(200)
-        .left(move || Length::from(px(store::hover_tooltip().map(|t| t.x).unwrap_or(0.0))))
-        .top(move || Length::from(px(store::hover_tooltip().map(|t| t.y).unwrap_or(0.0))))
-        .max_w(px(460.0))
-        .p_2p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().popover)
-        .border_1()
-        .border_color(move || theme().border)
-        .shadow_lg()
-        .pointer_events(PointerEvents::None)
+    // NSH flips or shifts against the current safe, keyboard-free overlay area.
+    overlay()
+        .anchor_point(|| {
+            store::hover_tooltip()
+                .map(|t| Point::new(px(t.x), px(t.y)))
+                .unwrap_or_default()
+        })
+        .placement(Placement::Top)
+        .align(Align::Start)
+        .offset(px(12.))
+        .margin(px(5.))
         .child(
-            text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
-                .text_size(px(11.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().popover_foreground),
+            view()
+                .test_id("editor-hover")
+                .overflow_hidden()
+                .max_w(px(460.0))
+                .p_2p5()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                ),
         )
 }
 
@@ -638,11 +649,7 @@ fn menu_bar_row() -> impl IntoElement {
         };
         available.get() >= menu_width
     };
-    title_bar()
-        .h(px(40.))
-        .w_full()
-        .min_w(px(0.))
-        .flex_shrink_0()
+    crate::controls::viewport::title_bar(40.)
         .bg(|| theme().sidebar)
         .border_b_1()
         .border_color(|| theme().border)
@@ -691,12 +698,27 @@ fn menu_bar_row() -> impl IntoElement {
                         .gap_1()
                         .child(project_menu(room))
                         .child(when(
-                            || store::git_branch().is_some(),
+                            move || room.get() >= 640. && store::git_branch().is_some(),
                             move || crate::plugins::vcs::branch_menu(room),
                         )),
                 )
                 .child(crate::plugins::command_menu("toolbar"))
-                .child(run_toolbar(room))
+                .child(
+                    when(
+                        move || room.get() < 640.,
+                        move || {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(device_menu(
+                                    move || px((room.get() - 224.).clamp(55., 150.)),
+                                ))
+                                .child(run_actions())
+                        },
+                    )
+                    .otherwise(move || run_toolbar(room)),
+                )
                 .child(when(move || mac, || main_menu(Lucide::EllipsisVertical)))
                 .child(when(
                     move || room.get() >= 920.,
@@ -850,6 +872,25 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         .child(device_menu(move || {
             px(((available.get() - 800.) * 0.55 + 152.).clamp(132., 436.))
         }))
+        .child(run_actions())
+        .child(
+            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
+                .disabled(|| !store::can_reload())
+                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
+        )
+        .child(variant_menu())
+        .child(toolbar_action(
+            Lucide::ShieldCheck,
+            "toolbar.lint",
+            store::trigger_lint,
+        ))
+}
+
+fn run_actions() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
         .child(task_action(
             Lucide::Play,
             "toolbar.run",
@@ -894,17 +935,6 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
                 })
             }),
         )
-        .child(
-            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
-                .disabled(|| !store::can_reload())
-                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
-        )
-        .child(variant_menu())
-        .child(toolbar_action(
-            Lucide::ShieldCheck,
-            "toolbar.lint",
-            store::trigger_lint,
-        ))
 }
 
 pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
@@ -1185,13 +1215,24 @@ fn work_area() -> impl IntoElement {
     let (left, left_focus) = tool_focus();
     let (right, right_focus) = tool_focus();
     let (dock, dock_focus) = tool_focus();
+    let height = signal(px(660.));
+    let stripe = move |content: AnyElement| {
+        scroll()
+            .w(px(40.))
+            .flex_shrink_0()
+            .h_full()
+            .child(view().w_full().min_h(move || height.get()).child(content))
+    };
     view()
         .flex_1()
         .w_full()
         .min_h(px(0.))
         .min_w(px(0.))
         .flex_row()
-        .child(left_tool_stripe(left_focus, dock_focus))
+        .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
+        .child(stripe(
+            left_tool_stripe(left_focus, dock_focus).into_element(),
+        ))
         .child(
             view().flex_1().h_full().min_w(px(0.)).child(
                 v_resizable()
@@ -1199,7 +1240,7 @@ fn work_area() -> impl IntoElement {
                     .child(
                         resizable_panel()
                             .visible(|| !store::bottom_panel_maximized())
-                            .min_size(px(165.))
+                            .min_size(move || px((height.get().0 * 0.46).min(165.)))
                             .child(main_workspace_row(left, right)),
                     )
                     .child(
@@ -1210,23 +1251,31 @@ fn work_area() -> impl IntoElement {
                             .on_resize(|v: &Points| {
                                 store::session::resized(|s| s.bottom = Some(v.0))
                             })
-                            .min_size(px(140.))
-                            .child(bottom_dock().element_ref(&dock)),
+                            .min_size(move || px((height.get().0 * 0.45).min(140.)))
+                            .child(bottom_dock().test_id("workspace-dock").element_ref(&dock)),
                     ),
             ),
         )
-        .child(right_tool_stripe(right_focus))
+        .child(stripe(right_tool_stripe(right_focus).into_element()))
 }
 
 /// Project, editor and preview share the space above the tool window.
 fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
     // 两侧固定面板的常规宽度加上编辑器最小宽度为 812pt，另留两条分隔线。
-    let constrained = signal(false);
-    // Set an initial proportion once. NSH owns subsequent user resizing.
+    let available = signal(900.0_f32);
     let project_width = signal(None::<Points>);
     let preview_width = signal(px(300.));
-    let compact =
-        move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
+    let single = move || available.get() < 500.;
+    let limit = move |regular: f32, narrow: f32| {
+        Some(px(if single() {
+            available.get()
+        } else if available.get() < 814. && store::show_left_sidebar() && store::show_right_panel()
+        {
+            narrow
+        } else {
+            regular.min(available.get() - 260.)
+        }))
+    };
     view()
         .flex_1()
         .w_full()
@@ -1245,7 +1294,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                         project_width.set(Some(px((width * 0.35).clamp(252., 462.))));
                         preview_width.set(px((width * 0.35).clamp(268., 462.)));
                     }
-                    constrained.set(width < 814.0);
+                    if width > 0. {
+                        available.set(width);
+                        store::compact_workspace(width < 710.);
+                    }
                 })
                 .child(
                     h_resizable()
@@ -1261,25 +1313,43 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         .or(project_width.get())
                                         .or(Some(px(252.)))
                                 })
-                                .on_resize(|v: &Points| {
-                                    store::session::resized(|s| s.left = Some(v.0))
+                                .on_resize(move |v: &Points| {
+                                    if available.get_untracked() >= 710. {
+                                        store::session::resized(|s| s.left = Some(v.0))
+                                    }
                                 })
-                                .min_size(px(210.0))
-                                .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
-                                .child(left_explorer_panel().element_ref(&left)),
+                                .min_size(move || px(if single() { available.get() } else { 210. }))
+                                .max_size(move || limit(480., 224.))
+                                .child(
+                                    left_explorer_panel()
+                                        .test_id("workspace-left")
+                                        .element_ref(&left),
+                                ),
                         )
                         .child(
-                            resizable_panel().min_size(px(260.0)).child(
-                                when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
+                            resizable_panel()
+                                .visible(move || {
+                                    !single()
+                                        || !(store::show_left_sidebar()
+                                            || store::show_right_panel())
+                                })
+                                .min_size(move || px(available.get().min(260.)))
+                                .child(
+                                    when(
+                                        crate::plugins::vcs::has_detail,
+                                        crate::plugins::vcs::detail,
+                                    )
                                     .otherwise(editor_pane),
-                            ),
+                                ),
                         )
                         .child(
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
-                                .on_resize(|v: &Points| {
-                                    store::session::resized(|s| s.right = Some(v.0))
+                                .on_resize(move |v: &Points| {
+                                    if available.get_untracked() >= 710. {
+                                        store::session::resized(|s| s.right = Some(v.0))
+                                    }
                                 })
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
@@ -1293,9 +1363,13 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         px(300.)
                                     }
                                 })
-                                .min_size(px(220.0))
-                                .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
-                                .child(right_auxiliary_panel().element_ref(&right)),
+                                .min_size(move || px(if single() { available.get() } else { 220. }))
+                                .max_size(move || limit(560., 268.))
+                                .child(
+                                    right_auxiliary_panel()
+                                        .test_id("workspace-right")
+                                        .element_ref(&right),
+                                ),
                         ),
                 ),
         )
@@ -1535,6 +1609,15 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
 
 /// 文件路径固定在左下角，诊断与编辑器状态保持可见。
 fn status_bar() -> impl IntoElement {
+    view()
+        .test_id("workspace-footer")
+        .h(px(32.))
+        .w_full()
+        .flex_shrink_0()
+        .child(crate::controls::viewport::horizontal(640., status_items()))
+}
+
+fn status_items() -> impl IntoElement {
     view()
         .h(px(32.0))
         .flex_shrink_0()

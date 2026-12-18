@@ -61,7 +61,7 @@ pub fn App() -> impl IntoElement {
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar);
-    attrs.min_size = Some(Some(size(Points(840.0), Points(560.0))));
+    attrs.min_size = Some(Some(size(Points(460.0), Points(360.0))));
 
     desktop_window()
         .id("main")
@@ -104,17 +104,11 @@ pub fn embedded_app(
             // not terminate the Ability when the project wizard is dismissed.
             set_quit_mode(QuitMode::Explicit);
             nsh_core::element::desktop::on_app_quit(|| async { store::session::save() });
-            view()
-                .w_full()
-                .h_full()
-                .p_safe_area()
-                .bg(|| theme().background)
-                .child(shell())
-                .into_element()
+            shell().into_element()
         }
         Err(error) => {
             i18n::init_i18n(store::ui_language());
-            view()
+            controls::viewport::surface()
                 .p_4()
                 .child(text(nsh_core::t!("status.host_error")))
                 .child(text(error.to_string()))
@@ -129,42 +123,48 @@ fn root_content() -> impl IntoElement {
 }
 
 fn shell() -> impl IntoElement {
-    view()
-        .relative()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .bg(move || theme().background)
-        .child(when(
-            move || store::current_screen() == AppScreen::Welcome,
-            || {
-                workbench::bind(true);
-                welcome::welcome_screen()
-            },
-        ))
-        .child(when(
-            move || store::current_screen() == AppScreen::Workspace,
-            workspace::workspace_shell,
-        ))
-        .child(modals::new_project_modal())
-        .child(modals::folders::window())
-        .child(modals::clone_repo_modal())
-        .child(windows::attach::window())
-        .child(windows::breakpoints::window())
-        .child(windows::signing::structure())
-        .child(windows::signing::wizard())
-        .child(windows::signing::upload())
-        .child(windows::ohpm_window())
-        .child(windows::device_window())
-        .child(windows::settings_window())
-        .child(windows::configurations::window())
-        .child(windows::scaffold::module_window())
-        .child(windows::scaffold::source_window())
-        .child(welcome::help_window())
-        .child(plugins::vcs::merge::window())
-        .child(plugins::plugin_window())
+    if !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal {
+        provide_context(windows::InlineHost);
+    }
+    controls::viewport::surface().child(
+        view()
+            .test_id("usable-shell")
+            .relative()
+            .flex_1()
+            .w_full()
+            .h_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .bg(move || theme().background)
+            .child(when(
+                move || store::current_screen() == AppScreen::Welcome,
+                || {
+                    workbench::bind(true);
+                    welcome::welcome_screen()
+                },
+            ))
+            .child(when(
+                move || store::current_screen() == AppScreen::Workspace,
+                workspace::workspace_shell,
+            ))
+            .child(modals::new_project_modal())
+            .child(modals::folders::window())
+            .child(modals::clone_repo_modal())
+            .child(windows::attach::window())
+            .child(windows::breakpoints::window())
+            .child(windows::signing::structure())
+            .child(windows::signing::wizard())
+            .child(windows::signing::upload())
+            .child(windows::ohpm_window())
+            .child(windows::device_window())
+            .child(windows::settings_window())
+            .child(windows::configurations::window())
+            .child(windows::scaffold::module_window())
+            .child(windows::scaffold::source_window())
+            .child(welcome::help_window())
+            .child(plugins::vcs::merge::window())
+            .child(plugins::plugin_window()),
+    )
 }
 
 #[cfg(test)]
