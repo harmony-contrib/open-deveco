@@ -893,6 +893,7 @@ pub fn save_active_file() {
             }
         }
     });
+    super::testing::saved();
 }
 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {

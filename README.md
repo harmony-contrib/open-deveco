@@ -29,6 +29,8 @@
 - **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
   - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
   - 使用内置 `ohpm-core` 同步依赖，通过 [Arkdown](docs/module-build.md) 检查和构建 HAP、HSP、HAR 与 APP。本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
+- **[Hypium 测试](docs/module-test.md)（`crates/test`）**
+  - 在测试窗口或编辑器中运行本地与设备测试，重跑失败用例并定位断言。支持设备端调试以及本地测试的行、分支覆盖率。
 - **设备管理、终端与调试（`crates/device` + `crates/dap`）**
   - 基于 `hdc` CLI 实现设备枚举、端口转发、安装启动、`hilog` 实时日志流过滤着色。
   - 内置终端通过 `portable-pty` 启动 Shell，使用 `nsh-ghostty` 渲染。按 `Alt+F12` 或点击左侧终端图标打开全宽面板，支持多会话和历史查找。
@@ -40,7 +42,7 @@
 
 ### 后续演进（Phase 7 对标路线）
 
-- Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
+- Heap/HiTrace/帧率/能耗 Profiler 与符号反解、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
 
 ---
 
@@ -93,7 +95,7 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 18 个独立模块
+└── crates/                       # 按功能域隔离的 19 个独立模块
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主
     ├── core/                     # 领域模型、CoreError、服务抽象和插件协议（core::plugin）
@@ -106,6 +108,7 @@ open-deveco/
     ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
     ├── project/                  # HarmonyOS 工程模型、5 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
     ├── build/                    # Arkdown / ohpm-core 与纯 Rust hapsigner 签名流水线
+    ├── test/                     # Hypium 测试发现、执行、结果与覆盖率
     ├── device/                   # hdc 设备管理、hilog 采集、uitest dumpLayout、FaultLog 拉取与 PTY 终端
     ├── dap/                      # 标准 DAP 与内置 ArkJS CDP WebSocket 调试引擎
     ├── log/                      # 三级文件日志（Info/Warning/Error）与轮转管理

@@ -725,6 +725,7 @@ mod tests {
             }],
         });
         set_app_services(AppServices {
+            tests: app_services().tests,
             plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
             plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
             syntax: Arc::new(open_deveco_core::NoSyntax),

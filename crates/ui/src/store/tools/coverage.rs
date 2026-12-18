@@ -79,7 +79,7 @@ pub(super) fn begin() {
     }
 }
 
-fn marks(file: &CoverageFile, line_count: usize) -> Vec<EditorDecoration> {
+pub(in crate::store) fn marks(file: &CoverageFile, line_count: usize) -> Vec<EditorDecoration> {
     // The same line can be executed while a branch or nested function was missed.
     let mut state = BTreeMap::<u32, u8>::new();
     let mut include = |line: u32, hit: bool, miss: bool| {

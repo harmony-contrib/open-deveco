@@ -25,7 +25,7 @@ pub use model::{
     DebugVariable, DebuggerType, Deployment, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload, EmulatorImageInfo,
     EmulatorInstance, EmulatorInventory, EmulatorSpec, EmulatorStatus, ExceptionBreakpoints,
-    FaultLogSummary, FileEdit, FoldingRange, GitCommitEntry, HiLogEntry, HiLogLevel,
+    FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry, HiLogEntry, HiLogLevel,
     HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest, LanguageBuildAction,
     LanguageBuildReport, LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig,
     LocalHistoryEntry, LocationLink, LogRecordLevel, ModuleInfo, ModuleKind, NewProjectConfig,
@@ -37,14 +37,15 @@ pub use model::{
     ResourceEntry, RunConfiguration, RunConfigurations, Sanitizer, SdkComponentKind,
     SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
     SignatureHelp, SignatureInfo, SignatureVerification, SigningConfig, SigningSettings,
-    SourceBreakpoint, TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode,
-    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
+    SourceBreakpoint, TestCase, TestEvent, TestId, TestKind, TestResult, TestRunReport,
+    TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition, TextRange, ToolchainSettings,
+    UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DeviceService, EmulatorService,
     LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
-    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalService,
+    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalService, TestService,
 };
 
 #[cfg(all(test, feature = "ide"))]

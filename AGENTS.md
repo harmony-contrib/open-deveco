@@ -31,7 +31,7 @@ open-deveco/
 ├── docs/                         # 协同开发文档中心（按 Phase 与按独立 Crate 一一对应拆分）
 ├── locales/                      # 四国语言 YAML 资源（zh-CN / en / zh-TW / ru）
 └── crates/
-    ├── core/                     # 公共抽象层：领域模型 DTO、12 个 Service Trait、事件类型、CoreError（零业务依赖）
+    ├── core/                     # 公共抽象层：领域模型 DTO、Service Trait、事件类型、CoreError（零业务依赖）
     ├── ui/                       # 【独立模块】基于 NSH (nsh-core + nsh-base) 的跨平台 IDE 视图、窗口、面板与状态仓库（只依赖 core，不直接绑定平台后端）
     ├── lsp/                      # 【独立模块】多语言 LSP：oxc_parser/oxc_codegen、tree-sitter-arkts 折叠、json5 校验、@arkts/language-server 与 clangd Sidecar
     ├── cj/                       # 【独立模块】仓颉（Cangjie）工具链探测、cjpm.toml 识别与 @Interop 互操作适配
@@ -39,19 +39,20 @@ open-deveco/
     ├── cpp/                      # 【独立模块】C/C++ Native NDK（clang++ / cmake / clangd / compile_commands.json）适配
     ├── project/                  # 【独立模块】Hvigor 工程识别、5 套模板、全文检索、SQLite（最近项目/配置/本地历史）、Git CLI、OHPM 多作用域管理、$r() 资源索引与磁盘监听
     ├── build/                    # 【独立模块】hvigorw / ohpm / ohpm-rs 构建流程与纯 Rust hapsigner 本地签名流水线（预留 AGC 外部签名接口）
+    ├── test/                     # 【独立模块】Hypium 测试发现、本地与设备执行、结果和覆盖率解析
     ├── device/                   # 【独立模块】hdc CLI 通信、设备管理、hilog 采集、uitest dumpLayout 检查器、FaultLog 拉取与 portable-pty 终端
     ├── dap/                      # 【独立模块】arkts-dap / lldb-dap 与内置 ArkJS CDP WebSocket 双模式调试会话管理
     ├── log/                      # 【独立模块】三级文件日志（Error/Warning/Info）与按天/体积轮转模块
     ├── preview/                  # 【独立模块】ArkUI 声明式 AST 结构化预览与 SDK rich_previewer/lite_previewer 探测（Phase 7 深化像素帧流）
     ├── profiler/                 # 【独立模块】采样会话管理、.cpuprofile 热点聚合与 FaultLog 解析（Phase 7 深化 Heap/HiTrace）
-    └── desktop/                  # 桌面版宿主入口（macOS / Windows / Linux，统一基于 nsh-platform-gpui 装配 12 服务；未来鸿蒙版可新增 crates/harmonyos）
+    └── desktop/                  # 桌面版宿主入口（macOS / Windows / Linux，统一基于 nsh-platform-gpui 装配后端服务；未来鸿蒙版可新增 crates/harmonyos）
 ```
 
 ### 2.2 模块边界与依赖规则（强制）
 
 1. **单向依赖、禁止循环依赖**：
    - `core` 不得依赖任何业务模块（`ui`、`lsp`、`build`、`device` 等）。
-   - 各功能模块（`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件通道解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
+   - 各功能模块（`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`test`、`device`、`dap`、`log`、`preview`、`profiler`）之间**默认互相不可直接依赖**；若确需协作（例如 `dap` 需要调用 `device` 进行端口转发，`build` 需要读取 `project` 解析结果），应通过 `core` 中定义的 Trait / DTO / 事件通道解耦，或由最上层 `desktop`（或未来其它宿主 crate）进行编排。
 2. **UI 与底层能力彻底分离**：
    - `crates/ui` **只负责界面渲染、交互状态与视图组件**，严禁在 `ui` 中直接执行 `hdc`、`hvigorw`、`git` 子进程、解析 AST 或直接处理底层 socket / LSP 协议细节。
    - `ui` 统一基于 **NSH（`nsh-core` + `nsh-base`）** 构建，不直接依赖具体平台的 `nsh-platform-*` crate；只能通过 `core` 定义的 Service Trait 与后端模块通信，从而做到：
@@ -63,7 +64,7 @@ open-deveco/
 4. **可插拔与演进模块规范**：
    - 对 [DEPENDENCIES.md](./DEPENDENCIES.md) 中标注为占位或持续演进的能力（如 `preview` 像素帧流、`profiler` 内存/Trace、HarmonyOS NEXT 闭源 SDK 适配、AGC 云签名、QEMU 模拟器等），必须在对应独立 Crate 或 `core` Trait 中保持清晰接口边界，不得将临时硬编码逻辑散落到其他模块中。
 5. **独立测试与可验证性**：
-   - 每个功能 crate 必须能够独立编译与执行单元测试（`cargo test -p <crate-name> -j 1`），不依赖 GUI 窗口环境即可验证业务逻辑（`lsp`、`project`、`build`、`device`、`dap`、`preview`、`profiler` 等均需保持无头可测）。
+   - 每个功能 crate 必须能够独立编译与执行单元测试（`cargo test -p <crate-name> -j 1`），不依赖 GUI 窗口环境即可验证业务逻辑（`lsp`、`project`、`build`、`test`、`device`、`dap`、`preview`、`profiler` 等均需保持无头可测）。
 
 ---
 
@@ -102,7 +103,7 @@ cargo test --workspace -j 1 -- --test-threads=1
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
 
-# 桌面宿主构建与无头 12 服务装配自检
+# 桌面宿主构建与无头服务装配自检
 cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 ```
 
@@ -142,7 +143,7 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
    - 使用**单个小写领域名**，严禁使用逗号拼接多个领域（例如 `core, ui:` 不符合规范）；若改动跨越多处，从整体判断最核心的归属领域。
    - **严禁使用 Conventional Commits 前缀**（禁止 `feat:`、`fix:`、`chore:`、`docs(x):`、`feat(ui):` 等格式）。
    - Open-DevEco 推荐 `<area>` 取值如下：
-     - **Workspace Crate（去掉 `open-deveco-` 前缀）**：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来包含 `harmonyos`）
+     - **Workspace Crate（去掉 `open-deveco-` 前缀）**：`core`、`ui`、`lsp`、`cj`、`rs`、`cpp`、`project`、`build`、`test`、`device`、`dap`、`log`、`preview`、`profiler`、`desktop`（未来包含 `harmonyos`）
      - **UI 细分子域（改动聚焦单一视图/机制时使用，对应具体能力而非泛称）**：`editor`、`terminal`、`welcome`、`ohpm`、`settings`、`theme`
      - **横切领域**：`locales`、`docs`、`ci`、`assets`、`workspace`
 2. **`<What the change does>` 规则**：

@@ -23,7 +23,7 @@
 
 各模块已实现的核心能力见 [文档索引](./docs/README.md)。
 
-- **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义原有 12 个后端服务（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
+- **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义后端服务（`ProjectService`、`TestService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **NSH 0.10.0 UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
   - [#42](https://github.com/harmony-contrib/open-deveco/issues/42) [工作区布局与图标](docs/module-ui.md)采用单行自适应工具栏和底部路径，文件树与标签页共用图标映射，工具面板统一标题与加载动画。欢迎页在后台识别五类内置工程模板。macOS 系统菜单接入已有命令，新建向导、克隆仓库、设置和设备管理等窗口统一布局与交互。
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
@@ -88,6 +88,7 @@
 
 ### Phase 7：深度对标 DevEco Studio 与跨端发布（进行中）
 
+- [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、设备断点调试、失败重跑及行和分支覆盖率。
 - [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持搜索分类和切换外观、插件、SDK 与工具链、日志四个标签。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。

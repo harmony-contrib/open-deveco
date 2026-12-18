@@ -36,6 +36,7 @@ mod requests;
 mod sdk;
 mod settings;
 pub(crate) mod terminal;
+pub(crate) mod testing;
 mod tools;
 
 pub use build::*;
@@ -130,11 +131,13 @@ pub enum BottomTab {
     References,
     Git,
     Reports,
+    Tests,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::BuildOutput,
+        Self::Tests,
         Self::Problems,
         Self::HiLog,
         Self::Debug,
@@ -154,6 +157,7 @@ impl BottomTab {
             Self::References => "tabs.references",
             Self::Git => "vcs.git",
             Self::Reports => "plugin_tools.results",
+            Self::Tests => "testing.title",
         }
     }
 

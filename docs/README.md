@@ -23,7 +23,7 @@
 
 [ArkTS 原生服务构建、安装与 macOS 打包](arkts-server.md)
 
-## 二、模块协作文档（按 Workspace Crate 划分，共 18 个产品模块）
+## 二、模块协作文档（按 Workspace Crate 划分，共 19 个产品模块）
 
 > **模块隔离红线**（详见 [../AGENTS.md](../AGENTS.md)）：
 > - `crates/core` 不得依赖任何业务模块；
@@ -39,6 +39,7 @@
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
 | [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
+| [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |

@@ -122,6 +122,8 @@
 | **证书与凭据** | `x509-cert` 0.2.5、`uuid` 1（Apache-2.0 或 MIT），复用 `ring`、`sha2`、`dirs`、`tempfile` 和 `regex` | [工作区依赖](Cargo.toml) | 读取证书有效期和指纹，生成 Profile 标识，保护本地密码和更新 JSON5 | [构建与签名](docs/module-build.md) |
 | **密钥与证书生成** | `openssl`（或 Rust `rcgen` / `p12` / `x509-cert`）+ `keytool` | 开源密码学库 / JDK | 生成本地调试用的 `.p12` 密钥库与 `.csr` 请求文件 | 后续可集成纯 Rust 密码学向导 |
 
+[Hypium 测试运行器](docs/module-test.md) 复用 `tree-sitter-arkts`、`json5`、`serde_json` 和 Unix 下的 `libc`。JUnit 报告由 `roxmltree` 0.21（MIT 或 Apache-2.0）解析。Hvigor、SDK 和 HDC 均通过外部进程调用，工程自行声明 `@ohos/hypium` 和 UI 自动化依赖。
+
 ---
 
 ### 3.5 设备连接、日志、布局抓取与模拟器管理

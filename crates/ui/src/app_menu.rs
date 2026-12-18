@@ -139,6 +139,7 @@ fn view_menu() -> Item {
     for tab in [
         BottomTab::BuildOutput,
         BottomTab::Debug,
+        BottomTab::Tests,
         BottomTab::HiLog,
         BottomTab::Problems,
         BottomTab::References,
@@ -333,6 +334,21 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                         ),
                     ],
                 ),
+                action_if(
+                    store::testing::can_run(),
+                    "testing.run_all",
+                    store::testing::run_all,
+                ),
+                action_if(
+                    store::testing::can_rerun(),
+                    "testing.rerun",
+                    store::testing::rerun_failed,
+                ),
+                action_if(
+                    store::testing::can_cover(),
+                    "testing.with_coverage",
+                    store::testing::run_coverage,
+                ),
                 action("debugger.view", crate::windows::breakpoints::open),
                 action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(
@@ -388,6 +404,11 @@ pub(crate) fn install() {
                 store::cancelling(),
                 store::debug_controls(),
                 store::can_reload(),
+                (
+                    store::testing::can_run(),
+                    store::testing::can_rerun(),
+                    store::testing::can_cover(),
+                ),
             ),
             store::split_mode().is_some(),
             (store::selected_module_label(), profiles::sign_action()),

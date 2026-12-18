@@ -402,6 +402,7 @@ fn open_folders(paths: Vec<PathBuf>) {
     native::prepare(false);
     super::lsp::update_plugin_inventory();
     super::sdk::refresh_sdk_installed();
+    super::testing::open();
 }
 
 type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);
@@ -651,6 +652,7 @@ fn release_workspace_documents(services: &AppServices) {
 }
 
 pub fn back_to_welcome() {
+    super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
     if let Err(error) = services.lsp.shutdown() {
@@ -903,6 +905,7 @@ pub(crate) fn refresh_after_branch_switch() {
 pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
     super::git::rescan();
     super::tools::invalidate_coverage();
+    super::testing::workspace_changed();
     let services = app_services();
     let log_owned = log_msg.to_owned();
     let root = state().with(|s| s.project.root.clone());
