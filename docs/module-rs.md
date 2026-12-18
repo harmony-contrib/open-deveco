@@ -9,7 +9,3 @@
 在清单所在目录执行 `ohpm-rs build --arch arm64 --sdk-native <NDK> -- -j 1`。未指定 NDK 时交由 CLI 发现。该命令同时生成 NAPI 声明和动态库，`generate_bindings` 复用同一路径。输出面板列出 `dist` 下的 `.so` 和 `.d.ts`。清理使用 `cargo clean`，保留已导出的 `dist`。适配器识别 rustc 文本诊断和 Cargo JSON 的主跨度。
 
 编辑器使用清单中的 Rust edition 和 `rustfmt --emit stdout` 格式化内存文本。语言服务器的 OHOS 目标和清单列表见 [LSP 模块](module-lsp.md)。
-
-## 验证
-
-`cargo test -p open-deveco-rs -j 1` 验证参数、清单、产物及诊断。设置 `OHPM_RS` 为 CLI 绝对路径、`OHOS_SDK_ROOT` 为 SDK 根目录后，执行 `cargo test -p open-deveco-rs -j 1 native_rust_smoke -- --ignored` 实测编译、错误定位和格式化。

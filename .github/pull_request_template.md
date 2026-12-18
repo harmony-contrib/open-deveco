@@ -1,5 +1,7 @@
 Closes #[issue number]
 
+<!-- Keep run-specific results and review materials in this PR. Upload screenshots and recordings as GitHub attachments. Do not commit these files or add the review record to project documentation. -->
+
 ## Description
 
 Describe in English the changes made in this pull request and the problem it solves.

@@ -2,7 +2,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例，通过 `cargo test --workspace -j 1` 无头测试与 `./target/debug/open-deveco --headless` 后端与插件装配自检）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`hvigorw` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **18** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 5 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`hvigorw` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、`uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 

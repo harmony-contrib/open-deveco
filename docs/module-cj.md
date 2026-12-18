@@ -5,5 +5,3 @@
 从构建菜单选择目标 `cjpm.toml`，即可在对应目录执行 `cjpm build`、`cjpm test` 或 `cjpm clean`。执行前解析 TOML，识别 `[package]` 与 `[workspace]`，报告清单错误。构建日志列出包含 `@Interop[ArkTS]` 的仓颉源文件，忽略注释和普通字符串。绑定识别是词法检查，实际产物由项目工具链生成。编译诊断支持单行位置和带 `==>` 的多行定位。
 
 格式化把当前缓冲区写入单独的临时目录，使用 [cjfmt 单文件模式](https://docs.cangjie-lang.cn/cjnative/tools/source_zh_cn/tools/cjfmt_manual.html) 的 `-f input.cj -o output.cj`，结果只回写编辑器。
-
-执行 `cargo test -p open-deveco-cj -j 1` 验证清单、互操作声明和诊断。Unix 测试还通过模拟可执行文件验证三种操作、格式化输出与磁盘源文件隔离。

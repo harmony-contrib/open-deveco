@@ -105,7 +105,7 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 ### 5.2 UI 与多语言改动要求
 
 - **四语言同步**：改动界面可见文案时，同步更新 `locales/zh-CN.yaml`、`locales/en.yaml`、`locales/zh-TW.yaml` 与 `locales/ru.yaml`。
-- **界面截图**：凡改变可见 UI 或交互状态的 PR，必须在 [PR 模板](./.github/pull_request_template.md) 的 `## Screenshot` 中提供 `macOS` / `Windows` / `Linux`（至少实际验证的平台）Before / After 截图或录屏。
+- **评审材料**：本地验证记录和本次改动的评审说明只写入 PR。界面或交互变更需在 [PR 模板](./.github/pull_request_template.md) 的 `## Screenshot` 中以 GitHub 附件提供实际验证平台的 Before / After 截图或录屏。材料存放在仓库外，禁止提交或写入项目文档。附件上传受限时在 PR 中注明。
 - **独立模块回归与文档**：后端改动可先运行 `cargo test -p <crate-name> -j 1`；如改变模块职责、架构或依赖，须同步更新 [docs/README.md](./docs/README.md) 下的对应文档、[PLAN.md](./PLAN.md) 与 [DEPENDENCIES.md](./DEPENDENCIES.md)。
 
 ### 5.3 PR 评审顺序

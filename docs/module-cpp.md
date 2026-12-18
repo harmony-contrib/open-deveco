@@ -7,5 +7,3 @@
 3. [clangd](module-lsp.md) 启动时查找工程内的编译数据库，包括 Hvigor 的 `.cxx` 和独立构建目录，选取最近修改的一份。构建后刷新服务并重放缓冲区。打开工程本身不会执行 CMake。
 
 格式化通过 `clang-format --assume-filename=<源文件路径>` 读取编辑器文本，以源文件路径选择风格。
-
-运行 `cargo test -p open-deveco-cpp -j 1` 检查路径、参数和诊断。设置 `OHOS_SDK_ROOT` 后运行 `cargo test -p open-deveco-cpp -j 1 native_cpp_smoke -- --ignored` 可验证真实 SDK 编译、失败诊断、格式化与清理。

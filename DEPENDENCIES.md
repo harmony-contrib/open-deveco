@@ -86,7 +86,7 @@
 | **ArkTS 解析 / Lint / 格式化与折叠** | `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span`（OHOS 1526b2c9，解析器和 span 0.159.0、formatter 0.79.0，MIT），`tree-sitter-arkts` + `tree-sitter` | [ohos-rs/oxc](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) / `harmony-contrib` | 第一层极速 `.ets` / `.ts` 解析、Code Formatting 与 ArkTS Lint 规则检查；`tree-sitter-arkts` 提供 ArkUI DSL 精确折叠范围（已于 `crates/lsp` 落地） | **已集成（Rust 原生 + tree-sitter 折叠）** |
 | **格式化器辅助依赖** | `fast-glob` 1.1.2、`natord` 1.0.9、`nodejs-built-in-modules` 1.0.0（MIT） | crates.io | OHOS `oxc_formatter` 的匹配与排序逻辑 | 按 Cargo.lock 锁定 |
 | **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
-| **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT，本地验证 0.10.0） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
+| **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
 | **JSON5 配置校验** | `json5` + 自研规则校验（可选升级 `jsonschema`） | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` | **基础校验已集成**（多 API 版本完整 Schema 可持续补全） |
 | **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
@@ -176,7 +176,7 @@
 
 ## 5. 当前已落地全链路技术栈组合（Rust + NSH）
 
-当前 `open-deveco` 已跑通 **新建/克隆/导入工程 → 编辑高亮/LSP 诊断/格式化 → 全文检索/本地历史/Git → OHPM 依赖管理 → 构建 + 纯 Rust 零 JRE 签名 → 推送真机/模拟器 + HiLog → 断点调试 → Previewer / Inspector / Profiler / FaultLog** 全链路闭环：
+`open-deveco` 的主要工作流覆盖 **新建/克隆/导入工程 → 编辑高亮/LSP 诊断/格式化 → 全文检索/本地历史/Git → OHPM 依赖管理 → 构建 + 纯 Rust 零 JRE 签名 → 推送真机/模拟器 + HiLog → 断点调试 → Previewer / Inspector / Profiler / FaultLog**。
 
 1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
    - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` + `nsh-ghostty` `0.10.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
