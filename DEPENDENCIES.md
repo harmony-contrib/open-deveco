@@ -163,7 +163,7 @@
 | **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。SDK 由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector.rs`（`hdc shell uitest dumpLayout` + 自研栈式 JSON 解析）+ `crates/ui` 右侧 `Inspector` 面板 | **`[核心闭环已落地 / 截屏高亮待深化]`** | **Phase 6 已落地**：拉取设备真实页面布局树并在右侧 `Inspector` 面板提供节点树过滤与全量属性查看器。<br>**Phase 7 深化**：结合设备截屏（参考 `hdckit`）叠加节点边框可视化选中。 |
 | **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
-| **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs`（拉取 `/data/log/faultlog/faultlogger`）+ `crates/profiler/src/faultlog.rs`（摘要解析） | **`[拉取与摘要已落地 / 符号反解待深化]`** | **Phase 6 已落地**：通过 HDC 自动拉取并分类摘要 `jscrash`/`cppcrash`/`appfreeze`/`syswarning` 日志并在 `Profiler` 面板展示。<br>**Phase 7 深化**：联动 `sourcemap.json` 与 `llvm-addr2line` 自动还原源码堆栈。 |
+| **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs` + `crates/profiler/src/faultlog.rs` | **已实现** | 读取完整日志，使用 `oxc_sourcemap` 9（BSD-3-Clause）解析 ArkTS 行列和符号。Native 帧通过用户安装的 LLVM 外部工具反解。 |
 
 ---
 
@@ -178,7 +178,7 @@
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
-| **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 摘要 | 后续扩展 `rawheap`、能耗分析、`sourcemap` 和 `llvm-addr2line` 符号反解 |
+| **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 堆栈反解 | 后续扩展 `rawheap` 与能耗分析 |
 | **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | **Phase 6 已内置 5 套基础模板**（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）；更丰富的多设备/卡片/ArkWeb 模板与代码片段待扩充 | 在保持 `ProjectService::create_project` 不变的前提下支持加载外置开源模板仓库与自定义片段 |
 
 ---
@@ -200,9 +200,9 @@
 5. **设备、调试与可视化分析（`crates/device` + `crates/dap` + `crates/preview` + `crates/profiler`）**：
    - `hdc` CLI Wrapper + `HiLogStream` + `uitest dumpLayout` Inspector + FaultLog 拉取 + `portable-pty` 终端
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
-   - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（设备采样、CPU 与堆分析、帧及启动时间轴、FaultLog 摘要）
+   - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（设备采样、CPU 与堆分析、帧及启动时间轴、FaultLog 分析）
 6. **Phase 7 重点深化方向**：
-   - `rawheap`、能耗与符号反解（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+   - `rawheap`与能耗分析（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
 
 ### ohpm-core 0.7.0 单独授权记录
 

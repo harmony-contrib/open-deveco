@@ -197,6 +197,15 @@ impl ProfilerService for ArkProfilerService {
     fn parse_cpuprofile(&self, raw_json: &str) -> CoreResult<ProfileReport> {
         parse_cpuprofile_json(raw_json)
     }
+    fn symbolicate_faultlog_with_options(
+        &self,
+        raw: &str,
+        root: &Path,
+        tc: &open_deveco_core::ToolchainSettings,
+        options: &open_deveco_core::FaultLogOptions,
+    ) -> CoreResult<open_deveco_core::SymbolicatedFaultLog> {
+        faultlog::symbolicate(raw, root, tc, options)
+    }
 }
 
 #[cfg(test)]

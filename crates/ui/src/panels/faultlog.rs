@@ -1,0 +1,895 @@
+//! Shared FaultLog tool for Log and Profiler. Resolve only the selected record.
+use crate::{
+    controls::{badge_pill, icon_button, primary_button, scope_chip, secondary_button, text_field},
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    plugins::background_task,
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::{
+    file_dialog::{OpenDialog, SaveDialog},
+    prelude::*,
+};
+use open_deveco_core::{
+    CrashStackFrame, DeviceState, FaultLogOptions, FaultLogSummary, SymbolicatedFaultLog,
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Clone, Default)]
+struct State {
+    root: PathBuf,
+    device: String,
+    query: String,
+    kind: String,
+    logs: Vec<FaultLogSummary>,
+    active: Report,
+    inactive: Report,
+    cache: Option<PathBuf>,
+    paste: bool,
+    pasted: String,
+    error: String,
+    job: Option<Arc<AtomicBool>>,
+    revision: u64,
+    map: Option<PathBuf>,
+    symbols: Option<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+struct Report {
+    selected: String,
+    raw: Arc<str>,
+    report: Option<Arc<SymbolicatedFaultLog>>,
+    original: bool,
+}
+
+fn switch_tab(paste: bool) {
+    if state().with_untracked(|s| s.paste == paste) {
+        return;
+    }
+    cancel();
+    state().update(|s| {
+        s.paste = paste;
+        s.error.clear();
+        std::mem::swap(&mut s.active, &mut s.inactive);
+        s.revision = s.revision.wrapping_add(1);
+    });
+}
+
+fn state() -> Signal<State> {
+    global::<State>()
+}
+pub(super) fn busy() -> bool {
+    state().with(|s| s.job.is_some())
+}
+fn device() -> String {
+    store::selected_device_id()
+        .or_else(|| {
+            store::devices()
+                .into_iter()
+                .find(|d| d.state == DeviceState::Online)
+                .map(|d| d.id)
+        })
+        .unwrap_or_default()
+}
+
+fn cancel() {
+    state().update(|s| {
+        if let Some(token) = s.job.take() {
+            token.store(true, Ordering::Relaxed)
+        }
+    });
+}
+
+fn begin() -> Arc<AtomicBool> {
+    cancel();
+    let job = Arc::new(AtomicBool::default());
+    state().update(|s| {
+        s.error.clear();
+        s.job = Some(job.clone());
+    });
+    job
+}
+
+fn finish(job: &Arc<AtomicBool>, result: Result<impl FnOnce(&mut State), String>) {
+    if job.load(Ordering::Relaxed) {
+        return;
+    }
+    let root = store::current_project_root();
+    state().update(|s| {
+        if !s.job.as_ref().is_some_and(|j| Arc::ptr_eq(j, job)) {
+            return;
+        }
+        s.job = None;
+        if s.root != root {
+            return;
+        }
+        match result {
+            Ok(apply) => apply(s),
+            Err(err) => s.error = err,
+        }
+    })
+}
+
+pub(super) fn refresh() {
+    switch_tab(false);
+    let id = device();
+    if id.is_empty() {
+        state().update(|s| s.error = nsh_core::t!("status.no_hdc_device"));
+        return;
+    }
+    let api = app_services().device;
+    let tc = store::current_toolchain();
+    let job = begin();
+    let target = id.clone();
+    background_task(
+        move |_| {
+            api.configure_toolchain(&tc);
+            api.pull_fault_logs(&id, 50).map_err(|e| e.to_string())
+        },
+        move |result| {
+            if target != device() {
+                finish(&job, Ok(|_: &mut State| {}));
+                return;
+            }
+            finish(
+                &job,
+                result.map(|logs| {
+                    move |s: &mut State| {
+                        s.logs = logs;
+                        s.device = target;
+                        s.active.selected.clear();
+                        s.active.report = None;
+                        s.active.raw = Arc::default();
+                    }
+                }),
+            );
+        },
+    )
+}
+
+enum Source {
+    Device(String, String),
+    File(PathBuf),
+    Text(String, Arc<str>),
+}
+fn analyze(input: Source) {
+    let svc = app_services();
+    let root = store::current_project_root();
+    let tc = store::current_toolchain();
+    let job = begin();
+    let mut opts = state().with_untracked(|s| FaultLogOptions {
+        file_name: String::new(),
+        source_map: s.map.clone(),
+        name_cache: s.cache.clone(),
+        symbol_dir: s.symbols.clone(),
+        cancel: job.clone(),
+    });
+    background_task(
+        move |_| {
+            let (name, raw) = match input {
+                Source::Device(id, name) => {
+                    svc.device.configure_toolchain(&tc);
+                    let data = svc
+                        .device
+                        .read_fault_log_full(&id, &name)
+                        .map_err(|e| e.to_string())?;
+                    (name, Arc::<str>::from(data))
+                }
+                Source::File(file) => {
+                    let text = svc
+                        .project
+                        .read_project_file(&file)
+                        .map_err(|e| e.to_string())?;
+                    (
+                        file.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        text.into(),
+                    )
+                }
+                Source::Text(name, text) => (name, text),
+            };
+            opts.file_name = name;
+            let report = svc
+                .profiler
+                .symbolicate_faultlog_with_options(&raw, &root, &tc, &opts)
+                .map_err(|e| e.to_string())?;
+            Ok((raw, Arc::new(report)))
+        },
+        move |result| {
+            finish(
+                &job,
+                result.map(|(raw, report)| {
+                    move |s: &mut State| {
+                        s.active.selected = report.summary.name.clone();
+                        s.active.original = report.frames.is_empty();
+                        s.active.raw = raw;
+                        s.revision = s.revision.wrapping_add(1);
+                        s.active.report = Some(report);
+                    }
+                }),
+            );
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Pick {
+    Log,
+    Map,
+    Cache,
+    Symbols,
+}
+fn choose(which: Pick) {
+    let root = store::current_project_root();
+    spawn(async move {
+        let dialog = match which {
+            Pick::Log => OpenDialog::files().title(nsh_core::t!("fault.import")),
+            Pick::Cache => OpenDialog::files().title(nsh_core::t!("fault.cache")),
+            Pick::Map => OpenDialog::files().title(nsh_core::t!("fault.map")),
+            Pick::Symbols => OpenDialog::folders().title(nsh_core::t!("fault.symbols")),
+        };
+        let picked = pick_paths(dialog).await;
+        if root != store::current_project_root() {
+            return;
+        }
+        match picked {
+            Ok(Some(paths)) => {
+                if let Some(path) = paths.into_iter().next() {
+                    match which {
+                        Pick::Log => analyze(Source::File(path)),
+                        Pick::Map | Pick::Cache | Pick::Symbols => set_override(which, Some(path)),
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => state().update(|s| s.error = e.to_string()),
+        }
+    });
+}
+fn set_override(which: Pick, value: Option<PathBuf>) {
+    state().update(|s| match which {
+        Pick::Cache => s.cache = value,
+        Pick::Map => s.map = value,
+        Pick::Symbols => s.symbols = value,
+        Pick::Log => unreachable!(),
+    });
+    if let Some(input) = state().with_untracked(|s| {
+        (!s.active.raw.is_empty() && !s.paste)
+            .then(|| Source::Text(s.active.selected.clone(), s.active.raw.clone()))
+    }) {
+        analyze(input)
+    }
+}
+fn export() {
+    let text = state().with_untracked(|s| s.active.raw.clone());
+    if text.is_empty() {
+        return;
+    }
+    let project = app_services().project;
+    spawn(async move {
+        match pick_save_path(
+            SaveDialog::new()
+                .file_name("faultlog.txt")
+                .title(nsh_core::t!("fault.export")),
+        )
+        .await
+        {
+            Ok(Some(path)) => background_task(
+                move |_| {
+                    project
+                        .write_project_file(&path, &text)
+                        .map_err(|e| e.to_string())
+                },
+                |result| {
+                    if let Err(e) = result {
+                        state().update(|s| s.error = e)
+                    }
+                },
+            ),
+            Err(e) => state().update(|s| s.error = e.to_string()),
+            Ok(None) => {}
+        }
+    });
+}
+
+fn row() -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_wrap()
+}
+fn column() -> View {
+    view().w_full().min_w(px(0.)).flex_col().gap_1()
+}
+fn filtered() -> Vec<FaultLogSummary> {
+    state().with(|s| {
+        let q = s.query.trim().to_lowercase();
+        s.logs
+            .iter()
+            .filter(|log| {
+                (s.kind.is_empty() || s.kind == log.kind)
+                    && (q.is_empty()
+                        || [&log.name, &log.summary, &log.raw_excerpt]
+                            .iter()
+                            .any(|v| v.to_lowercase().contains(&q)))
+            })
+            .cloned()
+            .collect()
+    })
+}
+fn records() -> impl IntoElement {
+    column()
+        .child(
+            text_field()
+                .w_full()
+                .test_id("fault.filter")
+                .placeholder(tr_string("fault.filter"))
+                .value(|| state().with(|s| s.query.clone()))
+                .on_change(|v: &str| state().update(|s| s.query = v.into())),
+        )
+        .child(
+            row().children(
+                [
+                    ("", "fault.all"),
+                    ("jscrash", "fault.js"),
+                    ("cppcrash", "fault.native"),
+                    ("appfreeze", "fault.freeze"),
+                ]
+                .map(|(kind, label)| {
+                    scope_chip(
+                        tr(label),
+                        move || state().with(|s| s.kind == kind),
+                        move || state().update(|s| s.kind = kind.into()),
+                    )
+                }),
+            ),
+        )
+        .child(when(
+            || filtered().is_empty(),
+            || {
+                text(tr("fault.empty"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground)
+            },
+        ))
+        .child(when(
+            || !filtered().is_empty(),
+            || {
+                column().child(each(
+                    filtered,
+                    |r| (r.name.clone(), r.summary.clone()),
+                    |item, _| {
+                        let record = item.get_untracked();
+                        let name = record.name;
+                        let key = name.clone();
+                        let active = move || state().with(|s| s.active.selected == key);
+                        button()
+                            .w_full()
+                            .items_start()
+                            .px_1()
+                            .py_1()
+                            .rounded(px(4.))
+                            .style_when(active, |s| s.bg(|| theme().accent))
+                            .hover(|s| s.bg(|| theme().sidebar_accent))
+                            .on_press(move || {
+                                analyze(Source::Device(
+                                    state().with_untracked(|s| s.device.clone()),
+                                    name.clone(),
+                                ))
+                            })
+                            .child(
+                                column()
+                                    .child(
+                                        row()
+                                            .child(badge_pill(record.kind, || theme().destructive))
+                                            .child(text(record.timestamp).text_size(px(11.))),
+                                    )
+                                    .child(
+                                        text(record.summary).w_full().truncate().text_size(px(12.)),
+                                    ),
+                            )
+                    },
+                ))
+            },
+        ))
+}
+
+fn frame_row(frame: CrashStackFrame, index: usize) -> impl IntoElement {
+    let file = frame.file.clone();
+    let line = frame.line.unwrap_or(1);
+    let col = frame.column.unwrap_or(1);
+    let root = store::current_project_root();
+    let location = file
+        .as_ref()
+        .map(|p| {
+            format!(
+                "{}:{line}:{col}",
+                p.strip_prefix(&root).unwrap_or(p).display()
+            )
+        })
+        .unwrap_or(frame.module);
+    let title = frame.symbol.unwrap_or(frame.raw);
+    let link = frame.in_project;
+    button()
+        .test_id(&format!("fault.frame.{index}"))
+        .w_full()
+        .px_2()
+        .py_1()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().sidebar_accent))
+        .disabled(!link)
+        .on_press(move || {
+            if link
+                && store::current_project_root() == root
+                && let Some(path) = &file
+            {
+                store::open_diagnostic_location(path.clone(), line, col)
+            }
+        })
+        .child(
+            column()
+                .child(
+                    text(format!("#{index:02}   {title}"))
+                        .w_full()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(move || {
+                            if link {
+                                theme().primary
+                            } else {
+                                theme().foreground
+                            }
+                        }),
+                )
+                .child(
+                    text(location)
+                        .w_full()
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+}
+
+fn report() -> impl IntoElement {
+    let get = || state().with(|s| s.active.report.clone());
+    column()
+        .child(
+            row()
+                .child(badge_pill(
+                    move || get().map(|r| r.summary.kind.clone()).unwrap_or_default(),
+                    || theme().destructive,
+                ))
+                .child(
+                    text(move || get().map(|r| r.process.clone()).unwrap_or_default())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.)),
+                ),
+        )
+        .child(
+            text(move || get().map(|r| r.summary.summary.clone()).unwrap_or_default())
+                .text_size(px(12.))
+                .w_full(),
+        )
+        .child(when(
+            move || get().is_some_and(|r| !r.warnings.is_empty()),
+            move || {
+                super::error_banner(move || {
+                    get()
+                        .map(|r| r.warnings.join("\n"))
+                        .unwrap_or_default()
+                        .into()
+                })
+            },
+        ))
+        .child(
+            when(
+                || state().with(|s| s.active.original),
+                || {
+                    text(|| state().with(|s| s.active.raw.to_string()))
+                        .text_size(px(12.))
+                        .w_full()
+                },
+            )
+            .otherwise(move || {
+                column()
+                    .child(when(
+                        move || get().is_some_and(|r| r.frames.is_empty()),
+                        || text(tr("fault.no_frames")).text_size(px(12.)),
+                    ))
+                    .child(each(
+                        || {
+                            state().with(|s| {
+                                let Some(report) = &s.active.report else {
+                                    return Vec::new();
+                                };
+                                (0..report.frames.len())
+                                    .map(|i| (s.revision, i, report.clone()))
+                                    .collect()
+                            })
+                        },
+                        |(revision, idx, _)| (*revision, *idx),
+                        |it, _| {
+                            let (_, idx, report) = it.get_untracked();
+                            frame_row(report.frames[idx].clone(), idx)
+                        },
+                    ))
+            }),
+        )
+}
+
+fn option_row(which: Pick, key: &'static str) -> impl IntoElement {
+    let path = move || {
+        state().with(|s| match which {
+            Pick::Map => s.map.clone(),
+            Pick::Cache => s.cache.clone(),
+            _ => s.symbols.clone(),
+        })
+    };
+    row()
+        .child(secondary_button(tr(key), move || choose(which)))
+        .child(
+            text(move || {
+                path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| nsh_core::t!("fault.auto"))
+            })
+            .flex_1()
+            .min_w(px(0.))
+            .truncate()
+            .text_size(px(11.))
+            .text_color(|| theme().muted_foreground),
+        )
+        .child(when(
+            move || path().is_some(),
+            move || {
+                icon_button(
+                    Lucide::X,
+                    tr("fault.reset"),
+                    || false,
+                    move || set_override(which, None),
+                )
+            },
+        ))
+}
+
+fn tab(
+    key: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    action: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    button()
+        .selected(selected)
+        .on_press(action)
+        .h(px(32.))
+        .px_2p5()
+        .items_center()
+        .justify_center()
+        .border_b(px(2.))
+        .border_color(move || {
+            if selected() {
+                theme().ring
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
+        .child(
+            text(tr(key))
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+}
+
+fn paste_mode() -> bool {
+    state().with(|s| s.paste)
+}
+
+fn inputs() -> impl IntoElement {
+    column()
+        .p_2()
+        .child(
+            when(paste_mode, || {
+                column()
+                    .child(
+                        text_field()
+                            .multiline(true)
+                            .max_length(1024 * 1024)
+                            .test_id("fault.input")
+                            .w_full()
+                            .h(px(94.))
+                            .placeholder(tr_string("fault.placeholder"))
+                            .value(|| state().with(|s| s.pasted.clone()))
+                            .on_change(|v: &str| state().update(|s| s.pasted = v.into())),
+                    )
+                    .child(
+                        row()
+                            .child(
+                                text(tr("fault.placeholder"))
+                                    .text_size(px(12.))
+                                    .flex_1()
+                                    .min_w(px(0.)),
+                            )
+                            .child(
+                                primary_button(tr("fault.start"), || {
+                                    analyze(Source::Text(
+                                        String::new(),
+                                        state().with_untracked(|s| s.pasted.clone().into()),
+                                    ))
+                                })
+                                .test_id("fault.go")
+                                .disabled(|| {
+                                    busy() || state().with(|s| s.pasted.trim().is_empty())
+                                }),
+                            ),
+                    )
+            })
+            .otherwise(|| {
+                column()
+                    .child(crate::workspace::device_menu(|| px(300.)))
+                    .child(records())
+            }),
+        )
+        .child(option_row(Pick::Map, "fault.map"))
+        .child(option_row(Pick::Symbols, "fault.symbols"))
+        .child(option_row(Pick::Cache, "fault.cache"))
+}
+
+fn panes() -> impl IntoElement {
+    view()
+        .flex_row()
+        .w_full()
+        .min_h(px(0.))
+        .flex_1()
+        .child(when(
+            || !paste_mode(),
+            || {
+                view()
+                    .flex_col()
+                    .pt_1()
+                    .px_1()
+                    .child(
+                        icon_button(Lucide::RefreshCw, tr("fault.refresh"), || false, refresh)
+                            .disabled(busy),
+                    )
+                    .child(icon_button(
+                        Lucide::FolderOpen,
+                        tr("fault.import"),
+                        || false,
+                        || choose(Pick::Log),
+                    ))
+            },
+        ))
+        .child(
+            scroll()
+                .w(relative(0.44))
+                .min_w(px(0.))
+                .h_full()
+                .border_r_1()
+                .border_color(|| theme().border)
+                .child(inputs()),
+        )
+        .child(
+            view()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .child(
+                    row()
+                        .border_b_1()
+                        .border_color(|| theme().border)
+                        .child(tab(
+                            "fault.info",
+                            || state().with(|s| s.active.original),
+                            || state().update(|s| s.active.original = true),
+                        ))
+                        .child(tab(
+                            "fault.analysis",
+                            || state().with(|s| !s.active.original),
+                            || state().update(|s| s.active.original = false),
+                        ))
+                        .child(view().flex_1())
+                        .child(
+                            icon_button(Lucide::Download, tr("fault.export"), || false, export)
+                                .disabled(|| state().with(|s| s.active.raw.is_empty())),
+                        ),
+                )
+                .child(
+                    scroll().flex_1().w_full().min_h(px(0.)).child(
+                        column()
+                            .p_2()
+                            .child(when(busy, || {
+                                row()
+                                    .child(crate::controls::spinner_icon(14., || {
+                                        color(theme().primary)
+                                    }))
+                                    .child(secondary_button(tr("modals.cancel"), cancel))
+                            }))
+                            .child(when(
+                                || state().with(|s| !s.error.is_empty()),
+                                || super::error_banner(|| state().with(|s| s.error.clone().into())),
+                            ))
+                            .child(when(|| state().with(|s| s.active.report.is_some()), report)),
+                    ),
+                ),
+        )
+}
+
+fn tabs(log: bool) -> impl IntoElement {
+    effect(|| {
+        let root = store::current_project_root();
+        let id = device();
+        if state().with_untracked(|s| s.root != root || s.device != id) {
+            cancel();
+            state().set(State {
+                root,
+                device: id,
+                ..Default::default()
+            });
+        }
+    });
+    let hilog = signal(log);
+    column()
+        .flex_1()
+        .min_h(px(0.))
+        .h_full()
+        .child(
+            super::tool_header()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(when(
+                    move || log,
+                    move || {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                text(tr("fault.log"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .mr_2(),
+                            )
+                            .child(tab(
+                                "tabs.hilog",
+                                move || hilog.get(),
+                                move || hilog.set(true),
+                            ))
+                    },
+                ))
+                .child(
+                    tab(
+                        "fault.title",
+                        move || !hilog.get() && !paste_mode(),
+                        move || {
+                            switch_tab(false);
+                            hilog.set(false)
+                        },
+                    )
+                    .test_id("fault.records"),
+                )
+                .child(
+                    tab(
+                        "fault.analyze",
+                        move || !hilog.get() && paste_mode(),
+                        move || {
+                            switch_tab(true);
+                            hilog.set(false)
+                        },
+                    )
+                    .test_id("fault.paste"),
+                )
+                .child(view().flex_1())
+                .child(when(move || log, super::hide_tool)),
+        )
+        .child(when(move || hilog.get(), super::hilog::hilog_panel).otherwise(panes))
+}
+
+pub(super) fn section() -> impl IntoElement {
+    view().w_full().h(px(320.)).flex_col().child(tabs(false))
+}
+
+pub(crate) fn log_panel() -> impl IntoElement {
+    tabs(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::set_app_services;
+    use open_deveco_core::{
+        AppServices, CoreResult, ProfileSampleKind, ProfilerService, ToolchainSettings,
+    };
+
+    struct Stub;
+    impl ProfilerService for Stub {
+        fn name(&self) -> &'static str {
+            "fixture"
+        }
+        fn start_capture(&self, _: &str, _: ProfileSampleKind) -> CoreResult<()> {
+            unreachable!()
+        }
+        fn stop_capture(&self, _: &str) -> CoreResult<()> {
+            unreachable!()
+        }
+        fn symbolicate_faultlog_with_options(
+            &self,
+            raw: &str,
+            _: &std::path::Path,
+            _: &ToolchainSettings,
+            _: &FaultLogOptions,
+        ) -> CoreResult<SymbolicatedFaultLog> {
+            assert_eq!(raw, "at render (a.js:3:2)");
+            Ok(SymbolicatedFaultLog {
+                summary: FaultLogSummary {
+                    kind: "jscrash".into(),
+                    summary: "RangeError".into(),
+                    ..Default::default()
+                },
+                frames: vec![CrashStackFrame {
+                    symbol: Some("render".into()),
+                    file: Some("inactive.rs".into()),
+                    in_project: true,
+                    line: Some(3),
+                    column: Some(2),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+    }
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone())
+        }
+    }
+    #[component]
+    fn FaultHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        column()
+            .child(text(|| format!("active={:?}", store::active_file_index())))
+            .child(section())
+    }
+    #[test]
+    fn paste_switch_views_and_open_verified_frame() -> Result<(), String> {
+        let mut services = app_services();
+        let _restore = Restore(services.clone());
+        services.profiler = Arc::new(Stub);
+        set_app_services(services);
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FaultHarness>());
+        cfg.viewport = nsh_engine::Size::new(px(1024.), px(400.));
+        let mut ui = nsh_testing::Headless::start(cfg).unwrap();
+        ui.wait_for("id:fault.paste")?;
+        ui.press("id:fault.paste")?;
+        ui.wait_for("id:fault.input")?;
+        ui.type_text("id:fault.input", "at render (a.js:3:2)")?;
+        ui.press("id:fault.go")?;
+        ui.wait_for("inactive.rs:3:2")?;
+        ui.press("id:fault.records")?;
+        ui.wait_for("id:fault.filter")?;
+        ui.press("id:fault.paste")?;
+        ui.wait_for("inactive.rs:3:2")?;
+        ui.press("Fault Info")?;
+        ui.wait_for("at render (a.js:3:2)")?;
+        ui.press("Fault Analysis")?;
+        ui.press("id:fault.frame.0")?;
+        ui.wait_for("active=Some(1)")?;
+        Ok(())
+    }
+}

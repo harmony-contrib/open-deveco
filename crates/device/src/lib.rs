@@ -248,6 +248,10 @@ impl DeviceService for DeviceManager {
         inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
     }
 
+    fn read_fault_log_full(&self, device_id: &str, file_name: &str) -> CoreResult<String> {
+        inspector::read_fault_log_full(&self.current_toolchain(), device_id, file_name)
+    }
+
     fn pull_fault_logs(&self, device_id: &str, limit: usize) -> CoreResult<Vec<FaultLogSummary>> {
         inspector::pull_fault_logs(&self.current_toolchain(), device_id, limit)
     }
@@ -445,6 +449,11 @@ case "$cmd" in
     printf '%s\n' 'cppcrash-render-1003-20261216093005'
     exit 0
     ;;
+  *"shell cat /data/log/faultlog/faultlogger/jscrash-com.example.app-20010045-20261216094210"*)
+    i=0
+    while [ "$i" -lt 45 ]; do echo "Frame $i"; i=$((i+1)); done
+    exit 0
+    ;;
   *"shell head -n 40 /data/log/faultlog/faultlogger/jscrash-com.example.app-20010045-20261216094210"*)
     printf '%s\n' 'Module name:com.example.app'
     printf '%s\n' 'Reason:TypeError'
@@ -554,6 +563,20 @@ esac
             .pull_fault_logs("dev-mock", 1)
             .expect("mock pull_fault_logs should succeed");
         assert_eq!(logs.len(), 1);
+        let full = dm.read_fault_log_full("dev-mock", &logs[0].name).unwrap();
+        assert_eq!(full.lines().last(), Some("Frame 44"));
+        for bad in [
+            "jscrash-../etc",
+            "cppcrash-x;id",
+            "appfreeze-$(id)",
+            "unknown",
+            "jscrash-a b",
+        ] {
+            assert!(matches!(
+                dm.read_fault_log_full("dev-mock", bad),
+                Err(CoreError::InvalidInput(_))
+            ));
+        }
         assert_eq!(logs[0].kind, "jscrash");
         assert_eq!(logs[0].timestamp, "2026-12-16 09:42:10");
         assert_eq!(

@@ -54,8 +54,16 @@ pub fn hilog_panel() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(
-            super::panel_toolbar()
-                .child(super::panel_title(crate::store::BottomTab::HiLog))
+            view()
+                .w_full()
+                .px_2p5()
+                .py_1()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .border_b_1()
+                .border_color(|| theme().border)
                 .child(
                     view()
                         .min_w(px(0.0))
@@ -122,8 +130,7 @@ pub fn hilog_panel() -> impl IntoElement {
                     .test_id("hilog.export")
                     .disabled(move || entries.with(Vec::is_empty))
                     .tooltip(nsh_base::tooltip().child(text(tr("device_tools.export")))),
-                )
-                .child(super::hide_tool()),
+                ),
         )
         .child(
             view()

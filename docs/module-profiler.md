@@ -1,8 +1,8 @@
 # 模块文档：`open-deveco-profiler`（`crates/profiler`）
 
 - **路径**：[../crates/profiler/](../crates/profiler/)
-- **定位**：`ArkProfilerService` 通过 `DeviceService` 与 `DapService` 采集设备数据，提供无界面的离线分析、调用树、堆快照、帧与启动时间轴及 FaultLog 摘要。
-- **关键依赖**：`open-deveco-core`、`serde`、`serde_json`、`log`。
+- **定位**：`ArkProfilerService` 通过 `DeviceService` 与 `DapService` 采集设备数据，提供无界面的离线分析、调用树、堆快照、帧与启动时间轴及 FaultLog 堆栈分析。
+- **关键依赖**：`open-deveco-core`、`serde`、`serde_json`、`oxc_sourcemap`、`walkdir`、`regex`、`tempfile`、`log`。
 
 ## 1. 采集与导入
 
@@ -27,6 +27,14 @@
 - [堆分析](../crates/profiler/src/heap.rs) 读取快照元数据声明的字段布局，忽略弱引用，用直接支配树计算保留大小。同类嵌套对象的保留大小只计一次，不同类之间的保留大小可能重叠。支配树从根对象展开，按保留大小排序。两次快照的增长是排查线索，不能单独证明内存泄漏。
 - [时间轴](../crates/profiler/src/timeline.rs) 按线程配对同步跨度，按进程、名称及 cookie 配对异步跨度，提取 VSync、RenderFrame 和启动标记。图表可缩放，按 60 / 120 Hz 对超过 16.6 / 8.3 ms 的耗时标红。
 - [FaultLog 摘要](../crates/profiler/src/faultlog.rs) 提取设备崩溃、冻屏日志的类型、时间、进程、异常原因与原文节选。
+
+### FaultLog 堆栈分析
+
+[日志面板](../crates/ui/src/panels/faultlog.rs)与 Profiler 共用故障列表和分析结果。刷新后可按包名、进程或类型筛选，选中记录时再向设备请求全文。也可导入本地文本文件，或切到堆栈分析页粘贴文本。两个页签分别保留分析结果。可手动指定 Source Map、名称缓存及符号目录。故障信息保留原文，故障分析列出结构化栈帧。工程内的可定位帧可直接打开对应文件与行列。导出操作写出所选日志原文。
+
+- [ArkTS 映射](../crates/profiler/src/faultlog/script.rs)读取构建目录中的 `sourcemap.json`、`sourceMaps.json`、`sourceMaps.map` 和 `nameCache.json`。日志行列从 1 开始，查表时转换为从 0 开始。仅使用同一生成行上的有效映射。符号优先取自 Source Map，名称缓存存在歧义时保留原符号。
+- [Native 反解](../crates/profiler/src/faultlog/native.rs)将模块相对 PC 按库名分组，优先使用带调试信息的构建目录。通过外部 LLVM 工具批量解析，支持取消和超时。NDK 或 SDK 的 `llvm/bin` 优先于 PATH。
+- 线下分析可指定与故障版本匹配的 Source Map 和符号目录，清除选择即可恢复自动查找。若多个工程文件同名，只有路径后缀能唯一定位时才启用跳转。缺少符号时可切回原文查看设备地址。
 
 ## 3. 独立测试验证
 

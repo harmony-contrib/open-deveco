@@ -7,6 +7,10 @@ pub mod plugin;
 #[cfg(feature = "ide")]
 pub mod error;
 #[cfg(feature = "ide")]
+mod faultlog;
+#[cfg(feature = "ide")]
+pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
+#[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
 pub mod profile;

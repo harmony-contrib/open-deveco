@@ -1060,6 +1060,36 @@ pub fn build_faultlog_summary(name: &str, kind: &str, content: &str) -> FaultLog
     }
 }
 
+fn valid_log_name(name: &str) -> bool {
+    classify_faultlog_kind(name).is_some()
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:@+".contains(&b))
+}
+
+pub(super) fn read_fault_log_full(
+    tc: &ToolchainSettings,
+    device: &str,
+    name: &str,
+) -> CoreResult<String> {
+    if !valid_log_name(name) || device.trim().is_empty() || device.starts_with('-') {
+        return Err(CoreError::InvalidInput("Invalid FaultLog target".into()));
+    }
+    let path = format!("{FAULTLOGGER_DIR}/{name}");
+    let out = hdc::exec_hdc_shell(&hdc::resolve_hdc(tc)?, device, &["cat", &path], false)?;
+    if out.trim().is_empty()
+        || out.trim_start().starts_with("cat:")
+        || out.trim_start().starts_with("[Fail]")
+    {
+        return Err(CoreError::ProcessFailed(format!(
+            "FaultLog {name}: {}",
+            out.trim()
+        )));
+    }
+    Ok(out)
+}
+
 /// 列举并拉取设备 `/data/log/faultlog/faultlogger` 中最近 `limit` 条 FaultLog 摘要。
 pub fn pull_fault_logs(
     toolchain: &ToolchainSettings,
@@ -1099,7 +1129,7 @@ pub fn pull_fault_logs(
     let mut results = Vec::new();
 
     for (file_name, kind) in entries.into_iter().take(limit) {
-        if file_name.contains('/') || file_name.contains("..") {
+        if !valid_log_name(&file_name) {
             continue;
         }
         let remote_path = format!("{FAULTLOGGER_DIR}/{file_name}");
