@@ -12,9 +12,13 @@ use crate::parser;
 use crate::runner::{
     CommandSpec, push_stream_line, run_streaming_command, toolchain_env_and_paths,
 };
-use crate::signing;
+use open_deveco_core::SigningProvider;
 
 impl BuildService for BuildRunner {
+    fn signing_provider(&self) -> Option<&dyn open_deveco_core::SigningProvider> {
+        Some(self)
+    }
+
     fn name(&self) -> &'static str {
         "build-runner(ohpm+hvigor+sign)"
     }
@@ -147,12 +151,27 @@ impl BuildService for BuildRunner {
         let hvigorw = Self::resolve_hvigorw(&req.workspace_root, &req.toolchain, &extra_path_dirs)
             .inspect_err(|err| log::error!("Build aborted: {err}"))?;
 
-        let (task, mode_arg) = match target {
-            BuildTarget::Hap => ("assembleHap", format!("{module}@default")),
-            BuildTarget::Hsp => ("assembleHsp", format!("{module}@default")),
-            BuildTarget::App => ("assembleApp", format!("{module}@default")),
+        let task = match target {
+            BuildTarget::Hap => "assembleHap",
+            BuildTarget::Hsp => "assembleHsp",
+            BuildTarget::App => "assembleApp",
         };
-
+        let module_target = if target == BuildTarget::App {
+            String::new()
+        } else {
+            crate::signing::module_target(&req.workspace_root, module, product)?
+        };
+        for name in [module, product, module_target.as_str()] {
+            if name.contains(['/', '\\', ':', '@']) || matches!(name, "." | "..") {
+                return Err(CoreError::InvalidInput(
+                    "Invalid Hvigor module, product or target name".into(),
+                ));
+            }
+        }
+        let config = req
+            .sign
+            .then(|| self.product_config(&req.workspace_root, product))
+            .transpose()?;
         let mut args = vec![
             task.to_owned(),
             "--mode".to_owned(),
@@ -163,11 +182,15 @@ impl BuildService for BuildRunner {
             },
             "-p".to_owned(),
             format!("product={product}"),
+            // This is a Hvigor config property, not an extra -p argument.
+            // Only hapsigner gets access to the user-local credentials.
+            "-c".to_owned(),
+            "properties.enableSignTask=false".to_owned(),
             "--no-daemon".to_owned(),
         ];
         if target != BuildTarget::App {
             args.push("-p".to_owned());
-            args.push(format!("module={mode_arg}"));
+            args.push(format!("module={module}@{module_target}"));
         }
 
         log::info!(
@@ -203,52 +226,52 @@ impl BuildService for BuildRunner {
             });
         }
 
-        let discovered = parser::discover_artifact(&req.workspace_root, module, product, target);
-        let artifact = match discovered {
-            Some(path) => {
+        let discovered = parser::find_artifact(
+            &req.workspace_root,
+            module,
+            product,
+            target,
+            Some(&module_target),
+        );
+        let artifact = match (discovered, config) {
+            (Some(path), cfg) => {
                 let already_signed = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("signed") && !n.contains("unsigned"));
-                if req.sign && !already_signed {
-                    match signing::sign_artifact(
-                        &req.workspace_root,
-                        &path,
-                        target,
-                        &req.toolchain,
-                        &self.stream_output,
-                        &self.cancel_flag,
-                    ) {
-                        Ok(signed_art) => Some(signed_art),
-                        Err(err) => {
-                            log::warn!(
-                                "Artifact signing failed, falling back to unsigned output: {err}"
-                            );
-                            push_stream_line(
-                                &self.stream_output,
-                                format!("[sign] Signing skipped/failed: {err}"),
-                            );
-                            Some(BuildArtifact {
-                                target,
-                                output_path: path,
-                                signed: false,
-                            })
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| name.ends_with("-signed"));
+                if let Some(cfg) = cfg {
+                    if already_signed {
+                        let expected =
+                            self.certificate(cfg.certpath.as_deref().ok_or_else(|| {
+                                CoreError::InvalidInput("Missing certpath".into())
+                            })?)?;
+                        if self.verify(&path)?.certificate.sha256 != expected.sha256 {
+                            return Err(CoreError::InvalidInput(
+                                "Unexpected product signer".into(),
+                            ));
                         }
+                        Some(BuildArtifact {
+                            target,
+                            output_path: path,
+                            signed: true,
+                        })
+                    } else {
+                        Some(self.sign_artifact(cfg, &path, target)?)
                     }
                 } else {
                     Some(BuildArtifact {
                         target,
+                        signed: already_signed && self.verify(&path).is_ok(),
                         output_path: path,
-                        signed: already_signed,
                     })
                 }
             }
-            None => {
-                log::warn!(
-                    "Build succeeded but no .{target:?} artifact was found under build/outputs"
-                );
-                None
+            (None, Some(_)) => {
+                return Err(CoreError::ProcessFailed(
+                    "No artifact for the selected product".into(),
+                ));
             }
+            (None, None) => None,
         };
 
         Ok(BuildReport {

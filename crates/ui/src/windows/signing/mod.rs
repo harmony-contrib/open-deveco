@@ -1,0 +1,571 @@
+//! Project Structure, Generate Key and CSR, and Upload Product.
+mod configs;
+mod keys;
+mod package;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use nsh_base::{button, theme};
+use nsh_core::{
+    desktop::WindowKind,
+    file_dialog::{FileFilter, OpenDialog},
+    prelude::*,
+};
+use open_deveco_core::{
+    CertificateInfo, CoreResult, SignatureVerification, SigningConfig, SigningProvider,
+    SigningSettings,
+};
+
+use super::{tool_window, window_title_bar};
+use crate::controls::{
+    field_frame, icon_button, inline_input, lucide_icon, menu_action, modal_backdrop, modal_shell,
+    popup_menu, primary_button, secondary_button,
+};
+use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
+use crate::services::app_services;
+use crate::store;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Closed,
+    Structure,
+    Wizard,
+    Upload,
+}
+
+#[derive(Default, Clone)]
+struct Session {
+    page: Page,
+    root: PathBuf,
+    draft: SigningSettings,
+    original: SigningSettings,
+    config: usize,
+    fields: BTreeMap<&'static str, String>,
+    adding: bool,
+    automatic: bool,
+    advanced: bool,
+    existing: bool,
+    step_two: bool,
+    cert: Option<CertificateInfo>,
+    report: Option<SignatureVerification>,
+    busy: bool,
+    message: String,
+    failed: bool,
+    id: u64,
+}
+
+impl Session {
+    fn field(&self, key: &str) -> String {
+        self.fields.get(key).cloned().unwrap_or_default()
+    }
+    fn product(&self) -> Option<&open_deveco_core::ProductSigning> {
+        self.draft
+            .products
+            .iter()
+            .find(|p| p.name == self.draft.selected_product)
+    }
+    fn bundle(&self) -> String {
+        self.product().map(|p| p.bundle.clone()).unwrap_or_default()
+    }
+    fn change_config(&mut self, index: usize) {
+        self.config = index;
+        self.message.clear();
+        self.cert = None;
+        self.automatic = self
+            .draft
+            .configs
+            .get(index)
+            .and_then(|c| c.key_alias.as_deref())
+            .is_some_and(|a| a.starts_with("agc:"));
+    }
+    fn select(&mut self, name: String) {
+        self.draft.selected_product = name;
+        let index = self
+            .draft
+            .configs
+            .iter()
+            .position(|c| self.product().and_then(|p| p.config.as_ref()) == Some(&c.name))
+            .unwrap_or(0);
+        self.change_config(index);
+    }
+    fn bind(&mut self, name: Option<String>) {
+        if let Some(p) = self
+            .draft
+            .products
+            .iter_mut()
+            .find(|p| p.name == self.draft.selected_product)
+        {
+            p.config = name;
+            if p.config.is_none() {
+                p.sign_on_build = false
+            }
+        }
+    }
+}
+
+fn state() -> Signal<Session> {
+    global::<Session>()
+}
+pub(crate) fn is_open() -> bool {
+    state().with(|s| s.page != Page::Closed)
+}
+fn busy() -> bool {
+    state().with(|s| s.busy)
+}
+pub(crate) fn close() {
+    let id = state().with_untracked(|s| s.id + 1);
+    state().set(Session {
+        id,
+        ..Default::default()
+    });
+}
+
+fn open(page: Page) {
+    if state().with_untracked(|s| s.page != Page::Closed) {
+        return;
+    }
+    let root = store::current_project_root();
+    state().update(|s| {
+        s.page = page;
+        s.root = root.clone();
+        s.fields.insert("signing.years", "25".into());
+    });
+    if page == Page::Structure {
+        let result = app_services()
+            .build
+            .signing_provider()
+            .map(|p| p.settings(&root));
+        match result {
+            Some(Ok(draft)) => {
+                let active = store::active_product();
+                state().update(|s| {
+                    let product = if draft.products.iter().any(|p| p.name == active) {
+                        active
+                    } else {
+                        draft.selected_product.clone()
+                    };
+                    s.original = draft.clone();
+                    s.draft = draft;
+                    s.select(product);
+                });
+            }
+            Some(Err(e)) => error(e.to_string()),
+            None => error(nsh_core::t!("signing.unavailable")),
+        }
+    }
+}
+pub(crate) fn open_structure() {
+    open(Page::Structure)
+}
+pub(crate) fn open_wizard() {
+    open(Page::Wizard)
+}
+pub(crate) fn open_upload() {
+    open(Page::Upload)
+}
+
+fn window(
+    page: Page,
+    id: &'static str,
+    title: &'static str,
+    size: (f32, f32),
+    glyph: Lucide,
+    content: fn() -> AnyElement,
+) -> impl IntoElement {
+    tool_window(
+        id,
+        WindowKind::Dialog,
+        size,
+        tr_string(title),
+        move || state().with(|s| s.page == page),
+        move |show| {
+            if !show && state().with_untracked(|s| s.page == page) {
+                close()
+            }
+        },
+        move || {
+            view()
+                .flex_1()
+                .w_full()
+                .h_full()
+                .flex_col()
+                .bg(|| theme().sidebar)
+                .relative()
+                .child(window_title_bar(glyph, tr(title), None))
+                .child(content())
+                .child(when(busy, || {
+                    modal_backdrop(secondary_button(tr("signing.working"), || {}).disabled(true))
+                }))
+        },
+    )
+}
+pub(crate) fn structure() -> impl IntoElement {
+    window(
+        Page::Structure,
+        "project-structure",
+        "signing.structure",
+        (980., 610.),
+        Lucide::FolderCog,
+        configs::body,
+    )
+}
+pub(crate) fn wizard() -> impl IntoElement {
+    window(
+        Page::Wizard,
+        "key-and-csr",
+        "signing.wizard",
+        (650., 398.),
+        Lucide::KeyRound,
+        keys::body,
+    )
+}
+pub(crate) fn upload() -> impl IntoElement {
+    window(
+        Page::Upload,
+        "upload-product",
+        "signing.upload",
+        (980., 627.),
+        Lucide::Upload,
+        package::body,
+    )
+}
+
+fn error(message: String) {
+    state().update(|s| {
+        s.message = message;
+        s.failed = true;
+    });
+}
+fn note(key: &'static str) {
+    state().update(|s| {
+        s.message = nsh_core::t!(key);
+        s.failed = false;
+    });
+}
+
+fn run<T: Send + 'static>(
+    task: impl FnOnce(&dyn SigningProvider) -> CoreResult<T> + Send + 'static,
+    finish: impl FnOnce(T) + 'static,
+) {
+    if busy() {
+        return;
+    }
+    let id = state().with_untracked(|s| s.id);
+    state().update(|s| {
+        s.busy = true;
+        s.message.clear();
+    });
+    let service = app_services().build;
+    let unavailable = nsh_core::t!("signing.unavailable");
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                service
+                    .signing_provider()
+                    .ok_or(unavailable)
+                    .and_then(|provider| task(provider).map_err(|e| e.to_string()))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v);
+            if state().with_untracked(|s| s.id != id) {
+                return;
+            }
+            state().update(|s| s.busy = false);
+            match result {
+                Ok(value) => finish(value),
+                Err(e) => error(e),
+            }
+        });
+    });
+}
+
+fn row() -> View {
+    view().flex_row().items_center().min_w(px(0.)).gap_2()
+}
+fn label(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(13.))
+        .text_color(|| theme().foreground)
+}
+fn link(key: &'static str, action: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .on_press(action)
+        .accessibility_label(tr(key))
+        .child(text(tr(key)).text_color(|| theme().ring).text_size(px(13.)))
+}
+fn check(
+    key: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    action: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .accessibility_label(tr(key))
+        .selected(selected)
+        .flex_row()
+        .gap_1p5()
+        .items_center()
+        .on_press(action)
+        .child(lucide_icon(
+            move || {
+                if selected() {
+                    Lucide::SquareCheck
+                } else {
+                    Lucide::Square
+                }
+            },
+            16.,
+            move || {
+                color(if selected() {
+                    theme().ring
+                } else {
+                    theme().muted_foreground
+                })
+            },
+        ))
+        .child(label(key))
+}
+
+fn footer() -> View {
+    row()
+        .w_full()
+        .flex_shrink_0()
+        .px_5()
+        .py_3()
+        .gap_3()
+        .border_t_1()
+        .border_color(|| theme().border)
+}
+fn status() -> impl IntoElement {
+    let message = || state().with(|s| SharedString::from(s.message.clone()));
+    text(message)
+        .flex_1()
+        .min_w(px(0.))
+        .truncate()
+        .text_size(px(12.))
+        .text_color(|| {
+            if state().with(|s| s.failed) {
+                theme().destructive
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .tooltip(nsh_base::tooltip().child(text(message).max_w(px(440.))))
+}
+fn cancel() -> impl IntoElement {
+    secondary_button(tr("modals.cancel"), close).min_w(px(82.))
+}
+fn form_row(key: &'static str, width: f32, body: impl IntoElement) -> View {
+    row()
+        .w_full()
+        .child(view().w(px(width)).flex_shrink_0().child(label(key)))
+        .child(view().flex_1().min_w(px(0.)).child(body))
+}
+fn field(
+    key: &'static str,
+    ext: &'static str,
+    secret: bool,
+    get: impl Fn() -> String + 'static,
+    set: impl Fn(String) + Copy + 'static,
+) -> View {
+    field_frame()
+        .w_full()
+        .child(
+            inline_input()
+                .flex_1()
+                .h(px(27.))
+                .text_size(px(13.))
+                .test_id(key)
+                .masked(secret)
+                .value(get)
+                .on_change(move |v: &str| set(v.into())),
+        )
+        .child((!ext.is_empty()).then(|| {
+            icon_button(
+                Lucide::FolderOpen,
+                tr("modals.browse"),
+                || false,
+                move || {
+                    let id = state().with_untracked(|s| s.id);
+                    spawn(async move {
+                        let dialog = if ext == "folder" {
+                            OpenDialog::folders()
+                        } else {
+                            OpenDialog::files().filter(FileFilter::new(ext, ext.split('|')))
+                        };
+                        match pick_paths(dialog.title(nsh_core::t!(key))).await {
+                            Ok(Some(paths)) => {
+                                if let Some(p) = paths.first()
+                                    && state().with_untracked(|s| s.id == id)
+                                {
+                                    set(p.display().to_string())
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => error(e.to_string()),
+                        }
+                    });
+                },
+            )
+        }))
+}
+fn input(key: &'static str, ext: &'static str, secret: bool) -> View {
+    field(
+        key,
+        ext,
+        secret,
+        move || state().with(|s| s.field(key)),
+        move |value| {
+            state().update(|s| {
+                s.fields.insert(key, value);
+                s.message.clear();
+                if key == "signing.package" {
+                    s.report = None
+                }
+            })
+        },
+    )
+}
+fn values(
+    key: &'static str,
+    options: impl Fn() -> Vec<String> + 'static,
+    selected: impl Fn() -> String + 'static,
+    choose: impl Fn(String) + Copy + 'static,
+) -> impl IntoElement {
+    popup_menu()
+        .trigger(
+            field_frame()
+                .w_full()
+                .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                .child(
+                    text(move || SharedString::from(selected()))
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(|| theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(dynamic(move || {
+            options()
+                .into_iter()
+                .map(|name| menu_action(name.clone(), move || choose(name.clone())).into_element())
+                .collect::<Vec<_>>()
+        }))
+}
+fn certificate_details(info: CertificateInfo) -> View {
+    view()
+        .flex_col()
+        .w_full()
+        .gap_1()
+        .child(
+            text(info.subject)
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+        .child(
+            text(format!(
+                "{}   {}",
+                nsh_core::t!("signing.until"),
+                info.valid_until
+            ))
+            .text_size(px(12.))
+            .text_color(move || {
+                if info.valid_now {
+                    theme().foreground
+                } else {
+                    theme().destructive
+                }
+            }),
+        )
+        .child(
+            text(format!(
+                "SHA-256\n{}",
+                info.sha256.replace(':', ":\u{200b}")
+            ))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        )
+}
+fn available() -> bool {
+    app_services()
+        .build
+        .signing_provider()
+        .is_some_and(|p| p.remote().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::LanguageOption;
+    use nsh_engine::{EngineConfig, Size};
+    use nsh_testing::Headless;
+    use open_deveco_core::ProductSigning;
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        view()
+            .w_full()
+            .flex_col()
+            .child(primary_button(tr("signing.wizard"), open_wizard))
+            .child(primary_button(tr("signing.structure"), || {
+                state().set(Session {
+                    page: Page::Structure,
+                    draft: SigningSettings {
+                        selected_product: "dev".into(),
+                        products: vec![ProductSigning {
+                            name: "dev".into(),
+                            bundle: "org.example.app".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }))
+            .child(wizard())
+            .child(structure())
+    }
+    #[test]
+    fn add_bind_and_remove_in_project_structure() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("项目结构")?;
+        app.press("项目结构")?;
+        app.wait_for("签名配置")?;
+        app.press("添加签名配置")?;
+        app.wait_for("org.example.app")?;
+        app.type_text("id:signing.name", "demo")?;
+        app.press("id:confirm-signing-config")?;
+        app.wait_for("demo")?;
+        app.press("构建时签名")?;
+        app.press("自动生成签名")?;
+        app.wait_for("申请签名")?;
+        app.press("移除签名配置")?;
+        app.wait_for("点击 + 添加签名配置。")?;
+        Ok(())
+    }
+
+    #[test]
+    fn wizard_switches_sources_and_expands_subject_fields() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1000.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("生成密钥和 CSR")?;
+        app.press("生成密钥和 CSR")?;
+        app.wait_for("确认密码")?;
+        app.press("选择已有密钥")?;
+        app.wait_for("密钥密码")?;
+        app.press("高级设置")?;
+        app.wait_for("有效期（年）")?;
+        Ok(())
+    }
+}

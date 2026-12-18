@@ -208,6 +208,16 @@ pub fn discover_artifact(
     product_name: &str,
     target: BuildTarget,
 ) -> Option<PathBuf> {
+    find_artifact(workspace_root, module_name, product_name, target, None)
+}
+
+pub(crate) fn find_artifact(
+    workspace_root: &Path,
+    module_name: &str,
+    product_name: &str,
+    target: BuildTarget,
+    module_target: Option<&str>,
+) -> Option<PathBuf> {
     let ext = match target {
         BuildTarget::Hap => "hap",
         BuildTarget::Hsp => "hsp",
@@ -229,24 +239,24 @@ pub fn discover_artifact(
     match target {
         BuildTarget::App => {
             candidate_dirs.push(workspace_root.join("build/outputs").join(clean_product));
-            candidate_dirs.push(workspace_root.join("build/outputs/default"));
         }
         BuildTarget::Hap | BuildTarget::Hsp => {
-            candidate_dirs.push(
-                workspace_root
-                    .join(clean_module)
-                    .join("build")
-                    .join(clean_product)
-                    .join("outputs")
-                    .join(clean_product),
-            );
-            candidate_dirs.push(
-                workspace_root
-                    .join(clean_module)
-                    .join("build")
-                    .join(clean_product)
-                    .join("outputs/default"),
-            );
+            let base = workspace_root
+                .join(clean_module)
+                .join("build")
+                .join(clean_product)
+                .join("outputs");
+            if let Some(name) = module_target {
+                candidate_dirs.push(base.join(name));
+                if name == "default" && clean_product != "default" {
+                    candidate_dirs.push(base.join(clean_product));
+                }
+            } else {
+                candidate_dirs.push(base.join(clean_product));
+                if clean_product != "default" {
+                    candidate_dirs.push(base.join("default"))
+                }
+            }
         }
     }
 
@@ -262,16 +272,17 @@ pub fn discover_artifact(
         }
     }
 
+    let prefer_unsigned = module_target.is_some();
     matches.sort_by_key(|p| {
         let name = p
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if name.contains("signed") && !name.contains("unsigned") {
-            0u8
-        } else if name.contains("unsigned") {
-            1u8
+        if name.contains("-signed.") {
+            u8::from(prefer_unsigned)
+        } else if name.contains("-unsigned.") {
+            u8::from(!prefer_unsigned)
         } else {
             2u8
         }

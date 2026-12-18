@@ -6,6 +6,7 @@
 pub mod device;
 pub mod ohpm;
 pub mod settings;
+pub(crate) mod signing;
 
 pub use device::device_window;
 pub use ohpm::ohpm_window;

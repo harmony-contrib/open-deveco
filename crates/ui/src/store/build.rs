@@ -7,12 +7,42 @@ use crate::services::app_services;
 
 use super::*;
 
+pub(crate) fn products() -> Vec<open_deveco_core::ProductSigning> {
+    state().with(|s| s.products.clone())
+}
+pub(crate) fn active_product() -> String {
+    state().with(|s| s.product.clone())
+}
+pub(crate) fn select_product(product: String) {
+    state().update(|s| s.product = product);
+}
+pub(crate) fn apply_signing(settings: &SigningSettings) {
+    state().update(|s| {
+        s.products = settings.products.clone();
+        s.product = settings.selected_product.clone();
+    });
+}
+pub(super) fn active_bundle(s: &IdeState) -> String {
+    s.products
+        .iter()
+        .find(|p| p.name == s.product && !p.bundle.is_empty())
+        .map(|p| p.bundle.clone())
+        .or_else(|| s.project.bundle_name.clone())
+        .unwrap_or_else(|| "com.opendeveco.sample".into())
+}
+
 pub fn selected_module_label() -> SharedString {
-    state().with(|s| s.selected_module.clone())
+    state().with(|s| {
+        if s.products.len() > 1 {
+            format!("{} · {}", active_module_name(&s.selected_module), s.product).into()
+        } else {
+            s.selected_module.clone()
+        }
+    })
 }
 
 pub(crate) fn run_action_label(key: &'static str) -> SharedString {
-    let selected = selected_module_label();
+    let selected = state().with(|s| s.selected_module.clone());
     let target = active_module_name(&selected);
     format!("{} ‘{target}’", nsh_core::t!(key)).into()
 }
@@ -179,6 +209,10 @@ pub fn trigger_build() {
         );
     });
 
+    let product_name = active_product();
+    let sign = products()
+        .iter()
+        .any(|p| p.name == product_name && p.sign_on_build);
     crate::plugins::build_started("build");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -186,9 +220,9 @@ pub fn trigger_build() {
         let req = BuildRequest {
             workspace_root: root,
             module_name,
-            product_name: "default".to_owned(),
+            product_name,
             target: Some(target),
-            sign: false,
+            sign,
             toolchain,
         };
         let report = services.build.run_build(&req).map_err(|e| e.to_string());
@@ -214,11 +248,7 @@ pub fn trigger_run() {
                 .find(|m| m.name == module_name)
                 .and_then(|m| m.abilities.first().cloned())
                 .unwrap_or_else(|| "EntryAbility".to_owned());
-            let bundle = s
-                .project
-                .bundle_name
-                .clone()
-                .unwrap_or_else(|| "com.opendeveco.sample".to_owned());
+            let bundle = active_bundle(s);
             (
                 s.build_busy,
                 s.project.root.clone(),
@@ -253,6 +283,7 @@ pub fn trigger_run() {
         );
     });
 
+    let product_name = active_product();
     crate::plugins::build_started("run");
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
@@ -261,7 +292,7 @@ pub fn trigger_run() {
         let req = BuildRequest {
             workspace_root: root,
             module_name: selected_module.clone(),
-            product_name: "default".to_owned(),
+            product_name,
             target: Some(target),
             sign: true,
             toolchain,

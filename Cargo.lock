@@ -5234,11 +5234,18 @@ dependencies = [
 name = "open-deveco-build"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "hapsigner",
  "json5",
  "log",
  "open-deveco-core",
+ "regex",
+ "ring",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+ "x509-cert",
 ]
 
 [[package]]

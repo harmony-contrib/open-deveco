@@ -7,18 +7,29 @@ use open_deveco_core::{CoreError, CoreResult, ToolchainSettings};
 use crate::runner::resolve_executable;
 
 /// 构建与签名流水线运行器。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct BuildRunner {
+    pub(super) remote: Option<Arc<dyn open_deveco_core::RemoteSigner>>,
+    #[cfg(test)]
+    pub(super) signing_dir: Option<PathBuf>,
     pub(super) stream_output: Arc<Mutex<Vec<String>>>,
     pub(super) cancel_flag: Arc<AtomicBool>,
 }
 
+impl std::fmt::Debug for BuildRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuildRunner").finish_non_exhaustive()
+    }
+}
+
 impl BuildRunner {
     pub fn new() -> Self {
-        Self {
-            stream_output: Arc::new(Mutex::new(Vec::new())),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
-        }
+        Self::default()
+    }
+
+    pub fn with_remote_signer(mut self, remote: Arc<dyn open_deveco_core::RemoteSigner>) -> Self {
+        self.remote = Some(remote);
+        self
     }
 
     pub(super) fn resolve_hvigorw(

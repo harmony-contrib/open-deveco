@@ -90,6 +90,7 @@ fn file(workspace: bool, document: bool) -> Item {
             Item::separator(),
             action_if(document, "menu.save_file", store::save_active_file).shortcut("mod+s"),
             action_if(document, "editor.close_tab", store::close_active_tab).shortcut("ctrl+f4"),
+            action("signing.structure", crate::windows::signing::open_structure),
             action("menu.back_welcome", store::back_to_welcome),
         ]);
     }
@@ -177,6 +178,9 @@ fn build_menu(busy: bool) -> Item {
         action_if(!busy, "menu.sync_project", store::trigger_sync),
         action_if(!busy, "menu.cycle_target", store::cycle_build_target),
         action_if(busy, "panels.build_cancel", store::cancel_active_build),
+        Item::separator(),
+        action("signing.wizard", crate::windows::signing::open_wizard),
+        action("signing.upload", crate::windows::signing::open_upload),
     ];
     let projects = store::native::projects();
     if !projects.is_empty() {
