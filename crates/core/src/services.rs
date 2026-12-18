@@ -12,9 +12,10 @@ use crate::model::{
     OhpmSearchResult, OutlineSymbol, PreviewInputEvent, PreviewRequest, PreviewSnapshot,
     PreviewState, PreviewUpdate, ProfileReport, ProfileSampleKind, ProjectInfo,
     ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfigurations,
-    SignatureHelp, SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint,
-    TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
-    WorkspaceSearchMatch, WorkspaceSymbol,
+    SdkDownloadProgress, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, SignatureHelp,
+    SignatureVerification, SigningConfig, SigningSettings, SourceBreakpoint, TextPosition,
+    TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch,
+    WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -737,6 +738,54 @@ pub trait LanguageToolchainService: Send + Sync {
     }
 }
 
+/// SDK Manager 抽象接口（由 `crates/project` 的 `sdk_manager` 实现）。
+pub trait SdkService: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// 扫描本地 `sdk_path` 下已安装的 API 版本与组件状态。
+    fn scan_installed_versions(&self, sdk_root: &Path) -> CoreResult<Vec<SdkInstalledVersion>>;
+
+    /// 拉取 OpenHarmony SDK 在线组件清单（支持自定义镜像源与 HTTP 代理）。
+    fn list_sdk_packages(
+        &self,
+        sdk_root: &Path,
+        mirror_url: Option<&str>,
+        proxy_url: Option<&str>,
+    ) -> CoreResult<Vec<SdkPackageInfo>>;
+
+    /// 下载、SHA-256 校验并安全解压指定组件包（支持断点续传与进度回调）。
+    fn install_sdk_packages(
+        &self,
+        sdk_root: &Path,
+        packages: &[SdkPackageInfo],
+        mirror_url: Option<&str>,
+        proxy_url: Option<&str>,
+        progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+        cancelled: &(dyn Fn() -> bool + Send + Sync),
+    ) -> CoreResult<Vec<SdkInstalledVersion>>;
+
+    /// 卸载指定 API 版本下的某个组件（或整个 API 版本目录）。
+    fn uninstall_sdk_package(
+        &self,
+        sdk_root: &Path,
+        api_version: &str,
+        component: Option<&str>,
+    ) -> CoreResult<()>;
+
+    /// 读取/保存 SDK Manager 配置（安装目录、镜像源、代理）。
+    fn load_sdk_manager_config(&self) -> CoreResult<SdkManagerConfig> {
+        Ok(SdkManagerConfig::default())
+    }
+    fn save_sdk_manager_config(&self, _config: &SdkManagerConfig) -> CoreResult<()> {
+        Ok(())
+    }
+
+    /// 取消当前正在进行的 SDK 任务（默认无操作）。
+    fn cancel_sdk_task(&self) -> CoreResult<()> {
+        Ok(())
+    }
+}
+
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
@@ -745,6 +794,7 @@ pub struct AppServices {
     pub lsp: Arc<dyn LspService>,
     pub syntax: Arc<dyn crate::SyntaxService>,
     pub project: Arc<dyn ProjectService>,
+    pub sdk: Arc<dyn SdkService>,
     pub build: Arc<dyn BuildService>,
     pub device: Arc<dyn DeviceService>,
     pub dap: Arc<dyn DapService>,

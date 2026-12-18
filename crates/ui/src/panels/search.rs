@@ -393,7 +393,8 @@ mod tests {
         LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
         OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
         ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-        TerminalService, ToolchainSettings,
+        SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService, TerminalService,
+        ToolchainSettings,
     };
 
     use super::*;
@@ -527,6 +528,37 @@ mod tests {
                 .take(limit)
                 .cloned()
                 .collect())
+        }
+    }
+
+    impl SdkService for SearchMockProject {
+        fn name(&self) -> &'static str {
+            "mock-sdk"
+        }
+        fn scan_installed_versions(&self, _: &Path) -> CoreResult<Vec<SdkInstalledVersion>> {
+            Ok(Vec::new())
+        }
+        fn list_sdk_packages(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> CoreResult<Vec<SdkPackageInfo>> {
+            Ok(Vec::new())
+        }
+        fn install_sdk_packages(
+            &self,
+            root: &Path,
+            _: &[SdkPackageInfo],
+            _: Option<&str>,
+            _: Option<&str>,
+            _: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+            _: &(dyn Fn() -> bool + Send + Sync),
+        ) -> CoreResult<Vec<SdkInstalledVersion>> {
+            self.scan_installed_versions(root)
+        }
+        fn uninstall_sdk_package(&self, _: &Path, _: &str, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
         }
     }
 
@@ -698,6 +730,7 @@ mod tests {
             syntax: Arc::new(open_deveco_core::NoSyntax),
             lsp: mock.clone(),
             project: mock.clone(),
+            sdk: mock.clone(),
             build: mock.clone(),
             device: mock.clone(),
             dap: mock.clone(),

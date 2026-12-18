@@ -6,10 +6,11 @@ use crate::store::{self, SettingsPage};
 use nsh_base::{button, theme};
 use nsh_core::{LineHeight, prelude::*};
 
-const PAGES: [SettingsPage; 4] = [
+const PAGES: [SettingsPage; 5] = [
     SettingsPage::Appearance,
     SettingsPage::Plugins,
     SettingsPage::Toolchains,
+    SettingsPage::Sdk,
     SettingsPage::Logging,
 ];
 
@@ -18,6 +19,7 @@ fn label(page: SettingsPage) -> &'static str {
         SettingsPage::Appearance => "settings.appearance",
         SettingsPage::Plugins => "plugins.title",
         SettingsPage::Toolchains => "welcome.toolchain_title",
+        SettingsPage::Sdk => "settings.sdk_manager",
         SettingsPage::Logging => "settings.logging",
     }
 }
@@ -41,6 +43,7 @@ fn matches_page(page: SettingsPage, query: &str) -> bool {
         SettingsPage::Toolchains => {
             "sdk node.js arkdown java_home hdc toolchain rust ohpm-rs stage previewbuild".to_owned()
         }
+        SettingsPage::Sdk => "sdk manager api download mirror proxy install".to_owned(),
         SettingsPage::Logging => format!(
             "log debug info error warning {}",
             nsh_core::t!("welcome.log_level_title")
@@ -55,6 +58,7 @@ fn item(page: SettingsPage) -> impl IntoElement {
         SettingsPage::Appearance => Lucide::Palette,
         SettingsPage::Plugins => Lucide::Puzzle,
         SettingsPage::Toolchains => Lucide::Wrench,
+        SettingsPage::Sdk => Lucide::Package,
         SettingsPage::Logging => Lucide::FileText,
     };
     let tint = move || {

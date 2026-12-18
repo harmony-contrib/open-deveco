@@ -10,8 +10,9 @@ use open_deveco_core::{
     BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
     DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
     LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, SignatureHelp,
-    SourceBreakpoint, ToolchainSettings, WorkspaceSymbol,
+    ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
+    SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint, ToolchainSettings,
+    WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -31,6 +32,7 @@ mod ohpm;
 mod plugin;
 mod project;
 mod requests;
+mod sdk;
 mod settings;
 pub(crate) mod terminal;
 mod tools;
@@ -43,11 +45,12 @@ pub use execution::*;
 pub(crate) use lsp::refactor;
 pub use lsp::*;
 pub use ohpm::*;
-#[cfg(test)]
-pub(crate) use plugin::seed_plugin_editor;
 pub(crate) use plugin::{plugin_file, split_file_index};
+#[cfg(test)]
+pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
 pub use project::*;
 pub(crate) use requests::{cancel_annotations, request_annotations};
+pub use sdk::*;
 pub use settings::*;
 pub(crate) use tools::{
     cancel_tool, coverage_decorations, discover_tests, has_report, launch_tool, report_panel,
@@ -365,6 +368,15 @@ pub(super) struct IdeState {
     show_clone_repo_modal: bool,
     local_history_modal: Option<(usize, String)>,
     preview_revision: u64,
+    sdk_packages: Vec<SdkPackageInfo>,
+    sdk_installed: Vec<SdkInstalledVersion>,
+    sdk_selected: Vec<String>,
+    sdk_progress: Option<SdkDownloadProgress>,
+    sdk_busy: bool,
+    sdk_notice: Option<SharedString>,
+    sdk_mirror_url: String,
+    sdk_proxy_url: String,
+    sdk_active_version: Option<String>,
     preview_watched: bool,
 }
 
@@ -454,7 +466,9 @@ impl Default for IdeState {
             || toolchain.hvigorw_path.is_none()
             || toolchain.hdc_path.is_none()
             || toolchain.node_path.is_none()
-            || toolchain.java_home.is_none())
+            || toolchain.java_home.is_none()
+            || toolchain.ndk_path.is_none()
+            || toolchain.previewer_path.is_none())
             && let Ok(detected) = services.project.detect_toolchain_settings()
         {
             if toolchain.sdk_path.is_none() {
@@ -477,6 +491,12 @@ impl Default for IdeState {
             }
             if toolchain.java_home.is_none() {
                 toolchain.java_home = detected.java_home;
+            }
+            if toolchain.ndk_path.is_none() {
+                toolchain.ndk_path = detected.ndk_path;
+            }
+            if toolchain.previewer_path.is_none() {
+                toolchain.previewer_path = detected.previewer_path;
             }
         }
         services.device.configure_toolchain(&toolchain);
@@ -626,6 +646,15 @@ impl Default for IdeState {
             show_clone_repo_modal: false,
             local_history_modal: None,
             preview_revision: 0,
+            sdk_packages: Vec::new(),
+            sdk_installed: Vec::new(),
+            sdk_selected: Vec::new(),
+            sdk_progress: None,
+            sdk_busy: false,
+            sdk_notice: None,
+            sdk_mirror_url: String::new(),
+            sdk_proxy_url: String::new(),
+            sdk_active_version: None,
             preview_watched: false,
         }
     }

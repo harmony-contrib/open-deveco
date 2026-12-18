@@ -159,3 +159,25 @@ fn empty_and_failed_exclusive_semantic_providers_preserve_lower_priority_tokens(
     assert!(tokens.iter().any(|t| t.scope == "variable.overlay"));
     assert!(tokens.iter().any(|t| t.scope == "keyword"));
 }
+
+#[test]
+fn arkts_incremental_import_edit_refreshes_tokens() {
+    let service = SyntaxManager::default();
+    let before = "import { common } from \"@kit.AbilityKit\";\nimport { KeyboardAvoidMode } from \"@kit.ArkUI\";\n";
+    let after = "import { common } from \"@kit.AbilityKit\";\nimport { AbilityResult } from '@ohos.app.ability.common';\nimport { KeyboardAvoidMode } from \"@kit.ArkUI\";\n";
+    let first = service.highlight("arkts", before).unwrap();
+    assert!(first.iter().any(|s| &before[s.range.clone()] == "import"));
+    let second = service.highlight("arkts", after).unwrap();
+    assert!(
+        second
+            .iter()
+            .any(|s| &after[s.range.clone()] == "AbilityResult"),
+        "new import line missing tokens: {second:?}"
+    );
+    assert!(
+        second
+            .iter()
+            .any(|s| &after[s.range.clone()] == "import" && s.scope.contains("keyword")),
+        "{second:?}"
+    );
+}

@@ -72,6 +72,8 @@ pub struct ToolchainSettings {
     pub hdc_path: Option<String>,
     pub node_path: Option<String>,
     pub java_home: Option<String>,
+    pub ndk_path: Option<String>,
+    pub previewer_path: Option<String>,
 }
 
 /// 持久化在本地数据库中的最近项目记录。
@@ -262,6 +264,138 @@ pub struct OhpmSearchResult {
     pub page: u32,
     pub pages: usize,
     pub rows: Vec<OhpmRegistryPackage>,
+}
+
+/// OpenHarmony SDK 组件类别（对应 DevEco Studio SDK Manager 分组）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SdkComponentKind {
+    Ets,
+    Js,
+    Native,
+    Toolchains,
+    Previewer,
+    Cangjie,
+    /// 官方镜像发布的整包 SDK（包含 Ets/Js/Native/Toolchains/Previewer 全部组件）。
+    Bundle,
+}
+
+impl SdkComponentKind {
+    pub const ALL: [Self; 6] = [
+        Self::Ets,
+        Self::Js,
+        Self::Native,
+        Self::Toolchains,
+        Self::Previewer,
+        Self::Cangjie,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Ets => "ets",
+            Self::Js => "js",
+            Self::Native => "native",
+            Self::Toolchains => "toolchains",
+            Self::Previewer => "previewer",
+            Self::Cangjie => "cangjie",
+            Self::Bundle => "bundle",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ets => "ArkTS (ets)",
+            Self::Js => "JS",
+            Self::Native => "Native (NDK)",
+            Self::Toolchains => "Toolchains",
+            Self::Previewer => "Previewer",
+            Self::Cangjie => "Cangjie",
+            Self::Bundle => "OpenHarmony SDK (all components)",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "ets" | "arkts" => Some(Self::Ets),
+            "js" => Some(Self::Js),
+            "native" | "ndk" => Some(Self::Native),
+            "toolchains" | "toolchain" => Some(Self::Toolchains),
+            "previewer" => Some(Self::Previewer),
+            "cangjie" => Some(Self::Cangjie),
+            "bundle" | "sdk" | "full" => Some(Self::Bundle),
+            _ => None,
+        }
+    }
+}
+
+/// 在线 SDK 清单中的单个组件包。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkPackageInfo {
+    pub api_version: String,
+    pub component: SdkComponentKind,
+    pub name: String,
+    pub version: String,
+    pub platform: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub url: String,
+    pub installed: bool,
+    pub installed_path: Option<PathBuf>,
+    pub disk_size_bytes: u64,
+}
+
+/// SDK 下载/校验/解压阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdkDownloadStage {
+    Queued,
+    Downloading,
+    Verifying,
+    Extracting,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl SdkDownloadStage {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Downloading => "downloading",
+            Self::Verifying => "verifying",
+            Self::Extracting => "extracting",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// SDK 任务实时进度（由后端回调上报）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkDownloadProgress {
+    pub package_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub stage: SdkDownloadStage,
+    pub message: Option<String>,
+}
+
+/// 已安装到本机的 SDK API 版本目录与组件状态。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkInstalledVersion {
+    pub api_version: String,
+    pub root: PathBuf,
+    pub components: Vec<SdkComponentKind>,
+    pub disk_size_bytes: u64,
+}
+
+/// SDK 管理器持久化配置（安装根目录、镜像源与代理）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SdkManagerConfig {
+    pub install_dir: Option<String>,
+    pub mirror_url: Option<String>,
+    pub proxy_url: Option<String>,
+    /// 当前选中的已安装 API 版本（用于工具链/HDC/NDK/Previewer 路径切换）。
+    pub active_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

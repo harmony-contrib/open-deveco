@@ -181,6 +181,8 @@ impl ProjectDb {
                 "toolchain.hdc_path" => settings.hdc_path = clean,
                 "toolchain.node_path" => settings.node_path = clean,
                 "toolchain.java_home" => settings.java_home = clean,
+                "toolchain.ndk_path" => settings.ndk_path = clean,
+                "toolchain.previewer_path" => settings.previewer_path = clean,
                 _ => {}
             }
         }
@@ -201,6 +203,8 @@ impl ProjectDb {
             ("toolchain.hdc_path", &settings.hdc_path),
             ("toolchain.node_path", &settings.node_path),
             ("toolchain.java_home", &settings.java_home),
+            ("toolchain.ndk_path", &settings.ndk_path),
+            ("toolchain.previewer_path", &settings.previewer_path),
         ];
         for (key, value) in pairs {
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
@@ -226,7 +230,15 @@ impl ProjectDb {
         Ok(())
     }
 
-    pub(crate) fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
+    pub fn load_setting_pub(&self, key: &str) -> CoreResult<Option<String>> {
+        self.load_setting(key)
+    }
+
+    pub fn save_setting_pub(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
+        self.save_setting(key, value)
+    }
+
+    fn load_setting(&self, key: &str) -> CoreResult<Option<String>> {
         let conn = self.open_conn()?;
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
@@ -247,7 +259,7 @@ impl ProjectDb {
         Ok(None)
     }
 
-    pub(crate) fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
+    fn save_setting(&self, key: &str, value: Option<&str>) -> CoreResult<()> {
         let conn = self.open_conn()?;
         match value.map(str::trim).filter(|v| !v.is_empty()) {
             Some(v) => {

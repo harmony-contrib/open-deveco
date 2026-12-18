@@ -116,6 +116,7 @@ fn root_content() -> impl IntoElement {
 mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
+    use std::sync::Arc;
 
     use super::*;
 
@@ -256,30 +257,67 @@ mod tests {
             .language(move || Some(SharedString::from("typescript")))
     }
 
+    #[component]
+    fn TypingHighlightProbe() -> impl IntoElement {
+        let mut services = crate::services::app_services();
+        services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(
+            services.plugins.clone(),
+        ));
+        crate::services::set_app_services(services);
+        crate::highlighter::register_ide_languages();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor_arkts(
+            "import { common } from \"@kit.AbilityKit\";\nimport { KeyboardAvoidMode } from \"@kit.ArkUI\";\n",
+        );
+        view().size_full().child(crate::editor::editor_pane())
+    }
+
     #[test]
-    fn typescript_dts_uses_syntax_highlighting() -> Result<(), String> {
+    fn editor_highlights_newly_typed_import_line() -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
             viewport: Size::new(Points(800.0), Points(400.0)),
-            ..EngineConfig::new(Root::of::<TypeScriptEditorProbe>())
+            ..EngineConfig::new(Root::of::<TypingHighlightProbe>())
         })
         .map_err(|e| e.to_string())?;
-        app.wait_for("text:/AsyncCallback/")
+        app.wait_for("text:/KeyboardAvoidMode/")
             .map_err(|e| e.to_string())?;
-        let mut highlighted = false;
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(30));
+        let editor_label = "label:代码编辑器";
+        app.type_text(editor_label, "").map_err(|e| e.to_string())?;
+        app.press_key("ctrl+home").map_err(|e| e.to_string())?;
+        let inserted = "import { AbilityResult } from '@ohos.app.ability.common';\n";
+        for ch in inserted.chars() {
+            let mut buf = [0u8; 4];
+            app.type_text(editor_label, ch.encode_utf8(&mut buf))
+                .map_err(|e| e.to_string())?;
+        }
+        app.wait_for("text:/AbilityResult/")
+            .map_err(|e| e.to_string())?;
+        let mut result = String::new();
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
             app.settle();
-            if let (Ok(keyword), Ok(title)) = (
-                app.screen().span_style("text:import"),
-                app.screen().span_style("text:AsyncCallback"),
-            ) && keyword.color != title.color
+            let new_import = app.screen().span_style("text:import >> nth=0");
+            let old_import = app.screen().span_style("text:import >> nth=1");
+            let symbol = app.screen().span_style("text:AbilityResult");
+            let reference = app.screen().span_style("text:KeyboardAvoidMode");
+            if let (Ok(new_import), Ok(old_import), Ok(symbol), Ok(reference)) =
+                (new_import, old_import, symbol, reference)
             {
-                highlighted = true;
-                break;
+                result = format!(
+                    "new_import={:?} old_import={:?} symbol={:?} reference={:?}",
+                    new_import.color, old_import.color, symbol.color, reference.color
+                );
+                if new_import.color == old_import.color
+                    && symbol.color == reference.color
+                    && new_import.color != symbol.color
+                {
+                    return Ok(());
+                }
             }
         }
-        assert!(highlighted, "typescript tokens should have distinct colors");
-        Ok(())
+        Err(format!("newly typed line not highlighted: {result}"))
     }
 
     #[test]

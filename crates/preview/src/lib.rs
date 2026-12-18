@@ -188,6 +188,32 @@ impl ArkPreviewService {
         } else {
             [rich_names, lite_names]
         };
+        if let Some(explicit) = toolchain
+            .previewer_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let path = Path::new(explicit);
+            if path.is_file() {
+                return Some(path.to_path_buf());
+            }
+            if path.is_dir() {
+                for names in order {
+                    for name in names {
+                        let candidate = path.join(name);
+                        for candidate in [
+                            candidate.with_extension(std::env::consts::EXE_EXTENSION),
+                            candidate,
+                        ] {
+                            if candidate.is_file() {
+                                return Some(candidate);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for names in order {
             for dir in &candidate_dirs {
                 for name in names {

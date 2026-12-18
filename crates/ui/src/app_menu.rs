@@ -415,6 +415,7 @@ pub(crate) fn install() {
                 );
             }
             let mut tools = vec![
+                action("menu.sdk_manager", store::open_sdk_settings),
                 action("menu.sdk_settings", store::open_toolchain_settings),
                 action("plugins.title", plugins::open_manager),
                 action("menu.open_device_manager", store::open_device_window),

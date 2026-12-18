@@ -401,6 +401,7 @@ fn open_folders(paths: Vec<PathBuf>) {
     });
     native::prepare(false);
     super::lsp::update_plugin_inventory();
+    super::sdk::refresh_sdk_installed();
 }
 
 type FolderTree = (Vec<ProjectTreeNode>, Vec<FileEntry>, HashSet<SharedString>);

@@ -9,18 +9,58 @@ use open_deveco_core::ToolchainSettings;
 pub fn detect_toolchain_settings() -> ToolchainSettings {
     let sdk_path = detect_sdk_path();
     let java_home = detect_java_home();
+    detect_toolchain_with_sdk(sdk_path, java_home)
+}
 
+fn detect_toolchain_with_sdk(
+    sdk_path: Option<String>,
+    java_home: Option<String>,
+) -> ToolchainSettings {
     let mut extra_bins = Vec::new();
+    let mut ndk_path = None;
+    let mut previewer_path = None;
+    let mut hdc_path = None;
     if let Some(sdk) = sdk_path.as_deref() {
-        let sdk_dir = Path::new(sdk);
-        extra_bins.push(sdk_dir.join("toolchains"));
-        extra_bins.push(
-            sdk_dir
-                .join("default")
-                .join("openharmony")
-                .join("toolchains"),
-        );
-        extra_bins.push(sdk_dir.join("default").join("hms").join("toolchains"));
+        let sdk_root = Path::new(sdk);
+        let roots = sdk_version_roots(sdk_root);
+        for root in &roots {
+            for dir in [
+                root.join("toolchains"),
+                root.join("default").join("openharmony").join("toolchains"),
+                root.join("default").join("hms").join("toolchains"),
+            ] {
+                extra_bins.push(dir);
+            }
+        }
+        if extra_bins.is_empty() {
+            extra_bins.push(sdk_root.join("toolchains"));
+            extra_bins.push(
+                sdk_root
+                    .join("default")
+                    .join("openharmony")
+                    .join("toolchains"),
+            );
+            extra_bins.push(sdk_root.join("default").join("hms").join("toolchains"));
+        }
+        hdc_path = roots
+            .iter()
+            .find_map(|root| find_executable(&["hdc", "hdc.exe"], &[root.join("toolchains")]));
+        ndk_path = roots.iter().find_map(|root| {
+            [root.join("native"), root.join("default/openharmony/native")]
+                .into_iter()
+                .find(|dir| dir.is_dir())
+                .map(|dir| dir.display().to_string())
+        });
+        previewer_path = roots.iter().find_map(|root| {
+            [
+                root.join("previewer"),
+                root.join("previewer/common/bin"),
+                root.join("ide/tools/previewer"),
+            ]
+            .into_iter()
+            .find(|dir| dir.is_dir())
+            .map(|dir| dir.display().to_string())
+        });
     }
     if let Some(java) = java_home.as_deref() {
         extra_bins.push(Path::new(java).join("bin"));
@@ -45,11 +85,65 @@ pub fn detect_toolchain_settings() -> ToolchainSettings {
             &extra_bins,
         ),
         hvigorw_path: find_executable(&["hvigorw", "hvigorw.bat"], &extra_bins),
-        hdc_path: find_executable(&["hdc", "hdc.exe"], &extra_bins),
+        hdc_path: hdc_path.or_else(|| find_executable(&["hdc", "hdc.exe"], &extra_bins)),
         node_path: find_executable(&["node", "node.exe"], &extra_bins),
         java_home,
+        ndk_path,
+        previewer_path,
         ..Default::default()
     }
+}
+
+/// 收集 SDK 根目录下所有可能的版本根，按 API 版本从高到低排序（首选最新版本）。
+fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let has_direct_components = ["toolchains", "native", "previewer", "ets"]
+        .iter()
+        .any(|rel| sdk_root.join(rel).exists());
+    if has_direct_components {
+        roots.push(sdk_root.to_path_buf());
+    }
+    for base in [
+        sdk_root.to_path_buf(),
+        sdk_root.join("default").join("openharmony"),
+        sdk_root.join("default").join("hms"),
+        sdk_root.join("openharmony"),
+        sdk_root.join("default"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with("api") {
+                roots.push(path);
+            }
+        }
+    }
+    roots.sort_by(|a, b| api_level(b).cmp(&api_level(a)).then_with(|| b.cmp(a)));
+    roots.dedup();
+    if !roots.contains(&sdk_root.to_path_buf()) && !roots.is_empty() {
+        roots.push(sdk_root.to_path_buf());
+    }
+    roots
+}
+
+fn api_level(path: &Path) -> u32 {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| {
+            let digits: String = name
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            digits.parse().unwrap_or(0)
+        })
+        .unwrap_or(0)
 }
 
 fn detect_sdk_path() -> Option<String> {
@@ -140,4 +234,51 @@ fn check_dir(dir: &Path, names: &[&str]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_versioned_sdk_hdc_ndk_and_previewer_paths() {
+        let root =
+            std::env::temp_dir().join(format!("open_deveco_toolchain_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for api in ["API12", "API14"] {
+            std::fs::create_dir_all(root.join(api).join("toolchains")).unwrap();
+            std::fs::write(root.join(api).join("toolchains").join("hdc"), b"hdc").unwrap();
+            std::fs::create_dir_all(root.join(api).join("native")).unwrap();
+            std::fs::create_dir_all(root.join(api).join("previewer")).unwrap();
+        }
+        let settings = detect_toolchain_with_sdk(Some(root.display().to_string()), None);
+        assert!(
+            settings
+                .hdc_path
+                .as_deref()
+                .unwrap_or_default()
+                .contains("API14/toolchains/hdc"),
+            "{:?}",
+            settings.hdc_path
+        );
+        assert!(
+            settings
+                .ndk_path
+                .as_deref()
+                .unwrap_or_default()
+                .ends_with("API14/native"),
+            "{:?}",
+            settings.ndk_path
+        );
+        assert!(
+            settings
+                .previewer_path
+                .as_deref()
+                .unwrap_or_default()
+                .ends_with("API14/previewer"),
+            "{:?}",
+            settings.previewer_path
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

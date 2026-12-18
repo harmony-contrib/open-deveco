@@ -22,3 +22,4 @@ base64.workspace = true
 [dev-dependencies]
 nsh-engine.workspace = true
 nsh-testing.workspace = true
+open-deveco-syntax.workspace = true
