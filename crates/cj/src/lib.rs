@@ -3,9 +3,12 @@
 //! 负责探测 `CANGJIE_HOME`、`cjc`、`cjpm`、`cjfmt` 与 `LSPServer`，
 //! 识别工程内 `cjpm.toml`、`*.cj` 及 HarmonyOS `@Interop` 互操作工程骨架。
 
+use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
+use open_deveco_toolchain as tools;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use open_deveco_core::{
     CoreError, CoreResult, LanguageId, LanguageToolchainReport, LanguageToolchainService,
@@ -22,13 +25,6 @@ impl CangjieManager {
     }
 
     pub fn cangjie_home(toolchain: &ToolchainSettings) -> Option<PathBuf> {
-        if let Some(env_home) = env::var_os("CANGJIE_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-        {
-            return Some(env_home);
-        }
         if let Some(sdk) = toolchain
             .sdk_path
             .as_deref()
@@ -46,6 +42,13 @@ impl CangjieManager {
                 }
             }
         }
+        if let Some(env_home) = env::var_os("CANGJIE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+        {
+            return Some(env_home);
+        }
         None
     }
 
@@ -54,7 +57,7 @@ impl CangjieManager {
             for sub in [base.join("bin"), base.join("tools/bin"), base.to_path_buf()] {
                 for name in names {
                     let p = sub.join(name);
-                    if p.is_file() {
+                    if p.is_absolute() && p.is_file() {
                         return Some(p);
                     }
                 }
@@ -64,7 +67,7 @@ impl CangjieManager {
             for dir in env::split_paths(&path_var) {
                 for name in names {
                     let p = dir.join(name);
-                    if p.is_file() {
+                    if p.is_absolute() && p.is_file() {
                         return Some(p);
                     }
                 }
@@ -75,28 +78,7 @@ impl CangjieManager {
 
     /// 在工作区中检索 `cjpm.toml` 与典型仓颉配置文件（用于工程识别与构建预览）。
     pub fn discover_cangjie_manifests(workspace_root: &Path) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        for rel in [
-            "cjpm.toml",
-            "entry/cjpm.toml",
-            "entry/src/main/cangjie/cjpm.toml",
-        ] {
-            let p = workspace_root.join(rel);
-            if p.is_file() {
-                found.push(p);
-            }
-        }
-        if found.is_empty()
-            && let Ok(entries) = fs::read_dir(workspace_root)
-        {
-            for entry in entries.flatten() {
-                let sub = entry.path().join("cjpm.toml");
-                if sub.is_file() {
-                    found.push(sub);
-                }
-            }
-        }
-        found
+        tools::discover(workspace_root, false, |name| name == "cjpm.toml")
     }
 }
 
@@ -142,6 +124,22 @@ impl LanguageToolchainService for CangjieManager {
         let project_files = workspace_root
             .map(Self::discover_cangjie_manifests)
             .unwrap_or_default();
+        let packages = project_files
+            .iter()
+            .filter_map(|p| {
+                let root = p.parent()?;
+                match manifest(root) {
+                    Ok(data) => Some(
+                        data.get("package")
+                            .and_then(|p| p.get("name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("workspace")
+                            .to_owned(),
+                    ),
+                    Err(e) => Some(e.to_string()),
+                }
+            })
+            .collect::<Vec<_>>();
         let available = cjc.is_some() || cjpm.is_some();
         log::info!(
             "Detected Cangjie toolchain (available={}, manifests={})",
@@ -158,25 +156,161 @@ impl LanguageToolchainService for CangjieManager {
             package_manager_path: cjpm,
             lsp_server_path: lsp,
             project_files,
-            notes: "Supports Cangjie cjc/cjpm, cjfmt, LSPServer and HarmonyOS @Interop bridge"
-                .to_owned(),
+            notes: format!(
+                "cjc/cjpm, cjfmt, LSPServer, @Interop[ArkTS] {}",
+                packages.join(", ")
+            ),
         }
     }
 
     fn build_command_preview(
         &self,
-        workspace_root: &Path,
-        toolchain: &ToolchainSettings,
+        _: &Path,
+        settings: &ToolchainSettings,
     ) -> CoreResult<Vec<String>> {
-        let report = self.detect_toolchain(Some(workspace_root), toolchain);
-        let Some(cjpm) = report.package_manager_path else {
-            return Err(CoreError::ProcessFailed(
-                "cjpm executable not found (configure CANGJIE_HOME or add cjc/cjpm to PATH)"
-                    .to_owned(),
-            ));
-        };
-        Ok(vec![cjpm.display().to_string(), "build".to_owned()])
+        Ok(vec![cjpm(settings)?.display().to_string(), "build".into()])
     }
+
+    fn run(
+        &self,
+        action: LanguageBuildAction,
+        job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        let manifest = manifest(job.root)?;
+        if action == LanguageBuildAction::Build {
+            for file in self.detect_bindings(job.root)? {
+                (job.output)(format!("[@Interop[ArkTS]] {}", file.display()));
+            }
+        }
+        let mut cmd = Command::new(cjpm(job.toolchain)?);
+        cmd.arg(match action {
+            LanguageBuildAction::Build => "build",
+            LanguageBuildAction::Clean => "clean",
+            LanguageBuildAction::Test => "test",
+        });
+        if let Some(home) = Self::cangjie_home(job.toolchain) {
+            cmd.env("CANGJIE_HOME", home);
+        }
+        if let Some(name) = manifest
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(|v| v.as_str())
+        {
+            (job.output)(format!("[cjpm] {name}"));
+        }
+        let mut messages = tools::CompilerMessages::default();
+        let mut report = LanguageBuildReport::default();
+        let root = job.root;
+        report.success = tools::stream(&mut cmd, job, |line| {
+            if let Some(d) = messages.parse(root, line) {
+                report.diagnostics.push(d);
+            }
+        })?;
+        if report.success && action == LanguageBuildAction::Build {
+            report.artifacts = tools::discover(root, true, |name| {
+                name.ends_with(".so") || name.ends_with(".d.ts")
+            });
+        }
+        Ok(report)
+    }
+
+    fn detect_bindings(&self, root: &Path) -> CoreResult<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for path in tools::discover(root, false, |name| name.ends_with(".cj")) {
+            let text = fs::read_to_string(&path).map_err(tools::failure)?;
+            if has_interop(&text) {
+                files.push(path);
+            }
+        }
+        Ok(files)
+    }
+
+    fn format_file(
+        &self,
+        path: &Path,
+        content: &str,
+        settings: &ToolchainSettings,
+    ) -> CoreResult<String> {
+        let home = Self::cangjie_home(settings);
+        let bin = Self::resolve_tool(home.as_deref(), &["cjfmt", "cjfmt.exe"])
+            .ok_or(CoreError::NotImplemented("cjfmt"))?;
+        let tmp = tempfile::tempdir().map_err(tools::failure)?;
+        let input = tmp.path().join("input.cj");
+        let output = tmp.path().join("output.cj");
+        fs::write(&input, content).map_err(tools::failure)?;
+        let mut cmd = Command::new(bin);
+        if let Some(home) = home {
+            cmd.env("CANGJIE_HOME", home);
+        }
+        cmd.current_dir(path.parent().unwrap_or(tmp.path()))
+            .arg("-f")
+            .arg(input)
+            .arg("-o")
+            .arg(&output);
+        tools::format(&mut cmd, "")?;
+        let formatted = fs::read_to_string(output).map_err(tools::failure)?;
+        if !content.trim().is_empty() && formatted.trim().is_empty() {
+            return Err(tools::failure("cjfmt returned empty output"));
+        }
+        Ok(formatted)
+    }
+}
+
+fn manifest(root: &Path) -> CoreResult<toml::Table> {
+    let file = root.join("cjpm.toml");
+    let text = fs::read_to_string(&file)
+        .map_err(|e| tools::failure(format!("{}: {e}", file.display())))?;
+    let data = toml::from_str::<toml::Table>(&text)
+        .map_err(|e| CoreError::InvalidInput(format!("{}: {e}", file.display())))?;
+    if !data.contains_key("package") && !data.contains_key("workspace") {
+        return Err(CoreError::InvalidInput(format!(
+            "{}: missing [package] or [workspace]",
+            file.display()
+        )));
+    }
+    Ok(data)
+}
+
+fn cjpm(settings: &ToolchainSettings) -> CoreResult<PathBuf> {
+    CangjieManager::resolve_tool(
+        CangjieManager::cangjie_home(settings).as_deref(),
+        &["cjpm", "cjpm.exe"],
+    )
+    .ok_or_else(|| tools::failure("cjpm not found in CANGJIE_HOME or PATH"))
+}
+
+fn has_interop(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    let mut depth = 0;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '/' if chars.next_if_eq(&'*').is_some() => depth += 1,
+            '*' if depth > 0 && chars.next_if_eq(&'/').is_some() => depth -= 1,
+            _ if depth > 0 => (),
+            '/' if chars.next_if_eq(&'/').is_some() => {
+                chars.by_ref().find(|c| *c == '\n');
+            }
+            '"' | '\'' => {
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == ch {
+                        break;
+                    }
+                }
+            }
+            '@' if chars
+                .clone()
+                .filter(|c| !c.is_whitespace())
+                .take(14)
+                .eq("Interop[ArkTS]".chars()) =>
+            {
+                return true;
+            }
+            _ => (),
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -206,5 +340,85 @@ mod tests {
         assert_eq!(report.project_files, vec![cj_dir.join("cjpm.toml")]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn interop_ignores_comments_and_strings() {
+        assert!(has_interop("@Interop [ ArkTS ] public func demo() {}"));
+        assert!(!has_interop(
+            "// @Interop[ArkTS]\n/* @Interop[ArkTS] */ let x = \"@Interop[ArkTS]\""
+        ));
+        let mut parser = tools::CompilerMessages::default();
+        let root = Path::new("sample");
+        parser.parse(root, "error: expected identifier");
+        let d = parser.parse(root, "  ==> src/main.cj:12:7:").unwrap();
+        assert_eq!(
+            (d.line, d.column, d.message.as_str()),
+            (12, 7, "expected identifier")
+        );
+        assert_eq!(d.file, root.join("src/main.cj"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cjpm_actions_and_formatting_use_the_selected_sdk() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bin = root.join("cangjie/bin");
+        fs::create_dir_all(&bin).unwrap();
+        for (name, script) in [
+            (
+                "cjpm",
+                "echo \"$1\"; if [ \"$1\" = build ]; then echo 'main.cj:3:4: error: bad type' >&2; exit 1; fi",
+            ),
+            (
+                "cjfmt",
+                "test \"$1\" = -f && test \"$3\" = -o && tr a-z A-Z < \"$2\" > \"$4\"",
+            ),
+        ] {
+            let file = bin.join(name);
+            fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let settings = ToolchainSettings {
+            sdk_path: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        let src = root.join("main.cj");
+        fs::write(&src, "@Interop[ArkTS]").unwrap();
+        fs::write(root.join("cjpm.toml"), "[package]\nname='demo'").unwrap();
+        assert_eq!(
+            CangjieManager.detect_bindings(root).unwrap(),
+            std::slice::from_ref(&src)
+        );
+        let mut lines = Vec::new();
+        let mut job = LanguageBuildRequest {
+            root,
+            toolchain: &settings,
+            cancel: &Default::default(),
+            output: &mut |line| lines.push(line),
+        };
+        let report = CangjieManager.run_build(&mut job).unwrap();
+        assert!(!report.success);
+        assert_eq!(report.diagnostics[0].file, src);
+        assert!(CangjieManager.run_clean(&mut job).unwrap().success);
+        assert!(
+            CangjieManager
+                .run(LanguageBuildAction::Test, &mut job)
+                .unwrap()
+                .success
+        );
+        assert!(
+            ["build", "clean", "test"]
+                .iter()
+                .all(|a| lines.iter().any(|l| l == a))
+        );
+        assert_eq!(
+            CangjieManager
+                .format_file(&src, "draft", &settings)
+                .unwrap(),
+            "DRAFT"
+        );
+        assert_eq!(fs::read_to_string(src).unwrap(), "@Interop[ArkTS]");
     }
 }

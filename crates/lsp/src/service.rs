@@ -20,6 +20,10 @@ impl LspService for LspManager {
         self.configure_backends(Some(workspace_root), toolchain);
     }
 
+    fn prepare_native(&self, root: &Path, languages: &[LanguageId], reload_cpp: bool) {
+        self.prepare_backends(root, languages, reload_cpp);
+    }
+
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
         self.sync_document(path, language, content);
         Ok(())
@@ -37,6 +41,20 @@ impl LspService for LspManager {
 
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String> {
         let route = self.dispatch(path, content);
+        if route.local_enabled()
+            && let Some(tool) = self.toolchains.get(&route.kind)
+        {
+            let settings = self
+                .sidecars
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .clone();
+            match tool.format_file(path, content, &settings) {
+                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
+                result => return result,
+            }
+        }
         if let Some(result) = route.first(
             Method::Format,
             |c| c.format(path, content, 4),
@@ -50,6 +68,11 @@ impl LspService for LspManager {
         match route.kind {
             LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
             LanguageId::Json5 => json5_validator::format_json5(content),
+            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
+                Err(CoreError::NotImplemented(
+                    "install rustfmt, clang-format or cjfmt for this language",
+                ))
+            }
             language => oxc_engine::format_source_code(path, language, content),
         }
     }

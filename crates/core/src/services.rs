@@ -5,7 +5,8 @@ use crate::error::CoreResult;
 use crate::model::{
     BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
     DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DeviceInfo, Diagnostic,
-    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint, LanguageId,
+    FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
+    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
     PreviewSnapshot, PreviewState, ProfileReport, ProfileSampleKind, ProjectInfo,
@@ -18,6 +19,9 @@ use crate::model::{
 pub trait LspService: Send + Sync {
     fn name(&self) -> &'static str;
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
+    /// Warm enabled native servers for detected project manifests. After a
+    /// CMake/Hvigor build, reload the compilation database and live buffers.
+    fn prepare_native(&self, _root: &Path, _languages: &[LanguageId], _reload_cpp: bool) {}
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()>;
     fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
         self.open_document(path, language, content)
@@ -526,6 +530,39 @@ pub trait LanguageToolchainService: Send + Sync {
         workspace_root: &Path,
         toolchain: &ToolchainSettings,
     ) -> CoreResult<Vec<String>>;
+
+    /// Called on a worker. Nonzero exits still return the compiler's diagnostics.
+    fn run(
+        &self,
+        _action: LanguageBuildAction,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("native build"))
+    }
+    fn run_build(&self, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+        self.run(LanguageBuildAction::Build, job)
+    }
+    fn run_clean(&self, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+        self.run(LanguageBuildAction::Clean, job)
+    }
+    fn detect_bindings(&self, _root: &Path) -> CoreResult<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+    fn generate_bindings(
+        &self,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("binding generation"))
+    }
+    /// Format the unsaved buffer. Never rewrite the source file.
+    fn format_file(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _settings: &ToolchainSettings,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("native formatter"))
+    }
 }
 
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。

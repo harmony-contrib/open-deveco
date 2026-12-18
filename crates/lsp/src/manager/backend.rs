@@ -29,6 +29,7 @@ impl Backend {
         root: PathBuf,
         settings: ToolchainSettings,
         arkts: Option<(PathBuf, Option<PathBuf>)>,
+        tool: Option<Arc<dyn open_deveco_core::LanguageToolchainService>>,
     ) -> Arc<Self> {
         let server = Arc::new(Self::default());
         let weak = Arc::downgrade(&server);
@@ -38,8 +39,11 @@ impl Backend {
                 Adapter::Arkts => jsonrpc::start_arkts(&root, &settings, arkts, &cancelled),
                 Adapter::Formatter => crate::oxk::start(&root, &settings, "format"),
                 Adapter::Linter => crate::oxk::start(&root, &settings, "lint"),
-                Adapter::Clangd => jsonrpc::find_clangd_binary(&settings)
-                    .map(|(bin, args)| LspClient::start("clangd", &bin, &args, &root)),
+                Adapter::Clangd | Adapter::Rust | Adapter::Cangjie => {
+                    let report =
+                        tool.map(|service| service.detect_toolchain(Some(&root), &settings));
+                    jsonrpc::start_native(route, &root, &settings, report, &cancelled)
+                }
             };
             let Some(server) = weak.upgrade() else {
                 return;

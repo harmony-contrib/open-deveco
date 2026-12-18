@@ -1,23 +1,9 @@
-# 模块文档：`open-deveco-cpp`（`crates/cpp`）
+# C/C++ NDK 子工程
 
-- **路径**：[../crates/cpp/](../crates/cpp/)
-- **定位**：实现 `LanguageToolchainService`（`LanguageId::Cpp`），负责 OpenHarmony / HarmonyOS Native NDK（`clang++`、`cmake`、`clangd`、`lldb-dap`）探测、`CMakeLists.txt` 识别与 `compile_commands.json` 索引。
-- **关键依赖**：`open-deveco-core`、`log`。
+[CppNdkManager](../crates/cpp/src/lib.rs) 检索 SDK 内的 `native`、`OHOS_NDK_HOME` 与系统 `PATH`。选择目标 `CMakeLists.txt` 后在其所在目录执行以下步骤。
 
----
+1. 以 `cmake -S <源码目录> -B <源码目录>/build/ohos-cpp -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 配置工程。存在 NDK 时传入其 `ohos.toolchain.cmake`、`arm64-v8a` 和可用的 Ninja。没有 NDK 时使用系统 CMake 的默认工具链。
+2. 执行 `cmake --build <构建目录>`，清理时追加 `--target clean`。配置失败会停止后续编译。Clang 诊断保留文件、行列和严重性，输出面板列出编译数据库及动态库。
+3. [clangd](module-lsp.md) 启动时查找工程内的编译数据库，包括 Hvigor 的 `.cxx` 和独立构建目录，选取最近修改的一份。构建后刷新服务并重放缓冲区。打开工程本身不会执行 CMake。
 
-## 1. 文件结构
-
-| 文件 | 职责 |
-| :--- | :--- |
-| [../crates/cpp/Cargo.toml](../crates/cpp/Cargo.toml) | 独立 Crate 清单，仅依赖 `open-deveco-core` 与 `log` |
-| [../crates/cpp/src/lib.rs](../crates/cpp/src/lib.rs) | `CppNdkManager` 实现 `LanguageToolchainService`、`ndk_root` / `discover_cpp_files` 探测与带 `ohos.toolchain.cmake` 的 CMake 构建命令预览 |
-
----
-
-## 2. 核心能力与后续扩展
-
-- **工具链探测**：检索配置 SDK 下的 `native/`（`llvm/bin`、`build-tools/cmake/bin`）、`OHOS_NDK_HOME` 与 `PATH` 中的 `clang++`、`cmake`、`clangd`。
-- **工程识别**：定位 `CMakeLists.txt`、`entry/src/main/cpp/CMakeLists.txt` 及 `.cxx/.../compile_commands.json`，为 `crates/lsp` 的 `clangd` Sidecar 与 `crates/dap` 的 `lldb-dap` Native 调试提供构建元数据。
-- **后续扩展**：可增加自动触发 CMake 生成 `compile_commands.json`、ABI 目标切换（`arm64-v8a` / `armeabi-v7a` / `x86_64`）与 Native 符号导出分析。
-- **独立测试命令**：`cargo test --offline -p open-deveco-cpp -j 1`
+格式化通过 `clang-format --assume-filename=<源文件路径>` 读取编辑器文本，以源文件路径选择风格。

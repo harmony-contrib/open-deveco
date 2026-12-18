@@ -131,7 +131,7 @@ pub(super) fn validate_provider(language: &Language, builtin: bool) -> Result<()
         && (!builtin
             || !matches!(
                 language.adapter.as_str(),
-                "arkts-lsp" | "oxk-format" | "oxk-lint" | "clangd"
+                "arkts-lsp" | "oxk-format" | "oxk-lint" | "clangd" | "rust-analyzer" | "LSPServer"
             )
             || language.server
             || !language.providers.is_empty()

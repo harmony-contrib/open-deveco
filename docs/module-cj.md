@@ -1,23 +1,7 @@
-# 模块文档：`open-deveco-cj`（`crates/cj`）
+# 仓颉子工程
 
-- **路径**：[../crates/cj/](../crates/cj/)
-- **定位**：实现 `LanguageToolchainService`（`LanguageId::Cangjie`），负责仓颉（Cangjie）SDK / 工具链（`cjc`、`cjpm`、`cjfmt`、`LSPServer`）探测、工程清单识别与 HarmonyOS ArkTS `@Interop` / `ohos.ark_interop` 互操作工程适配。
-- **关键依赖**：`open-deveco-core`、`log`。
+[CangjieManager](../crates/cj/src/lib.rs) 在配置的 SDK、`CANGJIE_HOME` 和系统 `PATH` 中检索 `cjc`、`cjpm`、`cjfmt` 和 `LSPServer`。可执行文件分别位于 `bin`、`tools/bin` 或工具链根目录。配置的 SDK 根目录会通过子进程的 `CANGJIE_HOME` 传给工具与服务。语言服务由 [LSP 模块](module-lsp.md) 托管。
 
----
+从构建菜单选择目标 `cjpm.toml`，即可在对应目录执行 `cjpm build`、`cjpm test` 或 `cjpm clean`。执行前解析 TOML，识别 `[package]` 与 `[workspace]`，报告清单错误。构建日志列出包含 `@Interop[ArkTS]` 的仓颉源文件，忽略注释和普通字符串。绑定识别是词法检查，实际产物由项目工具链生成。编译诊断支持单行位置和带 `==>` 的多行定位。
 
-## 1. 文件结构
-
-| 文件 | 职责 |
-| :--- | :--- |
-| [../crates/cj/Cargo.toml](../crates/cj/Cargo.toml) | 独立 Crate 清单，仅依赖 `open-deveco-core` 与 `log` |
-| [../crates/cj/src/lib.rs](../crates/cj/src/lib.rs) | `CangjieManager` 实现 `LanguageToolchainService`、`cangjie_home` / `discover_cangjie_manifests` 探测与 `cjpm build` 命令预览 |
-
----
-
-## 2. 核心能力与后续扩展
-
-- **工具链探测**：按 `CANGJIE_HOME`、SDK 配置路径及系统 `PATH` 自动检索 `cjc`、`cjpm`、`LSPServer`。
-- **工程清单检索**：识别根目录、`entry/cjpm.toml`、`entry/src/main/cangjie/cjpm.toml` 及子模块中的 `cjpm.toml`。
-- **后续扩展**：可在此模块内继续接入 `cjfmt` 源码格式化、仓颉 `LSPServer` Sidecar 启动与 `.d.ts` `@Interop` 绑定检查，并与 `crates/lsp` 通过 `crates/core` 协作。
-- **独立测试命令**：`cargo test --offline -p open-deveco-cj -j 1`
+格式化把当前缓冲区写入单独的临时目录，使用 [cjfmt 单文件模式](https://docs.cangjie-lang.cn/cjnative/tools/source_zh_cn/tools/cjfmt_manual.html) 的 `-f input.cj -o output.cj`，结果只回写编辑器。

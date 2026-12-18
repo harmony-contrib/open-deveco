@@ -171,6 +171,27 @@ fn view_menu() -> Item {
     )
 }
 
+fn build_menu(busy: bool) -> Item {
+    let mut items = vec![
+        action_if(!busy, "menu.build_target", store::trigger_build),
+        action_if(!busy, "menu.sync_project", store::trigger_sync),
+        action_if(!busy, "menu.cycle_target", store::cycle_build_target),
+        action_if(busy, "panels.build_cancel", store::cancel_active_build),
+    ];
+    let projects = store::native::projects();
+    if !projects.is_empty() {
+        items.push(Item::separator());
+    }
+    for project in projects {
+        let entries = project.actions().map(|(action, key)| {
+            let target = project.clone();
+            action_if(!busy, key, move || store::native::start(&target, action))
+        });
+        items.push(Item::submenu(project.label.to_string(), entries));
+    }
+    menu("menu.build", items)
+}
+
 fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     let mut refactorings = vec![
         action_if(
@@ -222,15 +243,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             ],
         ),
         menu("menu.refactor", refactorings),
-        menu(
-            "menu.build",
-            [
-                action_if(!busy, "menu.build_target", store::trigger_build),
-                action_if(!busy, "menu.sync_project", store::trigger_sync),
-                action_if(!busy, "menu.cycle_target", store::cycle_build_target),
-                action_if(busy, "panels.build_cancel", store::cancel_active_build),
-            ],
-        ),
+        build_menu(busy),
         menu(
             "menu.run",
             [
@@ -281,6 +294,7 @@ pub(crate) fn install() {
             store::build_busy(),
             store::split_mode().is_some(),
             store::selected_module_label(),
+            store::native::projects(),
             workspace && store::refactor::available(),
             workspace && plugins::vcs::commit_available(),
             store::other_recent_projects(),
@@ -288,7 +302,7 @@ pub(crate) fn install() {
         )
     });
     effect(move || {
-        let (_, workspace, document, busy, split, _, refactor, git, _, blocked) = context.get();
+        let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
             // window actions continue to target the focused child.

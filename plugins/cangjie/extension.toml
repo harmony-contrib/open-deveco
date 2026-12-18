@@ -1,0 +1,17 @@
+id = "open-deveco.cangjie"
+name = "Cangjie Language Services"
+description = "Code intelligence and formatting for Cangjie."
+names = { zh-CN = "Cangjie 语言服务", zh-TW = "Cangjie 語言服務", ru = "Языковые службы Cangjie" }
+descriptions = { zh-CN = "Cangjie 代码补全、导航和格式化。", zh-TW = "Cangjie 程式碼補全、導覽和格式化。", ru = "Дополнение кода, навигация и форматирование для Cangjie." }
+version = "1.0.0"
+schema_version = 1
+api_version = "^1.5"
+permissions = []
+
+[[languages]]
+id = "open-deveco.cangjie.native"
+name = "LSPServer"
+targets = ["cangjie"]
+priority = 0
+adapter = "LSPServer"
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]

@@ -24,8 +24,9 @@ pub use lsp::{
     WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
-    GitCommitEntry, LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind,
-    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
-    OutlineSymbol, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, ToolchainSettings, WorkspaceSearchMatch,
+    GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+    LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, NewProjectConfig,
+    OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
+    ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
+    ToolchainSettings, WorkspaceSearchMatch,
 };

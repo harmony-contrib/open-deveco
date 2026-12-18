@@ -330,7 +330,7 @@ fn scaffold_template_files(
             write_template_file(
                 root,
                 "entry/src/main/ets/pages/Index.ets",
-                "// Build native/ with `ohrs build` to generate the OpenHarmony .so library\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Rust OHOS Native';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                "// Build native/ with `ohpm-rs build` to generate the OpenHarmony .so library\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Rust OHOS Native';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
             )?;
         }
         ProjectTemplateKind::CangjieInterop => {

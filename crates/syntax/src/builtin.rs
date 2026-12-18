@@ -13,6 +13,8 @@ pub const LANGUAGES: &[&str] = &[
     "c",
     "cpp",
     "rust",
+    "cangjie",
+    "cmake",
     "json",
     "json5",
     "python",
@@ -25,6 +27,9 @@ pub const LANGUAGES: &[&str] = &[
 ];
 
 pub fn for_path(path: &Path) -> Option<&'static str> {
+    if path.ends_with("CMakeLists.txt") {
+        return Some("cmake");
+    }
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "ets" => "arkts",
@@ -35,6 +40,8 @@ pub fn for_path(path: &Path) -> Option<&'static str> {
             "c" => "c",
             "h" | "hpp" | "hh" | "hxx" | "cc" | "cpp" | "cxx" | "inl" => "cpp",
             "rs" => "rust",
+            "cj" => "cangjie",
+            "cmake" => "cmake",
             "json" => "json",
             "json5" | "jsonc" => "json5",
             "py" | "pyi" | "pyw" => "python",

@@ -191,6 +191,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.sync_project"), store::trigger_sync).into_element(),
                 menu_action(tr("menu.build_target"), store::trigger_build).into_element(),
                 menu_action(tr("menu.cycle_target"), store::cycle_build_target).into_element(),
+                native_actions(),
                 crate::plugins::main_menu("menu.build"),
             ],
         ),
@@ -721,6 +722,29 @@ fn device_menu(available: Memo<f32>) -> impl IntoElement {
     )
 }
 
+fn native_actions() -> AnyElement {
+    dynamic(|| {
+        let projects = store::native::projects();
+        let mut items = Vec::new();
+        if !projects.is_empty() {
+            items.push(menu_divider().into_element());
+        }
+        for project in projects {
+            let entries = project.actions().map(|(action, key)| {
+                let target = project.clone();
+                menu_action(tr(key), move || store::native::start(&target, action))
+                    .disabled(store::build_busy())
+                    .into_element()
+            });
+            items.push(
+                context_submenu(Some(Lucide::Hammer), project.label.clone(), entries)
+                    .into_element(),
+            );
+        }
+        items
+    })
+}
+
 fn module_config_menu() -> impl IntoElement {
     let mut items: Vec<AnyElement> = store::module_choices()
         .into_iter()
@@ -746,6 +770,7 @@ fn module_config_menu() -> impl IntoElement {
         )
         .into_element(),
     );
+    items.push(native_actions());
     config_menu(
         Lucide::Blocks,
         store::selected_module_label,

@@ -21,7 +21,7 @@
 
 ## 1. 已完成基线（Phase 0 ~ Phase 6）
 
-以下核心能力已按模块化原则落地并验证通过（详见 [docs/README.md](./docs/README.md)）：
+各模块已实现的核心能力见 [文档索引](./docs/README.md)。
 
 - **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义原有 12 个后端服务（`ProjectService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **NSH 0.10.0 UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
@@ -77,7 +77,7 @@
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - **全文检索**：`scanner::search_workspace_text` + 左侧 `Search` 面板（大小写敏感、后台线程检索、点击定位）。
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
-   - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。剩余工作和验收场景见 [DevEco 实机对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
+   - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：
    - 5 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`）与欢迎页「新建项目」/最近项目清理。
    - OHPM 独立桌面窗口支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
@@ -112,7 +112,8 @@
    - 基于 `hapsigner::ExternalSigner` 接入 AGC 自动签名与多 Target App Pack 打包；
    - 基于 `harmony-contrib/ohos-qemu` 实现本地 OpenHarmony 模拟器镜像下载、创建、启停管理与设备文件浏览器（Device File Explorer）。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
-   - 将 `crates/cj`、`crates/rs`、`crates/cpp` 从工具链探测骨架推进至完整 LSP、构建任务与 ArkTS ↔ Native/Cangjie 跨语言混合调试；
+   - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
+   - [ ] 实现 ArkTS 与 Native、仓颉跨语言混合调试。
    - [GitHub Actions](.github/workflows/ci.yml) 已为 PR 和 `main` 推送启用全仓格式检查及 Windows / macOS / Linux 三端 Clippy 检查。
    - [#21](https://github.com/harmony-contrib/open-deveco/issues/21) 继续跟踪三端无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）和安装包发布。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。

@@ -10,6 +10,14 @@ use crate::icons::Lucide;
 use crate::store;
 
 pub fn logs_panel() -> impl IntoElement {
+    let log = element_ref();
+    let following = signal(true);
+    let busy = computed(store::build_busy);
+    effect(move || {
+        if busy.get() {
+            following.set(true)
+        }
+    });
     view()
         .flex_1()
         .w_full()
@@ -39,21 +47,43 @@ pub fn logs_panel() -> impl IntoElement {
                 ))
                 .child(super::hide_tool()),
         )
-        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-            view().w_full().p_3().flex_col().gap_1().child(each(
-                move || {
-                    store::output_logs()
-                        .into_iter()
-                        .enumerate()
-                        .collect::<Vec<_>>()
-                },
-                |(idx, _)| *idx,
-                |item, _| {
-                    text(move || item.get().1)
-                        .text_size(px(12.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground)
-                },
-            )),
-        ))
+        .child(
+            scroll()
+                .element_ref(&log)
+                .on_scroll(move |event: &nsh_core::element::ScrollEvent| {
+                    following.set(
+                        event.offset.y + event.size.height + px(4.0) >= event.content_size.height,
+                    );
+                })
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .child(
+                    view()
+                        .on_layout(move |_: &Bounds<Points>| {
+                            if following.get_untracked() {
+                                log.scroll_to_end(false);
+                            }
+                        })
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .gap_1()
+                        .child(each(
+                            move || {
+                                store::output_logs()
+                                    .into_iter()
+                                    .enumerate()
+                                    .collect::<Vec<_>>()
+                            },
+                            |(idx, _)| *idx,
+                            |item, _| {
+                                text(move || item.get().1)
+                                    .text_size(px(12.5))
+                                    .line_height(LineHeight::Normal)
+                                    .text_color(move || theme().muted_foreground)
+                            },
+                        )),
+                ),
+        )
 }

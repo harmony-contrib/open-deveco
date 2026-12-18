@@ -2046,7 +2046,7 @@ mod tests {
         app.press("元服务")?;
         app.wait_for("Atomic Service (元服务)")?;
         app.press("应用")?;
-        app.press("Rust Native (ohrs)")?;
+        app.press("Rust Native (ohpm-rs)")?;
         app.press("下一步")?;
         app.wait_for("配置项目")?;
         app.press("上一步")?;

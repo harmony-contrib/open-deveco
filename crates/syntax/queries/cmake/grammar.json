@@ -1,0 +1,12 @@
+{
+  "patterns": [
+    {"name":"comment.block","begin":"#\\[\\[","end":"\\]\\]"},
+    {"name":"comment.line","match":"#.*"},
+    {"name":"string","begin":"\"","end":"\"","patterns":[{"name":"escape","match":"\\\\."},{"name":"variable","match":"\\$\\{[^}]+\\}"}]},
+    {"name":"variable","match":"\\$\\{[^}]+\\}"},
+    {"name":"keyword","match":"(?i)\\b(if|elseif|else|endif|foreach|endforeach|while|endwhile|function|endfunction|macro|endmacro|return|break|continue)\\b"},
+    {"name":"constant","match":"\\b[A-Z][A-Z_0-9]+\\b"},
+    {"name":"function","match":"[a-zA-Z_]\\w*(?=\\s*\\()"},
+    {"name":"number","match":"\\b[0-9]+(?:\\.[0-9]+)*\\b"}
+  ]
+}

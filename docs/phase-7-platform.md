@@ -31,7 +31,7 @@
 | 多提供者 | 启用 Demo Tools，在 `.ets` 里触发 `demoGreeting` 补全，然后分别停用示例和内置 ArkTS | 第三方与内置补全可以共存，停用仅撤销该插件的能力，Tree-sitter 高亮保留 |
 | 宿主 API | 在临时工程的 `demo-tools/input/sample.demo` 写入文本，创建空的 `demo-tools/output`，运行报告命令 | 显示工程和模块摘要，只能新建 `report.txt`。再次运行保留原文件并报错 |
 | 编辑器扩展 | 打开包含函数和 TODO 的 `.demo`，再打开含函数的 `.demots` | 行内提示、行号栏标记、装饰和结构选择可用，运行入口按语法树列出函数，停用后移除 |
-| 独立语法与原生语言服务 | 运行 [Tree Notes](module-syntax.md) 和 [ArkTS 服务](arkts-server.md)的集成测试 | 17 种内置语言模式、Wasm 语法及折叠、大纲、注入，OHOS OXC + tsrs、oxk、clangd |
+| 独立语法与原生语言服务 | 运行 [Tree Notes](module-syntax.md) 和 [ArkTS 服务](arkts-server.md)的集成测试 | 17 种 Tree-sitter 模式、仓颉与 CMake 词法高亮、Wasm 语法及折叠、大纲、注入，OHOS OXC + tsrs、oxk、clangd、rust-analyzer 与 LSPServer |
 | 语言、片段和解析 | 安装 Demo Tools，打开 `sample.demo` 和 `sample.demolite`，检查高亮、补全、诊断和大纲 | Wasm 语言回调和独立重构入口、外部 LSP、内置语法、TextMate JSON 规则子集、标准 JSON 片段 |
 | 可写 PSI 和重构 | 启用新版 Demo Tools，在 `.demots` 的 `return price * quantity` 选中 `price * quantity`，从代码菜单提取局部函数。将光标放在顶层函数名上预览重命名，确认后撤销和重做 | [节点变换和跨文件事务](module-plugin-sdk.md#api-16-的节点级重构)。更改只进编辑缓冲区，冲突或过期拒绝整批 |
 | 测试覆盖率 | 将 [示例输入](../examples/plugins/demo-tools/fixtures/sample.demo) 放在项目的 `demo-tools/input/sample.demo`。选择 Demo Tools 的覆盖率操作，筛选未覆盖文件并点击跳转 | [行、函数、分支统计](module-plugin.md#测试覆盖率)，支持 Wasm、JSON 和 LCOV。改动后重新运行 |

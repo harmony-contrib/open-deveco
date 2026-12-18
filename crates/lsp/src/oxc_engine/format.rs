@@ -2,8 +2,6 @@ use open_deveco_core::{CoreError, CoreResult, LanguageId};
 use oxc_allocator::Allocator;
 use oxc_formatter::{JsFormatOptions, QuoteStyle, Semicolons};
 
-use super::text::strip_simple_strings;
-
 /// Use the OHOS formatter for ArkTS and the JS/TS family, including comments.
 pub fn format_source_code(
     path: &std::path::Path,
@@ -30,44 +28,7 @@ pub fn format_source_code(
             .map_err(|error| CoreError::Internal(error.to_string()));
     }
 
-    Ok(format_brace_indented(content, 2))
-}
-
-fn format_brace_indented(content: &str, indent_width: usize) -> String {
-    let mut out = Vec::new();
-    let mut depth: usize = 0;
-
-    for raw in content.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            if out.last().is_some_and(|l: &String| !l.is_empty()) {
-                out.push(String::new());
-            }
-            continue;
-        }
-
-        let leading_closes = trimmed
-            .chars()
-            .take_while(|&c| c == '}' || c == ')' || c == ']')
-            .count();
-        let line_depth = depth.saturating_sub(leading_closes);
-        let indent = " ".repeat(line_depth * indent_width);
-        out.push(format!("{indent}{trimmed}"));
-
-        let code = strip_simple_strings(trimmed);
-        let opens = code.chars().filter(|&c| c == '{').count();
-        let closes = code.chars().filter(|&c| c == '}').count();
-        depth = depth.saturating_add(opens).saturating_sub(closes);
-    }
-
-    while out.last().is_some_and(|l| l.is_empty()) {
-        out.pop();
-    }
-    let mut joined = out.join("\n");
-    if !joined.is_empty() {
-        joined.push('\n');
-    }
-    joined
+    Err(CoreError::NotImplemented("non-script formatter"))
 }
 
 #[cfg(test)]

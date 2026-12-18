@@ -110,7 +110,16 @@ impl SyntaxManager {
         registered: Option<(&Language, u64)>,
     ) -> Result<Parser, String> {
         let Some((entry, generation)) = registered else {
-            return Engine::native(language, &Default::default()).map(Parser::Native);
+            let grammar = match language {
+                "cangjie" => include_str!("../queries/cangjie/grammar.json"),
+                "cmake" => include_str!("../queries/cmake/grammar.json"),
+                _ => return Engine::native(language, &Default::default()).map(Parser::Native),
+            };
+            return textmate::Grammar::compile(&Language {
+                grammar_source: grammar.into(),
+                ..Default::default()
+            })
+            .map(Parser::TextMate);
         };
         if !entry.grammar_wasm.is_empty() {
             let path = self
