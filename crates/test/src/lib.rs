@@ -294,13 +294,8 @@ fn build_args(req: &TestRunRequest, plan: &Plan<'_>) -> CoreResult<Vec<String>> 
         TestKind::LocalTest => module
             .targets
             .iter()
-            .find(|t| {
-                t.as_str() != "ohosTest"
-                    && module.target_products.get(*t).is_none_or(|products| {
-                        products.is_empty() || products.contains(&req.product)
-                    })
-            })
-            .map_or("default", String::as_str),
+            .find(|target| target.name != "ohosTest" && target.applies_to(&req.product))
+            .map_or("default", |target| target.name.as_str()),
     };
     Ok(vec![
         "--mode".into(),

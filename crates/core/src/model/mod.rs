@@ -41,10 +41,12 @@ pub use lsp::{
     WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
-    GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
-    LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, NewProjectConfig,
+    AbilityKind, GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+    LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, ModuleTargetInfo,
+    ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage, OhpmSearchResult,
-    OutlineSymbol, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
-    SdkManagerConfig, SdkPackageInfo, ToolchainSettings, WorkspaceSearchMatch,
+    OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
+    RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
+    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
+    WorkspaceSearchMatch,
 };

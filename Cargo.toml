@@ -10,6 +10,7 @@ members = [
     "crates/rs",
     "crates/cpp",
     "crates/project",
+    "crates/json5-edit",
     "crates/build",
     "crates/device",
     "crates/dap",
@@ -42,6 +43,7 @@ open-deveco-toolchain = { path = "crates/toolchain" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }
+open-deveco-json5-edit = { path = "crates/json5-edit" }
 open-deveco-project = { path = "crates/project" }
 open-deveco-build = { path = "crates/build" }
 open-deveco-device = { path = "crates/device" }

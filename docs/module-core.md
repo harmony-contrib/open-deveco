@@ -6,6 +6,20 @@
 
 ---
 
+## 工程变体与增量创建
+
+`ProjectInfo.products` 保存 `Vec<ProductInfo>`。通过 `name` 选取产品后，可读 `signing_config`、`bundle_name`、`compile_sdk_version`、`compatible_sdk_version` 与 `runtime_os`。SDK 的数值和字符串统一以字符串表示。`ModuleInfo.targets` 改用 `Vec<ModuleTargetInfo>`，调用 `target.applies_to(product_name)` 判断可用性，空映射适用于全部产品。插件接口继续提供目标名称和首个适用产品的 SDK。
+
+`ProjectService` 提供以下对象安全的方法，默认实现返回 `NotImplemented`。成功时 `ScaffoldResult` 包含重读的工程、应打开的源文件与本次实际变动的文件路径。
+
+```rust
+fn add_module(&self, root: &Path, config: &NewModuleConfig) -> CoreResult<ScaffoldResult>;
+fn add_page(&self, root: &Path, config: &NewPageConfig) -> CoreResult<ScaffoldResult>;
+fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<ScaffoldResult>;
+```
+
+`NewModuleConfig.directory` 是相对于工程根的父目录。`NewPageConfig` 和 `NewAbilityConfig` 通过模块名定位，`directory` 相对于该模块的 `src/main/ets`。调用方提供不含扩展名的名称。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |

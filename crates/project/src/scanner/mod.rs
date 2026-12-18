@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 pub use detect::detect_project;
 pub(crate) use detect::project_template_hint;
+pub(crate) use detect::validate_build_profile;
 pub use files::{
     create_project_entry, delete_project_entry, list_project_files, read_project_file,
     rename_project_file, write_project_file,
@@ -22,6 +23,7 @@ pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
 pub use search::search_workspace_text;
 pub use templates::create_project;
+pub(crate) use templates::native_sources;
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;

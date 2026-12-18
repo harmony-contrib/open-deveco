@@ -101,6 +101,7 @@
 
 | 模块 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
+| **工程与签名配置写回** | [open-deveco-json5-edit](docs/module-json5-edit.md) | 自研，GPL-3.0 | 复用已锁定的 json5、serde_json 与 regex，保留未改动字段、注释和换行。 |
 | **工程结构探测与模板脚手架** | 自研 Rust 扫描器（`crates/project/src/scanner/`，未来可参考 `ohosvscode/project-detector` 增强） | 自研 / `ohosvscode` | 扫描工作区、解析 `build-profile.json5` / `app.json5` / `module.json5`、多模块识别与 5 套内置工程模板脚手架（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`） | **已集成**（Phase 2 + Phase 6） |
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |

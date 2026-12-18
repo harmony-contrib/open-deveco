@@ -1,0 +1,519 @@
+//! DevEco-style module and source creation dialogs.
+mod form;
+mod gallery;
+
+use std::path::{Path, PathBuf};
+
+use nsh_base::theme;
+use nsh_core::{desktop::WindowKind, prelude::*};
+use open_deveco_core::{
+    AbilityKind, ModuleKind, ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig,
+    PageKind, ProjectInfo,
+};
+
+use crate::controls::{context_menu_action, primary_button, secondary_button};
+use crate::i18n::{tr, tr_string};
+use crate::icons::Lucide;
+use crate::modals::dialogs::{dialog_footer, dialog_surface};
+use crate::store::{
+    self,
+    scaffold::{self, Request},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Kind {
+    #[default]
+    Module,
+    Page,
+    Component,
+    Ability,
+    Form,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Module,
+        Self::Page,
+        Self::Component,
+        Self::Ability,
+        Self::Form,
+    ];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Module => "scaffold.module",
+            Self::Page => "scaffold.page",
+            Self::Component => "scaffold.component",
+            Self::Ability => "scaffold.ability",
+            Self::Form => "scaffold.form",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Module => "scaffold.title",
+            Self::Page => "scaffold.page_title",
+            Self::Component => "scaffold.component_title",
+            Self::Ability => "scaffold.ability_title",
+            Self::Form => "scaffold.form_title",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::Module => Lucide::PackagePlus,
+            Self::Page => Lucide::FileCode,
+            Self::Component => Lucide::Blocks,
+            Self::Ability => Lucide::AppWindow,
+            Self::Form => Lucide::LayoutGrid,
+        }
+    }
+
+    fn can_use(self, kind: ModuleKind) -> bool {
+        !matches!(self, Self::Ability | Self::Form)
+            || matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+    }
+
+    pub(crate) fn open(self, tree_dir: Option<&str>) {
+        if is_open() {
+            return;
+        }
+        match scaffold::context(tree_dir) {
+            Ok((project, dir, active)) => draft().set(Draft::start(
+                self,
+                project,
+                &dir,
+                &active,
+                tree_dir.is_some(),
+            )),
+            Err(e) => store::set_status_custom(e),
+        }
+    }
+}
+
+pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
+    Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let dir = dir.clone();
+            context_menu_action(
+                Some(kind.icon()),
+                tr(kind.key()),
+                None,
+                || false,
+                move || kind.open(dir.as_deref()),
+            )
+            .into_element()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Step {
+    #[default]
+    Template,
+    Module,
+    Ability,
+    Source,
+}
+
+#[derive(Clone, Default)]
+struct Draft {
+    project: Option<ProjectInfo>,
+    kind: Kind,
+    step: Step,
+    template: gallery::Tile,
+    query: String,
+    entry: bool,
+    module: String,
+    name: String,
+    ability_name: String,
+    directory: String,
+    exported: bool,
+    target: String,
+    products: Vec<String>,
+    devices: Vec<String>,
+    error: String,
+    busy: bool,
+}
+
+fn ability_name(name: &str) -> String {
+    let mut pascal = name.to_owned();
+    if let Some(first) = pascal.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    format!("{pascal}Ability")
+}
+
+impl Draft {
+    fn start(kind: Kind, project: ProjectInfo, dir: &Path, active: &str, from_tree: bool) -> Self {
+        let mut d = Self {
+            kind,
+            step: if kind == Kind::Module {
+                Step::Template
+            } else {
+                Step::Source
+            },
+            target: "default".into(),
+            devices: ["phone", "tablet", "2in1"].map(String::from).into(),
+            products: project.products.iter().map(|p| p.name.clone()).collect(),
+            entry: !project.modules.iter().any(|m| m.kind == ModuleKind::Entry),
+            exported: kind != Kind::Form,
+            ..Default::default()
+        };
+        let modules: Vec<_> = project
+            .modules
+            .iter()
+            .filter(|m| kind.can_use(m.kind))
+            .collect();
+        let context = project
+            .modules
+            .iter()
+            .filter(|m| dir.starts_with(&m.root))
+            .max_by_key(|m| m.root.components().count());
+        let selected = if from_tree && context.is_some() {
+            // Never silently redirect a context action in a library to an entry module.
+            context.filter(|m| kind.can_use(m.kind))
+        } else {
+            context
+                .filter(|m| kind.can_use(m.kind))
+                .or_else(|| modules.iter().copied().find(|m| m.name == active))
+                .or_else(|| modules.first().copied())
+        };
+        if let Some(m) = selected {
+            d.module = m.name.clone();
+        }
+        d.directory = if kind == Kind::Module {
+            if from_tree && !project.modules.iter().any(|m| dir.starts_with(&m.root)) {
+                dir.strip_prefix(&project.root)
+                    .unwrap_or(Path::new(""))
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                String::new()
+            }
+        } else if let Some(relative) =
+            selected.and_then(|m| dir.strip_prefix(m.root.join("src/main/ets")).ok())
+        {
+            relative.to_string_lossy().into_owned()
+        } else {
+            match kind {
+                Kind::Page => "pages",
+                Kind::Component => "components",
+                _ => "",
+            }
+            .into()
+        };
+        d.project = Some(project);
+        if kind == Kind::Module {
+            d.choose(gallery::Tile::Empty);
+        }
+        d
+    }
+
+    fn choose(&mut self, tile: gallery::Tile) {
+        use gallery::Tile::*;
+        self.template = tile;
+        let base = match tile {
+            Empty => "application",
+            Native => "native",
+            Shared => "shared",
+            Static => "library",
+            Widget => "widget",
+        };
+        self.name = base.into();
+        let mut index = 1;
+        while self.duplicate() {
+            self.name = format!("{base}{index}");
+            index += 1;
+        }
+        self.ability_name = if tile == Widget {
+            "EntryFormAbility".into()
+        } else {
+            ability_name(&self.name)
+        };
+        self.exported = tile != Widget;
+    }
+
+    fn duplicate(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| {
+            p.modules
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(&self.name))
+        })
+    }
+
+    fn error_key(&self) -> Option<&'static str> {
+        if self.step == Step::Template {
+            return self.matches().is_empty().then_some("scaffold.no_matches");
+        }
+        if self.kind != Kind::Module && self.module.is_empty() {
+            return Some("scaffold.no_module");
+        }
+        let name = if self.step == Step::Ability {
+            &self.ability_name
+        } else {
+            &self.name
+        };
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Some("scaffold.invalid_name");
+        }
+        if self.kind == Kind::Module && self.duplicate() {
+            return Some("scaffold.duplicate");
+        }
+        if Path::new(&self.directory)
+            .components()
+            .any(|p| !matches!(p, std::path::Component::Normal(_)))
+        {
+            return Some("scaffold.invalid_dir");
+        }
+        if self.kind == Kind::Module
+            && (self.devices.is_empty()
+                || self.products.is_empty()
+                || self.target.trim().is_empty()
+                || !self
+                    .target
+                    .trim()
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+        {
+            return Some("scaffold.required");
+        }
+        None
+    }
+
+    fn needs_ability(&self) -> bool {
+        matches!(self.template, gallery::Tile::Empty | gallery::Tile::Widget)
+    }
+
+    fn next(&self) -> Option<Step> {
+        match self.step {
+            Step::Template => Some(Step::Module),
+            Step::Module if self.needs_ability() => Some(Step::Ability),
+            _ => None,
+        }
+    }
+
+    fn request(&self) -> Request {
+        let directory = PathBuf::from(&self.directory);
+        let name = self.name.clone();
+        let module = self.module.clone();
+        match self.kind {
+            Kind::Module => Request::Module(NewModuleConfig {
+                name,
+                directory,
+                target: self.target.trim().into(),
+                products: self.products.clone(),
+                device_types: self.devices.clone(),
+                exported: self.exported,
+                ability_name: self.ability_name.clone(),
+                template: match self.template {
+                    gallery::Tile::Empty if self.entry => ModuleTemplate::EmptyAbility,
+                    gallery::Tile::Empty => ModuleTemplate::FeatureAbility,
+                    gallery::Tile::Static => ModuleTemplate::StaticLibrary,
+                    gallery::Tile::Shared => ModuleTemplate::SharedLibrary,
+                    gallery::Tile::Native => ModuleTemplate::NativeCpp,
+                    gallery::Tile::Widget => ModuleTemplate::ArkUiWidget,
+                },
+            }),
+            Kind::Component | Kind::Page => Request::Page(NewPageConfig {
+                module,
+                name,
+                directory,
+                kind: if self.kind == Kind::Page {
+                    PageKind::Page
+                } else {
+                    PageKind::Component
+                },
+            }),
+            Kind::Ability | Kind::Form => Request::Ability(NewAbilityConfig {
+                module,
+                name,
+                directory,
+                exported: self.exported,
+                kind: if self.kind == Kind::Form {
+                    AbilityKind::Form
+                } else {
+                    AbilityKind::Ui
+                },
+            }),
+        }
+    }
+}
+
+fn draft() -> Signal<Draft> {
+    global::<Draft>()
+}
+
+fn change(f: impl FnOnce(&mut Draft)) {
+    draft().update(|d| {
+        if !d.busy {
+            d.error.clear();
+            f(d);
+        }
+    });
+}
+
+pub(crate) fn is_open() -> bool {
+    draft().with(|d| d.project.is_some())
+}
+
+fn close() {
+    if !draft().with_untracked(|d| d.busy) {
+        draft().set(Draft::default());
+    }
+}
+
+fn advance() {
+    let d = draft().get_untracked();
+    if d.busy || d.error_key().is_some() {
+        return;
+    }
+    if let Some(step) = d.next() {
+        change(|d| d.step = step);
+        return;
+    }
+    let Some(project) = &d.project else {
+        return;
+    };
+    change(|d| d.busy = true);
+    scaffold::submit(project, d.request(), |result| match result {
+        Ok(()) => draft().set(Draft::default()),
+        Err(e) => draft().update(|d| {
+            d.error = e;
+            d.busy = false;
+        }),
+    });
+}
+
+pub(crate) fn module_window() -> impl IntoElement {
+    super::tool_window(
+        "open-deveco-new-module",
+        WindowKind::Dialog,
+        (996., 664.),
+        tr_string("scaffold.title"),
+        || draft().with(|d| d.project.is_some() && d.kind == Kind::Module),
+        |open| {
+            if !open {
+                close()
+            }
+        },
+        || content(Kind::Module),
+    )
+}
+
+pub(crate) fn source_window() -> impl IntoElement {
+    super::tool_window(
+        "open-deveco-new-source",
+        WindowKind::Dialog,
+        (590., 380.),
+        || draft().with(|d| tr_string(d.kind.title())()),
+        || draft().with(|d| d.project.is_some() && d.kind != Kind::Module),
+        |open| {
+            if !open {
+                close()
+            }
+        },
+        || content(draft().with_untracked(|d| d.kind)),
+    )
+}
+
+fn content(kind: Kind) -> impl IntoElement {
+    crate::modals::dismiss_on_escape(close);
+    let step = computed(|| draft().with(|d| d.step));
+    let error = computed(|| {
+        draft().with(|d| {
+            if !d.error.is_empty() {
+                return d.error.clone();
+            }
+            if d.step == Step::Source && d.name.is_empty() && !d.module.is_empty() {
+                return String::new();
+            }
+            d.error_key()
+                .map(|key| tr_string(key)())
+                .unwrap_or_default()
+        })
+    });
+    let disabled = || draft().with(|d| d.busy || d.error_key().is_some());
+    let previous_disabled = move || step.get() == Step::Template || draft().with(|d| d.busy);
+    let module = kind == Kind::Module;
+    dialog_surface(kind.icon(), kind.title())
+        .child(
+            view()
+                .flex_col()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .px_6()
+                .py_4()
+                .gap_3()
+                .child(module.then(|| {
+                    text(move || {
+                        tr(match step.get() {
+                            Step::Template => "scaffold.choose",
+                            Step::Module => "scaffold.configure",
+                            _ => "scaffold.configure_ability",
+                        })()
+                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(17.))
+                }))
+                .child(dynamic(move || match step.get() {
+                    Step::Template => gallery::gallery().into_element(),
+                    s => form::fields(s).into_element(),
+                }))
+                .child(when(
+                    move || !error.get().is_empty(),
+                    move || {
+                        text(move || error.get())
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                    },
+                )),
+        )
+        .child(
+            dialog_footer()
+                .child(
+                    secondary_button(tr("modals.cancel"), close)
+                        .disabled(|| draft().with(|d| d.busy))
+                        .min_w(px(76.)),
+                )
+                .child(module.then(|| {
+                    secondary_button(tr("modals.previous"), || {
+                        change(|d| {
+                            d.step = if d.step == Step::Ability {
+                                Step::Module
+                            } else {
+                                Step::Template
+                            }
+                        })
+                    })
+                    .min_w(px(76.))
+                    .disabled(previous_disabled)
+                    .style_when(previous_disabled, |s| s.opacity(0.48))
+                }))
+                .child(
+                    primary_button(
+                        || {
+                            draft().with(|d| {
+                                tr(if d.next().is_some() {
+                                    "modals.next"
+                                } else {
+                                    "scaffold.finish"
+                                })()
+                            })
+                        },
+                        advance,
+                    )
+                    .test_id("scaffold-advance")
+                    .min_w(px(76.))
+                    .disabled(disabled)
+                    .style_when(disabled, |s| s.opacity(0.48)),
+                ),
+        )
+}
+
+#[cfg(test)]
+mod tests;

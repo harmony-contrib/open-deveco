@@ -848,9 +848,17 @@ pub(crate) fn option_checkbox(
     checked: impl Fn() -> bool + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
+    labeled_checkbox(crate::i18n::tr(key), checked, set)
+}
+
+pub(crate) fn labeled_checkbox(
+    label: impl Fn() -> SharedString + Clone + 'static,
+    checked: impl Fn() -> bool + Clone + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoElement {
     nsh_base::checkbox()
-        .checked(checked)
-        .accessibility_label(crate::i18n::tr(key))
+        .checked(checked.clone())
+        .accessibility_label(label.clone())
         .on_change(move |value: &bool| set(*value))
         .flex_row()
         .items_center()
@@ -867,7 +875,7 @@ pub(crate) fn option_checkbox(
             lucide_icon(Lucide::Check, 13., || color(theme().primary_foreground))
         }))
         .child(
-            text(crate::i18n::tr(key))
+            text(label)
                 .text_size(px(13.))
                 .text_color(|| theme().foreground),
         )

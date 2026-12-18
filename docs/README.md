@@ -8,7 +8,7 @@
 
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
-| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 18 个产品模块）、依赖边界与约束 | 已完成 |
+| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 20 个产品模块）、依赖边界与约束 | 已完成 |
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm-core` / `arkdown` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog`、本地模拟器运行目标 | 已完成 |
@@ -23,7 +23,7 @@
 
 [ArkTS 原生服务构建、安装与 macOS 打包](arkts-server.md)
 
-## 二、模块协作文档（按 Workspace Crate 划分，共 19 个产品模块）
+## 二、模块协作文档（按 Workspace Crate 划分，共 20 个产品模块）
 
 > **模块隔离红线**（详见 [../AGENTS.md](../AGENTS.md)）：
 > - `crates/core` 不得依赖任何业务模块；
@@ -38,6 +38,7 @@
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
 | [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
+| [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 设备/安装/拉起、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局抓取、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |

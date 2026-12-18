@@ -33,6 +33,7 @@ mod ohpm;
 mod plugin;
 mod project;
 mod requests;
+pub(crate) mod scaffold;
 mod sdk;
 mod settings;
 pub(crate) mod terminal;

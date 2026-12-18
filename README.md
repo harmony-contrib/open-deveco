@@ -95,7 +95,7 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 19 个独立模块
+└── crates/                       # 按功能域隔离的 20 个独立模块
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主
     ├── core/                     # 领域模型、CoreError、服务抽象和插件协议（core::plugin）
@@ -107,6 +107,7 @@ open-deveco/
     ├── rs/                       # 鸿蒙 Rust 原生工具链（ohpm-rs / rust-analyzer）适配
     ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
     ├── project/                  # HarmonyOS 工程模型、5 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
+    ├── json5-edit/               # 工程与签名配置共用的 JSON5 编辑器，保留注释与未修改字段
     ├── build/                    # Arkdown / ohpm-core 与纯 Rust hapsigner 签名流水线
     ├── test/                     # Hypium 测试发现、执行、结果与覆盖率
     ├── device/                   # hdc 设备管理、hilog 采集、uitest dumpLayout、FaultLog 拉取与 PTY 终端

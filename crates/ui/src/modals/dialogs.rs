@@ -243,7 +243,7 @@ fn submit_new_project() {
     }
 }
 
-fn dialog_surface(icon: Lucide, key: &'static str) -> View {
+pub(crate) fn dialog_surface(icon: Lucide, key: &'static str) -> View {
     view()
         .w_full()
         .h_full()
@@ -257,7 +257,7 @@ fn dialog_surface(icon: Lucide, key: &'static str) -> View {
         .child(crate::windows::window_title_bar(icon, tr(key), None))
 }
 
-fn dialog_footer() -> View {
+pub(crate) fn dialog_footer() -> View {
     view()
         .w_full()
         .px_5()
@@ -271,7 +271,7 @@ fn dialog_footer() -> View {
         .border_color(|| theme().border)
 }
 
-fn form_row(key: &'static str, input: impl IntoElement) -> View {
+pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
     view()
         .w_full()
         .min_w(px(0.))

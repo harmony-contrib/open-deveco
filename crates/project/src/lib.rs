@@ -3,6 +3,7 @@
 mod db;
 mod git;
 mod ohpm;
+mod scaffold;
 mod scanner;
 mod sdk_manager;
 mod toolchain;
@@ -341,6 +342,27 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn add_module(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewModuleConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_module(root, config)
+    }
+    fn add_page(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewPageConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_page(root, config)
+    }
+    fn add_ability(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewAbilityConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_ability(root, config)
+    }
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",
@@ -1264,7 +1286,7 @@ mod configuration_tests {
         let root = tmp.path();
         fs::create_dir_all(root.join("libs/base/src/main")).unwrap();
         fs::write(root.join("build-profile.json5"),r#"{
-            app:{products:[{name:'free'},{name:'pro'}],buildModeSet:[{name:'test'}]},
+            app:{products:[{name:'free',compileSdkVersion:12},{name:'pro',signingConfig:'release',bundleName:'com.app.pro',compileSdkVersion:'6.0.0(20)',compatibleSdkVersion:15,runtimeOS:'HarmonyOS'}],buildModeSet:[{name:'test'}]},
             modules:[{name:'foundation',srcPath:'./libs/base',targets:[{name:'lite',applyToProducts:['free']}]}]
         }"#).unwrap();
         fs::write(
@@ -1280,13 +1302,32 @@ mod configuration_tests {
         let db = root.join("app.db");
         let manager = ProjectManager::with_db_path(db.clone());
         let p = manager.detect_project(root).unwrap();
-        assert_eq!(p.products, ["free", "pro"]);
+        assert_eq!(p.products[0].name, "free");
+        assert_eq!(p.products[0].compile_sdk_version.as_deref(), Some("12"));
+        assert_eq!(
+            p.products[1],
+            open_deveco_core::ProductInfo {
+                name: "pro".into(),
+                signing_config: Some("release".into()),
+                bundle_name: Some("com.app.pro".into()),
+                compile_sdk_version: Some("6.0.0(20)".into()),
+                compatible_sdk_version: Some("15".into()),
+                runtime_os: Some("HarmonyOS".into())
+            }
+        );
         assert_eq!(p.build_modes, ["debug", "release", "test"]);
         let module = &p.modules[0];
         assert_eq!(module.kind, ModuleKind::Hsp);
         assert_eq!(module.root, p.root.join("libs/base"));
-        assert_eq!(module.targets, ["lite", "ohosTest"]);
-        assert_eq!(module.target_products["lite"], ["free"]);
+        assert_eq!(
+            module
+                .targets
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["lite", "ohosTest"]
+        );
+        assert_eq!(module.targets[0].apply_to_products, ["free"]);
         let mut saved = RunConfigurations {
             items: vec![
                 RunConfiguration::default(),

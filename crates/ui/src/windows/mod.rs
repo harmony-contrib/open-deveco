@@ -7,6 +7,7 @@ pub(crate) mod breakpoints;
 pub(crate) mod configurations;
 pub mod device;
 pub mod ohpm;
+pub(crate) mod scaffold;
 pub mod settings;
 pub(crate) mod signing;
 
