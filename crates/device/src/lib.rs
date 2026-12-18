@@ -112,6 +112,18 @@ impl DeviceService for DeviceManager {
         hdc::port_forward(&self.current_toolchain(), device_id, local, remote)
     }
 
+    fn hdc_executable(&self, toolchain: &ToolchainSettings) -> CoreResult<std::path::PathBuf> {
+        hdc::resolve_hdc(toolchain)
+    }
+
+    fn remove_port_forward(&self, device_id: &str, local: &str, remote: &str) -> CoreResult<()> {
+        hdc::run_hdc(
+            &self.current_toolchain(),
+            &["-t", device_id, "fport", "rm", local, remote].map(String::from),
+        )?;
+        Ok(())
+    }
+
     fn resolve_pid(&self, device_id: &str, bundle_name: &str) -> CoreResult<Option<u32>> {
         hdc::resolve_pid(&self.current_toolchain(), device_id, bundle_name)
     }

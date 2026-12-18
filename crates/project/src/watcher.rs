@@ -132,6 +132,7 @@ fn is_source_path(path: &Path) -> bool {
                 | ".idea"
                 | ".cxx"
                 | ".preview"
+                | ".test"
                 | "oh_modules"
                 | "node_modules"
                 | "build"
@@ -184,6 +185,7 @@ fn preview_reloads_source_and_resources_but_ignores_compiler_outputs() {
     for name in [
         "entry/.preview/default/resources/base/strings.json",
         "entry/build/cache.ets",
+        "entry/.test/testability/pages/Index.ets",
         "oh_modules/lib/file.js",
         "README.md",
     ] {

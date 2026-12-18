@@ -1,3 +1,5 @@
+mod testing;
+pub use testing::*;
 mod build;
 mod signing;
 pub use signing::{

@@ -1,5 +1,5 @@
 //! UI lifecycle of a user-initiated tool. Processes and protocols live in the host.
-mod coverage;
+pub(super) mod coverage;
 mod results;
 use super::*;
 pub(crate) use coverage::coverage_decorations;

@@ -6520,6 +6520,7 @@ dependencies = [
  "open-deveco-project",
  "open-deveco-rs",
  "open-deveco-syntax",
+ "open-deveco-test",
  "open-deveco-ui",
  "serde",
  "serde_json",
@@ -6688,6 +6689,20 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "tree-sitter-yaml",
+]
+
+[[package]]
+name = "open-deveco-test"
+version = "0.1.0"
+dependencies = [
+ "json5 1.3.8",
+ "libc",
+ "open-deveco-core",
+ "roxmltree",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-arkts",
 ]
 
 [[package]]

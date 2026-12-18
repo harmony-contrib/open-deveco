@@ -298,6 +298,15 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     ],
                 )
                 .into_element(),
+                menu_action(tr("testing.run_all"), store::testing::run_all)
+                    .disabled(|| !store::testing::can_run())
+                    .into_element(),
+                menu_action(tr("testing.rerun"), store::testing::rerun_failed)
+                    .disabled(|| !store::testing::can_rerun())
+                    .into_element(),
+                menu_action(tr("testing.with_coverage"), store::testing::run_coverage)
+                    .disabled(|| !store::testing::can_cover())
+                    .into_element(),
                 menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
                 menu_action(tr("debugger.apply"), store::apply_changes)
                     .disabled(|| !store::can_reload())
@@ -1210,6 +1219,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
             dock_button(dock, BottomTab::Reports)
         }))
         .child(dock_button(dock, BottomTab::References))
+        .child(dock_button(dock, BottomTab::Tests))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
         .child(dock_button(dock, BottomTab::HiLog))
@@ -1263,6 +1273,10 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Debug,
             debug_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Tests,
+            crate::panels::testing::panel,
         ))
         // Keep each live Ghostty grid mounted when another tool takes the dock.
         .child(terminal_panel())

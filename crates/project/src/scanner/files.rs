@@ -240,6 +240,7 @@ pub(crate) fn should_skip_entry(name: &str, is_dir: bool) -> bool {
                 | ".idea"
                 | ".cxx"
                 | ".preview"
+                | ".test"
                 | "oh_modules"
                 | "node_modules"
                 | "build"

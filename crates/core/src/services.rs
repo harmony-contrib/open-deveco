@@ -393,6 +393,15 @@ pub trait BuildService: Send + Sync {
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.run_sync(&req.workspace_root, &req.toolchain)
     }
+    /// Sign a freshly packaged HAP with the selected product's identity.
+    fn sign_hap(
+        &self,
+        _root: &Path,
+        _product: &str,
+        _unsigned: &Path,
+    ) -> CoreResult<BuildArtifact> {
+        Err(crate::CoreError::NotImplemented("sign HAP"))
+    }
     fn run_reloadable(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.run_build(req)
     }
@@ -488,6 +497,13 @@ pub trait DeviceService: Send + Sync {
     fn port_forward(&self, device_id: &str, local: &str, remote: &str) -> CoreResult<()> {
         let _ = (device_id, local, remote);
         Err(crate::CoreError::NotImplemented("hdc fport"))
+    }
+    fn hdc_executable(&self, toolchain: &ToolchainSettings) -> CoreResult<std::path::PathBuf> {
+        Ok(toolchain.hdc_path.as_deref().unwrap_or("hdc").into())
+    }
+    fn remove_port_forward(&self, device_id: &str, local: &str, remote: &str) -> CoreResult<()> {
+        let _ = (device_id, local, remote);
+        Err(crate::CoreError::NotImplemented("hdc fport rm"))
     }
     fn resolve_pid(&self, device_id: &str, bundle_name: &str) -> CoreResult<Option<u32>> {
         let _ = (device_id, bundle_name);
@@ -799,9 +815,22 @@ pub trait SdkService: Send + Sync {
     }
 }
 
+/// Blocking service. The host runs it on a worker and owns cancellation.
+pub trait TestService: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn discover(&self, project: &ProjectInfo) -> CoreResult<Vec<crate::TestSuite>>;
+    fn run(
+        &self,
+        request: &crate::TestRunRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+        emit: &mut dyn FnMut(crate::TestEvent),
+    ) -> CoreResult<crate::TestRunReport>;
+}
+
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
+    pub tests: Arc<dyn TestService>,
     pub plugins: Arc<dyn crate::plugin::PluginService>,
     pub plugin_tools: Arc<dyn crate::plugin::ToolService>,
     pub lsp: Arc<dyn LspService>,

@@ -31,6 +31,8 @@
 
 ## 2. 关键能力与安全约束
 
+工程树与磁盘监听均排除 Hvigor 生成的 `.test` 目录，避免[本地测试](module-test.md)的临时入口和报告触发源码刷新。模块下的 `src/test` 与 `src/ohosTest` 仍参与工程索引。
+
 - **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。

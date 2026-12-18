@@ -1,0 +1,542 @@
+//! Workspace-local test tree. Only the current receiver can publish to the new project.
+use super::{Activity, BottomTab, StatusText, app_services, execution, state};
+use nsh_base::editor::EditorDecoration;
+use nsh_core::prelude::*;
+use open_deveco_core::{
+    CoreResult, FileCoverage, TestEvent, TestId, TestKind, TestResult, TestRunReport,
+    TestRunRequest, TestStatus, TestSuite,
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    sync::mpsc,
+};
+
+#[derive(Clone, Default)]
+pub(crate) struct Tree {
+    pub suites: Vec<TestSuite>,
+    pub results: BTreeMap<TestId, TestResult>,
+    pub selected: Option<TestId>,
+    pub error: String,
+    pub scanning: bool,
+    pub debug_session: Option<String>,
+    pub cancelled: bool,
+    pub coverage: Vec<FileCoverage>,
+    pub show_coverage: bool,
+    pub generation: u64,
+}
+
+#[derive(Clone, Default)]
+struct Console(VecDeque<String>);
+
+pub(crate) fn tree() -> Signal<Tree> {
+    global::<Tree>()
+}
+pub(crate) fn logs() -> String {
+    global::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
+}
+
+enum Update {
+    Discovered(CoreResult<Vec<TestSuite>>),
+    Event(TestEvent),
+    Finished(CoreResult<TestRunReport>),
+}
+
+thread_local! {
+    static INBOX:RefCell<Option<mpsc::Receiver<Update>>>=const{RefCell::new(None)};
+}
+
+fn channel() -> mpsc::SyncSender<Update> {
+    let (tx, rx) = mpsc::sync_channel(512);
+    INBOX.with(|slot| slot.replace(Some(rx)));
+    tx
+}
+
+pub(super) fn reset() {
+    if running() {
+        super::cancel_active_build();
+        state().update(|s| s.job = None);
+    }
+    INBOX.with(|s| s.take());
+    tree().set(Tree::default());
+    global::<Console>().set(Console::default());
+}
+
+pub(super) fn open() {
+    reset();
+    refresh();
+}
+
+pub(crate) fn running() -> bool {
+    super::activity() == Some(Activity::Tests)
+}
+
+pub(crate) fn refresh() {
+    if running() {
+        return;
+    }
+    let project = state().with_untracked(|s| s.project.clone());
+    let service = app_services().tests;
+    let tx = channel();
+    tree().update(|s| {
+        s.scanning = true;
+        s.error.clear();
+    });
+    std::thread::spawn(move || {
+        let _ = tx.send(Update::Discovered(service.discover(&project)));
+    });
+}
+
+pub(super) fn workspace_changed() {
+    if running() {
+        return;
+    }
+    tree().update(|t| {
+        t.coverage.clear();
+        t.show_coverage = false;
+    });
+    refresh();
+}
+
+pub(super) fn saved() {
+    let path = state().with_untracked(|s| {
+        s.files
+            .get(s.active_file_index?)
+            .filter(|f| !f.dirty)
+            .map(|f| f.path.clone())
+    });
+    if let Some(path) = path {
+        tree().update(|s| {
+            s.coverage.clear();
+            s.show_coverage = false;
+        });
+        if path.ends_with(".test.ets") {
+            refresh();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Run,
+    Coverage,
+    Debug,
+}
+
+pub(crate) fn debugging() -> bool {
+    tree().with(|t| t.debug_session.is_some())
+}
+pub(crate) fn can_run() -> bool {
+    !super::build_busy()
+        && !super::debug_active()
+        && tree().with(|t| !t.scanning && !t.suites.is_empty())
+}
+pub(crate) fn can_cover() -> bool {
+    can_run() && tree().with(|t| t.suites.iter().any(|s| s.kind == TestKind::LocalTest))
+}
+pub(crate) fn can_rerun() -> bool {
+    can_run() && tree().with(|t| t.results.values().any(|r| r.status == TestStatus::Failed))
+}
+
+pub(crate) fn run_all() {
+    start(None, vec![], Mode::Run)
+}
+pub(crate) fn run_group(module: String, kind: TestKind) {
+    start(Some((module, kind)), vec![], Mode::Run)
+}
+pub(crate) fn run_coverage() {
+    if can_cover() {
+        start(None, vec![], Mode::Coverage);
+    }
+}
+
+pub(crate) fn rerun_failed() {
+    let targets = tree().with_untracked(|t| {
+        t.results
+            .values()
+            .filter(|r| r.status == TestStatus::Failed)
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>()
+    });
+    if !targets.is_empty() {
+        start(None, targets, Mode::Run)
+    }
+}
+
+pub(crate) fn run(id: TestId) {
+    start(None, vec![id], Mode::Run)
+}
+
+pub(crate) fn debug(id: TestId) {
+    start(None, vec![id], Mode::Debug)
+}
+fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
+    if super::build_busy() || super::debug_active() {
+        return;
+    }
+    state().update(|s| {
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Tests;
+        s.maximized_bottom_tab = None;
+    });
+    if tree().with_untracked(|t| t.scanning || t.suites.is_empty()) {
+        return;
+    }
+    if state().with_untracked(|s| s.files.iter().any(|f| f.dirty)) {
+        tree().update(|t| t.error = nsh_core::t!("testing.save"));
+        return;
+    }
+    let mut req = state().with_untracked(|s| TestRunRequest {
+        project: s.project.clone(),
+        device_id: s.selected_device_id.clone(),
+        toolchain: s.toolchain.clone(),
+        product: super::configurations::active(s).product_name.clone(),
+        group,
+        targets,
+        debug: (mode == Mode::Debug).then(|| open_deveco_core::DebugSessionConfig {
+            initial_breakpoints: s.breakpoints.clone(),
+            watches: s.watches.clone(),
+            exceptions: s.exceptions,
+            show_globals: super::configurations::active(s).show_globals,
+            ..Default::default()
+        }),
+        coverage: mode == Mode::Coverage,
+    });
+    if req.product.is_empty() {
+        req.product = "default".into();
+    }
+    let job = execution::Job::new(Activity::Tests);
+    let token = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.status_message = StatusText::Key("testing.running");
+    });
+    tree().update(|s| {
+        s.error.clear();
+        s.cancelled = false;
+        s.coverage.clear();
+        s.show_coverage = false;
+        s.selected = req.targets.first().filter(|id| id.case.is_some()).cloned();
+        s.results.retain(|id, _| {
+            if let Some((module, kind)) = &req.group {
+                return *module != id.module || *kind != id.kind;
+            }
+            if req.coverage {
+                return id.kind != TestKind::LocalTest;
+            }
+            !req.targets.is_empty()
+                && !req.targets.iter().any(|target| {
+                    target.module == id.module
+                        && target.kind == id.kind
+                        && target.suite == id.suite
+                        && (target.case.is_none() || target.case == id.case)
+                })
+        });
+    });
+    global::<Console>().set(Console::default());
+    let tx = channel();
+    let service = app_services().tests;
+    std::thread::spawn(move || {
+        let result = service.run(&req, token.flag(), &mut |event| {
+            let _ = tx.send(Update::Event(event));
+        });
+        let _ = tx.send(Update::Finished(result));
+    });
+}
+
+pub(super) fn poll() {
+    let events = INBOX.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let mut events = vec![];
+        if let Some(rx) = slot.as_ref() {
+            for _ in 0..128 {
+                match rx.try_recv() {
+                    Ok(item) => events.push(item),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        *slot = None;
+                        break;
+                    }
+                }
+            }
+        }
+        events
+    });
+    let mut lines = vec![];
+    for event in events {
+        match event {
+            Update::Discovered(result) => tree().update(|s| {
+                s.scanning = false;
+                s.generation += 1;
+                match result {
+                    Ok(suites) => {
+                        let ids = suites
+                            .iter()
+                            .flat_map(|suite| suite.cases.iter().map(|c| suite.id(Some(c))))
+                            .collect::<std::collections::BTreeSet<_>>();
+                        s.results.retain(|id, _| ids.contains(id));
+                        s.suites = suites;
+                    }
+                    Err(e) => {
+                        s.suites.clear();
+                        s.error = e.to_string();
+                    }
+                }
+            }),
+            Update::Event(TestEvent::DebugStarted(handle)) => {
+                tree().update(|t| t.debug_session = Some(handle.session_id.clone()));
+                if let Some(snap) = app_services().dap.snapshot(&handle.session_id) {
+                    state().update(|s| {
+                        s.debug_console_logs.clear();
+                        s.last_paused_location = None;
+                        s.record_session(snap);
+                        s.active_bottom_tab = BottomTab::Debug;
+                    });
+                }
+            }
+            Update::Event(TestEvent::Output(line)) => lines.push(line),
+            Update::Event(TestEvent::Case(result)) => tree().update(|s| {
+                if result.status == TestStatus::Failed && s.selected.is_none() {
+                    s.selected = Some(result.id.clone());
+                }
+                s.results.insert(result.id.clone(), result);
+            }),
+            Update::Finished(result) => {
+                let mut status = "testing.done";
+                let mut debug_session = None;
+                tree().update(|s| {
+                    debug_session = s.debug_session.take();
+                    s.results.retain(|_, r| r.status != TestStatus::Running);
+                    match result {
+                        Ok(report) => {
+                            for result in report.results {
+                                if result.status != TestStatus::Running {
+                                    s.results.insert(result.id.clone(), result);
+                                }
+                            }
+                            s.error = report.errors.join("\n");
+                            s.cancelled = report.cancelled;
+                            s.coverage = report.coverage;
+                            s.show_coverage = !s.coverage.is_empty();
+                        }
+                        Err(e) => s.error = e.to_string(),
+                    }
+                    if s.cancelled {
+                        status = "testing.cancelled";
+                    } else if !s.error.is_empty()
+                        || s.results.values().any(|r| r.status == TestStatus::Failed)
+                    {
+                        status = "testing.failed";
+                    }
+                });
+                state().update(|s| {
+                    if let Some(id) = debug_session {
+                        if s.live_session_id() == Some(id.as_str()) {
+                            s.debug_snapshot = None;
+                            s.last_paused_location = None;
+                        }
+                        if s.active_bottom_tab == BottomTab::Debug {
+                            s.active_bottom_tab = BottomTab::Tests;
+                        }
+                    }
+                    s.job = None;
+                    s.status_message = StatusText::Key(status);
+                });
+            }
+        }
+    }
+    if !lines.is_empty() {
+        global::<Console>().update(|c| {
+            c.0.extend(lines);
+            while c.0.len() > 600 {
+                c.0.pop_front();
+            }
+        });
+    }
+}
+
+pub(crate) fn decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
+    let buffer = computed(move || {
+        let idx = if split {
+            super::split_file_index()
+        } else {
+            super::active_file_index()
+        }?;
+        let f = super::plugin_file(idx)?;
+        (!f.dirty).then_some((f.path, f.content?))
+    });
+    computed(move || {
+        let Some((path, content)) = buffer.get() else {
+            return vec![];
+        };
+        tree().with(|t| {
+            if !t.show_coverage {
+                return vec![];
+            }
+            t.coverage
+                .iter()
+                .find(|file| file.path == path.as_str().replace('\\', "/"))
+                .map(|file| super::tools::coverage::marks(file, content.lines().count()))
+                .unwrap_or_default()
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        i18n::{LanguageOption, init_i18n},
+        panels::testing as panel,
+        services::set_app_services,
+        store,
+    };
+    use nsh_testing::Headless;
+    use open_deveco_core::{AppServices, ProjectInfo, TestCase, TestService};
+    use std::{
+        sync::{Arc, atomic::AtomicBool},
+        time::Duration,
+    };
+
+    struct Runner;
+    impl TestService for Runner {
+        fn name(&self) -> &'static str {
+            "fixture"
+        }
+        fn discover(&self, _: &ProjectInfo) -> CoreResult<Vec<TestSuite>> {
+            Ok(vec![TestSuite {
+                kind: TestKind::LocalTest,
+                module: "entry".into(),
+                name: "Math".into(),
+                file: "Demo.test.ets".into(),
+                line: 1,
+                cases: vec![
+                    TestCase {
+                        name: "adds".into(),
+                        line: 2,
+                    },
+                    TestCase {
+                        name: "fails".into(),
+                        line: 4,
+                    },
+                ],
+            }])
+        }
+        fn run(
+            &self,
+            req: &TestRunRequest,
+            _: &AtomicBool,
+            emit: &mut dyn FnMut(TestEvent),
+        ) -> CoreResult<TestRunReport> {
+            let suite = self.discover(&req.project)?.remove(0);
+            let mut report = TestRunReport::default();
+            if req.coverage {
+                report.coverage.push(
+                    serde_json::from_value(serde_json::json!({
+                        "path":"active.ets", "lines":[{"line":1,"hits":1},{"line":2,"hits":0}],
+                        "branches":[{"line":1,"covered":1,"total":3}]
+                    }))
+                    .unwrap(),
+                );
+            }
+            for case in &suite.cases {
+                let id = suite.id(Some(case));
+                if !req.targets.is_empty() && !req.targets.contains(&id) {
+                    continue;
+                }
+                let failed = case.name == "fails" && req.targets.is_empty();
+                let row = TestResult {
+                    id,
+                    status: if failed {
+                        TestStatus::Failed
+                    } else {
+                        TestStatus::Passed
+                    },
+                    duration_ms: Some(12),
+                    message: if failed {
+                        "expected 4, got 5".into()
+                    } else {
+                        format!("ran {}", case.name)
+                    },
+                    location: failed.then(|| (suite.file.clone(), 5, 8)),
+                };
+                emit(TestEvent::Case(row.clone()));
+                report.results.push(row);
+            }
+            Ok(report)
+        }
+    }
+
+    struct Restore(AppServices);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_app_services(self.0.clone());
+        }
+    }
+
+    #[component]
+    fn Harness() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        state().update(|s| {
+            s.project.root = "workspace".into();
+            s.files[1].path = "Demo.test.ets".into();
+            for file in &mut s.files {
+                file.full_path = s.project.root.join(file.path.as_str());
+            }
+            s.files[0].content = Some("first\nsecond".into());
+            s.files[1].content = Some("suite\nadds\n\nfails\nexpect()".into());
+        });
+        open();
+        let _timer = set_interval(Duration::from_millis(20), poll);
+        let marks = decorations(false);
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| format!("Cursor {:?} {:?}", s.active_file_index, s.pending_jump))
+            }))
+            .child(text(move || format!("Marks {}", marks.get().len())))
+            .child(text(|| format!("Lenses {}", panel::lenses(false).len())))
+            .child(panel::panel())
+    }
+
+    #[test]
+    fn hypium_discovers_filters_reruns_navigates_and_marks_coverage() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            tests: Arc::new(Runner),
+            ..original
+        });
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.viewport = nsh_engine::Size::new(px(1150.), px(580.));
+        let mut ui = Headless::start(cfg).unwrap();
+        ui.wait_for("adds")?;
+        ui.press("id:hypium.run")?;
+        ui.wait_for("expected 4, got 5")?;
+        ui.press("id:hypium.filter")?;
+        ui.wait_for_gone("adds", Duration::from_secs(1))?;
+        ui.wait_for("fails")?;
+        ui.press("id:hypium.source")?;
+        ui.wait_for("Cursor Some(1) Some((4, 7))")?;
+        ui.wait_for("Lenses 3")?;
+        ui.press("id:hypium.filter")?;
+        ui.press("id:hypium.rerun")?;
+        ui.wait_for("ran fails")?;
+        ui.press("id:hypium.cover")?;
+        ui.wait_for("50.0% (1/2)")?;
+        ui.wait_for("33.3% (1/3)")?;
+        ui.press("active.ets")?;
+        ui.wait_for("Marks 2")?;
+        ui.press("adds")?;
+        ui.wait_for("ran adds")?;
+        ui.wait_for("Marks 0")?;
+        ui.press("id:hypium.coverage")?;
+        ui.wait_for("Marks 2")?;
+        ui.type_text("id:hypium.search", "fails")?;
+        ui.wait_for_gone("adds", Duration::from_secs(1))
+    }
+}

@@ -13,6 +13,7 @@ pub mod resource_index;
 pub mod search;
 pub mod structure_outline;
 pub mod terminal;
+pub(crate) mod testing;
 
 pub use build_logs::logs_panel;
 pub use debug::debug_panel;
