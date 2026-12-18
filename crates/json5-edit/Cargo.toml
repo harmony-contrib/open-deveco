@@ -1,0 +1,10 @@
+[package]
+name = "open-deveco-json5-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+json5.workspace = true
+regex.workspace = true
+serde_json.workspace = true

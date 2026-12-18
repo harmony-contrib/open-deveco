@@ -108,20 +108,28 @@ impl From<&crate::ProjectInfo> for Project {
             modules: project
                 .modules
                 .iter()
-                .map(|m| ProjectModule {
-                    name: m.name.clone(),
-                    kind: match m.kind {
-                        ModuleKind::Entry => "entry",
-                        ModuleKind::Feature => "feature",
-                        ModuleKind::Har => "har",
-                        ModuleKind::Hsp => "hsp",
+                .map(|m| {
+                    // The plugin ABI exposes one SDK pair per module.
+                    let product = project
+                        .products
+                        .iter()
+                        .find(|p| m.targets.iter().any(|t| t.applies_to(&p.name)));
+                    ProjectModule {
+                        name: m.name.clone(),
+                        kind: match m.kind {
+                            ModuleKind::Entry => "entry",
+                            ModuleKind::Feature => "feature",
+                            ModuleKind::Har => "har",
+                            ModuleKind::Hsp => "hsp",
+                        }
+                        .into(),
+                        targets: m.targets.iter().map(|t| t.name.clone()).collect(),
+                        abilities: m.abilities.clone(),
+                        device_types: m.device_types.clone(),
+                        compile_sdk_version: product.and_then(|p| p.compile_sdk_version.clone()),
+                        compatible_sdk_version: product
+                            .and_then(|p| p.compatible_sdk_version.clone()),
                     }
-                    .into(),
-                    targets: m.targets.clone(),
-                    abilities: m.abilities.clone(),
-                    device_types: m.device_types.clone(),
-                    compile_sdk_version: m.compile_sdk_version.clone(),
-                    compatible_sdk_version: m.compatible_sdk_version.clone(),
                 })
                 .collect(),
         }

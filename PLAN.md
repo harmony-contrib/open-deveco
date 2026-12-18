@@ -1,8 +1,14 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 16 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 20 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
+
+## 既有工程增量创建（[#10](https://github.com/harmony-contrib/open-deveco/issues/10)）
+
+- [x] [工程模型](docs/module-core.md)按 Product 保存 SDK、包名、运行系统和签名配置，按 Target 保存产品适用范围。
+- [x] [工程服务](docs/module-project.md)在已有工程中创建 Entry、Feature、HAR、HSP、原生 C++ 库和卡片模块，支持页面、组件、UIAbility 与卡片扩展。
+- [x] [创建向导](docs/module-ui.md)接入文件菜单和工程树，刷新模块运行配置、资源索引与编辑器。签名和工程向导共用 [JSON5 编辑器](docs/module-json5-edit.md)。
 
 ## 0. 总体里程碑总览
 

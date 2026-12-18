@@ -123,9 +123,31 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.file",
             vec![
+                context_submenu(None, tr("menu.new"), {
+                    let mut entries = vec![
+                        menu_action(tr("menu.new_project"), store::open_new_project_modal)
+                            .into_element(),
+                        menu_action(tr("welcome.clone_repo"), store::open_clone_repo_modal)
+                            .into_element(),
+                        menu_divider().into_element(),
+                    ];
+                    entries.extend(crate::windows::scaffold::menu(None));
+                    entries.extend([
+                        menu_divider().into_element(),
+                        menu_action(tr("explorer.new_file"), || {
+                            store::begin_new_entry(String::new(), false)
+                        })
+                        .into_element(),
+                        menu_action(tr("explorer.new_folder"), || {
+                            store::begin_new_entry(String::new(), true)
+                        })
+                        .into_element(),
+                    ]);
+                    entries
+                })
+                .into_element(),
                 menu_action(tr("menu.open_project"), store::open_project_dialog).into_element(),
                 menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
-                menu_action(tr("menu.new_project"), store::create_project_stub).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("menu.sdk_manager"), store::open_sdk_settings).into_element(),
@@ -1039,9 +1061,15 @@ fn variant_menu() -> impl IntoElement {
                 .get()
                 .into_iter()
                 .map(|(product, target)| {
-                    menu_action(format!("{product} · {target}"), move || {
-                        profiles::switch_variant(&product, &target)
-                    })
+                    let mark =
+                        profiles::selected_variant(&product, &target).then_some(Lucide::Check);
+                    crate::controls::context_menu_action(
+                        mark,
+                        format!("{product} · {target}"),
+                        None,
+                        || false,
+                        move || profiles::switch_variant(&product, &target),
+                    )
                     .into_element()
                 })
                 .collect::<Vec<_>>()

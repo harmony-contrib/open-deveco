@@ -312,19 +312,26 @@ pub fn uninstall_sdk_version(api_version: String) {
 /// 若已打开工程声明了 `compileSdkVersion` 且本地缺少对应 API 版本，则生成状态栏提示。
 pub fn check_current_project_sdk() {
     let project = state().with(|s| s.project.clone());
-    let notice = project_missing_sdk_notice(&project, &sdk_installed());
+    let notice = project_missing_sdk_notice(
+        &project,
+        &super::configurations::active_product(),
+        &sdk_installed(),
+    );
     state().update(|s| s.sdk_notice = notice);
 }
 
 /// 纯逻辑：判断工程 `compileSdkVersion` 是否已在本地 SDK 列表中缺失，返回所需版本字符串。
 pub fn missing_sdk_version_for_project(
     project: &ProjectInfo,
+    product: &str,
     installed: &[SdkInstalledVersion],
 ) -> Option<String> {
     let required = project
-        .modules
+        .products
         .iter()
-        .find_map(|m| m.compile_sdk_version.as_deref())
+        .find(|p| p.name == product)
+        .or_else(|| project.products.first())
+        .and_then(|p| p.compile_sdk_version.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
     let required_api = extract_api_number(required);
@@ -344,9 +351,10 @@ pub fn missing_sdk_version_for_project(
 
 pub fn project_missing_sdk_notice(
     project: &ProjectInfo,
+    product: &str,
     installed: &[SdkInstalledVersion],
 ) -> Option<SharedString> {
-    let required = missing_sdk_version_for_project(project, installed)?;
+    let required = missing_sdk_version_for_project(project, product, installed)?;
     Some(
         format!(
             "{} {required}",

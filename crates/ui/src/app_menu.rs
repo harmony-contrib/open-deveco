@@ -61,6 +61,12 @@ fn file(workspace: bool, document: bool) -> Item {
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
     if workspace {
+        new.push(Item::separator());
+        new.extend(
+            crate::windows::scaffold::Kind::ALL
+                .into_iter()
+                .map(|kind| action(kind.key(), move || kind.open(None))),
+        );
         new.extend([
             Item::separator(),
             action("explorer.new_file", || {

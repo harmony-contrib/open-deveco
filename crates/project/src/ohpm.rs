@@ -3,7 +3,7 @@
 //! - 读写/更新/移除 `dependencies` 条目；
 //! - 查询官方 `ohpm.openharmony.cn` 或自建私有 Registry 接口。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -40,7 +40,11 @@ fn extract_deps_map(val: &Value, key: &str) -> Vec<(String, String)> {
     deps
 }
 
-fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModuleDeps> {
+fn read_oh_package_module(
+    path: &Path,
+    fallback_name: &str,
+    modules: &BTreeMap<String, PathBuf>,
+) -> Option<OhpmModuleDeps> {
     let raw = fs::read_to_string(path).ok()?;
     let val: Value = json5::from_str(&raw).ok()?;
     let pkg_name = val
@@ -62,8 +66,16 @@ fn read_oh_package_module(path: &Path, fallback_name: &str) -> Option<OhpmModule
     let local_dependency_roots = dependencies
         .iter()
         .chain(&dynamic_dependencies)
-        .filter_map(|(_, spec)| spec.strip_prefix("file:"))
-        .filter_map(|rel| package_dir.join(rel).canonicalize().ok())
+        .filter_map(|(_, spec)| {
+            if let Some(name) = spec.strip_prefix("@module:") {
+                modules.get(name)?.canonicalize().ok()
+            } else {
+                package_dir
+                    .join(spec.strip_prefix("file:")?)
+                    .canonicalize()
+                    .ok()
+            }
+        })
         .collect();
     Some(OhpmModuleDeps {
         local_dependency_roots,
@@ -84,6 +96,7 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
         candidates.push(("root".to_owned(), root_pkg));
     }
 
+    let mut module_paths = BTreeMap::new();
     let profile_path = workspace_root.join("build-profile.json5");
     if let Ok(raw) = fs::read_to_string(&profile_path)
         && let Ok(profile) = json5::from_str::<Value>(&raw)
@@ -95,12 +108,12 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
                 .and_then(Value::as_str)
                 .unwrap_or("module")
                 .to_owned();
-            if let Some(src) = m.get("srcPath").and_then(Value::as_str) {
-                let clean = src.trim_start_matches("./");
-                let pkg = workspace_root.join(clean).join("oh-package.json5");
-                if pkg.is_file() {
-                    candidates.push((name, pkg));
-                }
+            let src = m.get("srcPath").and_then(Value::as_str).unwrap_or(&name);
+            let dir = workspace_root.join(src.strip_prefix("./").unwrap_or(src));
+            let pkg = dir.join("oh-package.json5");
+            if pkg.is_file() {
+                module_paths.insert(name.clone(), dir);
+                candidates.push((name, pkg));
             }
         }
     }
@@ -124,7 +137,7 @@ pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps
     for (fallback, path) in candidates {
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if seen.insert(canon)
-            && let Some(item) = read_oh_package_module(&path, &fallback)
+            && let Some(item) = read_oh_package_module(&path, &fallback, &module_paths)
         {
             out.push(item);
         }

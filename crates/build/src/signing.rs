@@ -17,7 +17,6 @@ use crate::runner::push_stream_line;
 mod certificates;
 mod config;
 pub(crate) use config::module_target;
-mod edit;
 mod vault;
 
 fn invalid(reason: &str) -> CoreError {

@@ -37,9 +37,10 @@ fn app_and_module_schemas_report_errors_at_precise_lines() {
     assert_eq!(type_error.line, 4, "{diags:?}");
     let device_error = diags
         .iter()
-        .find(|d| d.message.contains("badDevice") || d.message.contains("Invalid value"))
+        .find(|d| d.code.as_deref() == Some("ohos-module-schema"))
         .expect("device enum error");
     assert_eq!(device_error.line, 5, "{diags:?}");
+    assert_eq!(device_error.column, 28, "{diags:?}");
 }
 
 #[test]

@@ -280,26 +280,9 @@ fn scaffold_template_files(
             )?;
         }
         ProjectTemplateKind::NativeCpp => {
-            write_template_file(
-                root,
-                "entry/src/main/cpp/CMakeLists.txt",
-                "cmake_minimum_required(VERSION 3.16)\nproject(entry)\n\nset(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})\ninclude_directories(${NATIVERENDER_ROOT_PATH})\n\nadd_library(entry SHARED napi_init.cpp)\ntarget_link_libraries(entry PUBLIC libace_napi.z.so)\n",
-            )?;
-            write_template_file(
-                root,
-                "entry/src/main/cpp/napi_init.cpp",
-                "#include \"napi/native_api.h\"\n\nstatic napi_value Add(napi_env env, napi_callback_info info) {\n    size_t argc = 2;\n    napi_value args[2] = {nullptr};\n    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n\n    double value0 = 0.0;\n    double value1 = 0.0;\n    napi_get_value_double(env, args[0], &value0);\n    napi_get_value_double(env, args[1], &value1);\n\n    napi_value sum = nullptr;\n    napi_create_double(env, value0 + value1, &sum);\n    return sum;\n}\n\nEXTERN_C_START\nstatic napi_value Init(napi_env env, napi_value exports) {\n    napi_property_descriptor desc[] = {\n        {\"add\", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}\n    };\n    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);\n    return exports;\n}\nEXTERN_C_END\n\nstatic napi_module demoModule = {\n    .nm_version = 1,\n    .nm_flags = 0,\n    .nm_filename = nullptr,\n    .nm_register_func = Init,\n    .nm_modname = \"entry\",\n    .nm_priv = ((void*)0),\n    .reserved = {0},\n};\n\nextern \"C\" __attribute__((constructor)) void RegisterEntryModule(void) {\n    napi_module_register(&demoModule);\n}\n",
-            )?;
-            write_template_file(
-                root,
-                "entry/src/main/cpp/types/libentry/index.d.ts",
-                "export const add: (a: number, b: number) => number;\n",
-            )?;
-            write_template_file(
-                root,
-                "entry/src/main/cpp/types/libentry/oh-package.json5",
-                "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n",
-            )?;
+            for (path, text) in native_sources("entry") {
+                write_template_file(root, &format!("entry/{path}"), &text)?;
+            }
             write_template_file(
                 root,
                 "entry/src/main/ets/pages/Index.ets",
@@ -346,4 +329,13 @@ fn scaffold_template_files(
     }
 
     Ok(())
+}
+
+pub(crate) fn native_sources(name: &str) -> Vec<(String, String)> {
+    [
+        ("src/main/cpp/CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\nproject(entry)\n\nset(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})\ninclude_directories(${NATIVERENDER_ROOT_PATH})\n\nadd_library(entry SHARED napi_init.cpp)\ntarget_link_libraries(entry PUBLIC libace_napi.z.so)\n"),
+        ("src/main/cpp/napi_init.cpp", "#include \"napi/native_api.h\"\n\nstatic napi_value Add(napi_env env, napi_callback_info info) {\n    size_t argc = 2;\n    napi_value args[2] = {nullptr};\n    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);\n\n    double value0 = 0.0;\n    double value1 = 0.0;\n    napi_get_value_double(env, args[0], &value0);\n    napi_get_value_double(env, args[1], &value1);\n\n    napi_value sum = nullptr;\n    napi_create_double(env, value0 + value1, &sum);\n    return sum;\n}\n\nEXTERN_C_START\nstatic napi_value Init(napi_env env, napi_value exports) {\n    napi_property_descriptor desc[] = {\n        {\"add\", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr}\n    };\n    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);\n    return exports;\n}\nEXTERN_C_END\n\nstatic napi_module demoModule = {\n    .nm_version = 1,\n    .nm_flags = 0,\n    .nm_filename = nullptr,\n    .nm_register_func = Init,\n    .nm_modname = \"entry\",\n    .nm_priv = ((void*)0),\n    .reserved = {0},\n};\n\nextern \"C\" __attribute__((constructor)) void RegisterEntryModule(void) {\n    napi_module_register(&demoModule);\n}\n"),
+        ("src/main/cpp/types/libentry/index.d.ts", "export const add: (a: number, b: number) => number;\n"),
+        ("src/main/cpp/types/libentry/oh-package.json5", "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n"),
+    ].into_iter().map(|(path,text)| (path.replace("entry", name), text.replace("entry", name))).collect()
 }

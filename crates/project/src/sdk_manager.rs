@@ -1437,8 +1437,25 @@ mod tests {
                 while !stop_clone.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // Accepted sockets inherit O_NONBLOCK on macOS. The first
+                            // packet need not arrive with accept or contain all headers.
+                            stream.set_nonblocking(false).unwrap();
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(5)))
+                                .unwrap();
                             let mut header_buf = [0u8; 4096];
-                            let n = stream.read(&mut header_buf).unwrap_or(0);
+                            let mut n = 0;
+                            while !header_buf[..n].ends_with(b"\r\n\r\n") {
+                                assert!(n < header_buf.len(), "HTTP request header too large");
+                                let count = stream.read(&mut header_buf[n..]).unwrap();
+                                if count == 0 {
+                                    break;
+                                }
+                                n += count;
+                            }
+                            if n == 0 {
+                                continue;
+                            }
                             let req = String::from_utf8_lossy(&header_buf[..n]).to_string();
                             let first_line = req.lines().next().unwrap_or_default();
                             let path = first_line.split_whitespace().nth(1).unwrap_or("/");

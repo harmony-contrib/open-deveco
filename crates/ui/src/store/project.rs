@@ -476,12 +476,12 @@ fn assemble_tree(
     Ok((tree, files, collapsed))
 }
 
-fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+pub(super) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
     let roots = workspace_folders();
     if roots.len() == 1 {
         return Some((roots[0].clone(), id.into()));
     }
-    let (slot, path) = id.split_once('/')?;
+    let (slot, path) = id.split_once('/').unwrap_or((id, ""));
     Some((roots.get(slot.parse::<usize>().ok()?)?.clone(), path.into()))
 }
 
@@ -769,9 +769,10 @@ pub fn project_modules_summary() -> SharedString {
         }
         let sdk = s
             .project
-            .modules
-            .first()
-            .and_then(|m| m.compile_sdk_version.as_deref())
+            .products
+            .iter()
+            .find(|p| p.name == super::configurations::active(s).product_name)
+            .and_then(|p| p.compile_sdk_version.as_deref())
             .unwrap_or("API ?");
         let names: Vec<String> = s
             .project

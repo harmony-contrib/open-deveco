@@ -38,13 +38,8 @@ fn targets_for(module: &ModuleInfo, product: &str) -> Vec<String> {
     module
         .targets
         .iter()
-        .filter(|target| {
-            module
-                .target_products
-                .get(*target)
-                .is_none_or(|products| products.iter().any(|p| p == product))
-        })
-        .cloned()
+        .filter(|target| target.applies_to(product))
+        .map(|target| target.name.clone())
         .collect()
 }
 
@@ -62,9 +57,9 @@ fn select_module(config: &mut RunConfiguration, module: &ModuleInfo, project: &P
         && let Some(product) = project
             .products
             .iter()
-            .find(|p| !targets_for(module, p).is_empty())
+            .find(|p| !targets_for(module, &p.name).is_empty())
     {
-        config.product_name.clone_from(product);
+        config.product_name.clone_from(&product.name);
     }
     config.target_name = targets_for(module, &config.product_name)
         .into_iter()
@@ -82,7 +77,7 @@ pub(super) fn defaults(project: &ProjectInfo) -> RunConfigurations {
                 product_name: project
                     .products
                     .first()
-                    .cloned()
+                    .map(|p| p.name.clone())
                     .unwrap_or_else(|| "default".into()),
                 ..Default::default()
             };
@@ -119,13 +114,21 @@ pub(super) fn active_bundle(s: &IdeState) -> String {
     product(s)
         .filter(|p| !p.bundle.is_empty())
         .map(|p| p.bundle.clone())
+        .or_else(|| {
+            s.project
+                .products
+                .iter()
+                .find(|p| p.name == active(s).product_name)?
+                .bundle_name
+                .clone()
+        })
         .or_else(|| s.project.bundle_name.clone())
         .unwrap_or_default()
 }
 
 // A product selected in Project Structure must still support the profile's module.
 pub(super) fn choose_product(project: &ProjectInfo, profile: &mut RunConfiguration, name: &str) {
-    if profile.product_name == name || !project.products.iter().any(|p| p == name) {
+    if profile.product_name == name || !project.products.iter().any(|p| p.name == name) {
         return;
     }
     let Some(module) = project
@@ -145,7 +148,14 @@ pub(super) fn choose_product(project: &ProjectInfo, profile: &mut RunConfigurati
 }
 
 pub(crate) fn apply_signing(settings: &open_deveco_core::SigningSettings) {
-    state().update(|s| s.signing_products.clone_from(&settings.products));
+    state().update(|s| {
+        s.signing_products.clone_from(&settings.products);
+        for product in &mut s.project.products {
+            if let Some(binding) = settings.products.iter().find(|b| b.name == product.name) {
+                product.signing_config.clone_from(&binding.config);
+            }
+        }
+    });
     let profiles = state().with(|s| {
         let mut profiles = s.profiles.clone();
         choose_product(
@@ -214,7 +224,7 @@ pub(crate) fn choices() -> (usize, Vec<String>) {
     })
 }
 
-fn persist(profiles: RunConfigurations) -> bool {
+pub(super) fn persist(profiles: RunConfigurations) -> bool {
     let root = super::current_project_root();
     if let Err(e) = app_services()
         .project
@@ -230,6 +240,7 @@ fn persist(profiles: RunConfigurations) -> bool {
         return false;
     }
     state().update(|s| s.profiles = profiles);
+    super::check_current_project_sdk();
     true
 }
 
@@ -266,6 +277,10 @@ pub(crate) fn sign_action() -> SharedString {
     })
 }
 
+pub(crate) fn selected_variant(product: &str, target: &str) -> bool {
+    state().with(|s| active(s).product_name == product && active(s).target_name == target)
+}
+
 pub(crate) fn variants() -> Vec<(String, String)> {
     state().with(|s| {
         let c = active(s);
@@ -275,7 +290,11 @@ pub(crate) fn variants() -> Vec<(String, String)> {
         s.project
             .products
             .iter()
-            .flat_map(|p| targets_for(module, p).into_iter().map(|t| (p.clone(), t)))
+            .flat_map(|p| {
+                targets_for(module, &p.name)
+                    .into_iter()
+                    .map(|t| (p.name.clone(), t))
+            })
             .collect()
     })
 }
@@ -400,8 +419,8 @@ pub(crate) fn options(field: Field) -> Vec<String> {
             Field::Product => p
                 .products
                 .iter()
-                .filter(|product| module.is_none_or(|m| !targets_for(m, product).is_empty()))
-                .cloned()
+                .filter(|product| module.is_none_or(|m| !targets_for(m, &product.name).is_empty()))
+                .map(|p| p.name.clone())
                 .collect(),
             Field::Target => module
                 .map(|m| targets_for(m, &c.product_name))
@@ -446,7 +465,7 @@ fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usiz
             return Err((i, "run_config.invalid_name"));
         }
         if !project.modules.is_empty()
-            && (!project.products.contains(&c.product_name)
+            && (!project.products.iter().any(|p| p.name == c.product_name)
                 || !project.modules.iter().any(|m| {
                     m.name == c.module_name
                         && targets_for(m, &c.product_name).contains(&c.target_name)
@@ -618,22 +637,37 @@ mod tests {
     #[test]
     fn selecting_a_signing_product_keeps_the_build_target_and_launch_bundle_in_sync() {
         let mut s = IdeState::default();
-        s.project.products = vec!["default".into(), "pro".into(), "other".into()];
+        s.project.products = ["default", "pro", "other"]
+            .into_iter()
+            .map(|name| open_deveco_core::ProductInfo {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
         s.project.bundle_name = Some("org.example.app".into());
+        s.project.products[1].compile_sdk_version = Some("6.0.0(20)".into());
+        s.project.products[1].bundle_name = Some("org.example.fromprofile".into());
+        assert_eq!(
+            crate::store::missing_sdk_version_for_project(&s.project, "pro", &[]).as_deref(),
+            Some("6.0.0(20)")
+        );
+        assert_eq!(
+            crate::store::missing_sdk_version_for_project(&s.project, "default", &[]),
+            None
+        );
         s.project.modules.push(ModuleInfo {
             name: "entry".into(),
             kind: ModuleKind::Entry,
             root: "entry".into(),
-            targets: vec!["default".into(), "lite".into()],
-            target_products: [
-                ("default".into(), vec!["default".into()]),
-                ("lite".into(), vec!["pro".into()]),
-            ]
-            .into(),
+            targets: [("default", "default"), ("lite", "pro")]
+                .into_iter()
+                .map(|(name, p)| open_deveco_core::ModuleTargetInfo {
+                    name: name.into(),
+                    apply_to_products: vec![p.into()],
+                })
+                .collect(),
             abilities: vec![],
             device_types: vec![],
-            compile_sdk_version: None,
-            compatible_sdk_version: None,
         });
         s.profiles = defaults(&s.project);
         s.signing_products.push(open_deveco_core::ProductSigning {
@@ -651,6 +685,8 @@ mod tests {
         assert_eq!(req.target_name, "lite");
         assert!(req.sign);
         assert_eq!(active_bundle(&s), "org.example.pro");
+        s.signing_products.clear();
+        assert_eq!(active_bundle(&s), "org.example.fromprofile");
         choose_product(&s.project, &mut s.profiles.items[0], "other");
         assert_eq!(active(&s).product_name, "pro");
     }

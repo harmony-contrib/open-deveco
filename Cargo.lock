@@ -6555,7 +6555,7 @@ dependencies = [
  "log",
  "ohpm-core",
  "open-deveco-core",
- "regex",
+ "open-deveco-json5-edit",
  "ring",
  "serde_json",
  "sha2 0.10.9",
@@ -6651,6 +6651,15 @@ dependencies = [
  "tempfile",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "open-deveco-json5-edit"
+version = "0.1.0"
+dependencies = [
+ "json5 1.3.8",
+ "regex",
+ "serde_json",
 ]
 
 [[package]]
@@ -6750,6 +6759,7 @@ dependencies = [
  "log",
  "notify",
  "open-deveco-core",
+ "open-deveco-json5-edit",
  "rusqlite",
  "serde",
  "serde_json",

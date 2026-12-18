@@ -261,6 +261,27 @@ pub trait ProjectService: Send + Sync {
     fn remove_recent_project(&self, _root: &Path) -> CoreResult<()> {
         Ok(())
     }
+    fn add_module(
+        &self,
+        _root: &Path,
+        _config: &crate::NewModuleConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add module"))
+    }
+    fn add_page(
+        &self,
+        _root: &Path,
+        _config: &crate::NewPageConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add page"))
+    }
+    fn add_ability(
+        &self,
+        _root: &Path,
+        _config: &crate::NewAbilityConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add ability"))
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }

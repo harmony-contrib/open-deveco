@@ -3,11 +3,10 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use open_deveco_core::CoreResult;
 use regex::Regex;
 use serde_json::Value;
 
-use super::invalid;
+type EditResult<T> = Result<T, &'static str>;
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -35,24 +34,24 @@ impl<'a> Editor<'a> {
             .map_or(self.input.len(), |t| t.start)
     }
 
-    fn consume(&mut self, expected: &str) -> CoreResult<()> {
+    fn consume(&mut self, expected: &str) -> EditResult<()> {
         if self.peek() != expected {
-            return Err(invalid("Unexpected JSON5 token"));
+            return Err("Unexpected JSON5 token");
         }
         self.index += 1;
         Ok(())
     }
 
-    fn skip(&mut self) -> CoreResult<()> {
+    fn skip(&mut self) -> EditResult<()> {
         let mut depth = 0;
         loop {
             match self.peek() {
                 "{" | "[" => depth += 1,
                 "}" | "]" if depth > 0 => depth -= 1,
                 "" | "}" | "]" | "," | ":" if depth == 0 => {
-                    return Err(invalid("Missing JSON5 value"));
+                    return Err("Missing JSON5 value");
                 }
-                "" => return Err(invalid("Unclosed JSON5 value")),
+                "" => return Err("Unclosed JSON5 value"),
                 _ => {}
             }
             self.index += 1;
@@ -62,7 +61,7 @@ impl<'a> Editor<'a> {
         }
     }
 
-    fn edit(&mut self, old: &Value, new: &Value) -> CoreResult<()> {
+    fn edit(&mut self, old: &Value, new: &Value) -> EditResult<()> {
         if old == new {
             return self.skip();
         }
@@ -74,15 +73,13 @@ impl<'a> Editor<'a> {
                 while self.peek() != "}" {
                     let start = self.offset();
                     let key: String = if self.peek().starts_with(['\'', '"']) {
-                        json5::from_str(self.peek()).map_err(|_| invalid("Invalid JSON5 field"))?
+                        json5::from_str(self.peek()).map_err(|_| "Invalid JSON5 field")?
                     } else {
                         self.peek().into()
                     };
                     self.index += 1;
                     self.consume(":")?;
-                    let original = before
-                        .get(&key)
-                        .ok_or_else(|| invalid("Unknown JSON5 field encoding"))?;
+                    let original = before.get(&key).ok_or("Unknown JSON5 field encoding")?;
                     self.member(start, original, after.get(&key))?;
                 }
                 for (key, value) in after {
@@ -92,7 +89,16 @@ impl<'a> Editor<'a> {
                 }
                 "}"
             }
-            // The only edited array is a list of named products/configurations.
+            // Appending also supports scalar entries such as page routes.
+            (Value::Array(before), Value::Array(after)) if after.starts_with(before) => {
+                self.consume("[")?;
+                for v in before {
+                    self.member(self.offset(), v, Some(v))?;
+                }
+                add.extend(after[before.len()..].iter().map(|v| format!("{v:#}")));
+                "]"
+            }
+            // Signing settings edit or remove entries by name.
             (Value::Array(before), Value::Array(after)) => {
                 self.consume("[")?;
                 for v in before {
@@ -167,7 +173,7 @@ impl<'a> Editor<'a> {
         self.consume(close)
     }
 
-    fn member(&mut self, start: usize, old: &Value, new: Option<&Value>) -> CoreResult<()> {
+    fn member(&mut self, start: usize, old: &Value, new: Option<&Value>) -> EditResult<()> {
         if let Some(new) = new {
             self.edit(old, new)?
         } else {
@@ -184,7 +190,8 @@ impl<'a> Editor<'a> {
     }
 }
 
-pub(super) fn patch(input: &str, old: &Value, new: &Value) -> CoreResult<String> {
+/// Apply field edits, named list updates and array appends to a validated JSON5 source.
+pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
     let mut editor = Editor {
         input,
         index: 0,
@@ -204,7 +211,7 @@ pub(super) fn patch(input: &str, old: &Value, new: &Value) -> CoreResult<String>
         result.replace_range(span, &replacement);
     }
     if json5::from_str::<Value>(&result).ok().as_ref() != Some(new) {
-        return Err(invalid("Cannot safely update build-profile.json5"));
+        return Err("Cannot safely update JSON5");
     }
     Ok(result)
 }
