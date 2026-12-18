@@ -317,10 +317,29 @@ pub fn uninstall_sdk_version(api_version: String) {
 /// 若已打开工程声明了 `compileSdkVersion` 且本地缺少对应 API 版本，则生成状态栏提示。
 pub fn check_current_project_sdk() {
     let project = state().with(|s| s.project.clone());
+    let mut installed = sdk_installed();
+    // Bundled SDKs are valid compiler targets, but must never appear in the
+    // SDK manager's uninstall list. Include them only in this lookup.
+    if let Some(path) = super::current_toolchain().sdk_path {
+        let root = PathBuf::from(path);
+        installed.extend(
+            app_services()
+                .project
+                .project_sdk_versions(&root)
+                .into_iter()
+                .filter(|v| v.installed)
+                .map(|v| SdkInstalledVersion {
+                    api_version: v.version,
+                    root: root.clone(),
+                    components: Vec::new(),
+                    disk_size_bytes: 0,
+                }),
+        );
+    }
     let notice = project_missing_sdk_notice(
         &project,
         &super::configurations::active_product(),
-        &sdk_installed(),
+        &installed,
     );
     state().update(|s| s.sdk_notice = notice);
 }
@@ -343,11 +362,7 @@ pub fn missing_sdk_version_for_project(
     let found = installed.iter().any(|v| {
         let api = v.api_version.to_ascii_lowercase();
         match &required_api {
-            Some(num) => {
-                api.ends_with(&format!("api{num}"))
-                    || api == *num
-                    || api.contains(&format!("api{num}"))
-            }
+            Some(num) => extract_api_number(&api).as_ref() == Some(num),
             None => api.contains(&required.to_ascii_lowercase()),
         }
     });

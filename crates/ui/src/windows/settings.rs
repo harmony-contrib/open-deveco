@@ -1409,6 +1409,20 @@ mod tests {
         let missing = store::missing_sdk_version_for_project(&project, "default", &installed)
             .expect("missing SDK should be detected");
         assert_eq!(missing, "5.0.0(12)");
+        let installed = |api: &str| open_deveco_core::SdkInstalledVersion {
+            api_version: api.into(),
+            root: Default::default(),
+            components: Vec::new(),
+            disk_size_bytes: 0,
+        };
+        assert!(
+            store::missing_sdk_version_for_project(&project, "default", &[installed("API120")])
+                .is_some()
+        );
+        assert!(
+            store::missing_sdk_version_for_project(&project, "default", &[installed("5.0.0(12)")])
+                .is_none()
+        );
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
         app.wait_for("SDK 与工具链")?;
