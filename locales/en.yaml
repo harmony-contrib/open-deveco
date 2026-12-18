@@ -253,10 +253,10 @@ settings:
   not_detected: "Not detected"
 
   sdk_manager: "SDK Manager"
-  sdk_manager_desc: "Manage installed OpenHarmony API versions and components with online manifest fetching, resumable downloads, SHA-256 verification, and safe extraction. Point to an existing DevEco Studio SDK directory for closed-source HarmonyOS NEXT SDKs."
+  sdk_manager_desc: "Manage installed OpenHarmony API versions and components with mirror version listing or custom JSON manifests, resumable downloads, SHA-256 verification, and safe extraction. Point to an existing DevEco Studio SDK directory for closed-source HarmonyOS NEXT SDKs."
   sdk_source_title: "SDK Source & Install Directory"
   sdk_mirror: "Mirror Manifest URL"
-  sdk_mirror_placeholder: "https://repo.huaweicloud.com/openharmony/os/sdk-manifest.json"
+  sdk_mirror_placeholder: "https://repo.huaweicloud.com/openharmony/os"
   sdk_proxy: "HTTP Proxy (optional)"
   sdk_proxy_placeholder: "http://127.0.0.1:7890"
   sdk_import_hint: "Install root defaults to the SDK directory above; online installs backfill SDK/HDC toolchain paths automatically."

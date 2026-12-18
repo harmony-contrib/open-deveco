@@ -1,8 +1,9 @@
 //! OpenHarmony SDK Manager：本地多 API 版本扫描、在线清单拉取、断点续传下载、
 //! SHA-256 校验、跨平台安全解压、卸载与配置持久化。
 //!
-//! 在线下载源仅面向开源 OpenHarmony SDK 清单（JSON）；HarmonyOS NEXT 闭源 SDK 仅
-//! 允许通过本地 `sdk_path` 指向/导入已有目录。
+//! 在线下载源支持华为云开源镜像的版本目录（`<base>/<version>/ohos-sdk-*.tar.gz` +
+//! `.sha256`），也兼容自研 JSON 清单 URL；HarmonyOS NEXT 闭源 SDK 仅允许通过本地
+//! `sdk_path` 指向/导入已有目录。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,8 +20,9 @@ use sha2::{Digest, Sha256};
 
 const DOWNLOAD_CHUNK: usize = 64 * 1024;
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 4096;
-const MAX_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+const MAX_EXTRACTED_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+const DEFAULT_SDK_MIRROR: &str = "https://repo.huaweicloud.com/openharmony/os";
 
 /// SDK 管理器后端服务：无自有状态，配置持久化由调用方注入的存储闭包完成。
 fn cancelled_err() -> CoreError {
@@ -178,40 +180,45 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-/// 拉取 OpenHarmony SDK 组件清单。`mirror_url` 指向 JSON 清单地址（或以 `/` 结尾的镜像根目录）。
+/// 拉取 OpenHarmony SDK 组件清单。
+///
+/// `mirror_url` 可以是：
+/// - 以 `.json` 结尾的自定义 JSON 清单地址；
+/// - 镜像根目录（默认 `https://repo.huaweicloud.com/openharmony/os`），读取目录索引
+///   并从 `<版本>/ohos-sdk-*.tar.gz` 与 `.sha256` 生成版本列表。
 pub fn fetch_packages(
     sdk_root: &Path,
     mirror_url: Option<&str>,
     proxy_url: Option<&str>,
     installed: &[SdkInstalledVersion],
 ) -> CoreResult<Vec<SdkPackageInfo>> {
-    let url = resolve_manifest_url(mirror_url);
-    validate_http_url(&url)?;
+    let raw = mirror_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SDK_MIRROR);
+    validate_http_url(raw)?;
     let agent = build_agent(proxy_url)?;
-    let mut resp = agent
-        .get(&url)
-        .header("Accept", "application/json")
-        .call()
-        .map_err(|err| CoreError::ProcessFailed(format!("SDK manifest request failed: {err}")))?;
-    let status = resp.status().as_u16();
+    if raw.split(['?', '#']).next().unwrap_or(raw).ends_with(".json") {
+        fetch_json_manifest(&agent, raw, sdk_root, installed)
+    } else {
+        fetch_mirror_packages(&agent, raw, sdk_root)
+    }
+}
+
+fn fetch_json_manifest(
+    agent: &ureq::Agent,
+    url: &str,
+    sdk_root: &Path,
+    installed: &[SdkInstalledVersion],
+) -> CoreResult<Vec<SdkPackageInfo>> {
+    let (status, bytes) = http_get_bytes(agent, url, "application/json", MAX_MANIFEST_BYTES)?;
     if !(200..300).contains(&status) {
         return Err(CoreError::ProcessFailed(format!(
             "SDK manifest request returned HTTP {status}"
         )));
     }
-    let mut bytes = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take((MAX_MANIFEST_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|err| CoreError::ProcessFailed(format!("SDK manifest read failed: {err}")))?;
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(CoreError::InvalidInput(
-            "SDK manifest exceeds 2 MiB limit".into(),
-        ));
-    }
     let packages = parse_manifest(&bytes, sdk_root, installed)?;
-    let base = manifest_base_url(&url);
+    let base = manifest_base_url(url);
     Ok(packages
         .into_iter()
         .map(|mut pkg| {
@@ -219,6 +226,279 @@ pub fn fetch_packages(
             pkg
         })
         .collect())
+}
+
+fn http_get_bytes(
+    agent: &ureq::Agent,
+    url: &str,
+    accept: &str,
+    limit: usize,
+) -> CoreResult<(u16, Vec<u8>)> {
+    let mut resp = agent
+        .get(url)
+        .header("Accept", accept)
+        .call()
+        .map_err(|err| CoreError::ProcessFailed(format!("SDK HTTP request failed: {err}")))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Ok((status, Vec::new()));
+    }
+    let mut bytes = Vec::new();
+    resp.body_mut()
+        .as_reader()
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| CoreError::ProcessFailed(format!("SDK HTTP read failed: {err}")))?;
+    if bytes.len() > limit {
+        return Err(CoreError::InvalidInput(format!(
+            "SDK response from {url} exceeds {limit} bytes"
+        )));
+    }
+    Ok((status, bytes))
+}
+
+fn fetch_mirror_packages(
+    agent: &ureq::Agent,
+    base: &str,
+    sdk_root: &Path,
+) -> CoreResult<Vec<SdkPackageInfo>> {
+    let base = base.trim_end_matches('/');
+    let listing_url = format!("{base}/");
+    let (status, html) = http_get_bytes(
+        agent,
+        &listing_url,
+        "text/html,application/xhtml+xml",
+        MAX_MANIFEST_BYTES,
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(CoreError::ProcessFailed(format!(
+            "SDK mirror listing request returned HTTP {status}: {listing_url}"
+        )));
+    }
+    let html = String::from_utf8_lossy(&html);
+    let mut versions: Vec<String> = extract_hrefs(&html)
+        .into_iter()
+        .filter_map(|href| {
+            let path = href.split(['?', '#']).next()?.trim();
+            let name = path.strip_prefix("./").unwrap_or(path).trim_end_matches('/');
+            if name.is_empty() || name.contains('/') || !name.starts_with(|c: char| c.is_ascii_digit())
+            {
+                return None;
+            }
+            if !(name.contains("-Release") || name.contains("-LTS")) {
+                return None;
+            }
+            Some(name.to_owned())
+        })
+        .collect();
+    versions.sort();
+    versions.dedup();
+    versions.reverse();
+
+    let archives = mirror_archive_candidates();
+    let platform = mirror_platform_label();
+    let workers = versions.len().clamp(1, 6);
+    let chunk_size = versions.len().div_ceil(workers).max(1);
+    let probed: Vec<(String, CoreResult<Option<(String, String, u64)>>)> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = versions
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    let agent = agent.clone();
+                    let base = base.to_owned();
+                    let chunk = chunk.to_vec();
+                    scope.spawn(move || {
+                        chunk
+                            .into_iter()
+                            .map(|version| {
+                                let result =
+                                    find_mirror_archive(&agent, &base, &version, archives);
+                                (version, result)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        });
+    let mut out = Vec::new();
+    for (version, result) in probed {
+        let Some((archive, sha256, size_bytes)) = result? else {
+            continue;
+        };
+        let api_version = mirror_api_version(&version);
+        let version_root = sdk_root.join(normalize_api_version(&api_version));
+        let installed_components = if version_root.is_dir() {
+            detect_components(&version_root)
+        } else {
+            Vec::new()
+        };
+        let installed = !installed_components.is_empty();
+        out.push(SdkPackageInfo {
+            api_version,
+            component: SdkComponentKind::Bundle,
+            name: format!("OpenHarmony SDK {version}"),
+            version: version.clone(),
+            platform: platform.to_owned(),
+            size_bytes,
+            sha256,
+            url: format!("{base}/{version}/{archive}"),
+            installed,
+            installed_path: installed.then(|| version_root.clone()),
+            disk_size_bytes: if installed {
+                dir_size(&version_root)
+            } else {
+                0
+            },
+        });
+    }
+    if out.is_empty() {
+        return Err(CoreError::ProcessFailed(format!(
+            "No OpenHarmony SDK packages found at {base}/"
+        )));
+    }
+    Ok(out)
+}
+
+fn extract_hrefs(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    while offset < lower.len() {
+        let Some(pos) = lower[offset..].find("href=") else {
+            break;
+        };
+        let after = offset + pos + "href=".len();
+        let rest = &lower[after..];
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        let (value_start, value_len, consumed) = if first == '"' || first == '\'' {
+            let tail = &rest[1..];
+            let Some(end) = tail.find(first) else {
+                break;
+            };
+            (after + 1, end, 1 + end + 1)
+        } else {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .unwrap_or(rest.len());
+            (after, end, end)
+        };
+        let raw = html[value_start..value_start + value_len].trim();
+        if !raw.is_empty() {
+            out.push(raw.to_owned());
+        }
+        offset = after + consumed;
+    }
+    out
+}
+
+fn mirror_platform_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn mirror_archive_candidates() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &[
+            "ohos-sdk-mac-public.tar.gz",
+            "ohos-sdk-mac-public-signed.tar.gz",
+        ]
+    } else {
+        &["ohos-sdk-windows_linux-public.tar.gz"]
+    }
+}
+
+fn find_mirror_archive(
+    agent: &ureq::Agent,
+    base: &str,
+    version: &str,
+    candidates: &[&str],
+) -> CoreResult<Option<(String, String, u64)>> {
+    for archive in candidates {
+        let sha_url = format!("{base}/{version}/{archive}.sha256");
+        let (status, bytes) = http_get_bytes(agent, &sha_url, "text/plain", 4096)?;
+        if !(200..300).contains(&status) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let Some(sha256) = parse_sha256(&text) else {
+            return Err(CoreError::InvalidInput(format!(
+                "SDK checksum file has no SHA-256 hex: {sha_url}"
+            )));
+        };
+        let tar_url = format!("{base}/{version}/{archive}");
+        let head = agent
+            .head(&tar_url)
+            .call()
+            .map_err(|err| CoreError::ProcessFailed(format!("SDK HEAD request failed: {err}")))?;
+        let head_status = head.status().as_u16();
+        let size_bytes = if (200..300).contains(&head_status) {
+            head.body().content_length().unwrap_or_else(|| {
+                head.headers()
+                    .get("content-length")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            })
+        } else {
+            0
+        };
+        return Ok(Some(((*archive).to_owned(), sha256, size_bytes)));
+    }
+    Ok(None)
+}
+
+fn parse_sha256(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|token| {
+        let token = token.trim();
+        (token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| token.to_ascii_lowercase())
+    })
+}
+
+fn mirror_api_version(version: &str) -> String {
+    let v = version.trim();
+    let mapped = if v.starts_with("4.0") {
+        Some("API10")
+    } else if v.starts_with("4.1") {
+        Some("API11")
+    } else if v.starts_with("5.0.0") {
+        Some("API12")
+    } else if v.starts_with("5.0.1") {
+        Some("API13")
+    } else if v.starts_with("5.0.2") {
+        Some("API14")
+    } else if v.starts_with("5.0.3") {
+        Some("API15")
+    } else if v.starts_with("5.1.0") {
+        Some("API18")
+    } else if v.starts_with("6.0") {
+        Some("API20")
+    } else if v.starts_with("6.1.1") {
+        Some("API24")
+    } else if v.starts_with("6.1") {
+        Some("API23")
+    } else if v.starts_with("7.0") {
+        Some("API26")
+    } else {
+        None
+    };
+    mapped.map(str::to_owned).unwrap_or_else(|| {
+        let base = v
+            .trim_end_matches("-Release")
+            .trim_end_matches("-LTS");
+        format!("API{base}")
+    })
 }
 
 fn manifest_base_url(manifest_url: &str) -> String {
@@ -241,18 +521,6 @@ fn resolve_package_url(base: &str, raw: &str) -> String {
     }
 }
 
-fn resolve_manifest_url(mirror_url: Option<&str>) -> String {
-    let base = mirror_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("https://repo.huaweicloud.com/openharmony/os");
-    if base.ends_with(".json") {
-        base.to_owned()
-    } else {
-        format!("{}/sdk-manifest.json", base.trim_end_matches('/'))
-    }
-}
-
 fn validate_http_url(url: &str) -> CoreResult<()> {
     if url.starts_with("https://") || url.starts_with("http://") {
         Ok(())
@@ -264,7 +532,9 @@ fn validate_http_url(url: &str) -> CoreResult<()> {
 }
 
 fn build_agent(proxy_url: Option<&str>) -> CoreResult<ureq::Agent> {
-    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30)));
+    let mut cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false);
     if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         let p = ureq::Proxy::new(proxy).map_err(|err| {
             CoreError::InvalidInput(format!("invalid SDK HTTP proxy '{proxy}': {err}"))
@@ -362,11 +632,20 @@ fn sdk_install_target(
     } else {
         normalize_api_version(api_version)
     };
-    sdk_root.join(version_dir).join(component.id())
+    let version_root = sdk_root.join(version_dir);
+    match component {
+        SdkComponentKind::Bundle => version_root,
+        _ => version_root.join(component.id()),
+    }
 }
 
 fn validate_archive_entry(name: &str) -> CoreResult<PathBuf> {
-    let path = Path::new(name);
+    validate_archive_path(Path::new(name))?.ok_or_else(|| {
+        CoreError::InvalidInput(format!("empty archive entry path rejected: {name}"))
+    })
+}
+
+fn validate_archive_path(path: &Path) -> CoreResult<Option<PathBuf>> {
     let mut clean = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -374,17 +653,16 @@ fn validate_archive_entry(name: &str) -> CoreResult<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(CoreError::InvalidInput(format!(
-                    "unsafe archive entry path rejected: {name}"
+                    "unsafe archive entry path rejected: {}",
+                    path.display()
                 )));
             }
         }
     }
     if clean.as_os_str().is_empty() {
-        return Err(CoreError::InvalidInput(format!(
-            "empty archive entry path rejected: {name}"
-        )));
+        return Ok(None);
     }
-    Ok(clean)
+    Ok(Some(clean))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -625,6 +903,9 @@ fn verify_sha256(file: &Path, expected: &str) -> CoreResult<()> {
 }
 
 /// 跨平台安全解压（防 Zip Slip / 绝对路径 / 符号链接 / 压缩炸弹）。
+///
+/// 支持 `.zip` 以及 OpenHarmony 官方镜像的 `.tar.gz` 整包；整包内会查找当前平台
+/// 的组件 `.zip` 并解压到目标版本目录。
 pub fn safe_extract_archive(archive: &Path, target_dir: &Path) -> CoreResult<()> {
     fs::create_dir_all(target_dir).map_err(|err| {
         CoreError::Internal(format!(
@@ -637,11 +918,184 @@ pub fn safe_extract_archive(archive: &Path, target_dir: &Path) -> CoreResult<()>
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if lower.ends_with(".zip") {
-        extract_zip(archive, target_dir)
-    } else {
-        extract_zip(archive, target_dir)
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        return extract_tar_gz(archive, target_dir);
     }
+    if lower.ends_with(".zip") {
+        return extract_zip(archive, target_dir);
+    }
+    let mut magic = [0u8; 2];
+    if let Ok(mut file) = fs::File::open(archive)
+        && file.read_exact(&mut magic).is_ok()
+        && magic == [0x1f, 0x8b]
+    {
+        return extract_tar_gz(archive, target_dir);
+    }
+    extract_zip(archive, target_dir)
+}
+
+fn extract_tar_gz(archive: &Path, target_dir: &Path) -> CoreResult<()> {
+    let staging = target_dir.join(".sdk-tar-stage");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|err| {
+            CoreError::Internal(format!(
+                "failed to clean SDK staging dir {}: {err}",
+                staging.display()
+            ))
+        })?;
+    }
+    fs::create_dir_all(&staging).map_err(|err| {
+        CoreError::Internal(format!(
+            "failed to create SDK staging dir {}: {err}",
+            staging.display()
+        ))
+    })?;
+    let result = extract_tar_gz_inner(archive, &staging, target_dir);
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn extract_tar_gz_inner(archive: &Path, staging: &Path, target_dir: &Path) -> CoreResult<()> {
+    let file = fs::File::open(archive)
+        .map_err(|err| CoreError::Internal(format!("failed to open tar archive: {err}")))?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut tar = tar::Archive::new(decoder);
+    let entries = tar
+        .entries()
+        .map_err(|err| CoreError::InvalidInput(format!("invalid tar archive: {err}")))?;
+    let mut total_written: u64 = 0;
+    let mut count: usize = 0;
+    for entry in entries {
+        count += 1;
+        if count > MAX_ARCHIVE_ENTRIES {
+            return Err(CoreError::InvalidInput(format!(
+                "SDK archive exceeds {MAX_ARCHIVE_ENTRIES} entries"
+            )));
+        }
+        let mut entry = entry
+            .map_err(|err| CoreError::InvalidInput(format!("tar entry {count} invalid: {err}")))?;
+        let kind = entry.header().entry_type();
+        if kind.is_symlink()
+            || kind.is_hard_link()
+            || kind.is_character_special()
+            || kind.is_block_special()
+            || kind.is_fifo()
+        {
+            return Err(CoreError::InvalidInput(
+                "unsafe tar entry type rejected".into(),
+            ));
+        }
+        let raw_path = entry
+            .path()
+            .map_err(|err| CoreError::InvalidInput(format!("tar entry path invalid: {err}")))?
+            .into_owned();
+        let Some(rel) = validate_archive_path(&raw_path)? else {
+            continue;
+        };
+        let dest = staging.join(&rel);
+        if kind.is_dir() {
+            fs::create_dir_all(&dest).map_err(|err| {
+                CoreError::Internal(format!("failed to create dir {}: {err}", dest.display()))
+            })?;
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                CoreError::Internal(format!("failed to create dir {}: {err}", parent.display()))
+            })?;
+        }
+        let mut out = fs::File::create(&dest).map_err(|err| {
+            CoreError::Internal(format!("failed to create file {}: {err}", dest.display()))
+        })?;
+        let mut buf = [0u8; DOWNLOAD_CHUNK];
+        loop {
+            let n = entry
+                .read(&mut buf)
+                .map_err(|err| CoreError::ProcessFailed(format!("tar read failed: {err}")))?;
+            if n == 0 {
+                break;
+            }
+            total_written = total_written.saturating_add(n as u64);
+            if total_written > MAX_EXTRACTED_BYTES {
+                return Err(CoreError::InvalidInput(
+                    "SDK archive extracted size exceeds limit".into(),
+                ));
+            }
+            out.write_all(&buf[..n]).map_err(|err| {
+                CoreError::Internal(format!("failed to write {}: {err}", dest.display()))
+            })?;
+        }
+        set_unix_mode(&dest, entry.header().mode().ok());
+    }
+
+    let mut zips = Vec::new();
+    collect_zip_files(staging, &mut zips)?;
+    if zips.is_empty() {
+        return Err(CoreError::InvalidInput(format!(
+            "SDK archive {} contains no component zips",
+            archive.display()
+        )));
+    }
+    let chosen = select_os_zips(&zips);
+    for zip in chosen {
+        extract_zip(zip, target_dir)?;
+    }
+    Ok(())
+}
+
+fn collect_zip_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| CoreError::Internal(format!("failed to read dir {}: {err}", dir.display())))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_zip_files(&path, out)?;
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn select_os_zips(zips: &[PathBuf]) -> Vec<&PathBuf> {
+    let tags: &[&str] = if cfg!(target_os = "macos") {
+        &["macos", "mac", "darwin", "osx"]
+    } else if cfg!(target_os = "windows") {
+        &["windows"]
+    } else {
+        &["linux"]
+    };
+    let matched: Vec<&PathBuf> = zips
+        .iter()
+        .filter(|path| {
+            let lower = path.to_string_lossy().to_ascii_lowercase();
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|segment| tags.contains(&segment))
+        })
+        .collect();
+    if matched.is_empty() {
+        zips.iter().collect()
+    } else {
+        matched
+    }
+}
+
+fn set_unix_mode(path: &Path, mode: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
 }
 
 fn extract_zip(archive: &Path, target_dir: &Path) -> CoreResult<()> {
@@ -667,6 +1121,12 @@ fn extract_zip(archive: &Path, target_dir: &Path) -> CoreResult<()> {
                 CoreError::Internal(format!("failed to create dir {}: {err}", dest.display()))
             })?;
             continue;
+        }
+        let mode = entry.unix_mode();
+        if mode.is_some_and(|m| (m & 0o170000) == 0o120000) {
+            return Err(CoreError::InvalidInput(format!(
+                "unsafe symlink zip entry rejected: {raw_name}"
+            )));
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|err| {
@@ -695,6 +1155,8 @@ fn extract_zip(archive: &Path, target_dir: &Path) -> CoreResult<()> {
                 CoreError::Internal(format!("failed to write {}: {err}", dest.display()))
             })?;
         }
+        drop(out);
+        set_unix_mode(&dest, mode);
     }
     Ok(())
 }
@@ -826,6 +1288,20 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    fn make_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, *name, *data).unwrap();
+        }
+        let encoder = builder.into_inner().unwrap();
+        encoder.finish().unwrap()
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -881,6 +1357,7 @@ mod tests {
                             let req = String::from_utf8_lossy(&header_buf[..n]).to_string();
                             let first_line = req.lines().next().unwrap_or_default();
                             let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                            let is_head = first_line.starts_with("HEAD ");
                             hits_clone.lock().unwrap().push(req.clone());
                             let range_start = req.lines().find_map(|l| {
                                 let lower = l.to_ascii_lowercase();
@@ -892,7 +1369,8 @@ mod tests {
                             if let Some((_, body, status)) =
                                 routes.iter().find(|(p, _, _)| p == path)
                             {
-                                if let (Some(start), 200) = (range_start, *status)
+                                if !is_head
+                                    && let (Some(start), 200) = (range_start, *status)
                                     && start < body.len()
                                 {
                                     let slice = &body[start..];
@@ -912,7 +1390,9 @@ mod tests {
                                     body.len()
                                 );
                                 let _ = stream.write_all(head.as_bytes());
-                                let _ = stream.write_all(body);
+                                if !is_head {
+                                    let _ = stream.write_all(body);
+                                }
                             } else {
                                 let _ = stream.write_all(
                                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1118,6 +1598,94 @@ mod tests {
             install_packages(&root, &packages, Some(&mirror), None, &|_| {}, &|| true)
                 .unwrap_err();
         assert!(matches!(cancelled_err, CoreError::ProcessFailed(_)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fetches_real_mirror_directory_layout_and_installs_tar_gz_bundle() {
+        let root = temp_dir("mirror");
+        let tar_bytes = make_tar_gz(&[
+            (
+                "ohos-sdk/linux/ets-linux-x64-5.0.2-Release.zip",
+                &make_zip(&[
+                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"linux"}"#),
+                    ("toolchains/hdc", b"#!/bin/sh\n"),
+                ]),
+            ),
+            (
+                "ohos-sdk/windows/ets-windows-x64-5.0.2-Release.zip",
+                &make_zip(&[
+                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"windows"}"#),
+                    ("toolchains/hdc.exe", b"hdc"),
+                ]),
+            ),
+            (
+                "ohos-sdk/macos/ets-macos-x64-5.0.2-Release.zip",
+                &make_zip(&[
+                    ("ets/oh-uni-package.json", br#"{"apiVersion":"14","platform":"macos"}"#),
+                    ("toolchains/hdc", b"hdc-mac"),
+                ]),
+            ),
+        ]);
+        let hash = sha256_hex(&tar_bytes);
+        let archive = mirror_archive_candidates()[0];
+        let html = format!(
+            "<html><body><a href=\"../\">..</a><a href=\"5.0.2-Release/\">5.0.2-Release/</a><a href=\"5.0.1-Release/\">5.0.1-Release/</a><a href=\"6.0-Beta1/\">6.0-Beta1/</a></body></html>"
+        );
+        let server = MockServer::start(vec![
+            ("/".into(), html.into_bytes(), 200),
+            (
+                format!("/5.0.2-Release/{archive}.sha256"),
+                format!("{hash}\n").into_bytes(),
+                200,
+            ),
+            (
+                format!("/5.0.2-Release/{archive}"),
+                tar_bytes.clone(),
+                200,
+            ),
+        ]);
+        let base = server.url("/").trim_end_matches('/').to_owned();
+        let packages = fetch_packages(&root, Some(&base), None, &[]).unwrap();
+        assert_eq!(packages.len(), 1);
+        let pkg = &packages[0];
+        assert_eq!(pkg.api_version, "API14");
+        assert_eq!(pkg.component, SdkComponentKind::Bundle);
+        assert_eq!(pkg.sha256, hash);
+        assert_eq!(pkg.size_bytes as usize, tar_bytes.len());
+        assert!(pkg.url.ends_with(&format!("/5.0.2-Release/{archive}")));
+
+        let installed =
+            install_packages(&root, &packages, Some(&base), None, &|_| {}, &|| false).unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].api_version, "API14");
+        assert!(installed[0].components.contains(&SdkComponentKind::Ets));
+        assert!(
+            installed[0]
+                .components
+                .contains(&SdkComponentKind::Toolchains)
+        );
+        let manifest =
+            fs::read_to_string(root.join("API14/ets/oh-uni-package.json")).unwrap();
+        assert!(
+            manifest.contains(&format!("\"platform\":\"{}\"", mirror_platform_label())),
+            "{manifest}"
+        );
+        assert!(!root.join("API14/.sdk-tar-stage").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "requires network access to repo.huaweicloud.com"]
+    fn fetches_default_mirror_listing_without_404() {
+        let root = temp_dir("live_mirror");
+        let packages = fetch_packages(&root, None, None, &[]).unwrap();
+        assert!(
+            packages
+                .iter()
+                .any(|p| p.api_version == "API14" && p.component == SdkComponentKind::Bundle),
+            "{packages:?}"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

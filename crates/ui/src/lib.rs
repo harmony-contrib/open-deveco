@@ -209,16 +209,15 @@ mod tests {
         services.syntax = Arc::new(open_deveco_syntax::SyntaxManager::new(services.plugins.clone()));
         crate::services::set_app_services(services);
         crate::highlighter::register_ide_languages();
-        let content = signal(SharedString::from(
-            "import type { AsyncCallback } from './@ohos.base';\n",
-        ));
-        nsh_base::editor::editor()
-            .w(px(700.0))
-            .h(px(300.0))
-            .accessibility_label("probe-editor")
-            .value(move || Some(content.get()))
-            .language(move || Some(SharedString::from("typescript")))
-            .on_change(move |next: &SharedString| content.set(next.clone()))
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
+        crate::plugins::initialize();
+        crate::store::seed_plugin_editor_arkts(
+            "import { common } from \"@kit.AbilityKit\";\nimport { KeyboardAvoidMode } from \"@kit.ArkUI\";\n",
+        );
+        view()
+            .size_full()
+            .child(crate::editor::editor_pane())
     }
 
     #[test]
@@ -228,34 +227,39 @@ mod tests {
             ..EngineConfig::new(Root::of::<TypingHighlightProbe>())
         })
         .map_err(|e| e.to_string())?;
-        app.wait_for("text:/AsyncCallback/")
+        app.wait_for("text:/KeyboardAvoidMode/")
             .map_err(|e| e.to_string())?;
-        app.type_text("label:probe-editor", "")
+        let editor_label = "label:代码编辑器";
+        app.type_text(editor_label, "")
             .map_err(|e| e.to_string())?;
-        app.press_key("ctrl+end")
+        app.press_key("ctrl+home")
             .map_err(|e| e.to_string())?;
-        app.type_text("label:probe-editor", "\nimport { AbilityResult } from '@ohos.app.ability.common';")
-            .map_err(|e| e.to_string())?;
+        let inserted = "import { AbilityResult } from '@ohos.app.ability.common';\n";
+        for ch in inserted.chars() {
+            let mut buf = [0u8; 4];
+            app.type_text(&editor_label, ch.encode_utf8(&mut buf))
+                .map_err(|e| e.to_string())?;
+        }
         app.wait_for("text:/AbilityResult/")
             .map_err(|e| e.to_string())?;
         let mut result = String::new();
-        for _ in 0..30 {
+        for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(50));
             app.settle();
-            let old_import = app.screen().span_style("text:import >> nth=0");
-            let new_import = app.screen().span_style("text:import >> nth=1");
-            let title = app.screen().span_style("text:AsyncCallback");
+            let new_import = app.screen().span_style("text:import >> nth=0");
+            let old_import = app.screen().span_style("text:import >> nth=1");
             let symbol = app.screen().span_style("text:AbilityResult");
-            if let (Ok(old_import), Ok(new_import), Ok(title), Ok(symbol)) =
-                (old_import, new_import, title, symbol)
+            let reference = app.screen().span_style("text:KeyboardAvoidMode");
+            if let (Ok(new_import), Ok(old_import), Ok(symbol), Ok(reference)) =
+                (new_import, old_import, symbol, reference)
             {
                 result = format!(
-                    "old_import={:?} new_import={:?} title={:?} symbol={:?}",
-                    old_import.color, new_import.color, title.color, symbol.color
+                    "new_import={:?} old_import={:?} symbol={:?} reference={:?}",
+                    new_import.color, old_import.color, symbol.color, reference.color
                 );
                 if new_import.color == old_import.color
-                    && new_import.color != title.color
-                    && symbol.color != title.color
+                    && symbol.color == reference.color
+                    && new_import.color != symbol.color
                 {
                     return Ok(());
                 }

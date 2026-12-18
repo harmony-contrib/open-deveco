@@ -253,10 +253,10 @@ settings:
   not_detected: "未检测到"
 
   sdk_manager: "SDK 管理"
-  sdk_manager_desc: "管理本地已安装的 OpenHarmony API 版本与组件，支持从开源镜像源拉取清单、断点续传下载、SHA-256 校验与安全解压。HarmonyOS NEXT 闭源 SDK 请直接指定已有 DevEco Studio SDK 目录。"
+  sdk_manager_desc: "管理本地已安装的 OpenHarmony API 版本与组件，支持从开源镜像源拉取版本列表或自定义 JSON 清单、断点续传下载、SHA-256 校验与安全解压。HarmonyOS NEXT 闭源 SDK 请直接指定已有 DevEco Studio SDK 目录。"
   sdk_source_title: "SDK 来源与安装目录"
   sdk_mirror: "镜像源清单 URL"
-  sdk_mirror_placeholder: "https://repo.huaweicloud.com/openharmony/os/sdk-manifest.json"
+  sdk_mirror_placeholder: "https://repo.huaweicloud.com/openharmony/os"
   sdk_proxy: "HTTP 代理（可选）"
   sdk_proxy_placeholder: "http://127.0.0.1:7890"
   sdk_import_hint: "安装目录默认使用上方 SDK 根目录；在线安装完成后自动回填 SDK/HDC 等工具链路径。"

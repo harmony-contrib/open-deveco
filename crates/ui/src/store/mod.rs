@@ -37,7 +37,7 @@ pub(crate) use lsp::refactor;
 pub use lsp::*;
 pub use ohpm::*;
 #[cfg(test)]
-pub(crate) use plugin::seed_plugin_editor;
+pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
 pub(crate) use plugin::{plugin_file, split_file_index};
 pub use project::*;
 pub(crate) use requests::{cancel_annotations, request_annotations};

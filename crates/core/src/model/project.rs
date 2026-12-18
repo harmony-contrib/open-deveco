@@ -249,6 +249,8 @@ pub enum SdkComponentKind {
     Toolchains,
     Previewer,
     Cangjie,
+    /// 官方镜像发布的整包 SDK（包含 Ets/Js/Native/Toolchains/Previewer 全部组件）。
+    Bundle,
 }
 
 impl SdkComponentKind {
@@ -269,6 +271,7 @@ impl SdkComponentKind {
             Self::Toolchains => "toolchains",
             Self::Previewer => "previewer",
             Self::Cangjie => "cangjie",
+            Self::Bundle => "bundle",
         }
     }
 
@@ -280,6 +283,7 @@ impl SdkComponentKind {
             Self::Toolchains => "Toolchains",
             Self::Previewer => "Previewer",
             Self::Cangjie => "Cangjie",
+            Self::Bundle => "OpenHarmony SDK",
         }
     }
 
@@ -291,6 +295,7 @@ impl SdkComponentKind {
             "toolchains" | "toolchain" => Some(Self::Toolchains),
             "previewer" => Some(Self::Previewer),
             "cangjie" => Some(Self::Cangjie),
+            "bundle" | "sdk" | "full" => Some(Self::Bundle),
             _ => None,
         }
     }
