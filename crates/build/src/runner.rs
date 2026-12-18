@@ -78,11 +78,7 @@ pub(crate) fn toolchain_env_and_paths(
         path_dirs.push(Path::new(java).join("bin"));
     }
 
-    for tool_opt in [
-        &toolchain.node_path,
-        &toolchain.ohpm_path,
-        &toolchain.hvigorw_path,
-    ] {
+    for tool_opt in [&toolchain.node_path, &toolchain.arkdown_path] {
         if let Some(tool) = tool_opt.as_deref().filter(|s| !s.trim().is_empty())
             && let Some(parent) = Path::new(tool).parent()
             && !parent.as_os_str().is_empty()
@@ -97,6 +93,11 @@ pub(crate) fn toolchain_env_and_paths(
         path_dirs.push(cargo_home.join("bin"));
     }
 
+    if let Some(jobs) = toolchain.build_jobs {
+        for key in ["RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL"] {
+            env_pairs.push((key.into(), jobs.to_string()));
+        }
+    }
     (env_pairs, path_dirs)
 }
 
@@ -140,7 +141,13 @@ pub(crate) fn run_streaming_command(
 ) -> CoreResult<CommandOutput> {
     let start = Instant::now();
     let mut cmd = Command::new(&spec.program);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.args(&spec.args)
+        .stdin(Stdio::null())
         .current_dir(&spec.cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -198,15 +205,13 @@ pub(crate) fn run_streaming_command(
     loop {
         if cancel_flag.load(Ordering::SeqCst) {
             cancelled = true;
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate(&mut child);
             push_stream_line(stream_buf, "[build] Process cancelled by user");
             break;
         }
         if start.elapsed() >= spec.timeout {
             timed_out = true;
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate(&mut child);
             push_stream_line(
                 stream_buf,
                 format!(
@@ -223,7 +228,7 @@ pub(crate) fn run_streaming_command(
             }
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(err) => {
-                let _ = child.kill();
+                terminate(&mut child);
                 return Err(CoreError::ProcessFailed(format!(
                     "failed waiting on {}: {err}",
                     spec.program.display()
@@ -247,4 +252,28 @@ pub(crate) fn run_streaming_command(
         lines,
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+// Arkdown starts SDK helpers which inherit the pipes. Killing only Node can
+// leave both reader threads blocked long after a timeout or cancellation.
+fn terminate(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: process_group(0) gave this live child its own process group.
+        // Its PID cannot be recycled until the parent waits for the child.
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    #[cfg(windows)]
+    if let Err(e) = Command::new("taskkill.exe")
+        .args(["/F", "/T", "/PID", &child.id().to_string()])
+        .output()
+    {
+        log::warn!("Failed to stop build process tree: {e}");
+    }
+    let _ = child.kill();
+    if let Err(err) = child.wait() {
+        log::warn!("Failed to reap build process: {err}");
+    }
 }

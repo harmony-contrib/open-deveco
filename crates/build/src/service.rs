@@ -1,31 +1,96 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use open_deveco_core::{
-    BuildArtifact, BuildReport, BuildRequest, BuildService, BuildTarget, CoreError, CoreResult,
-    ToolchainSettings,
+    BuildArtifact, BuildReport, BuildRequest, BuildService, BuildTarget, BuildTask, CoreError,
+    CoreResult, OhpmOperation, ToolchainSettings,
 };
 
-use crate::build_runner::BuildRunner;
-use crate::parser;
 use crate::runner::{
-    CommandSpec, push_stream_line, run_streaming_command, toolchain_env_and_paths,
+    CommandSpec, resolve_executable, run_streaming_command, toolchain_env_and_paths,
 };
-use crate::signing;
+use crate::{BuildRunner, arkdown, parser, signing};
+
+impl BuildRunner {
+    fn execute(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        commands: Vec<(PathBuf, Vec<String>)>,
+        environment: &[(String, String)],
+    ) -> CoreResult<BuildReport> {
+        let started = Instant::now();
+        let mut logs = Vec::new();
+        let mut success = false;
+        for (program, args) in commands {
+            if self.cancel_flag.load(Ordering::SeqCst) {
+                return Err(CoreError::ProcessFailed("build cancelled".into()));
+            }
+            let (mut extra_env, extra_path_dirs) = toolchain_env_and_paths(tools);
+            for (key, value) in environment {
+                if key.is_empty()
+                    || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || value.contains('\0')
+                {
+                    return Err(CoreError::InvalidInput(
+                        "Invalid environment variable".into(),
+                    ));
+                }
+                extra_env.push((key.clone(), value.clone()));
+            }
+            let watching = args.ends_with(&["--action".to_owned(), "hot-reload-build".to_owned()]);
+            let timeout = Duration::from_secs(if watching {
+                3600
+            } else if args.first().is_some_and(|a| a == "build") {
+                600
+            } else {
+                300
+            });
+            let result = run_streaming_command(
+                &CommandSpec {
+                    program,
+                    args,
+                    cwd: root.to_owned(),
+                    extra_env,
+                    extra_path_dirs,
+                    timeout,
+                },
+                &self.stream_output,
+                &self.cancel_flag,
+            )?;
+            success = result.success() || (watching && result.cancelled);
+            log::info!(
+                "Build step exited {:?} in {} ms",
+                result.exit_code,
+                result.elapsed_ms
+            );
+            logs.extend(result.lines);
+            if !success {
+                break;
+            }
+        }
+        Ok(BuildReport {
+            success,
+            diagnostics: parser::parse_diagnostics(root, &logs),
+            logs,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            artifact: None,
+        })
+    }
+}
 
 impl BuildService for BuildRunner {
     fn name(&self) -> &'static str {
-        "build-runner(ohpm+hvigor+sign)"
+        "build-runner(ohpm-core+arkdown+sign)"
     }
 
-    fn sync_project(&self, workspace_root: &Path) -> CoreResult<()> {
-        let report = self.run_sync(workspace_root, &ToolchainSettings::default())?;
-        if report.success {
+    fn sync_project(&self, root: &Path) -> CoreResult<()> {
+        if self.run_sync(root, &ToolchainSettings::default())?.success {
             Ok(())
         } else {
             Err(CoreError::ProcessFailed(
-                "hvigorw sync failed; see Build logs and Problems panel".to_owned(),
+                "project sync failed. See Build output".into(),
             ))
         }
     }
@@ -36,233 +101,126 @@ impl BuildService for BuildRunner {
         target: BuildTarget,
         sign: bool,
     ) -> CoreResult<BuildArtifact> {
-        let report = self.run_build(&BuildRequest {
-            workspace_root: workspace_root.to_path_buf(),
-            module_name: "entry".to_owned(),
-            product_name: "default".to_owned(),
+        self.run_build(&BuildRequest {
+            workspace_root: workspace_root.to_owned(),
             target: Some(target),
             sign,
-            toolchain: ToolchainSettings::default(),
-        })?;
-        report.artifact.ok_or_else(|| {
-            CoreError::ProcessFailed(
-                "hvigorw build finished without producing an artifact".to_owned(),
-            )
+            ..Default::default()
+        })?
+        .artifact
+        .ok_or_else(|| {
+            CoreError::ProcessFailed("Arkdown did not produce the requested artifact".into())
         })
     }
 
-    fn run_sync(
-        &self,
-        workspace_root: &Path,
-        toolchain: &ToolchainSettings,
-    ) -> CoreResult<BuildReport> {
-        self.cancel_flag.store(false, Ordering::SeqCst);
-        let started = Instant::now();
-        let (extra_env, extra_path_dirs) = toolchain_env_and_paths(toolchain);
-        let mut all_lines = Vec::new();
-
-        if workspace_root.join("oh-package.json5").is_file() {
-            if let Some(ohpm) = Self::resolve_ohpm(toolchain, &extra_path_dirs) {
-                log::info!("Running ohpm install in {}", workspace_root.display());
-                let res = run_streaming_command(
-                    &CommandSpec {
-                        program: ohpm,
-                        args: vec!["install".to_owned()],
-                        cwd: workspace_root.to_path_buf(),
-                        extra_env: extra_env.clone(),
-                        extra_path_dirs: extra_path_dirs.clone(),
-                        timeout: Duration::from_secs(300),
-                    },
-                    &self.stream_output,
-                    &self.cancel_flag,
-                )?;
-                all_lines.extend(res.lines.iter().cloned());
-                if !res.success() {
-                    let diagnostics = parser::parse_diagnostics(workspace_root, &all_lines);
-                    log::error!("ohpm install failed (exit {:?})", res.exit_code);
-                    return Ok(BuildReport {
-                        success: false,
-                        artifact: None,
-                        logs: all_lines,
-                        diagnostics,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    });
-                }
-            } else {
-                let msg = "[sync] ohpm not configured or found in PATH; skipping ohpm install";
-                log::warn!("{msg}");
-                push_stream_line(&self.stream_output, msg);
-            }
-        }
-
-        let hvigorw = Self::resolve_hvigorw(workspace_root, toolchain, &extra_path_dirs)
-            .inspect_err(|err| log::error!("Sync aborted: {err}"))?;
-        log::info!("Running hvigorw --sync in {}", workspace_root.display());
-        let res = run_streaming_command(
-            &CommandSpec {
-                program: hvigorw,
-                args: vec!["--sync".to_owned(), "--no-daemon".to_owned()],
-                cwd: workspace_root.to_path_buf(),
-                extra_env,
-                extra_path_dirs,
-                timeout: Duration::from_secs(300),
-            },
-            &self.stream_output,
-            &self.cancel_flag,
-        )?;
-        all_lines.extend(res.lines.iter().cloned());
-        let diagnostics = parser::parse_diagnostics(workspace_root, &all_lines);
-
-        if !res.success() {
-            log::error!("hvigorw --sync failed (exit {:?})", res.exit_code);
-        } else {
-            log::info!("hvigorw --sync succeeded in {}ms", res.elapsed_ms);
-        }
-
-        Ok(BuildReport {
-            success: res.success(),
-            artifact: None,
-            logs: all_lines,
-            diagnostics,
-            elapsed_ms: started.elapsed().as_millis() as u64,
+    fn run_sync(&self, root: &Path, tools: &ToolchainSettings) -> CoreResult<BuildReport> {
+        self.run_sync_for(&BuildRequest {
+            workspace_root: root.to_owned(),
+            toolchain: tools.clone(),
+            ..Default::default()
         })
+    }
+
+    fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let program =
+            Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
+        let args = arkdown::check_args(req)?;
+        let mut report = if req.workspace_root.join("oh-package.json5").is_file() {
+            crate::ohpm_rs::run(
+                self,
+                &req.workspace_root,
+                &OhpmOperation::InstallAll,
+                req.package_registry.as_deref(),
+            )?
+        } else {
+            BuildReport::default()
+        };
+        let check = self.execute(
+            &req.workspace_root,
+            &req.toolchain,
+            vec![(program, args)],
+            &req.environment,
+        )?;
+        report.success = check.success;
+        report.logs.extend(check.logs);
+        report.diagnostics.extend(check.diagnostics);
+        report.elapsed_ms += check.elapsed_ms;
+        Ok(report)
     }
 
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let started = Instant::now();
-        let target = req.target.unwrap_or(BuildTarget::Hap);
-        let module = if req.module_name.trim().is_empty() {
-            "entry"
-        } else {
-            req.module_name.trim()
-        };
-        let product = if req.product_name.trim().is_empty() {
-            "default"
-        } else {
-            req.product_name.trim()
-        };
-
-        let (extra_env, extra_path_dirs) = toolchain_env_and_paths(&req.toolchain);
-        let hvigorw = Self::resolve_hvigorw(&req.workspace_root, &req.toolchain, &extra_path_dirs)
-            .inspect_err(|err| log::error!("Build aborted: {err}"))?;
-
-        let (task, mode_arg) = match target {
-            BuildTarget::Hap => ("assembleHap", format!("{module}@default")),
-            BuildTarget::Hsp => ("assembleHsp", format!("{module}@default")),
-            BuildTarget::App => ("assembleApp", format!("{module}@default")),
-        };
-
-        let mut args = vec![
-            task.to_owned(),
-            "--mode".to_owned(),
+        let mut req = req.clone();
+        for (name, fallback) in [
+            (&mut req.module_name, "entry"),
+            (&mut req.product_name, "default"),
+            (&mut req.target_name, "default"),
+        ] {
+            if name.is_empty() {
+                *name = fallback.into();
+            }
+        }
+        let target = req.target.unwrap_or_default();
+        let program =
+            Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
+        let mut steps = Vec::new();
+        if matches!(req.task, BuildTask::Clean | BuildTask::Rebuild) {
+            steps.push((
+                program.clone(),
+                vec!["clean".into(), "--project".into(), ".".into()],
+            ));
+        }
+        let mut _patch = None;
+        if req.task != BuildTask::Clean {
+            // Validate arguments before a rebuild removes the previous outputs.
+            let mut args = arkdown::build_args(&req)?;
+            if req.task == BuildTask::HotReload {
+                _patch = crate::hot_reload::PatchConfig::prepare(&req)?;
+                args.extend(["--action".into(), "hot-reload-build".into()]);
+            }
+            steps.push((program, args));
+        }
+        let started = SystemTime::now();
+        let mut report =
+            self.execute(&req.workspace_root, &req.toolchain, steps, &req.environment)?;
+        if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
+            return Ok(report);
+        }
+        let path = parser::discover_artifact(&req, &report.logs, started).ok_or_else(|| {
+            CoreError::ProcessFailed(format!(
+                "Arkdown did not report a .{} artifact in {}",
+                target.as_str(),
+                parser::output_dir(&req).display()
+            ))
+        })?;
+        let signed = parser::signed(&path);
+        report.artifact = Some(if req.sign && !signed && target != BuildTarget::Har {
             if target == BuildTarget::App {
-                "project".to_owned()
-            } else {
-                "module".to_owned()
-            },
-            "-p".to_owned(),
-            format!("product={product}"),
-            "--no-daemon".to_owned(),
-        ];
-        if target != BuildTarget::App {
-            args.push("-p".to_owned());
-            args.push(format!("module={mode_arg}"));
-        }
-
-        log::info!(
-            "Running hvigorw {task} for module '{module}' (product '{product}') in {}",
-            req.workspace_root.display()
-        );
-        let res = run_streaming_command(
-            &CommandSpec {
-                program: hvigorw,
-                args,
-                cwd: req.workspace_root.clone(),
-                extra_env,
-                extra_path_dirs,
-                timeout: Duration::from_secs(600),
-            },
-            &self.stream_output,
-            &self.cancel_flag,
-        )?;
-
-        let diagnostics = parser::parse_diagnostics(&req.workspace_root, &res.lines);
-        if !res.success() {
-            log::error!(
-                "hvigorw {task} failed (exit {:?}, {} diagnostics)",
-                res.exit_code,
-                diagnostics.len()
-            );
-            return Ok(BuildReport {
-                success: false,
-                artifact: None,
-                logs: res.lines,
-                diagnostics,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-            });
-        }
-
-        let discovered = parser::discover_artifact(&req.workspace_root, module, product, target);
-        let artifact = match discovered {
-            Some(path) => {
-                let already_signed = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("signed") && !n.contains("unsigned"));
-                if req.sign && !already_signed {
-                    match signing::sign_artifact(
-                        &req.workspace_root,
-                        &path,
-                        target,
-                        &req.toolchain,
-                        &self.stream_output,
-                        &self.cancel_flag,
-                    ) {
-                        Ok(signed_art) => Some(signed_art),
-                        Err(err) => {
-                            log::warn!(
-                                "Artifact signing failed, falling back to unsigned output: {err}"
-                            );
-                            push_stream_line(
-                                &self.stream_output,
-                                format!("[sign] Signing skipped/failed: {err}"),
-                            );
-                            Some(BuildArtifact {
-                                target,
-                                output_path: path,
-                                signed: false,
-                            })
-                        }
-                    }
-                } else {
-                    Some(BuildArtifact {
-                        target,
-                        output_path: path,
-                        signed: already_signed,
-                    })
-                }
+                return Err(CoreError::ProcessFailed(
+                    "APP signing requires an Arkdown product signingConfig".into(),
+                ));
             }
-            None => {
-                log::warn!(
-                    "Build succeeded but no .{target:?} artifact was found under build/outputs"
-                );
-                None
+            signing::sign_artifact(
+                &req.workspace_root,
+                &path,
+                target,
+                &req.product_name,
+                &self.stream_output,
+                &self.cancel_flag,
+            )?
+        } else {
+            BuildArtifact {
+                target,
+                output_path: path,
+                signed,
             }
-        };
-
-        Ok(BuildReport {
-            success: true,
-            artifact,
-            logs: res.lines,
-            diagnostics,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        })
+        });
+        Ok(report)
     }
 
     fn drain_output(&self) -> Vec<String> {
-        let mut guard = self.stream_output.lock().unwrap_or_else(|e| e.into_inner());
-        guard.drain(..).collect()
+        std::mem::take(&mut *self.stream_output.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn cancel_active(&self) -> CoreResult<()> {
@@ -270,44 +228,34 @@ impl BuildService for BuildRunner {
         Ok(())
     }
 
-    fn run_ohpm_install(
+    fn run_ohpm_rs(
         &self,
-        package_dir: &Path,
-        toolchain: &ToolchainSettings,
+        root: &Path,
+        operation: &OhpmOperation,
+        registry: Option<&str>,
     ) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let started = Instant::now();
-        let (extra_env, extra_path_dirs) = toolchain_env_and_paths(toolchain);
-        let ohpm = Self::resolve_ohpm(toolchain, &extra_path_dirs).ok_or_else(|| {
-            CoreError::ProcessFailed(
-                "ohpm / ohpm-rs executable not found (configure ohpm path in Toolchain Settings or install ohpm-rs)"
-                    .to_owned(),
-            )
-        })?;
-        log::info!(
-            "Running {} install in {}",
-            ohpm.display(),
-            package_dir.display()
-        );
-        let res = run_streaming_command(
-            &CommandSpec {
-                program: ohpm,
-                args: vec!["install".to_owned()],
-                cwd: package_dir.to_path_buf(),
-                extra_env,
-                extra_path_dirs,
-                timeout: Duration::from_secs(300),
-            },
-            &self.stream_output,
-            &self.cancel_flag,
-        )?;
-        let diagnostics = parser::parse_diagnostics(package_dir, &res.lines);
-        Ok(BuildReport {
-            success: res.success(),
-            artifact: None,
-            logs: res.lines,
-            diagnostics,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        })
+        crate::ohpm_rs::run(self, root, operation, registry)
+    }
+
+    fn run_restool(
+        &self,
+        root: &Path,
+        args: &[String],
+        tools: &ToolchainSettings,
+    ) -> CoreResult<BuildReport> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let names = if cfg!(windows) {
+            &["restool.exe"]
+        } else {
+            &["restool"]
+        };
+        let program = resolve_executable(None, names, &toolchain_env_and_paths(tools).1)
+            .ok_or_else(|| {
+                CoreError::ProcessFailed(
+                    "restool not found. Configure the SDK in Toolchains".into(),
+                )
+            })?;
+        self.execute(root, tools, vec![(program, args.to_vec())], &[])
     }
 }

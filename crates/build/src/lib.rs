@@ -1,9 +1,12 @@
 //! `open-deveco-build` 独立构建与签名流水线模块。
 //!
-//! 统一封装 `ohpm`、`hvigorw`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
+//! 内嵌 ohpm-core，统一封装 `arkdown`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
 //! 支持流式输出采集、结构化诊断解析、取消与超时控制。
 
+mod arkdown;
 mod build_runner;
+mod hot_reload;
+mod ohpm_rs;
 pub mod parser;
 mod runner;
 mod service;
@@ -23,7 +26,7 @@ mod tests {
 
     use super::*;
 
-    fn temp_workspace(tag: &str) -> PathBuf {
+    pub(super) fn temp_workspace(tag: &str) -> PathBuf {
         let uniq = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -34,7 +37,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_hvigor_arkts_and_tsc_diagnostics() {
+    fn parses_arkdown_arkts_and_tsc_diagnostics() {
         let root = Path::new("/workspace/MyApp");
         let lines = vec![
             "ERROR: ArkTS:ERROR File: entry/src/main/ets/pages/Index.ets:12:5".to_owned(),
@@ -59,6 +62,21 @@ mod tests {
 
         assert_eq!(diags[2].severity, DiagnosticSeverity::Warning);
         assert_eq!(diags[2].line, 4);
+    }
+
+    #[test]
+    fn reads_arkdown_native_checker_messages() {
+        let diagnostics = parser::parse_diagnostics(Path::new("/workspace"), &[
+            "entry/src/Index.ets:7:12 TS28007 11706010#Unsupported".into(),
+            "[arkdown:warn] ArkTS native checker warning module=entry diagnostic=entry/src/Main.ets:1:5 TS28040 Function may throw".into(),
+        ]);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].code.as_deref(), Some("TS28007"));
+        assert_eq!(diagnostics[1].severity, DiagnosticSeverity::Warning);
+        assert_eq!(
+            diagnostics[1].file,
+            Path::new("/workspace/entry/src/Main.ets")
+        );
     }
 
     #[test]
@@ -96,16 +114,24 @@ mod tests {
 
         let out_dir = root.join("entry/build/default/outputs/default");
         fs::create_dir_all(&out_dir).unwrap();
+        let req = BuildRequest {
+            workspace_root: root.clone(),
+            module_name: "entry".into(),
+            product_name: "default".into(),
+            target_name: "default".into(),
+            sign: true,
+            ..Default::default()
+        };
         let unsigned = out_dir.join("entry-default-unsigned.hap");
         let signed = out_dir.join("entry-default-signed.hap");
         fs::write(&unsigned, b"unsigned").unwrap();
         assert_eq!(
-            parser::discover_artifact(&root, "entry", "default", BuildTarget::Hap),
+            parser::discover_artifact(&req, &[], UNIX_EPOCH),
             Some(unsigned.clone())
         );
         fs::write(&signed, b"signed").unwrap();
         assert_eq!(
-            parser::discover_artifact(&root, "entry", "default", BuildTarget::Hap),
+            parser::discover_artifact(&req, &[], UNIX_EPOCH),
             Some(signed)
         );
 
@@ -113,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_hvigorw_returns_clear_process_error() {
+    fn missing_arkdown_returns_clear_process_error() {
         let root = temp_workspace("missing");
         let runner = BuildRunner::new();
         let err = runner
@@ -123,10 +149,154 @@ mod tests {
                 product_name: "default".to_owned(),
                 target: Some(BuildTarget::Hap),
                 sign: false,
-                toolchain: ToolchainSettings::default(),
+                toolchain: ToolchainSettings {
+                    arkdown_path: Some(root.join("missing-executable").display().to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
             })
-            .expect_err("missing hvigorw should return descriptive error");
+            .expect_err("missing arkdown should return descriptive error");
         assert!(matches!(err, CoreError::ProcessFailed(_)));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(unix, test))]
+mod process_tests {
+    use super::BuildRunner;
+    use open_deveco_core::{
+        BuildMode, BuildRequest, BuildService, BuildTarget, BuildTask, ToolchainSettings,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    fn script(root: &Path, name: &str, body: &str) -> String {
+        let p = root.join(name);
+        fs::write(&p, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    }
+
+    #[test]
+    fn runs_clean_build_sync_and_resource_tool_without_a_wrapper() {
+        let root = super::tests::temp_workspace("arkdown pipeline");
+        let runner = BuildRunner::new();
+        let arkdown = script(
+            &root,
+            "arkdown",
+            r#"
+echo "$*" >> calls
+case "$1" in
+ clean) test ! -f fail-clean ;;
+ build)
+    test "$RAYON_NUM_THREADS" = 3
+    test "$CMAKE_BUILD_PARALLEL_LEVEL" = 3
+    dir='libs/my lib/build/pro/outputs/lite'
+    mkdir -p "$dir"
+    echo LIB > "$dir/lib.har"
+    echo 'Build outputs (1):'
+    echo "  $dir/lib.har"
+    ;;
+ check) echo checked ;;
+ *) exit 12 ;;
+esac"#,
+        );
+        script(&root, "restool", "echo \"restool $*\" >> calls");
+        script(&root, "hvigorw", "exit 1");
+        let mut req = BuildRequest {
+            workspace_root: root.clone(),
+            module_name: "lib".into(),
+            module_root: Some(root.join("libs/my lib")),
+            product_name: "pro".into(),
+            target_name: "lite".into(),
+            task: BuildTask::Rebuild,
+            build_mode: BuildMode::Release,
+            target: Some(BuildTarget::Har),
+            extra_args: vec!["--coverage".into()],
+            toolchain: ToolchainSettings {
+                arkdown_path: Some(arkdown),
+                disable_build_cache: true,
+                build_jobs: std::num::NonZeroU16::new(3),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = runner.run_build(&req).unwrap();
+        assert!(report.success);
+        assert_eq!(
+            report.artifact.unwrap().output_path,
+            root.join("libs/my lib/build/pro/outputs/lite/lib.har")
+        );
+        req.task = BuildTask::Clean;
+        let clean = runner.run_build(&req).unwrap();
+        assert!(clean.success && clean.artifact.is_none());
+        fs::write(
+            root.join("oh-package.json5"),
+            "{name:'root',version:'1.0.0'}",
+        )
+        .unwrap();
+        assert!(runner.run_sync_for(&req).unwrap().success);
+        assert!(
+            runner
+                .run_restool(&root, &["-v".into()], &req.toolchain)
+                .unwrap()
+                .success
+        );
+        fs::write(root.join("fail-clean"), "").unwrap();
+        req.task = BuildTask::Rebuild;
+        assert!(!runner.run_build(&req).unwrap().success);
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        let lines = calls.lines().collect::<Vec<_>>();
+        assert_eq!(lines[0], "clean --project .");
+        assert!(lines[1].contains("--mode release"));
+        assert!(lines[1].ends_with("--module lib --no-cache --coverage"));
+        assert_eq!(
+            lines[2..],
+            [
+                "clean --project .",
+                "check --project . --module lib --target har",
+                "restool -v",
+                "clean --project ."
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignores_stale_signed_outputs_and_never_falls_back_when_signing_fails() {
+        let root = super::tests::temp_workspace("stale");
+        let runner = BuildRunner::new();
+        let dir = root.join("entry/build/default/outputs/default");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("entry-signed.hap"), "old").unwrap();
+        fs::write(root.join("build-profile.json5"), "{}").unwrap();
+        let tool = script(
+            &root,
+            "arkdown",
+            r#"
+out=entry/build/default/outputs/default/entry-unsigned.hap
+echo now > "$out"
+echo "Build outputs (1):"
+echo "  $out""#,
+        );
+        let mut req = BuildRequest {
+            workspace_root: root.clone(),
+            toolchain: ToolchainSettings {
+                arkdown_path: Some(tool),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!runner.run_build(&req).unwrap().artifact.unwrap().signed);
+        req.sign = true;
+        assert!(
+            runner
+                .run_build(&req)
+                .unwrap_err()
+                .to_string()
+                .contains("signingConfig")
+        );
+        script(&root, "arkdown", "echo 'Build outputs (0):'");
+        assert!(runner.run_build(&req).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

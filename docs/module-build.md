@@ -1,34 +1,42 @@
-# 模块文档：`open-deveco-build`（`crates/build`）
+# 构建与依赖管理
 
-- **路径**：[../crates/build/](../crates/build/)
-- **定位**：实现 `BuildService` Trait，负责 `ohpm` / `ohpm-rs`、`hvigorw` 同步与打包、构建诊断解析、产物定位与基于 `hapsigner` 的纯 Rust 本地签名（零 JRE 依赖）。
-- **关键依赖**：`open-deveco-core`、`hapsigner`（`harmony-contrib/hapsigner-rs`, MIT）、`json5`、`serde_json`、`log`。
+[BuildRunner](../crates/build/src/service.rs) 实现核心层的 `BuildService`。工程扫描由 project 负责，UI 在发起任务时取一份配置快照。构建服务只读取请求和构建所需的磁盘文件。
 
----
+## 工具链
 
-## 1. 文件结构
+在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。应用打包使用 Arkdown，依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Stage 预览路径仅用于 SDK 的 `PreviewBuild`。
 
-| 文件 | 职责 |
-| :--- | :--- |
-| [../crates/build/src/lib.rs](../crates/build/src/lib.rs) | 模块声明与 `BuildRunner` 重导出，并包含 `parser` / `signing` 集成测试 |
-| [../crates/build/src/build_runner.rs](../crates/build/src/build_runner.rs) | `BuildRunner` 结构体定义与固有方法（`new`、`resolve_hvigorw`、`resolve_ohpm`） |
-| [../crates/build/src/service.rs](../crates/build/src/service.rs) | `impl BuildService for BuildRunner`，实现 `run_sync`、`run_build`、`run_ohpm_install`、`drain_output`、`cancel_active` |
-| [../crates/build/src/runner.rs](../crates/build/src/runner.rs) | 跨平台流式命令调度器 `run_streaming_command`、超时与取消信号控制、环境变量与工具链 `PATH` 注入 |
-| [../crates/build/src/parser.rs](../crates/build/src/parser.rs) | `parse_diagnostics` 解析 Hvigor/ArkTS/TS 报错为 `Diagnostic`，`discover_artifact` 检索 `.hap`/`.hsp`/`.app` |
-| [../crates/build/src/signing.rs](../crates/build/src/signing.rs) | `parse_signing_configs` 解析 `build-profile.json5`，`sign_artifact` 使用纯 Rust `hapsigner`（`FileSigningMaterial` + `HapSigner`）执行 V2/V3 与 `fs-verity` 本地签名 |
+## 同步与依赖事务
 
----
+- [ohpm_rs.rs](../crates/build/src/ohpm_rs.rs) 在任务线程上创建 Tokio 运行时，读取工程与用户配置，调用 `ohpm_core::install::{install, update, uninstall}`。不需要在 PATH 中安装包管理器。项目自己的生命周期钩子仍由上游库处理。
+- 工程同步在存在根清单时使用项目作用域和 `all` 选项，再执行 `arkdown check`。上一步失败或被取消时不会启动下一步。独立模块安装使用 `ModuleScope::Package`。用户启用私服时将 registry 传入本次操作。
+- 包窗口将生产、开发、动态依赖映射为三个互斥的保存选项。指定版本通过安装请求更新，「更新依赖」按声明范围更新当前模块。库的卸载操作覆盖所有分组，发现同名包跨组时提示用户单独编辑清单。编辑器已修改的清单不会被后台刷新覆盖。
+- 依赖版本和授权范围见 [DEPENDENCIES.md](../DEPENDENCIES.md)。依赖解析的取消和五分钟超时在异步让出执行权时生效，无法抢占库内部的同步操作。
 
-## 2. 工具链解析优先级
+## 构建
 
-1. **`hvigorw`**：优先使用工程根目录下的 `./hvigorw`（Windows 为 `hvigorw.bat` / `hvigorw.cmd`），其次读取 `ToolchainSettings::hvigorw_path`，最后回退到系统 `PATH`。
-2. **`ohpm` / `ohpm-rs`**：优先使用 `ToolchainSettings::ohpm_path`，其次探测 SDK `toolchains`、`$CARGO_HOME/bin` 与系统 `PATH`（依次匹配 `ohpm` 与 `ohpm-rs`）；若工程无 `oh-package.json5` 或未找到可执行文件会记录告警并跳过安装步骤。
-3. **环境变量注入**：自动根据 `ToolchainSettings` 设置 `DEVECO_SDK_HOME`、`OHOS_SDK_HOME`、`JAVA_HOME` 并前置 `node` / `ohpm` / `java/bin` / `toolchains` / `$CARGO_HOME/bin` 到子进程 `PATH`。
+[arkdown.rs](../crates/build/src/arkdown.rs) 按参数数组构造单次命令。以模块逻辑名称为 entry 的工程为例。
 
----
+```sh
+arkdown check --project . --module entry --target hap
+arkdown build --project . --target hap --product pro --build-target-name lite --mode release --clearScreen false --module entry
+arkdown clean --project .
+```
 
-## 3. 占位与后续扩展
+HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 clean，成功后继续构建原目标。关闭缓存对应 `--no-cache`。并行度通过 `RAYON_NUM_THREADS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给读取这些变量的工具。额外参数使用 shell-words 分词，不通过 shell 启动。环境变量仅传给当前 Arkdown 子进程。
 
-- **`PLACEHOLDER-06`（签名）**：本地签名已替换为纯 Rust 零 JRE 方案 [`harmony-contrib/hapsigner-rs`](https://github.com/harmony-contrib/hapsigner-rs)（支持 HAP V2/V3、`fs-verity` 代码签名，彻底移除 `hap-sign-tool.jar` / `JAVA_HOME` 强制依赖）；后续可在 `signing.rs` 基于 `hapsigner::ExternalSigner` 扩展远端/AGC 云签名。
-- **`ohpm-rs` 许可边界说明**：已核查 [`harmony-contrib/ohpm-rs`](https://github.com/harmony-contrib/ohpm-rs) 中 `crates/ohpm-core/LICENSE` 为 `All rights reserved`（未开放二次集成/分发授权），因此严格遵守 GPL-3.0 隔离准则，**禁止**将其作为 Rust crate 依赖编译进本项目；仅支持由用户自行安装并在 `ohpm_path` / `$CARGO_HOME/bin` / `PATH` 中提供 `ohpm-rs` 可执行文件后由外部子进程调度执行。
-- **测试命令**：`cargo test -p open-deveco-build -j 1`
+[runner.rs](../crates/build/src/runner.rs) 负责流式日志、超时及取消。[parser.rs](../crates/build/src/parser.rs) 解析编译诊断与本轮产物，结合模块实际 srcPath、product 和 target 定位输出。选中「要求签名产物」后优先使用 Arkdown 已签名的产物，必要时由 [signing.rs](../crates/build/src/signing.rs) 根据产品的 signingConfig 用 hapsigner 对 HAP/HSP 补签。缺少签名材料时报告错误。APP 依赖 Arkdown 完成签名。
+
+### Hot Reload
+
+在调试 HAP 的配置窗口选择 Hot Reload 并启动监听，构建服务会执行带有 `--action hot-reload-build` 的 Arkdown 命令。保存源码时，Arkdown 在模块的 `build/<product>/open-deveco/<target>/patch` 下生成补丁。监听最长持续一小时，可从顶部或构建面板停止。此流程只生成本地补丁，尚未向设备推送。
+
+[hot_reload.rs](../crates/build/src/hot_reload.rs) 优先使用模块已有的 `build/config/buildConfig.json`，其中须包含有效的热重载配置。文件不存在时为本次监听临时创建，退出时仅清理内容仍与创建时一致的临时文件。
+
+## 当前工具边界
+
+Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原样传递，失败时保留 CLI 诊断。关闭「要求签名产物」只改变产物优先级，不能禁止 CLI 读取签名配置。上游跟踪了[原子化服务校验](https://github.com/richerfu/arkdown/issues/32)、[自定义模式](https://github.com/richerfu/arkdown/issues/33)、[签名策略](https://github.com/richerfu/arkdown/issues/34)与 [DebugLine](https://github.com/richerfu/arkdown/issues/35)。
+
+原子保存产生的临时文件可能被监听器判为缺失的源文件，见 [Arkdown #36](https://github.com/richerfu/arkdown/issues/36)。
+
+本地回归执行 `cargo test --locked -p open-deveco-build -j 1 -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。

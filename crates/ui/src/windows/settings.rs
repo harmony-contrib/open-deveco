@@ -169,9 +169,10 @@ fn footer_hint_text() -> SharedString {
 fn configured_counts() -> (usize, usize) {
     let entries = [
         (PathPickerKind::Folder, store::draft_sdk_path()),
+        (PathPickerKind::File, store::draft_arkdown_path()),
+        (PathPickerKind::File, store::draft_hdc_path()),
         (PathPickerKind::File, store::draft_ohpm_path()),
         (PathPickerKind::File, store::draft_hvigorw_path()),
-        (PathPickerKind::File, store::draft_hdc_path()),
         (PathPickerKind::File, store::draft_node_path()),
         (PathPickerKind::Folder, store::draft_java_home()),
     ];
@@ -194,20 +195,21 @@ fn configured_counts() -> (usize, usize) {
 fn sdk_group_badge() -> SharedString {
     let ready = [
         (PathPickerKind::Folder, store::draft_sdk_path()),
-        (PathPickerKind::File, store::draft_ohpm_path()),
-        (PathPickerKind::File, store::draft_hvigorw_path()),
+        (PathPickerKind::File, store::draft_arkdown_path()),
     ]
     .into_iter()
     .filter(|(kind, val)| {
         !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing
     })
     .count();
-    format!("{ready}/3").into()
+    format!("{ready}/2").into()
 }
 
 fn runtime_group_badge() -> SharedString {
     let ready = [
         (PathPickerKind::File, store::draft_hdc_path()),
+        (PathPickerKind::File, store::draft_ohpm_path()),
+        (PathPickerKind::File, store::draft_hvigorw_path()),
         (PathPickerKind::File, store::draft_node_path()),
         (PathPickerKind::Folder, store::draft_java_home()),
     ]
@@ -216,7 +218,7 @@ fn runtime_group_badge() -> SharedString {
         !val.trim().is_empty() && validate_path(*kind, val) != PathValidation::Missing
     })
     .count();
-    format!("{ready}/3").into()
+    format!("{ready}/5").into()
 }
 
 fn detection_banner_text() -> SharedString {
@@ -226,28 +228,28 @@ fn detection_banner_text() -> SharedString {
             if configured == 0 {
                 "尚未填写工具链路径，可点击右上角「自动探测」或逐项「浏览…」选择".to_owned()
             } else {
-                format!("已配置 {configured}/6 项工具链路径，其中 {ready} 项本机可用")
+                format!("已配置 {configured}/7 项工具链路径，其中 {ready} 项本机可用")
             }
         }
         LanguageOption::ZhTw => {
             if configured == 0 {
                 "尚未填寫工具鏈路徑，可點擊右上角「自動偵測」或逐項「瀏覽…」選取".to_owned()
             } else {
-                format!("已設定 {configured}/6 項工具鏈路徑，其中 {ready} 項本機可用")
+                format!("已設定 {configured}/7 項工具鏈路徑，其中 {ready} 項本機可用")
             }
         }
         LanguageOption::En => {
             if configured == 0 {
                 "No paths configured yet. Click Auto Detect or Browse… for each tool.".to_owned()
             } else {
-                format!("{configured}/6 toolchain paths configured ({ready} verified on disk)")
+                format!("{configured}/7 toolchain paths configured ({ready} verified on disk)")
             }
         }
         LanguageOption::Ru => {
             if configured == 0 {
                 "Пути не заданы. Нажмите «Автопоиск» или «Обзор…» для выбора.".to_owned()
             } else {
-                format!("Настроено {configured}/6 путей (доступно локально: {ready})")
+                format!("Настроено {configured}/7 путей (доступно локально: {ready})")
             }
         }
     }
@@ -446,21 +448,47 @@ fn sdk_toolchain_group() -> impl IntoElement {
                     store::set_draft_sdk_path,
                 ))
                 .child(field_row(
-                    Lucide::Package,
-                    "settings.ohpm_label",
-                    tr_string("settings.ohpm_placeholder"),
-                    PathPickerKind::File,
-                    store::draft_ohpm_path,
-                    store::set_draft_ohpm_path,
-                ))
-                .child(field_row(
                     Lucide::Hammer,
-                    "settings.hvigorw_label",
-                    tr_string("settings.hvigorw_placeholder"),
+                    "settings.arkdown_label",
+                    tr_string("settings.arkdown_placeholder"),
                     PathPickerKind::File,
-                    store::draft_hvigorw_path,
-                    store::set_draft_hvigorw_path,
-                )),
+                    store::draft_arkdown_path,
+                    store::set_draft_arkdown_path,
+                ))
+                .child(crate::controls::option_checkbox(
+                    "run_config.cache",
+                    store::build_cache,
+                    store::set_build_cache,
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(text(tr("run_config.jobs")).text_size(px(13.)))
+                        .child(crate::controls::config_menu(
+                            Lucide::Cpu,
+                            store::build_jobs,
+                            || px(164.),
+                            [0, 1, 2, 4, 6, 8, 12, 16, 24, 32]
+                                .map(|n| {
+                                    crate::controls::menu_action(
+                                        move || -> SharedString {
+                                            if n == 0 {
+                                                nsh_core::t!("run_config.auto")
+                                            } else {
+                                                n.to_string()
+                                            }
+                                            .into()
+                                        },
+                                        move || store::set_build_jobs(n),
+                                    )
+                                    .into_element()
+                                })
+                                .into_iter()
+                                .collect(),
+                        )),
+                ),
         )
 }
 
@@ -508,6 +536,22 @@ fn runtime_toolchain_group() -> impl IntoElement {
                     PathPickerKind::Folder,
                     store::draft_java_home,
                     store::set_draft_java_home,
+                ))
+                .child(field_row(
+                    Lucide::Code,
+                    "settings.rust_build_label",
+                    tr_string("settings.rust_build_placeholder"),
+                    PathPickerKind::File,
+                    store::draft_ohpm_path,
+                    store::set_draft_ohpm_path,
+                ))
+                .child(field_row(
+                    Lucide::Hammer,
+                    "settings.stage_preview_label",
+                    tr_string("settings.stage_preview_placeholder"),
+                    PathPickerKind::File,
+                    store::draft_hvigorw_path,
+                    store::set_draft_hvigorw_path,
                 )),
         )
 }
@@ -700,8 +744,7 @@ mod tests {
         app.wait_for("SDK 与构建工具链")?;
         app.wait_for("设备通信与运行时环境")?;
         app.wait_for("SDK 根目录")?;
-        app.wait_for("ohpm")?;
-        app.wait_for("hvigorw")?;
+        app.wait_for("arkdown")?;
         app.wait_for("hdc")?;
         app.wait_for("Node.js")?;
         app.wait_for("JAVA_HOME")?;
@@ -730,14 +773,15 @@ mod tests {
             title.bounds
         );
 
-        // Verify all 6 Browse buttons exist with non-zero layout bounds.
+        // Verify all 7 Browse buttons exist with non-zero layout bounds.
         for field in [
             "SDK 根目录 - 浏览…",
-            "ohpm - 浏览…",
-            "hvigorw - 浏览…",
+            "arkdown - 浏览…",
             "hdc - 浏览…",
             "Node.js - 浏览…",
             "JAVA_HOME - 浏览…",
+            "Rust 原生构建 - 浏览…",
+            "Stage 预览 - 浏览…",
         ] {
             let layout = app
                 .screen()
@@ -767,8 +811,8 @@ mod tests {
         // Verify folder picker updates draft SDK path and status badge.
         let temp_dir = std::env::temp_dir().join("open_deveco_settings_test_sdk");
         let _ = std::fs::create_dir_all(&temp_dir);
-        let dummy_ohpm = temp_dir.join("ohpm");
-        let _ = std::fs::write(&dummy_ohpm, b"#!/bin/sh\n");
+        let dummy_arkdown = temp_dir.join("arkdown");
+        let _ = std::fs::write(&dummy_arkdown, b"#!/bin/sh\n");
 
         app.on_pick_paths(vec![temp_dir.clone()])?;
         app.press("SDK 根目录 - 浏览…")?;
@@ -784,15 +828,15 @@ mod tests {
             app.screen().file_requests()
         );
 
-        // Verify file picker updates draft ohpm path with OpenDialog::files().
-        app.on_pick_paths(vec![dummy_ohpm.clone()])?;
-        app.press("ohpm - 浏览…")?;
-        app.wait_for("2/3")?;
+        // Verify file picker updates draft arkdown path with OpenDialog::files().
+        app.on_pick_paths(vec![dummy_arkdown.clone()])?;
+        app.press("arkdown - 浏览…")?;
+        app.wait_for("2/2")?;
         app.press("id:plugins.title")?;
         app.wait_for("已安装的插件")?;
         app.wait_for("SDK 与工具链有未保存的更改")?;
         app.press("id:welcome.toolchain_title")?;
-        app.wait_for("2/3")?;
+        app.wait_for("2/2")?;
         assert!(
             app.screen().file_requests().iter().any(|req| {
                 matches!(
@@ -800,7 +844,7 @@ mod tests {
                     FileRequest::OpenDialog(d) if d.kind == OpenDialogKind::Files
                 )
             }),
-            "ohpm browse should open file picker: {:?}",
+            "arkdown browse should open file picker: {:?}",
             app.screen().file_requests()
         );
 

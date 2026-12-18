@@ -7,60 +7,12 @@ use crate::services::app_services;
 
 use super::*;
 
-pub fn selected_module_label() -> SharedString {
-    state().with(|s| s.selected_module.clone())
-}
-
 pub(crate) fn run_action_label(key: &'static str) -> SharedString {
-    let selected = selected_module_label();
-    let target = active_module_name(&selected);
-    format!("{} ‘{target}’", nsh_core::t!(key)).into()
-}
-
-fn target_name(target: BuildTarget) -> &'static str {
-    match target {
-        BuildTarget::Hap => "HAP",
-        BuildTarget::Hsp => "HSP",
-        BuildTarget::App => "APP",
-    }
-}
-
-pub fn build_target_label() -> &'static str {
-    state().with(|s| target_name(s.selected_target))
-}
-
-pub fn cycle_build_target() {
-    state().update(|s| {
-        s.selected_target = match s.selected_target {
-            BuildTarget::Hap => BuildTarget::Hsp,
-            _ => BuildTarget::Hap,
-        };
-        s.status_message = StatusText::Custom(
-            format!(
-                "{}{}",
-                nsh_core::t!("status.target_switched"),
-                target_name(s.selected_target)
-            )
-            .into(),
-        );
-    });
-}
-
-pub fn build_busy() -> bool {
-    state().with(|s| s.build_busy)
+    format!("{} ‘{}’", nsh_core::t!(key), selected_module_label()).into()
 }
 
 pub fn clear_output_logs() {
     state().update(|s| s.output_logs.clear());
-}
-
-pub fn cancel_active_build() {
-    if !native::cancel() {
-        let _ = app_services().build.cancel_active();
-    }
-    state().update(|s| {
-        s.status_message = StatusText::Key("status.build_cancelling");
-    });
 }
 
 pub fn device_summary() -> SharedString {
@@ -74,7 +26,15 @@ pub fn device_summary() -> SharedString {
 }
 
 pub fn status_message() -> SharedString {
-    state().with(|s| s.status_message.resolve())
+    if build_busy() {
+        return progress_label();
+    }
+    match debug_controls() {
+        DebugControls::Running => nsh_core::t!("status.debug_running").into(),
+        DebugControls::Paused => nsh_core::t!("status.debug_paused").into(),
+        DebugControls::Connecting => nsh_core::t!("status.debug_progress").into(),
+        DebugControls::Idle => state().with(|s| s.status_message.resolve()),
+    }
 }
 
 pub fn output_logs() -> Vec<SharedString> {
@@ -101,20 +61,22 @@ pub fn preview_state_label() -> SharedString {
 
 pub fn trigger_sync() {
     let services = app_services();
-    let (busy, root, toolchain) =
-        state().with(|s| (s.build_busy, s.project.root.clone(), s.toolchain.clone()));
-    if busy {
+    let req = state().with(|s| configurations::request(s, BuildTask::Build));
+    if build_busy() {
         return;
     }
 
     state().update(|s| {
-        s.build_busy = true;
+        s.job = Some(execution::Job::new(Activity::Sync));
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
         s.status_message = StatusText::Key("status.syncing");
         push_log(
             s,
-            format!("[sync] Starting project sync at {}", root.display()),
+            format!(
+                "[sync] Starting project sync at {}",
+                req.workspace_root.display()
+            ),
         );
     });
 
@@ -122,10 +84,7 @@ pub fn trigger_sync() {
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let report = services
-            .build
-            .run_sync(&root, &toolchain)
-            .map_err(|e| e.to_string());
+        let report = services.build.run_sync_for(&req).map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Sync,
             report,
@@ -136,61 +95,71 @@ pub fn trigger_sync() {
     });
 }
 
-pub(super) fn active_module_name(selected_module: &str) -> String {
-    selected_module
-        .split('|')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("entry")
-        .to_owned()
+pub fn trigger_build() {
+    start_task(BuildTask::Build, None);
+}
+pub fn clean() {
+    start_task(BuildTask::Clean, None);
+}
+pub fn rebuild() {
+    start_task(BuildTask::Rebuild, None);
+}
+pub(crate) fn hot_reload() {
+    start_task(BuildTask::HotReload, Some(BuildTarget::Hap));
 }
 
-pub fn trigger_build() {
-    let services = app_services();
-    let (busy, root, selected_module, target, toolchain) = state().with(|s| {
-        (
-            s.build_busy,
-            s.project.root.clone(),
-            s.selected_module.to_string(),
-            s.selected_target,
-            s.toolchain.clone(),
-        )
-    });
-    if busy {
+pub fn build_as(target: BuildTarget) {
+    start_task(BuildTask::Build, Some(target));
+}
+
+fn start_task(task: BuildTask, output: Option<BuildTarget>) {
+    if build_busy() {
         return;
     }
-
-    let module_name = active_module_name(&selected_module);
+    let services = app_services();
+    let mut req = state().with(|s| configurations::request(s, task));
+    if let Some(target) = output {
+        req.target = Some(target);
+    }
+    let target = req.target.unwrap_or_default();
+    let operation = match task {
+        BuildTask::HotReload => "hot-reload",
+        BuildTask::Build => "build",
+        BuildTask::Rebuild => "rebuild",
+        BuildTask::Clean => "clean",
+    };
     state().update(|s| {
-        s.build_busy = true;
+        s.job = Some(execution::Job::new(Activity::Build(task)));
         s.show_bottom_panel = true;
         s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = StatusText::Custom(
-            format!(
-                "{}{module_name} ({target:?})...",
-                nsh_core::t!("status.building")
-            )
-            .into(),
-        );
+        s.status_message = match task {
+            BuildTask::HotReload => StatusText::Key("run_config.hot_reload"),
+            BuildTask::Clean => StatusText::Key("run_config.clean"),
+            BuildTask::Rebuild => StatusText::Key("run_config.rebuild"),
+            BuildTask::Build => StatusText::Custom(
+                format!(
+                    "{}{} ({target:?})…",
+                    nsh_core::t!("status.building"),
+                    req.module_name
+                )
+                .into(),
+            ),
+        };
         push_log(
             s,
-            format!("[build] Starting {target:?} build for module '{module_name}'"),
+            format!(
+                "[{operation}] {}@{} · {} · {} · {target:?}",
+                req.module_name,
+                req.target_name,
+                req.product_name,
+                req.build_mode.as_str()
+            ),
         );
     });
-
-    crate::plugins::build_started("build");
+    crate::plugins::build_started(operation);
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let req = BuildRequest {
-            workspace_root: root,
-            module_name,
-            product_name: "default".to_owned(),
-            target: Some(target),
-            sign: false,
-            toolchain,
-        };
         let report = services.build.run_build(&req).map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Build,
@@ -203,124 +172,7 @@ pub fn trigger_build() {
 }
 
 pub fn trigger_run() {
-    let services = app_services();
-    let (busy, root, selected_module, target, toolchain, device_id, bundle_name, ability_name) =
-        state().with(|s| {
-            let module_name = active_module_name(s.selected_module.as_str());
-            let ability = s
-                .project
-                .modules
-                .iter()
-                .find(|m| m.name == module_name)
-                .and_then(|m| m.abilities.first().cloned())
-                .unwrap_or_else(|| "EntryAbility".to_owned());
-            let bundle = s
-                .project
-                .bundle_name
-                .clone()
-                .unwrap_or_else(|| "com.opendeveco.sample".to_owned());
-            (
-                s.build_busy,
-                s.project.root.clone(),
-                module_name,
-                s.selected_target,
-                s.toolchain.clone(),
-                s.selected_device_id.clone().unwrap_or_default(),
-                bundle,
-                ability,
-            )
-        });
-    if busy {
-        return;
-    }
-
-    state().update(|s| {
-        s.build_busy = true;
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
-        s.status_message = StatusText::Custom(
-            format!(
-                "{}{selected_module}...",
-                nsh_core::t!("status.running_deploy")
-            )
-            .into(),
-        );
-        push_log(
-            s,
-            format!(
-                "[run] Pipeline: build + sign + install + launch ({bundle_name}/{ability_name})"
-            ),
-        );
-    });
-
-    crate::plugins::build_started("run");
-    let (tx, rx) = mpsc::channel();
-    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    std::thread::spawn(move || {
-        services.device.configure_toolchain(&toolchain);
-        let req = BuildRequest {
-            workspace_root: root,
-            module_name: selected_module.clone(),
-            product_name: "default".to_owned(),
-            target: Some(target),
-            sign: true,
-            toolchain,
-        };
-        let report = services.build.run_build(&req).map_err(|e| e.to_string());
-        let mut deploy_note = None;
-        let mut started_hilog = false;
-
-        if let Ok(ref rep) = report
-            && rep.success
-        {
-            if let Some(ref artifact) = rep.artifact {
-                let install_res = services
-                    .device
-                    .install_package(&device_id, &artifact.output_path);
-                match install_res {
-                    Ok(()) => {
-                        let launch_res = services.device.launch_ability(&LaunchConfig {
-                            device_id: device_id.clone(),
-                            bundle_name: bundle_name.clone(),
-                            ability_name: ability_name.clone(),
-                            module_name: Some(selected_module.clone()),
-                            debug_mode: false,
-                        });
-                        match launch_res {
-                            Ok(_) => {
-                                started_hilog =
-                                    services.device.start_hilog(&device_id, None).is_ok();
-                                deploy_note = Some(Ok(format!(
-                                    "Installed & launched {bundle_name}/{ability_name}"
-                                )));
-                            }
-                            Err(err) => {
-                                deploy_note = Some(Err(format!("Launch failed: {err}")));
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        deploy_note = Some(Err(format!("Install failed: {err}")));
-                    }
-                }
-            } else {
-                deploy_note = Some(Err("No artifact found to install".to_owned()));
-            }
-        }
-
-        let _ = tx.send(BuildJobOutcome {
-            kind: BuildJobKind::Run {
-                device_id,
-                bundle_name,
-                ability_name,
-                module_name: selected_module,
-            },
-            report,
-            deploy_note,
-            started_hilog,
-            debug_session: None,
-        });
-    });
+    super::debug::deploy(false);
 }
 
 pub(super) fn allocate_free_local_port() -> u16 {
@@ -334,13 +186,15 @@ pub(super) fn allocate_free_local_port() -> u16 {
 pub fn poll_runtime_streams() {
     native::poll();
     let services = app_services();
-    let streamed = services.build.drain_output();
+    let mut streamed = services.build.drain_output();
+    streamed.extend(services.device.drain_launch_messages());
     let hilogs = services.device.drain_hilog();
-    let active_debug_sid = state().with(|s| s.debug_session_id.clone());
+    let active_debug_sid = live_session_id();
     let live_debug_snap = active_debug_sid
         .as_deref()
         .and_then(|sid| services.dap.snapshot(sid));
 
+    let mut disconnected = false;
     let finished = {
         let mut guard = build_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
@@ -350,6 +204,7 @@ pub fn poll_runtime_streams() {
                     Some(outcome)
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
                     *guard = None;
                     None
                 }
@@ -360,8 +215,11 @@ pub fn poll_runtime_streams() {
         }
     };
 
+    let cancelled = cancelling();
     if let Some(outcome) = &finished {
-        let success = outcome.report.as_ref().is_ok_and(|report| report.success);
+        let success = !cancelled
+            && outcome.report.as_ref().is_ok_and(|report| report.success)
+            && !matches!(outcome.deploy_note, Some(Err(_)));
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
         crate::plugins::build_finished(success, failed);
@@ -381,7 +239,10 @@ pub fn poll_runtime_streams() {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     *guard = None;
-                    None
+                    Some(OhpmSearchOutcome {
+                        append: false,
+                        result: Err(nsh_core::t!("status.task_lost")),
+                    })
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
             }
@@ -399,6 +260,7 @@ pub fn poll_runtime_streams() {
                     Some(out)
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
                     *guard = None;
                     None
                 }
@@ -409,12 +271,26 @@ pub fn poll_runtime_streams() {
         }
     };
 
-    let debug_changed = match (&live_debug_snap, state().with(|s| s.debug_snapshot.clone())) {
-        (Some(new_s), Some(old_s)) => new_s != &old_s,
-        (Some(_), None) => true,
-        (None, Some(_)) if active_debug_sid.is_some() => true,
-        _ => false,
-    };
+    if disconnected {
+        let lost = activity();
+        if lost != Some(Activity::Packages) {
+            crate::plugins::build_finished(false, lost == Some(Activity::Debug));
+        }
+        state().update(|s| {
+            if lost == Some(Activity::Packages) {
+                s.ohpm_busy = false;
+                s.ohpm_notice = Some(nsh_core::t!("status.task_lost").into());
+            }
+            s.job = None;
+            s.status_message = StatusText::Key("status.task_lost");
+            push_log(s, nsh_core::t!("status.task_lost"));
+        });
+    }
+    if let Some(op) = &ohpm_op_done {
+        ohpm::sync_open_file_from_disk(&op.manifest);
+    }
+    let debug_changed =
+        active_debug_sid.is_some() && state().with(|s| s.debug_snapshot != live_debug_snap);
 
     if streamed.is_empty()
         && hilogs.is_empty()
@@ -439,7 +315,7 @@ pub fn poll_runtime_streams() {
                 s.hilog_entries.drain(0..overflow);
             }
         }
-        if let Some(snap) = live_debug_snap {
+        if let Some(snap) = live_debug_snap.filter(|_| debug_changed) {
             for line in &snap.console_lines {
                 let shared: SharedString = line.clone().into();
                 if !s.debug_console_logs.contains(&shared) {
@@ -459,9 +335,9 @@ pub fn poll_runtime_streams() {
             } else {
                 s.last_paused_location = None;
             }
-            s.debug_snapshot = Some(snap);
-        } else if active_debug_sid.is_some() && s.debug_session_id == active_debug_sid {
-            s.debug_session_id = None;
+            s.record_session(snap);
+        } else if debug_changed && s.live_session_id() == active_debug_sid.as_deref() {
+            s.status_message = StatusText::Key("status.debug_stopped");
             s.debug_snapshot = None;
             s.last_paused_location = None;
         }
@@ -498,6 +374,7 @@ pub fn poll_runtime_streams() {
             }
         }
         if let Some(op_out) = ohpm_op_done {
+            s.job = None;
             s.ohpm_busy = false;
             if let Ok(mods) = services.project.list_ohpm_modules(&s.project.root) {
                 s.ohpm_modules = mods;
@@ -505,48 +382,42 @@ pub fn poll_runtime_streams() {
                     s.ohpm_selected_module = 0;
                 }
             }
-            match op_out.report {
-                Ok(rep) if rep.success => {
-                    let msg = format!(
-                        "{}: {}",
+            let msg = if cancelled {
+                nsh_core::t!("status.task_stopped")
+            } else {
+                match op_out.report {
+                    Ok(rep) if rep.success => format!(
+                        "{}{}",
                         nsh_core::t!("status.ohpm_install_done"),
                         op_out.pkg_name
-                    );
-                    s.ohpm_notice = Some(msg.clone().into());
-                    s.status_message = StatusText::Custom(msg.into());
-                    push_log(s, format!("[ohpm] Installed/synced {}", op_out.pkg_name));
-                }
-                Ok(_) => {
-                    let msg = format!(
-                        "{}: {}",
+                    ),
+                    result => format!(
+                        "{}{} {}",
                         nsh_core::t!("status.ohpm_install_failed"),
-                        op_out.pkg_name
-                    );
-                    s.ohpm_notice = Some(msg.clone().into());
-                    s.status_message = StatusText::Custom(msg.into());
+                        op_out.pkg_name,
+                        result.err().unwrap_or_default()
+                    ),
                 }
-                Err(err) => {
-                    let msg = format!(
-                        "{}{}",
-                        nsh_core::t!("status.ohpm_updated_manifest"),
-                        op_out.pkg_name
-                    );
-                    s.ohpm_notice = Some(format!("{msg} ({err})").into());
-                    s.status_message = StatusText::Custom(msg.into());
-                    push_log(
-                        s,
-                        format!("[ohpm] CLI sync note ({}): {err}", op_out.pkg_name),
-                    );
-                }
-            }
+            };
+            s.ohpm_notice = Some(msg.clone().into());
+            s.status_message = StatusText::Custom(msg.clone().into());
+            push_log(s, msg);
         }
         if let Some(outcome) = finished {
-            s.build_busy = false;
+            s.job = None;
+            if cancelled {
+                if let Some(Ok(snapshot)) = outcome.debug_session {
+                    let _ = services.dap.stop_session(&DebugSessionHandle {
+                        session_id: snapshot.session_id,
+                    });
+                }
+                s.status_message = StatusText::Key("status.task_stopped");
+                push_log(s, nsh_core::t!("status.task_stopped"));
+                return;
+            }
             match outcome.report {
                 Ok(rep) => {
-                    if !rep.diagnostics.is_empty() || !rep.success {
-                        s.diagnostics = rep.diagnostics;
-                    }
+                    s.diagnostics = rep.diagnostics;
                     match outcome.kind {
                         BuildJobKind::Sync => {
                             if rep.success {
@@ -649,7 +520,6 @@ pub fn poll_runtime_streams() {
                             }
                             match outcome.debug_session {
                                 Some(Ok(snap)) => {
-                                    s.debug_session_id = Some(snap.session_id.clone());
                                     for line in &snap.console_lines {
                                         s.debug_console_logs.push(line.clone().into());
                                     }
@@ -661,7 +531,7 @@ pub fn poll_runtime_streams() {
                                         )
                                         .into(),
                                     );
-                                    s.debug_snapshot = Some(snap);
+                                    s.record_session(snap);
                                     s.active_bottom_tab = BottomTab::Debug;
                                 }
                                 Some(Err(err)) => {

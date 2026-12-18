@@ -6,9 +6,10 @@
 pub mod hdc;
 pub mod hilog;
 pub mod inspector;
+mod launch;
 pub mod terminal;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use open_deveco_core::{
@@ -24,6 +25,7 @@ use hilog::HiLogStream;
 pub struct DeviceManager {
     toolchain: RwLock<ToolchainSettings>,
     hilog: HiLogStream,
+    launches: launch::Launches,
 }
 
 impl DeviceManager {
@@ -31,6 +33,7 @@ impl DeviceManager {
         Self {
             toolchain: RwLock::new(ToolchainSettings::default()),
             hilog: HiLogStream::new(),
+            launches: launch::Launches::default(),
         }
     }
 
@@ -56,11 +59,31 @@ impl DeviceService for DeviceManager {
     }
 
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()> {
-        hdc::install_package(&self.current_toolchain(), device_id, package_path)
+        self.install_packages(device_id, &[package_path.to_owned()], true, &[])
+    }
+
+    fn install_packages(
+        &self,
+        device_id: &str,
+        packages: &[PathBuf],
+        replace: bool,
+        flags: &[String],
+    ) -> CoreResult<()> {
+        hdc::install_packages(
+            &self.current_toolchain(),
+            device_id,
+            packages,
+            replace,
+            flags,
+        )
     }
 
     fn launch_ability(&self, config: &LaunchConfig) -> CoreResult<String> {
-        hdc::launch_ability(&self.current_toolchain(), config)
+        self.launches.start(&self.current_toolchain(), config)
+    }
+
+    fn drain_launch_messages(&self) -> Vec<String> {
+        self.launches.drain()
     }
 
     fn port_forward(&self, device_id: &str, local: &str, remote: &str) -> CoreResult<()> {
@@ -101,7 +124,7 @@ mod tests {
 
     #[test]
     fn parses_hdc_list_targets_variants() {
-        assert!(hdc::parse_list_targets("[Empty]\n").is_empty());
+        assert!(hdc::parse_list_targets("[Empty]\n[Empty]\r\thdc\n").is_empty());
 
         let sample = "\
             127.0.0.1:5555\tTCP\tConnected\tlocalhost\n\
@@ -160,8 +183,12 @@ mod tests {
             ability_name: "EntryAbility".into(),
             module_name: Some("entry".into()),
             debug_mode: true,
+            auto_webview: false,
+            allow_multiple: false,
+            launch_args: vec!["--ps".into(), "flavor".into(), "pro".into()],
         });
         assert!(args.contains(&"-D".to_owned()));
+        assert_eq!(&args[args.len() - 3..], ["--ps", "flavor", "pro"]);
         assert_eq!(hdc::parse_pidof_output("  4321  4322\n"), Some(4321));
         assert_eq!(hdc::parse_pidof_output(""), None);
     }

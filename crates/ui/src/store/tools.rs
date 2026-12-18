@@ -49,7 +49,8 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
     if tool_running() {
         return;
     }
-    if action.debugger && state().with(|s| s.debug_session_id.is_some() || s.build_busy) {
+    if action.debugger && state().with(|s| s.live_session_id().is_some() || s.activity().is_some())
+    {
         set_status_custom(nsh_core::t!("plugin_tools.stop_first"));
         return;
     }
@@ -92,7 +93,7 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 || token.load(Ordering::Acquire)
                 || app_services().plugins.catalog().generation != action.generation
                 || (action.debugger
-                    && state().with(|s| s.debug_session_id.is_some() || s.build_busy))
+                    && state().with(|s| s.live_session_id().is_some() || s.activity().is_some()))
             {
                 if let Ok(ToolResult::Debug(snapshot)) = result {
                     let dap = app_services().dap;
@@ -104,7 +105,7 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                         }
                     });
                 }
-                if current && action.debugger && state().with(|s| s.debug_session_id.is_none()) {
+                if current && action.debugger && state().with(|s| s.live_session_id().is_none()) {
                     crate::plugins::debug_event("stopped");
                 }
                 results::stop_watch();
@@ -152,11 +153,10 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
                 match result {
                     Ok(ToolResult::Debug(snap)) => {
                         s.active_bottom_tab = BottomTab::Debug;
-                        s.debug_session_id = Some(snap.session_id.clone());
                         s.debug_console_logs =
                             snap.console_lines.iter().cloned().map(Into::into).collect();
                         s.last_paused_location = None;
-                        s.debug_snapshot = Some(*snap);
+                        s.record_session(*snap);
                     }
                     Ok(ToolResult::Report(_)) => s.active_bottom_tab = BottomTab::Reports,
                     Ok(ToolResult::Output(text)) | Err(text) => {

@@ -19,21 +19,22 @@ pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]
 pub use model::{
-    BuildArtifact, BuildReport, BuildRequest, BuildTarget, CodeAction, CompletionItem,
-    CompletionKind, DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle,
-    DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugVariable, DeviceInfo,
-    DeviceState, Diagnostic, DiagnosticSeverity, FaultLogSummary, FileEdit, FoldingRange,
-    GitCommitEntry, HiLogEntry, HiLogLevel, HoverInfo, IdeEvent, InlayHint, LanguageBuildAction,
-    LanguageBuildReport, LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig,
-    LocalHistoryEntry, LocationLink, LogRecordLevel, ModuleInfo, ModuleKind, NewProjectConfig,
-    OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ParameterInfo, PluginHighlight, PreviewDevice, PreviewDeviceProfile, PreviewFrame,
-    PreviewInputEvent, PreviewNode, PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState,
-    PreviewTarget, PreviewUpdate, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, SignatureHelp,
-    SignatureInfo, SigningConfig, SourceBreakpoint, TextEdit, TextPosition, TextRange,
-    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSearchMatch,
-    WorkspaceSymbol,
+    BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask, CodeAction,
+    CompletionItem, CompletionKind, DebugBackendKind, DebugScope, DebugSessionConfig,
+    DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugVariable,
+    DebuggerType, Deployment, DeviceInfo, DeviceState, Diagnostic, DiagnosticSeverity,
+    FaultLogSummary, FileEdit, FoldingRange, GitCommitEntry, HiLogEntry, HiLogLevel, HoverInfo,
+    IdeEvent, InlayHint, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
+    LanguageId, LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink,
+    LogRecordLevel, ModuleInfo, ModuleKind, NewProjectConfig, OhpmDepScope, OhpmModuleDeps,
+    OhpmOperation, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, ParameterInfo,
+    PluginHighlight, PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent,
+    PreviewNode, PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget,
+    PreviewUpdate, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry, RunConfiguration,
+    RunConfigurations, Sanitizer, SignatureHelp, SignatureInfo, SigningConfig, SourceBreakpoint,
+    TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode, WorkspaceEdit,
+    WorkspaceEditSnapshot, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 #[cfg(feature = "ide")]
 pub use services::{

@@ -10,7 +10,10 @@ pub use preview::{
     PreviewRequest, PreviewTarget, PreviewUpdate,
 };
 
-pub use build::{BuildArtifact, BuildReport, BuildRequest, BuildTarget, SigningConfig};
+pub use build::{
+    BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask, DebuggerType,
+    Deployment, RunConfiguration, RunConfigurations, Sanitizer, SigningConfig,
+};
 pub use debug::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
     DebugSessionStatus, DebugStackFrame, DebugVariable, SourceBreakpoint,
@@ -31,7 +34,7 @@ pub use lsp::{
 pub use project::{
     GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
     LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, NewProjectConfig,
-    OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-    ToolchainSettings, WorkspaceSearchMatch,
+    OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage, OhpmSearchResult,
+    OutlineSymbol, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
+    ResourceEntry, ToolchainSettings, WorkspaceSearchMatch,
 };

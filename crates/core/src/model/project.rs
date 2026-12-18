@@ -18,6 +18,7 @@ pub struct ModuleInfo {
     pub kind: ModuleKind,
     pub root: PathBuf,
     pub targets: Vec<String>,
+    pub target_products: std::collections::BTreeMap<String, Vec<String>>,
     pub abilities: Vec<String>,
     pub device_types: Vec<String>,
     pub compile_sdk_version: Option<String>,
@@ -31,6 +32,8 @@ pub struct ProjectInfo {
     pub root: PathBuf,
     pub bundle_name: Option<String>,
     pub modules: Vec<ModuleInfo>,
+    pub products: Vec<String>,
+    pub build_modes: Vec<String>,
 }
 
 /// `$r('app.xxx.xxx')` 资源索引条目。
@@ -59,8 +62,13 @@ pub struct OutlineSymbol {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolchainSettings {
     pub sdk_path: Option<String>,
+    pub arkdown_path: Option<String>,
+    /// Optional ohpm-rs executable for standalone Rust native builds only.
     pub ohpm_path: Option<String>,
+    /// Optional SDK PreviewBuild wrapper for Stage previews only.
     pub hvigorw_path: Option<String>,
+    pub disable_build_cache: bool,
+    pub build_jobs: Option<std::num::NonZeroU16>,
     pub hdc_path: Option<String>,
     pub node_path: Option<String>,
     pub java_home: Option<String>,
@@ -109,6 +117,22 @@ pub enum OhpmDepScope {
     DynamicDependencies,
 }
 
+/// Package operations translated to ohpm-core options by the build service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OhpmOperation {
+    Install,
+    InstallAll,
+    Add {
+        scope: OhpmDepScope,
+        name: String,
+        version: String,
+    },
+    Remove {
+        name: String,
+    },
+    Update,
+}
+
 impl OhpmDepScope {
     pub const ALL: [Self; 3] = [
         Self::Dependencies,
@@ -139,6 +163,7 @@ pub struct OhpmModuleDeps {
     pub module_name: String,
     pub oh_package_path: PathBuf,
     pub package_dir: PathBuf,
+    pub local_dependency_roots: Vec<PathBuf>,
     pub dependencies: Vec<(String, String)>,
     pub dev_dependencies: Vec<(String, String)>,
     pub dynamic_dependencies: Vec<(String, String)>,

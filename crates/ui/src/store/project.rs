@@ -264,15 +264,11 @@ fn open_folders(paths: Vec<PathBuf>) {
         Err(_) => Vec::new(),
     };
 
-    let module_label: SharedString = project
-        .modules
-        .first()
-        .map(|m| {
-            let target = m.targets.first().map(String::as_str).unwrap_or("default");
-            format!("{} | {}", m.name, target)
-        })
-        .unwrap_or_else(|| "entry | default".to_owned())
-        .into();
+    let (profiles, profile_error) = match services.project.load_run_configurations(&project.root) {
+        Ok(Some(configs)) => (configs, None),
+        Ok(None) => (configurations::defaults(&project), None),
+        Err(e) => (configurations::defaults(&project), Some(e)),
+    };
 
     let resources = services
         .project
@@ -339,7 +335,11 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.preview_watched = watch_err.is_none();
         s.show_new_entry_modal = false;
         s.delete_target_rel = None;
-        s.selected_module = module_label;
+        s.profiles = profiles;
+        s.profile_editor = None;
+        if let Some(err) = profile_error {
+            push_log(s, format!("[configurations] {err}"));
+        }
         s.screen = AppScreen::Workspace;
         s.welcome_notice = db_err
             .as_ref()
@@ -573,6 +573,12 @@ pub fn close_clone_repo_modal() {
 }
 
 fn release_workspace_documents(services: &AppServices) {
+    if super::build_busy() {
+        super::cancel_active_build();
+    }
+    if super::debug_active() && super::activity() != Some(super::Activity::Debug) {
+        super::debug_stop();
+    }
     super::requests::cancel_all();
     state().update(|s| {
         if s.screen != AppScreen::Workspace {
@@ -711,34 +717,6 @@ pub fn locate_active_file() {
                 format!("{}{}", nsh_core::t!("status.located_file"), file.path).into(),
             );
         }
-    });
-}
-
-pub fn module_choices() -> Vec<SharedString> {
-    state().with(|s| {
-        let mut choices = Vec::new();
-        for m in &s.project.modules {
-            if m.targets.is_empty() {
-                choices.push(format!("{} | default", m.name).into());
-            } else {
-                for t in &m.targets {
-                    choices.push(format!("{} | {t}", m.name).into());
-                }
-            }
-        }
-        if choices.is_empty() {
-            choices.push("entry | default".into());
-        }
-        choices
-    })
-}
-
-pub fn select_module_choice(label: SharedString) {
-    state().update(|s| {
-        s.selected_module = label.clone();
-        s.status_message = StatusText::Custom(
-            format!("{}{}", nsh_core::t!("status.module_switched"), label).into(),
-        );
     });
 }
 

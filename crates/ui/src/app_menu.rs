@@ -7,11 +7,13 @@ use nsh_core::{
     prelude::*,
 };
 
+use crate::store::configurations as profiles;
 use crate::{
     i18n::tr_string,
     plugins,
     store::{self, AppScreen, BottomTab, LeftToolTab, RightPanelTab, SplitDirection},
 };
+use open_deveco_core::{BuildMode, BuildTarget};
 
 // AppKit may still dispatch a disabled menu item through accessibility.
 // Omit the callback as well as dimming the native item.
@@ -175,8 +177,32 @@ fn build_menu(busy: bool) -> Item {
     let mut items = vec![
         action_if(!busy, "menu.build_target", store::trigger_build),
         action_if(!busy, "menu.sync_project", store::trigger_sync),
-        action_if(!busy, "menu.cycle_target", store::cycle_build_target),
-        action_if(busy, "panels.build_cancel", store::cancel_active_build),
+        menu(
+            "run_config.build_as",
+            BuildTarget::ALL.map(|target| {
+                command(target.as_str().to_uppercase(), !busy, move || {
+                    store::build_as(target)
+                })
+            }),
+        ),
+        action_if(!busy, "run_config.clean", store::clean),
+        action_if(!busy, "run_config.rebuild", store::rebuild),
+        Item::separator(),
+        action("run_config.debug", || profiles::set_mode(BuildMode::Debug)),
+        action("run_config.release", || {
+            profiles::set_mode(BuildMode::Release)
+        }),
+        command(
+            profiles::sign_action().to_string(),
+            true,
+            profiles::toggle_sign,
+        ),
+        action("run_config.edit", profiles::open),
+        action_if(
+            store::can_cancel(),
+            "panels.build_cancel",
+            store::cancel_active_build,
+        ),
     ];
     let projects = store::native::projects();
     if !projects.is_empty() {
@@ -248,7 +274,23 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             "menu.run",
             [
                 run_item("toolbar.run", store::trigger_run),
-                run_item("toolbar.debug", store::trigger_debug),
+                command(
+                    store::run_action_label("toolbar.debug").to_string(),
+                    !busy && !store::debug_active(),
+                    store::trigger_debug,
+                ),
+                action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
+                action_if(
+                    store::can_resume(),
+                    "panels.debug_continue",
+                    store::debug_continue,
+                ),
+                action_if(
+                    store::can_stop_debugging(),
+                    "panels.debug_stop",
+                    store::stop_debugging,
+                ),
+                action("run_config.edit", profiles::open),
             ],
         ),
     ]
@@ -291,9 +333,13 @@ pub(crate) fn install() {
             nsh_core::element::locale(),
             workspace,
             workspace && store::active_file_index().is_some(),
-            store::build_busy(),
+            (
+                store::activity(),
+                store::cancelling(),
+                store::debug_controls(),
+            ),
             store::split_mode().is_some(),
-            store::selected_module_label(),
+            (store::selected_module_label(), profiles::sign_action()),
             store::native::projects(),
             workspace && store::refactor::available(),
             workspace && plugins::vcs::commit_available(),
@@ -313,7 +359,8 @@ pub(crate) fn install() {
             ];
             if workspace {
                 bar.extend(
-                    workspace_menus(document, busy, refactor).map(|item| item.disabled(blocked)),
+                    workspace_menus(document, busy.0.is_some(), refactor)
+                        .map(|item| item.disabled(blocked)),
                 );
             }
             let mut tools = vec![

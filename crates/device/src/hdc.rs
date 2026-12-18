@@ -76,7 +76,10 @@ pub fn parse_list_targets(stdout: &str) -> Vec<DeviceInfo> {
     for raw in stdout.lines() {
         let line = raw.trim();
         if line.is_empty()
-            || line.eq_ignore_ascii_case("[Empty]")
+            || line
+                .split_whitespace()
+                .next()
+                .is_some_and(|id| id.eq_ignore_ascii_case("[Empty]"))
             || line.starts_with("Target")
             || line.starts_with("---")
         {
@@ -144,7 +147,7 @@ pub fn check_hdc_output_error(stdout: &str, stderr: &str) -> Option<String> {
     None
 }
 
-fn run_hdc(toolchain: &ToolchainSettings, args: &[String]) -> CoreResult<String> {
+pub(crate) fn run_hdc(toolchain: &ToolchainSettings, args: &[String]) -> CoreResult<String> {
     let hdc = resolve_hdc(toolchain)?;
     let output = Command::new(&hdc).args(args).output().map_err(|err| {
         CoreError::ProcessFailed(format!("failed to execute {}: {err}", hdc.display()))
@@ -203,33 +206,84 @@ pub fn list_devices(toolchain: &ToolchainSettings) -> CoreResult<Vec<DeviceInfo>
     }
 }
 
-pub fn install_package(
+pub fn install_packages(
     toolchain: &ToolchainSettings,
     device_id: &str,
-    package_path: &Path,
+    paths: &[PathBuf],
+    replace: bool,
+    flags: &[String],
 ) -> CoreResult<()> {
-    if !package_path.is_file() {
-        return Err(CoreError::InvalidInput(format!(
-            "package file does not exist: {}",
-            package_path.display()
-        )));
+    if paths.is_empty() {
+        return Err(CoreError::InvalidInput("No installable packages".into()));
     }
     let mut args = Vec::new();
     if !device_id.trim().is_empty() {
-        args.push("-t".to_owned());
-        args.push(device_id.trim().to_owned());
+        args.extend(["-t".into(), device_id.trim().into()]);
     }
     args.push("install".to_owned());
-    args.push("-r".to_owned());
-    args.push(package_path.display().to_string());
-
-    log::info!(
-        "Installing package {} onto device '{}'",
-        package_path.display(),
-        device_id
-    );
-    let _ = run_hdc(toolchain, &args)?;
+    if replace {
+        args.push("-r".to_owned());
+    }
+    args.extend(install_flags(flags)?);
+    for path in paths {
+        if !path.is_file() {
+            return Err(CoreError::InvalidInput(format!(
+                "Missing package: {}",
+                path.display()
+            )));
+        }
+        args.push(
+            path.canonicalize()
+                .map_err(|e| CoreError::InvalidInput(e.to_string()))?
+                .display()
+                .to_string(),
+        );
+    }
+    let result = run_hdc(toolchain, &args)?;
+    if result
+        .lines()
+        .any(|l| l.contains("[Fail]") || l.contains("install failed"))
+    {
+        return Err(CoreError::ProcessFailed(result));
+    }
     Ok(())
+}
+
+/// HDC requires each bm option and its operand in a single argument.
+fn install_flags(flags: &[String]) -> CoreResult<Vec<String>> {
+    let mut values = flags.iter();
+    let mut args = Vec::new();
+    while let Some(flag) = values.next() {
+        match flag.as_str() {
+            "-g" | "-s" => args.push(flag.clone()),
+            "-w" | "-u" => {
+                let val = values
+                    .next()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .ok_or_else(|| {
+                        CoreError::InvalidInput(format!("Expected number after {flag}"))
+                    })?;
+                args.push(format!("{flag} {val}"));
+            }
+            _ => {
+                return Err(CoreError::InvalidInput(format!(
+                    "Unsupported or reserved install option: {flag}"
+                )));
+            }
+        }
+    }
+    Ok(args)
+}
+
+#[test]
+fn install_options_cannot_replace_a_package_path() {
+    assert_eq!(
+        install_flags(&["-g".into(), "-u".into(), "101".into()]).unwrap(),
+        ["-g", "-u 101"]
+    );
+    for bad in ["-u", "-p", "-r", "other.hap"] {
+        assert!(install_flags(&[bad.into()]).is_err());
+    }
 }
 
 pub fn build_launch_args(config: &LaunchConfig) -> Vec<String> {
@@ -256,11 +310,33 @@ pub fn build_launch_args(config: &LaunchConfig) -> Vec<String> {
         args.push("-m".to_owned());
         args.push(module.to_owned());
     }
+    args.extend(config.launch_args.iter().cloned());
     args
 }
 
 pub fn launch_ability(toolchain: &ToolchainSettings, config: &LaunchConfig) -> CoreResult<String> {
-    let args = build_launch_args(config);
+    let mut args = build_launch_args(config);
+    // hdc joins the words following "shell" into a remote shell command.
+    // Quote data, including values read from the project, for that second parse.
+    let start = if config.device_id.trim().is_empty() {
+        3
+    } else {
+        5
+    };
+    for arg in &mut args[start..] {
+        if arg.contains(['\0', '\n', '\r']) {
+            return Err(CoreError::InvalidInput(
+                "invalid control character in launch argument".into(),
+            ));
+        }
+        if arg.is_empty()
+            || !arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-._/:=@".contains(c))
+        {
+            *arg = format!("'{}'", arg.replace('\'', "'\\''"));
+        }
+    }
     log::info!(
         "Launching {}/{} on device '{}' (debug={})",
         config.bundle_name,
@@ -277,6 +353,18 @@ pub fn parse_pidof_output(stdout: &str) -> Option<u32> {
         .find_map(|tok| tok.trim().parse::<u32>().ok())
 }
 
+pub(super) fn validate_bundle(bundle: &str) -> CoreResult<()> {
+    if bundle.is_empty()
+        || bundle.starts_with('-')
+        || !bundle
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err(CoreError::InvalidInput("Invalid bundle name".into()));
+    }
+    Ok(())
+}
+
 pub fn resolve_pid(
     toolchain: &ToolchainSettings,
     device_id: &str,
@@ -285,6 +373,7 @@ pub fn resolve_pid(
     if bundle_name.trim().is_empty() {
         return Ok(None);
     }
+    validate_bundle(bundle_name)?;
     let mut args = Vec::new();
     if !device_id.trim().is_empty() {
         args.push("-t".to_owned());

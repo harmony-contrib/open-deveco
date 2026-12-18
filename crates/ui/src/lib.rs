@@ -102,6 +102,7 @@ fn root_content() -> impl IntoElement {
         .child(windows::ohpm_window())
         .child(windows::device_window())
         .child(windows::settings_window())
+        .child(windows::configurations::window())
         .child(welcome::help_window())
         .child(plugins::vcs::merge::window())
         .child(plugins::plugin_window())

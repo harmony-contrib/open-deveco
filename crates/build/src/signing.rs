@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hapsigner::{FileSigningMaterial, HapSigner, InputFormat, SignOptions, SigningAlgorithm};
-use open_deveco_core::{
-    BuildArtifact, BuildTarget, CoreError, CoreResult, SigningConfig, ToolchainSettings,
-};
+use open_deveco_core::{BuildArtifact, BuildTarget, CoreError, CoreResult, SigningConfig};
 use serde_json::Value;
 
 use crate::runner::push_stream_line;
 
 /// 解析工程根目录 `build-profile.json5` 中的 `app.signingConfigs` 配置列表。
 pub fn parse_signing_configs(workspace_root: &Path) -> CoreResult<Vec<SigningConfig>> {
+    signing_configs(&read_profile(workspace_root)?, workspace_root)
+}
+
+fn read_profile(workspace_root: &Path) -> CoreResult<Value> {
     let profile_path = workspace_root.join("build-profile.json5");
     let raw = fs::read_to_string(&profile_path).map_err(|err| {
         CoreError::InvalidInput(format!("cannot read {}: {err}", profile_path.display()))
@@ -23,6 +25,10 @@ pub fn parse_signing_configs(workspace_root: &Path) -> CoreResult<Vec<SigningCon
         CoreError::InvalidInput(format!("failed to parse {}: {err}", profile_path.display()))
     })?;
 
+    Ok(val)
+}
+
+fn signing_configs(val: &Value, workspace_root: &Path) -> CoreResult<Vec<SigningConfig>> {
     let mut out = Vec::new();
     let Some(arr) = val
         .get("app")
@@ -118,7 +124,7 @@ pub(crate) fn sign_artifact(
     workspace_root: &Path,
     unsigned_path: &Path,
     target: BuildTarget,
-    _toolchain: &ToolchainSettings,
+    product: &str,
     stream_buf: &Arc<Mutex<Vec<String>>>,
     cancel_flag: &Arc<AtomicBool>,
 ) -> CoreResult<BuildArtifact> {
@@ -126,13 +132,22 @@ pub(crate) fn sign_artifact(
         return Err(CoreError::ProcessFailed("signing cancelled".to_owned()));
     }
 
-    let configs = parse_signing_configs(workspace_root)?;
-    let cfg = configs.into_iter().next().ok_or_else(|| {
-        CoreError::InvalidInput(
-            "build-profile.json5 has no app.signingConfigs; configure signing or build unsigned"
-                .to_owned(),
-        )
-    })?;
+    let profile = read_profile(workspace_root)?;
+    let configs = signing_configs(&profile, workspace_root)?;
+    let name = profile
+        .pointer("/app/products")
+        .and_then(Value::as_array)
+        .and_then(|products| products.iter().find(|p| p["name"] == product))
+        .and_then(|p| p["signingConfig"].as_str())
+        .unwrap_or(product);
+    let cfg = configs
+        .into_iter()
+        .find(|cfg| cfg.name == name)
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!(
+                "missing signingConfig '{name}' for product '{product}'"
+            ))
+        })?;
 
     let keystore_path = cfg.store_file.ok_or_else(|| {
         CoreError::InvalidInput(format!("signingConfig '{}' is missing storeFile", cfg.name))
@@ -421,7 +436,7 @@ mod tests {
             &root,
             &unsigned_hap,
             BuildTarget::Hap,
-            &ToolchainSettings::default(),
+            "default",
             &logs,
             &cancel,
         )

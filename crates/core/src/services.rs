@@ -8,11 +8,11 @@ use crate::model::{
     FaultLogSummary, FoldingRange, GitCommitEntry, HiLogEntry, HoverInfo, InlayHint,
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
-    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmSearchResult, OutlineSymbol,
+    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmSearchResult, OutlineSymbol,
     PreviewInputEvent, PreviewRequest, PreviewSnapshot, PreviewState, PreviewUpdate, ProfileReport,
     ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
-    ResourceEntry, SignatureHelp, SourceBreakpoint, TextPosition, TextRange, ToolchainSettings,
-    UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
+    ResourceEntry, RunConfigurations, SignatureHelp, SourceBreakpoint, TextPosition, TextRange,
+    ToolchainSettings, UiInspectorNode, WorkspaceEdit, WorkspaceSearchMatch, WorkspaceSymbol,
 };
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
@@ -163,6 +163,16 @@ pub trait ProjectService: Send + Sync {
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
+    fn load_run_configurations(&self, _root: &Path) -> CoreResult<Option<RunConfigurations>> {
+        Ok(None)
+    }
+    fn save_run_configurations(
+        &self,
+        _root: &Path,
+        _profiles: &RunConfigurations,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save run configurations"))
+    }
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()>;
     fn load_ui_locale(&self) -> CoreResult<Option<String>>;
@@ -345,7 +355,13 @@ pub trait BuildService: Send + Sync {
             ..BuildReport::default()
         })
     }
+    fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        self.run_sync(&req.workspace_root, &req.toolchain)
+    }
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
+        if req.task != crate::BuildTask::Build {
+            return Err(crate::CoreError::NotImplemented("clean/rebuild"));
+        }
         let artifact = self.build(
             &req.workspace_root,
             req.target.unwrap_or(BuildTarget::Hap),
@@ -363,12 +379,21 @@ pub trait BuildService: Send + Sync {
     fn cancel_active(&self) -> CoreResult<()> {
         Ok(())
     }
-    fn run_ohpm_install(
+    fn run_restool(
         &self,
-        _package_dir: &Path,
+        _root: &Path,
+        _args: &[String],
         _toolchain: &ToolchainSettings,
     ) -> CoreResult<BuildReport> {
-        Err(crate::CoreError::NotImplemented("ohpm install"))
+        Err(crate::CoreError::NotImplemented("restool"))
+    }
+    fn run_ohpm_rs(
+        &self,
+        _package_dir: &Path,
+        _operation: &OhpmOperation,
+        _registry: Option<&str>,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("ohpm-rs"))
     }
 }
 
@@ -378,6 +403,23 @@ pub trait DeviceService: Send + Sync {
     fn configure_toolchain(&self, _toolchain: &ToolchainSettings) {}
     fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>>;
     fn install_package(&self, device_id: &str, package_path: &Path) -> CoreResult<()>;
+    fn install_packages(
+        &self,
+        device_id: &str,
+        packages: &[PathBuf],
+        replace: bool,
+        flags: &[String],
+    ) -> CoreResult<()> {
+        if let [path] = packages
+            && replace
+            && flags.is_empty()
+        {
+            return self.install_package(device_id, path);
+        }
+        Err(crate::CoreError::NotImplemented(
+            "install packages with options",
+        ))
+    }
     fn launch_ability(&self, config: &LaunchConfig) -> CoreResult<String> {
         let _ = config;
         Err(crate::CoreError::NotImplemented("hdc aa start"))
@@ -393,6 +435,9 @@ pub trait DeviceService: Send + Sync {
     fn start_hilog(&self, device_id: &str, pid_or_tag: Option<&str>) -> CoreResult<()> {
         let _ = (device_id, pid_or_tag);
         Err(crate::CoreError::NotImplemented("hdc shell hilog"))
+    }
+    fn drain_launch_messages(&self) -> Vec<String> {
+        Vec::new()
     }
     fn drain_hilog(&self) -> Vec<HiLogEntry> {
         Vec::new()

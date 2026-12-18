@@ -1,12 +1,12 @@
-//! Hvigor / ArkTS / OHPM 构建输出结构化诊断解析与产物发现模块。
+//! Arkdown / ArkTS / OHPM 构建输出结构化诊断解析与产物发现模块。
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use open_deveco_core::{BuildTarget, Diagnostic, DiagnosticSeverity};
+use open_deveco_core::{BuildRequest, BuildTarget, Diagnostic, DiagnosticSeverity};
 
-/// 从 Hvigor / ArkTS / TypeScript 构建日志行中解析行列号与错误/警告诊断。
+/// 从 Arkdown / ArkTS / TypeScript 构建日志行中解析行列号与错误/警告诊断。
 pub fn parse_diagnostics(workspace_root: &Path, lines: &[String]) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -17,7 +17,8 @@ pub fn parse_diagnostics(workspace_root: &Path, lines: &[String]) -> Vec<Diagnos
             continue;
         }
 
-        if let Some(diag) = parse_arkts_file_line(workspace_root, trimmed, lines.get(idx + 1))
+        if let Some(diag) = parse_arkdown_line(workspace_root, trimmed)
+            .or_else(|| parse_arkts_file_line(workspace_root, trimmed, lines.get(idx + 1)))
             .or_else(|| parse_tsc_paren_line(workspace_root, trimmed))
             .or_else(|| parse_colon_diagnostic_line(workspace_root, trimmed))
         {
@@ -34,6 +35,33 @@ pub fn parse_diagnostics(workspace_root: &Path, lines: &[String]) -> Vec<Diagnos
     }
 
     out
+}
+
+// Arkdown emits bare error locations and embeds warning locations after diagnostic=.
+fn parse_arkdown_line(root: &Path, line: &str) -> Option<Diagnostic> {
+    let (severity, location) = if line.starts_with("[arkdown:warn]") {
+        (
+            DiagnosticSeverity::Warning,
+            line.split_once("diagnostic=")?.1,
+        )
+    } else {
+        (DiagnosticSeverity::Error, line)
+    };
+    let (path, line, column, rest) = split_path_line_col_msg(location)?;
+    let (code, message) = rest.split_once(' ')?;
+    let digits = code.strip_prefix("TS")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(Diagnostic {
+        file: resolve_diag_path(root, &path),
+        line,
+        column,
+        severity,
+        code: Some(code.into()),
+        message: message.into(),
+        range: None,
+    })
 }
 
 /// 解析形式：`ERROR: ArkTS:ERROR File: /path/Index.ets:12:5` 或 `WARN: ... File: ...:12:5`
@@ -57,7 +85,7 @@ fn parse_arkts_file_line(
     } else {
         next_line
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty() && !s.starts_with("File:") && !s.starts_with("> hvigor"))
+            .filter(|s| !s.is_empty() && !s.starts_with("File:") && !s.starts_with("[arkdown"))
             .unwrap_or_else(|| line.to_owned())
     };
 
@@ -201,80 +229,70 @@ fn resolve_diag_path(workspace_root: &Path, raw: &str) -> PathBuf {
     }
 }
 
-/// 在工程常见产物目录中查找构建输出的 `.hap` / `.hsp` / `.app` 文件（优先已签名，其次未签名）。
-pub fn discover_artifact(
-    workspace_root: &Path,
-    module_name: &str,
-    product_name: &str,
-    target: BuildTarget,
-) -> Option<PathBuf> {
-    let ext = match target {
-        BuildTarget::Hap => "hap",
-        BuildTarget::Hsp => "hsp",
-        BuildTarget::App => "app",
-    };
+pub(crate) fn signed(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|n| n.to_str())
+        .is_some_and(|s| s.ends_with("-signed"))
+}
 
-    let clean_module = if module_name.trim().is_empty() {
-        "entry"
-    } else {
-        module_name.trim()
-    };
-    let clean_product = if product_name.trim().is_empty() {
-        "default"
-    } else {
-        product_name.trim()
-    };
-
-    let mut candidate_dirs = Vec::new();
-    match target {
-        BuildTarget::App => {
-            candidate_dirs.push(workspace_root.join("build/outputs").join(clean_product));
-            candidate_dirs.push(workspace_root.join("build/outputs/default"));
-        }
-        BuildTarget::Hap | BuildTarget::Hsp => {
-            candidate_dirs.push(
-                workspace_root
-                    .join(clean_module)
-                    .join("build")
-                    .join(clean_product)
-                    .join("outputs")
-                    .join(clean_product),
-            );
-            candidate_dirs.push(
-                workspace_root
-                    .join(clean_module)
-                    .join("build")
-                    .join(clean_product)
-                    .join("outputs/default"),
-            );
-        }
+pub(crate) fn output_dir(req: &BuildRequest) -> PathBuf {
+    if req.target == Some(BuildTarget::App) {
+        return req
+            .workspace_root
+            .join("build/outputs")
+            .join(&req.product_name);
     }
+    req.module_root
+        .clone()
+        .unwrap_or_else(|| req.workspace_root.join(&req.module_name))
+        .join("build")
+        .join(&req.product_name)
+        .join("outputs")
+        .join(&req.target_name)
+}
 
-    let mut matches = Vec::new();
-    for dir in candidate_dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-                    matches.push(path);
-                }
-            }
-        }
-    }
-
-    matches.sort_by_key(|p| {
-        let name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if name.contains("signed") && !name.contains("unsigned") {
-            0u8
-        } else if name.contains("unsigned") {
-            1u8
-        } else {
-            2u8
-        }
+fn candidates(req: &BuildRequest) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(output_dir(req)) else {
+        return Vec::new();
+    };
+    let ext = req.target.unwrap_or_default().as_str();
+    let mut files = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == ext) && p.is_file() && !p.is_symlink())
+        .collect::<Vec<_>>();
+    files.sort_by_key(|p| {
+        (
+            signed(p) != req.sign,
+            std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()),
+            p.clone(),
+        )
     });
-    matches.into_iter().next()
+    files
+}
+
+/// Arkdown reports outputs for dependencies too. Restrict the summary to the selected
+/// module, product, target and extension. Quiet builds can only return a new/modified file.
+pub fn discover_artifact(
+    req: &BuildRequest,
+    lines: &[String],
+    started: std::time::SystemTime,
+) -> Option<PathBuf> {
+    let summary = lines
+        .iter()
+        .rposition(|s| s.trim().starts_with("Build outputs ("));
+    let reported = summary.map(|i| {
+        lines[i + 1..]
+            .iter()
+            .take_while(|line| line.starts_with("  "))
+            .filter_map(|line| req.workspace_root.join(line.trim()).canonicalize().ok())
+            .collect::<HashSet<_>>()
+    });
+    candidates(req).into_iter().find(|path| match &reported {
+        Some(files) => path.canonicalize().is_ok_and(|p| files.contains(&p)),
+        None => path
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|date| date >= started),
+    })
 }

@@ -1681,6 +1681,8 @@ mod tests {
                 root: root.to_path_buf(),
                 bundle_name: Some("com.example.mock".to_owned()),
                 modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
@@ -1754,6 +1756,8 @@ mod tests {
                 root,
                 bundle_name: Some(config.bundle_name.clone()),
                 modules: Vec::new(),
+                products: Vec::new(),
+                build_modes: Vec::new(),
             })
         }
         fn save_local_history(

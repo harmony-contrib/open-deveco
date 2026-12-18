@@ -1,0 +1,230 @@
+//! One foreground job owns the build service. A DAP session can outlive that job.
+use super::{IdeState, StatusText, app_services, push_log, state};
+use nsh_core::prelude::*;
+use open_deveco_core::LanguageBuildAction;
+use open_deveco_core::{BuildTask, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Activity {
+    Sync,
+    Packages,
+    Build(BuildTask),
+    Native(LanguageBuildAction),
+    Run,
+    Debug,
+}
+
+#[derive(Clone)]
+pub(super) struct Job {
+    kind: Activity,
+    cancel: Cancellation,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Cancellation(Arc<AtomicBool>);
+
+impl Cancellation {
+    pub(super) fn requested(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    pub(super) fn check(&self) -> open_deveco_core::CoreResult<()> {
+        if self.requested() {
+            Err(open_deveco_core::CoreError::ProcessFailed(
+                "Deployment cancelled".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Job {
+    pub(super) fn new(kind: Activity) -> Self {
+        Self {
+            kind,
+            cancel: Cancellation::default(),
+        }
+    }
+    pub(super) fn token(&self) -> Cancellation {
+        self.cancel.clone()
+    }
+    pub(super) fn cancelling(&self) -> bool {
+        self.cancel.requested()
+    }
+}
+
+impl IdeState {
+    pub(super) fn activity(&self) -> Option<Activity> {
+        self.job
+            .as_ref()
+            .map(|j| j.kind)
+            .or_else(|| self.native_job.as_ref().map(|j| Activity::Native(j.action)))
+    }
+}
+
+pub(crate) fn activity() -> Option<Activity> {
+    state().with(IdeState::activity)
+}
+
+pub fn build_busy() -> bool {
+    activity().is_some()
+}
+
+pub(crate) fn cancelling() -> bool {
+    state().with(|s| {
+        s.job.as_ref().is_some_and(Job::cancelling)
+            || s.native_job
+                .as_ref()
+                .is_some_and(|job| job.cancel.load(Ordering::Acquire))
+    })
+}
+
+pub(crate) fn can_cancel() -> bool {
+    build_busy() && !cancelling()
+}
+
+pub(crate) fn progress_label() -> SharedString {
+    let key = if cancelling() {
+        "status.build_cancelling"
+    } else {
+        match activity() {
+            Some(Activity::Sync) => "status.syncing",
+            Some(Activity::Packages) => "status.package_progress",
+            Some(Activity::Run) => "status.run_progress",
+            Some(Activity::Debug) => "status.debug_progress",
+            Some(Activity::Build(BuildTask::HotReload)) => "run_config.hot_reload",
+            Some(Activity::Native(LanguageBuildAction::Test)) => "menu.native_test",
+            Some(
+                Activity::Build(BuildTask::Clean) | Activity::Native(LanguageBuildAction::Clean),
+            ) => "run_config.clean",
+            Some(Activity::Build(BuildTask::Rebuild)) => "run_config.rebuild",
+            Some(
+                Activity::Build(BuildTask::Build) | Activity::Native(LanguageBuildAction::Build),
+            ) => "status.build_progress",
+            None => return SharedString::default(),
+        }
+    };
+    nsh_core::t!(key).into()
+}
+
+pub fn cancel_active_build() {
+    if !can_cancel() {
+        return;
+    }
+    state().update(|s| {
+        if let Some(job) = &s.job {
+            job.cancel.0.store(true, Ordering::Release);
+        } else if let Some(job) = &s.native_job {
+            job.cancel.store(true, Ordering::Release);
+        }
+        s.status_message = StatusText::Key("status.build_cancelling");
+    });
+    if !matches!(activity(), Some(Activity::Native(_)))
+        && let Err(e) = app_services().build.cancel_active()
+    {
+        state().update(|s| push_log(s, format!("[build] {e}")));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DebugControls {
+    Idle,
+    Connecting,
+    Running,
+    Paused,
+}
+
+impl IdeState {
+    fn session_controls(&self) -> DebugControls {
+        match self
+            .debug_snapshot
+            .as_ref()
+            .map(|snapshot| &snapshot.status)
+        {
+            Some(DebugSessionStatus::Running) => DebugControls::Running,
+            Some(DebugSessionStatus::Paused { .. }) => DebugControls::Paused,
+            Some(DebugSessionStatus::Starting) => DebugControls::Connecting,
+            _ => DebugControls::Idle,
+        }
+    }
+
+    // Keep final console output available without treating a closed session as live.
+    pub(super) fn live_session_id(&self) -> Option<&str> {
+        self.debug_snapshot
+            .as_ref()
+            .filter(|_| self.session_controls() != DebugControls::Idle)
+            .map(|snap| snap.session_id.as_str())
+    }
+
+    pub(super) fn record_session(&mut self, snapshot: DebugSessionSnapshot) {
+        if matches!(
+            snapshot.status,
+            DebugSessionStatus::Stopped | DebugSessionStatus::Error(_)
+        ) {
+            self.last_paused_location = None;
+            self.status_message = match &snapshot.status {
+                DebugSessionStatus::Error(err) => StatusText::Custom(err.clone().into()),
+                _ => StatusText::Key("status.debug_stopped"),
+            };
+            // Disconnecting an adapter can block. Release its registry entry outside the UI.
+            let dap = app_services().dap;
+            let handle = DebugSessionHandle {
+                session_id: snapshot.session_id.clone(),
+            };
+            std::thread::spawn(move || {
+                if let Err(error) = dap.stop_session(&handle) {
+                    log::warn!("Could not release completed debug session: {error}");
+                }
+            });
+        }
+        self.debug_snapshot = Some(snapshot);
+    }
+}
+
+pub(crate) fn debug_controls() -> DebugControls {
+    state().with(|s| {
+        if s.job.as_ref().is_some_and(|j| j.kind == Activity::Debug) {
+            DebugControls::Connecting
+        } else {
+            s.session_controls()
+        }
+    })
+}
+
+pub(crate) fn debug_active() -> bool {
+    debug_controls() != DebugControls::Idle
+}
+pub(crate) fn can_pause() -> bool {
+    debug_controls() == DebugControls::Running
+}
+pub(crate) fn can_resume() -> bool {
+    debug_controls() == DebugControls::Paused
+}
+
+pub(crate) fn can_stop_debugging() -> bool {
+    debug_active() && !(activity() == Some(Activity::Debug) && cancelling())
+}
+
+pub(crate) fn stop_debugging() {
+    if activity() == Some(Activity::Debug) {
+        cancel_active_build()
+    } else if debug_active() {
+        super::debug_stop()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn simulate(kind: Option<Activity>, debug: Option<DebugSessionStatus>) {
+    state().update(|s| {
+        s.job = kind.map(Job::new);
+        s.debug_snapshot = debug.map(|status| open_deveco_core::DebugSessionSnapshot {
+            status,
+            session_id: "debug-harness".into(),
+            ..Default::default()
+        });
+    });
+}

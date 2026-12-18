@@ -1,0 +1,555 @@
+//! The toolbar and the dialog share a saved selection. A dialog edits a private
+//! copy so changing rows or pressing Escape never mutates an in-flight request.
+use open_deveco_core::{
+    BuildMode, BuildRequest, BuildTarget, BuildTask, ModuleInfo, ModuleKind, ProjectInfo,
+    RunConfiguration, RunConfigurations,
+};
+
+use super::{IdeState, StatusText, app_services, push_log, state};
+use nsh_core::prelude::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Draft {
+    pub config: RunConfiguration,
+    pub build_flags: String,
+    pub launch_flags: String,
+    pub install_flags: String,
+}
+
+impl From<RunConfiguration> for Draft {
+    fn from(config: RunConfiguration) -> Self {
+        Self {
+            build_flags: shell_words::join(&config.extra_args),
+            install_flags: shell_words::join(&config.install_args),
+            launch_flags: shell_words::join(&config.launch_args),
+            config,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Editor {
+    rows: Vec<Draft>,
+    selected: usize,
+    error: Option<String>,
+}
+
+fn targets_for(module: &ModuleInfo, product: &str) -> Vec<String> {
+    module
+        .targets
+        .iter()
+        .filter(|target| {
+            module
+                .target_products
+                .get(*target)
+                .is_none_or(|products| products.iter().any(|p| p == product))
+        })
+        .cloned()
+        .collect()
+}
+
+fn select_module(config: &mut RunConfiguration, module: &ModuleInfo, project: &ProjectInfo) {
+    config.module_name.clone_from(&module.name);
+    config.deploy_modules.clear();
+    config.specified_ability = false;
+    config.target = match module.kind {
+        ModuleKind::Har => BuildTarget::Har,
+        ModuleKind::Hsp => BuildTarget::Hsp,
+        _ => BuildTarget::Hap,
+    };
+    config.ability_name = module.abilities.first().cloned().unwrap_or_default();
+    if targets_for(module, &config.product_name).is_empty()
+        && let Some(product) = project
+            .products
+            .iter()
+            .find(|p| !targets_for(module, p).is_empty())
+    {
+        config.product_name.clone_from(product);
+    }
+    config.target_name = targets_for(module, &config.product_name)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+}
+
+pub(super) fn defaults(project: &ProjectInfo) -> RunConfigurations {
+    let mut items: Vec<_> = project
+        .modules
+        .iter()
+        .map(|module| {
+            let mut c = RunConfiguration {
+                name: module.name.clone(),
+                product_name: project
+                    .products
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "default".into()),
+                ..Default::default()
+            };
+            select_module(&mut c, module, project);
+            c
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(RunConfiguration::default());
+    }
+    let active = project
+        .modules
+        .iter()
+        .position(|m| m.kind == ModuleKind::Entry)
+        .unwrap_or(0);
+    RunConfigurations { items, active }
+}
+
+pub(super) fn active(s: &IdeState) -> &RunConfiguration {
+    &s.profiles.items[s.profiles.active]
+}
+
+pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
+    let c = active(s);
+    BuildRequest {
+        workspace_root: s.project.root.clone(),
+        module_root: s
+            .project
+            .modules
+            .iter()
+            .find(|m| m.name == c.module_name)
+            .map(|m| m.root.clone()),
+        module_name: c.module_name.clone(),
+        product_name: c.product_name.clone(),
+        target_name: c.target_name.clone(),
+        target: Some(c.target),
+        build_mode: c.build_mode.clone(),
+        sign: c.sign && c.target != BuildTarget::Har,
+        extra_args: c.extra_args.clone(),
+        toolchain: s.toolchain.clone(),
+        package_registry: super::ohpm::registry(s),
+        task,
+        environment: c.environment.clone(),
+        sanitizer: c.sanitizer,
+        binxo: c.binxo,
+        black_coverage: c.black_coverage,
+    }
+}
+
+pub(crate) fn selected_module_label() -> SharedString {
+    state().with(|s| active(s).name.clone().into())
+}
+
+pub(crate) fn summary() -> SharedString {
+    state().with(|s| {
+        let c = active(s);
+        format!(
+            "{} · {} · {} · {}",
+            c.product_name,
+            c.target_name,
+            c.build_mode.as_str(),
+            c.target.as_str().to_uppercase()
+        )
+        .into()
+    })
+}
+
+pub(crate) fn choices() -> (usize, Vec<String>) {
+    state().with(|s| {
+        (
+            s.profiles.active,
+            s.profiles.items.iter().map(|c| c.name.clone()).collect(),
+        )
+    })
+}
+
+fn persist(profiles: RunConfigurations) -> bool {
+    let root = super::current_project_root();
+    if let Err(e) = app_services()
+        .project
+        .save_run_configurations(&root, &profiles)
+    {
+        state().update(|s| {
+            if let Some(editor) = &mut s.profile_editor {
+                editor.error = Some(e.to_string());
+            }
+            s.status_message = StatusText::Custom(e.to_string().into());
+            push_log(s, format!("[configurations] {e}"));
+        });
+        return false;
+    }
+    state().update(|s| s.profiles = profiles);
+    true
+}
+
+pub(crate) fn choose(i: usize) {
+    let mut profiles = state().with(|s| s.profiles.clone());
+    if i < profiles.items.len() && profiles.active != i {
+        profiles.active = i;
+        persist(profiles);
+    }
+}
+
+fn quick(change: impl FnOnce(&mut RunConfiguration)) {
+    let mut profiles = state().with(|s| s.profiles.clone());
+    change(&mut profiles.items[profiles.active]);
+    persist(profiles);
+}
+
+pub(crate) fn set_mode(mode: BuildMode) {
+    quick(|c| c.build_mode = mode);
+}
+
+pub(crate) fn toggle_sign() {
+    quick(|c| c.sign = !c.sign);
+}
+
+pub(crate) fn sign_action() -> SharedString {
+    state().with(|s| {
+        if active(s).sign {
+            nsh_core::t!("run_config.sign_off")
+        } else {
+            nsh_core::t!("run_config.sign_on")
+        }
+        .into()
+    })
+}
+
+pub(crate) fn variants() -> Vec<(String, String)> {
+    state().with(|s| {
+        let c = active(s);
+        let Some(module) = s.project.modules.iter().find(|m| m.name == c.module_name) else {
+            return vec![];
+        };
+        s.project
+            .products
+            .iter()
+            .flat_map(|p| targets_for(module, p).into_iter().map(|t| (p.clone(), t)))
+            .collect()
+    })
+}
+
+pub(crate) fn switch_variant(product: &str, target: &str) {
+    quick(|c| {
+        c.product_name = product.to_owned();
+        c.target_name = target.to_owned();
+    });
+}
+
+pub(crate) fn is_open() -> bool {
+    state().with(|s| s.profile_editor.is_some())
+}
+
+pub(crate) fn open() {
+    state().update(|s| {
+        s.profile_editor = Some(Editor {
+            rows: s.profiles.items.iter().cloned().map(Draft::from).collect(),
+            selected: s.profiles.active,
+            error: None,
+        });
+    });
+}
+
+pub(crate) fn close() {
+    state().update(|s| s.profile_editor = None);
+}
+
+pub(crate) fn rows() -> (usize, Vec<String>) {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .map(|e| {
+                (
+                    e.selected,
+                    e.rows.iter().map(|d| d.config.name.clone()).collect(),
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn draft() -> Draft {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .map(|e| e.rows[e.selected].clone())
+            .unwrap_or_else(|| active(s).clone().into())
+    })
+}
+
+pub(crate) fn error() -> Option<String> {
+    state().with(|s| s.profile_editor.as_ref().and_then(|e| e.error.clone()))
+}
+
+fn edit(change: impl FnOnce(&mut Editor, &ProjectInfo)) {
+    state().update(|s| {
+        if let Some(e) = &mut s.profile_editor {
+            e.error = None;
+            change(e, &s.project);
+        }
+    });
+}
+
+pub(crate) fn update(change: impl FnOnce(&mut Draft)) {
+    edit(|e, _| change(&mut e.rows[e.selected]));
+}
+
+pub(crate) fn select(i: usize) {
+    edit(|e, _| {
+        if i < e.rows.len() {
+            e.selected = i;
+        }
+    });
+}
+
+pub(crate) fn add(copy: bool) {
+    edit(|e, p| {
+        let mut row = if copy {
+            e.rows[e.selected].clone()
+        } else {
+            let initial = defaults(p);
+            initial.items[initial.active].clone().into()
+        };
+        let base = row.config.name.clone();
+        let mut n = 2;
+        while e.rows.iter().any(|d| d.config.name == row.config.name) {
+            row.config.name = format!("{base} ({n})");
+            n += 1;
+        }
+        e.selected = e.rows.len();
+        e.rows.push(row);
+    });
+}
+
+pub(crate) fn remove() {
+    edit(|e, _| {
+        if e.rows.len() > 1 {
+            e.rows.remove(e.selected);
+            e.selected = e.selected.min(e.rows.len() - 1);
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Field {
+    Module,
+    Product,
+    Target,
+    Mode,
+    Ability,
+}
+
+pub(crate) fn options(field: Field) -> Vec<String> {
+    let c = draft().config;
+    state().with(|s| {
+        let p = &s.project;
+        let module = p.modules.iter().find(|m| m.name == c.module_name);
+        match field {
+            Field::Module => p.modules.iter().map(|m| m.name.clone()).collect(),
+            Field::Product => p
+                .products
+                .iter()
+                .filter(|product| module.is_none_or(|m| !targets_for(m, product).is_empty()))
+                .cloned()
+                .collect(),
+            Field::Target => module
+                .map(|m| targets_for(m, &c.product_name))
+                .unwrap_or_default(),
+            Field::Mode => p.build_modes.clone(),
+            Field::Ability => module.map(|m| m.abilities.clone()).unwrap_or_default(),
+        }
+    })
+}
+
+pub(crate) fn set(field: Field, value: &str) {
+    edit(|e, p| {
+        let c = &mut e.rows[e.selected].config;
+        match field {
+            Field::Module => {
+                if let Some(module) = p.modules.iter().find(|m| m.name == value) {
+                    select_module(c, module, p);
+                }
+            }
+            Field::Product => {
+                c.product_name = value.into();
+                if let Some(m) = p.modules.iter().find(|m| m.name == c.module_name) {
+                    let targets = targets_for(m, value);
+                    if !targets.contains(&c.target_name) {
+                        c.target_name = targets.into_iter().next().unwrap_or_default();
+                    }
+                }
+            }
+            Field::Target => c.target_name = value.into(),
+            Field::Mode => c.build_mode = BuildMode::from(value),
+            Field::Ability => c.ability_name = value.into(),
+        }
+    })
+}
+
+fn collect(e: &Editor, project: &ProjectInfo) -> Result<RunConfigurations, (usize, &'static str)> {
+    let mut items = Vec::<RunConfiguration>::new();
+    for (i, row) in e.rows.iter().enumerate() {
+        let mut c = row.config.clone();
+        c.name = c.name.trim().to_owned();
+        if c.name.is_empty() || items.iter().any(|other| other.name == c.name) {
+            return Err((i, "run_config.invalid_name"));
+        }
+        if !project.modules.is_empty()
+            && (!project.products.contains(&c.product_name)
+                || !project.modules.iter().any(|m| {
+                    m.name == c.module_name
+                        && targets_for(m, &c.product_name).contains(&c.target_name)
+                }))
+        {
+            return Err((i, "run_config.invalid_variant"));
+        }
+        c.extra_args =
+            shell_words::split(&row.build_flags).map_err(|_| (i, "run_config.invalid_args"))?;
+        c.install_args =
+            shell_words::split(&row.install_flags).map_err(|_| (i, "run_config.invalid_args"))?;
+        if !c.specified_ability
+            && let Some(ability) = project
+                .modules
+                .iter()
+                .find(|m| m.name == c.module_name)
+                .and_then(|m| m.abilities.first())
+        {
+            c.ability_name.clone_from(ability);
+        }
+        let mut keys = std::collections::HashSet::new();
+        if c.environment.iter().any(|(k, _)| {
+            k.is_empty()
+                || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || !keys.insert(k)
+        }) {
+            return Err((i, "run_config.invalid_environment"));
+        }
+        c.launch_args =
+            shell_words::split(&row.launch_flags).map_err(|_| (i, "run_config.invalid_args"))?;
+        items.push(c);
+    }
+    Ok(RunConfigurations {
+        items,
+        active: e.selected,
+    })
+}
+
+pub(crate) fn changed() -> bool {
+    state().with(|s| {
+        s.profile_editor
+            .as_ref()
+            .is_some_and(|e| collect(e, &s.project).as_ref().ok() != Some(&s.profiles))
+    })
+}
+
+pub(crate) fn apply(finish: bool) -> bool {
+    let result = state().with(|s| s.profile_editor.as_ref().map(|e| collect(e, &s.project)));
+    match result {
+        Some(Ok(profiles)) => {
+            if !persist(profiles) {
+                return false;
+            }
+            if finish {
+                close();
+            }
+            true
+        }
+        Some(Err((i, key))) => {
+            edit(|e, _| {
+                e.selected = i;
+                e.error = Some(nsh_core::t!(key));
+            });
+            false
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn sort_rows() {
+    edit(|e, _| {
+        let mut rows = e.rows.drain(..).enumerate().collect::<Vec<_>>();
+        rows.sort_by_key(|(_, row)| row.config.name.to_lowercase());
+        e.selected = rows
+            .iter()
+            .position(|(i, _)| *i == e.selected)
+            .unwrap_or_default();
+        e.rows = rows.into_iter().map(|(_, r)| r).collect();
+    })
+}
+
+pub(crate) fn deployable_modules() -> Vec<String> {
+    let c = draft().config;
+    state().with(|s| {
+        s.project
+            .modules
+            .iter()
+            .filter(|m| m.kind != ModuleKind::Har && !targets_for(m, &c.product_name).is_empty())
+            .map(|m| m.name.clone())
+            .collect()
+    })
+}
+
+/// Resolve the explicit selections and local shared-library graph before
+/// starting any build. A module must belong to the selected product.
+pub(super) fn deployment_requests(s: &IdeState) -> Result<Vec<BuildRequest>, String> {
+    let c = active(s);
+    let base = request(
+        s,
+        if c.clean_before_build {
+            BuildTask::Rebuild
+        } else {
+            BuildTask::Build
+        },
+    );
+    let mut requests = vec![base.clone()];
+    let mut selected = vec![c.module_name.clone()];
+    if c.multi_deploy {
+        selected.extend(c.deploy_modules.iter().cloned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut i = 0;
+    while i < selected.len() {
+        let name = selected[i].clone();
+        i += 1;
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let module = s
+            .project
+            .modules
+            .iter()
+            .find(|m| m.name == name && m.kind != ModuleKind::Har)
+            .ok_or_else(|| format!("{} {name}", nsh_core::t!("run_config.invalid_variant")))?;
+        let targets = targets_for(module, &c.product_name);
+        if name != c.module_name {
+            let target_name = targets
+                .iter()
+                .find(|t| *t == &c.target_name)
+                .or_else(|| targets.first())
+                .ok_or_else(|| format!("{} {name}", nsh_core::t!("run_config.invalid_variant")))?
+                .clone();
+            requests.push(BuildRequest {
+                module_name: name.clone(),
+                module_root: Some(module.root.clone()),
+                target: Some(if module.kind == ModuleKind::Hsp {
+                    BuildTarget::Hsp
+                } else {
+                    BuildTarget::Hap
+                }),
+                target_name,
+                task: BuildTask::Build,
+                ..base.clone()
+            });
+        }
+        if c.auto_dependencies
+            && let Some(deps) = s.ohpm_modules.iter().find(|m| m.package_dir == module.root)
+        {
+            for shared in s.project.modules.iter().filter(|m| {
+                m.kind == ModuleKind::Hsp && deps.local_dependency_roots.contains(&m.root)
+            }) {
+                selected.push(shared.name.clone());
+            }
+        }
+    }
+    Ok(requests)
+}
+
+pub(crate) fn show_error(error: String) {
+    edit(|e, _| e.error = Some(error));
+}
