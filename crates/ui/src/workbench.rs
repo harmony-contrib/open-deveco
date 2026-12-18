@@ -229,6 +229,9 @@ impl Default for Preferences {
     }
 }
 
+pub(crate) fn apply_keymap(value: KeymapSettings) {
+    global::<Preferences>().set(Preferences(value));
+}
 pub(crate) fn settings() -> KeymapSettings {
     global::<Preferences>().get().0
 }

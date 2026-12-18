@@ -1,0 +1,487 @@
+use super::*;
+use crate::controls::{config_menu, menu_action, option_checkbox};
+use crate::modals::dialogs::form_row;
+use open_deveco_core::{IdePreferences, PullStrategy};
+
+pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
+    use SettingsPage::*;
+    match page {
+        Appearance => &["welcome.language_title", "plugins.colors"],
+        Logging => &["welcome.log_level_title"],
+        Editor => &[
+            "prefs.tab",
+            "prefs.spaces",
+            "prefs.wrap",
+            "prefs.format",
+            "prefs.hints",
+        ],
+        Font => &[
+            "prefs.family",
+            "prefs.size",
+            "prefs.height",
+            "prefs.ligatures",
+        ],
+        Terminal => &["prefs.shell", "prefs.env"],
+        Git => &["prefs.git_path", "prefs.pull"],
+        Languages => &[
+            "prefs.cj",
+            "prefs.cargo",
+            "prefs.cmake",
+            "prefs.clangd",
+            "prefs.ndk",
+        ],
+        Network => &["prefs.proxy"],
+        Build => &["run_config.jobs"],
+        _ => &[],
+    }
+}
+
+fn highlight(query: Signal<String>, key: &'static str, body: impl IntoElement) -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .border_1()
+        .rounded_md()
+        .p_1()
+        .border_color(move || {
+            let q = query.get().trim().to_lowercase();
+            if !q.is_empty()
+                && (nsh_core::t!(key).to_lowercase().contains(&q)
+                    || key.trim_start_matches("prefs.").contains(&q)
+                    || (key == "prefs.family" && q == "font"))
+            {
+                AdaptiveColor::rgb(0xd68033, 0xe4a05f)
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .child(body)
+}
+
+fn field(
+    query: Signal<String>,
+    key: &'static str,
+    get: fn(&IdePreferences) -> String,
+    set: fn(&mut IdePreferences, String),
+) -> impl IntoElement {
+    highlight(
+        query,
+        key,
+        form_row(
+            key,
+            text_field()
+                .w_full()
+                .test_id(key)
+                .placeholder(if key == "prefs.family" {
+                    "monospace"
+                } else {
+                    ""
+                })
+                .value(move || store::draft_pref(get))
+                .on_change(move |v: &str| store::edit_pref(|p| set(p, v.to_owned()))),
+        ),
+    )
+}
+
+fn check(
+    query: Signal<String>,
+    key: &'static str,
+    get: fn(&IdePreferences) -> bool,
+    set: fn(&mut IdePreferences, bool),
+) -> impl IntoElement {
+    highlight(
+        query,
+        key,
+        option_checkbox(
+            key,
+            move || store::draft_pref(get),
+            move |v| store::edit_pref(|p| set(p, v)),
+        ),
+    )
+}
+
+fn number(
+    query: Signal<String>,
+    key: &'static str,
+    options: &[u16],
+    get: fn(&IdePreferences) -> u16,
+    set: fn(&mut IdePreferences, u16),
+) -> impl IntoElement {
+    highlight(
+        query,
+        key,
+        form_row(
+            key,
+            config_menu(
+                Lucide::Settings,
+                move || store::draft_pref(get).to_string().into(),
+                || px(145.),
+                options
+                    .iter()
+                    .copied()
+                    .map(|n| {
+                        menu_action(n.to_string(), move || store::edit_pref(|p| set(p, n)))
+                            .into_element()
+                    })
+                    .collect(),
+            ),
+        ),
+    )
+}
+
+fn editor(query: Signal<String>) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .child(number(
+            query,
+            "prefs.tab",
+            &[1, 2, 3, 4, 6, 8, 12, 16],
+            |p| p.tab_width.into(),
+            |p, v| p.tab_width = v as u8,
+        ))
+        .child(check(
+            query,
+            "prefs.spaces",
+            |p| p.spaces,
+            |p, v| p.spaces = v,
+        ))
+        .child(check(query, "prefs.wrap", |p| p.wrap, |p, v| p.wrap = v))
+        .child(check(
+            query,
+            "prefs.format",
+            |p| p.format_on_save,
+            |p, v| p.format_on_save = v,
+        ))
+        .child(check(
+            query,
+            "prefs.hints",
+            |p| p.inlay_hints,
+            |p, v| p.inlay_hints = v,
+        ))
+}
+
+fn font(query: Signal<String>) -> View {
+    let sample = signal(String::new());
+    let preview = move || {
+        let (family, size, height, ligatures) = store::draft_pref(|p| {
+            (
+                p.editor_font.clone(),
+                p.font_size,
+                p.line_height_percent,
+                p.ligatures,
+            )
+        });
+        let family = if family.is_empty() {
+            "monospace".to_owned()
+        } else {
+            family
+        };
+        let demo = move |weight: FontWeight| {
+            text(move||{
+            let value=sample.get();
+            if value.is_empty(){"abcdefghijklmnopqrstuvwxyz\nABCDEFGHIJKLMNOPQRSTUVWXYZ\n0123456789  =>  !=  ===  ++".to_owned()}else{value}
+        }).font_weight(weight)
+        };
+        view().w_full().p_3().flex_col().gap_4()
+            .font_family(family)
+            .font_feature_settings(crate::editor::pane::font_features(ligatures))
+            .text_size(px(f32::from(size))).line_height(px(f32::from(size)*f32::from(height)/100.))
+            .child(text("const message = 'Hello World';\nfunction sum(x: number, y: number) {\n  return x + y;\n}"))
+            .child(demo(FontWeight::NORMAL)).child(demo(FontWeight::BOLD))
+    };
+    let narrow = signal(false);
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .gap_2()
+        .on_layout(move |bounds: &Bounds<Points>| narrow.set(bounds.size.width.0 < 570.))
+        .style_when(move || narrow.get(), |s| s.flex_col())
+        .child(
+            view()
+                .w(px(323.))
+                .flex_col()
+                .gap_2()
+                .child(field(
+                    query,
+                    "prefs.family",
+                    |p| p.editor_font.clone(),
+                    |p, v| p.editor_font = v,
+                ))
+                .child(number(
+                    query,
+                    "prefs.size",
+                    &[
+                        8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36, 48,
+                    ],
+                    |p| p.font_size,
+                    |p, v| p.font_size = v,
+                ))
+                .child(number(
+                    query,
+                    "prefs.height",
+                    &[100, 110, 120, 130, 140, 150, 160, 175, 180, 200, 250],
+                    |p| p.line_height_percent,
+                    |p, v| p.line_height_percent = v,
+                ))
+                .child(check(
+                    query,
+                    "prefs.ligatures",
+                    |p| p.ligatures,
+                    |p, v| p.ligatures = v,
+                ))
+                .child(secondary_button(tr("prefs.restore"), || {
+                    store::edit_pref(|p| {
+                        let defaults = IdePreferences::default();
+                        p.editor_font.clear();
+                        p.font_size = defaults.font_size;
+                        p.line_height_percent = defaults.line_height_percent;
+                        p.ligatures = defaults.ligatures;
+                    })
+                })),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(360.))
+                .flex_col()
+                .border_l_1()
+                .border_color(|| theme().border)
+                .child(each(
+                    || {
+                        vec![store::draft_pref(|p| {
+                            (
+                                p.editor_font.clone(),
+                                p.font_size,
+                                p.line_height_percent,
+                                p.ligatures,
+                            )
+                        })]
+                    },
+                    |x| x.clone(),
+                    move |_, _| preview(),
+                ))
+                .child(
+                    text_field()
+                        .w_full()
+                        .test_id("font-preview")
+                        .placeholder(tr_string("prefs.preview"))
+                        .value(move || sample.get())
+                        .on_change(move |v: &str| sample.set(v.into())),
+                ),
+        )
+}
+
+fn git() -> View {
+    let label = |s| match s {
+        PullStrategy::Configured => "prefs.configured",
+        PullStrategy::Merge => "prefs.merge",
+        PullStrategy::Rebase => "prefs.rebase",
+        PullStrategy::FastForward => "prefs.ff",
+    };
+    let choices = [
+        PullStrategy::Configured,
+        PullStrategy::FastForward,
+        PullStrategy::Merge,
+        PullStrategy::Rebase,
+    ];
+    view()
+        .w_full()
+        .flex_col()
+        .gap_4()
+        .child(field_row(
+            Lucide::GitBranch,
+            "prefs.git_path",
+            "git".to_owned(),
+            PathPickerKind::File,
+            || store::draft_pref(|p| p.git.clone()),
+            |v| store::edit_pref(|p| p.git = v),
+        ))
+        .child(form_row(
+            "prefs.pull",
+            config_menu(
+                Lucide::GitBranch,
+                move || tr(label(store::draft_pref(|p| p.pull)))(),
+                || px(320.),
+                choices
+                    .into_iter()
+                    .map(|s| {
+                        menu_action(tr(label(s)), move || store::edit_pref(|p| p.pull = s))
+                            .into_element()
+                    })
+                    .collect(),
+            ),
+        ))
+}
+
+fn terminal() -> View {
+    let key = signal(String::new());
+    let value = signal(String::new());
+    let invalid = move || {
+        key.with(|s| {
+            s.is_empty()
+                || s.starts_with(|c: char| c.is_ascii_digit())
+                || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(field_row(
+            Lucide::Terminal,
+            "prefs.shell",
+            String::new(),
+            PathPickerKind::File,
+            || store::draft_pref(|p| p.terminal_shell.clone()),
+            |v| store::edit_pref(|p| p.terminal_shell = v),
+        ))
+        .child(text(tr("prefs.env")).font_weight(FontWeight::MEDIUM))
+        .child(
+            text(tr("prefs.env_hint"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(each(
+            || store::draft_pref(|p| p.terminal_env.keys().cloned().collect::<Vec<_>>()),
+            |v| v.clone(),
+            move |k, _| {
+                let name = k.get_untracked();
+                let edit = name.clone();
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(text(name.clone()).flex_1().truncate())
+                    .child(secondary_button(tr("prefs.edit"), move || {
+                        key.set(edit.clone());
+                        value.set(store::draft_pref(|p| {
+                            p.terminal_env.get(&edit).cloned().unwrap_or_default()
+                        }));
+                    }))
+                    .child(secondary_button(tr("modals.delete"), move || {
+                        store::edit_pref(|p| {
+                            p.terminal_env.remove(&name);
+                        })
+                    }))
+            },
+        ))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text_field()
+                        .flex_1()
+                        .test_id("prefs-env-name")
+                        .placeholder(tr_string("prefs.name"))
+                        .value(move || key.get())
+                        .on_change(move |v: &str| key.set(v.into())),
+                )
+                .child(
+                    text_field()
+                        .flex_1()
+                        .test_id("prefs-env-value")
+                        .placeholder(tr_string("prefs.value"))
+                        .value(move || value.get())
+                        .on_change(move |v: &str| value.set(v.into())),
+                )
+                .child(
+                    secondary_button(tr("prefs.add"), move || {
+                        store::edit_pref(|p| {
+                            p.terminal_env
+                                .insert(key.get_untracked(), value.get_untracked());
+                        });
+                        key.set(String::new());
+                        value.set(String::new());
+                    })
+                    .disabled(invalid)
+                    .style_when(invalid, |s| s.opacity(0.45)),
+                ),
+        )
+}
+
+fn languages() -> View {
+    use PathPickerKind::*;
+    view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child(field_row(
+            Lucide::Folder,
+            "prefs.cj",
+            String::new(),
+            Folder,
+            store::draft_cangjie_home,
+            store::set_draft_cangjie_home,
+        ))
+        .child(field_row(
+            Lucide::Folder,
+            "prefs.cargo",
+            String::new(),
+            Folder,
+            store::draft_cargo_home,
+            store::set_draft_cargo_home,
+        ))
+        .child(field_row(
+            Lucide::Package,
+            "prefs.ohpm",
+            String::new(),
+            File,
+            store::draft_ohpm_path,
+            store::set_draft_ohpm_path,
+        ))
+        .child(field_row(
+            Lucide::Folder,
+            "prefs.ndk",
+            String::new(),
+            Folder,
+            store::draft_ndk_path,
+            store::set_draft_ndk_path,
+        ))
+        .child(field_row(
+            Lucide::Code,
+            "prefs.cmake",
+            String::new(),
+            File,
+            store::draft_cmake,
+            store::set_draft_cmake,
+        ))
+        .child(field_row(
+            Lucide::Code,
+            "prefs.clangd",
+            String::new(),
+            File,
+            store::draft_clangd,
+            store::set_draft_clangd,
+        ))
+}
+
+pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
+    use SettingsPage::*;
+    match p {
+        Editor => editor(query),
+        Font => font(query),
+        Git => git(),
+        Terminal => terminal(),
+        Languages => languages(),
+        Network => view().w_full().flex_col().gap_2().child(field(
+            query,
+            "prefs.proxy",
+            |p| p.http_proxy.clone(),
+            |p, v| p.http_proxy = v,
+        )),
+        Build => view()
+            .w_full()
+            .flex_col()
+            .gap_4()
+            .child(sdk_toolchain_group()),
+        _ => unreachable!(),
+    }
+}

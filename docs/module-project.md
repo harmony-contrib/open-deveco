@@ -59,6 +59,12 @@
 
 `ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突可在三栏合并窗口处理，也可以从列表选取一侧的完整文件。两条路径均需要预览和确认。
 
+## 偏好与项目结构
+
+`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。Git 可执行文件与拉取策略按工程服务实例缓存，环境变量只传递给子进程。
+
+[工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。
+
 ## Git 工作流
 
 [Issue #11](https://github.com/harmony-contrib/open-deveco/issues/11) 跟踪工作区 Git 改造。入口参考 [DevEco Studio 文件提交说明](https://developer.huawei.com/consumer/cn/doc/doccenter-tools-faq/faqs-coding-3)、[IntelliJ 分支管理](https://www.jetbrains.com/help/idea/manage-branches.html)和[历史与行追溯](https://www.jetbrains.com/help/idea/investigate-changes.html)。实际交互见 [Git 双入口](module-ui.md#git-双入口)。
@@ -69,7 +75,7 @@
 - [提交与合并](../crates/project/src/git/vcs/review.rs)支持暂存区提交、修改上次提交和已跟踪文件的单文件提交。单文件模式使用 `git commit --only`，包含该文件已保存的修改，其他暂存文件保留。新文件应先暂存，重命名从暂存区提交。切换和合并需干净工作树。可快进时直接快进，分叉时内置合并停在 `--no-commit` 状态。插件提供方 v1 的 `mergeBranch` 仍只允许快进。删除分支只使用 `-d` 并检查已合入 HEAD。
 - [冲突解决](../crates/project/src/git/vcs/merge.rs)读取索引各阶段和当前文件。支持普通文本冲突、diff3、逐块选择、保留双方、手动修改和接受删除。预览后若文件或索引阶段变化，旧结果失效。确认后写入并暂存，解决所有冲突后提交，或预览并中止合并。二进制冲突需使用外部工具。
 - [历史](../crates/project/src/git/vcs/history.rs)每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
-- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交后仅快进，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
+- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
 
 ### 验证范围
 

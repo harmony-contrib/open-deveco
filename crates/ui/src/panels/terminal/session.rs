@@ -45,10 +45,16 @@ impl Session {
         } else if self.message.with_untracked(Option::is_none) {
             // Start with the measured grid, including on restart. A hidden
             // tab must never spawn a new shell merely because it was resized.
-            match self
-                .service
-                .open_session(&tab.cwd, tab.shell.as_deref(), cols, rows)
-            {
+            let prefs = crate::store::preferences();
+            let default = (!prefs.terminal_shell.is_empty())
+                .then(|| std::path::Path::new(&prefs.terminal_shell));
+            match self.service.open_session_with_env(
+                &tab.cwd,
+                tab.shell.as_deref().or(default),
+                cols,
+                rows,
+                &prefs.terminal_env,
+            ) {
                 Ok(id) => self.id.set(Some(id)),
                 Err(err) => self.failed(err),
             }

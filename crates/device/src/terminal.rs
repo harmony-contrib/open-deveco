@@ -100,6 +100,16 @@ impl TerminalService for PtyTerminalManager {
         cols: u16,
         rows: u16,
     ) -> CoreResult<u64> {
+        self.open_session_with_env(cwd, shell, cols, rows, &Default::default())
+    }
+    fn open_session_with_env(
+        &self,
+        cwd: &Path,
+        shell: Option<&Path>,
+        cols: u16,
+        rows: u16,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> CoreResult<u64> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -120,6 +130,14 @@ impl TerminalService for PtyTerminalManager {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (key, value) in environment {
+            if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+                return Err(CoreError::InvalidInput(
+                    "Invalid terminal environment".into(),
+                ));
+            }
+            cmd.env(key, value);
+        }
 
         let mut reader = pair.master.try_clone_reader().map_err(|err| {
             CoreError::ProcessFailed(format!("failed to clone pty reader: {err}"))

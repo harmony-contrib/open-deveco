@@ -518,8 +518,7 @@ fn theme_choice(candidate: Option<&Theme>, active: bool, base: &Tokens) -> impl 
         .disabled(busy)
         .on_press(move || {
             if !active {
-                let id = id.clone();
-                mutate(move |host| host.set_theme(id.as_deref()));
+                crate::store::choose_theme(id.clone());
             }
         })
         .child(theme_swatch(candidate, base))
@@ -549,7 +548,8 @@ pub(crate) fn settings_themes() -> impl IntoElement {
         .child(operation_status())
         .child(dynamic(move || {
             let snapshot = catalog();
-            let active = snapshot.active_theme.as_ref();
+            let staged = crate::store::draft_theme();
+            let active = staged.as_ref();
             std::iter::once(None)
                 .chain(snapshot.themes.iter().map(Some))
                 .map(|theme| {

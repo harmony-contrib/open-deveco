@@ -154,6 +154,10 @@ pub struct ToolchainSettings {
     pub hdc_path: Option<String>,
     pub node_path: Option<String>,
     pub java_home: Option<String>,
+    pub cargo_home: Option<String>,
+    pub cangjie_home: Option<String>,
+    pub cmake: Option<String>,
+    pub clangd: Option<String>,
     pub ndk_path: Option<String>,
     pub previewer_path: Option<String>,
 }

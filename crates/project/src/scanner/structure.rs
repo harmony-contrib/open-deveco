@@ -1,0 +1,708 @@
+//! Project Structure works on a bounded set of JSON5 manifests. The editor
+//! sees names and bindings only, never signing credentials or file bodies.
+use super::changes::{Change, commit, invalid, io};
+use open_deveco_core::{
+    CoreResult, ModuleTargetInfo, ProductInfo, ProjectService,
+    ProjectStructureSnapshot as Snapshot, StructureModule,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+const PROFILE: &str = "build-profile.json5";
+const SCOPE: &str = "AppScope/app.json5";
+const PACKAGE: &str = "oh-package.json5";
+const SCOPES: [&str; 3] = ["dependencies", "devDependencies", "dynamicDependencies"];
+const GROUPS: [&str; 2] = ["dependencies", "dynamicDependencies"];
+
+struct Document {
+    text: String,
+    data: Value,
+}
+struct Workspace {
+    root: PathBuf,
+    docs: BTreeMap<PathBuf, Document>,
+}
+impl Workspace {
+    fn path(&self, relative: &Path) -> CoreResult<PathBuf> {
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(invalid("Expected a relative path inside the project"));
+        }
+        let mut p = self.root.clone();
+        for component in relative.components() {
+            if let Component::Normal(name) = component {
+                p.push(name);
+                match p.symlink_metadata() {
+                    Ok(m) if m.is_symlink() => {
+                        return Err(invalid("Linked project structure path"));
+                    }
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+                    _ => {}
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    fn load(&mut self, relative: impl AsRef<Path>, optional: bool) -> CoreResult<Value> {
+        let p = self.path(relative.as_ref())?;
+        if let Some(doc) = self.docs.get(&p) {
+            return Ok(doc.data.clone());
+        }
+        if optional && !p.try_exists().map_err(io)? {
+            return Ok(Value::Null);
+        }
+        let meta = p.metadata().map_err(io)?;
+        if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+            return Err(invalid("Expected a project manifest under 8 MiB"));
+        }
+        let text = fs::read_to_string(&p).map_err(io)?;
+        let data: Value = json5::from_str(&text)
+            .map_err(|_| invalid(format!("Invalid JSON5 in {}", relative.as_ref().display())))?;
+        if !data.is_object() {
+            return Err(invalid("Expected a JSON5 object"));
+        }
+        self.docs.insert(
+            p,
+            Document {
+                text,
+                data: data.clone(),
+            },
+        );
+        Ok(data)
+    }
+
+    fn revision(&self) -> String {
+        let mut digest = Sha256::new();
+        for (path, doc) in &self.docs {
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update([0]);
+            digest.update(Sha256::digest(doc.text.as_bytes()));
+        }
+        format!("{:x}", digest.finalize())
+    }
+
+    fn plan(
+        &self,
+        relative: impl AsRef<Path>,
+        next: &Value,
+        changes: &mut Vec<Change>,
+    ) -> CoreResult<()> {
+        let path = self.path(relative.as_ref())?;
+        let doc = self
+            .docs
+            .get(&path)
+            .ok_or_else(|| invalid("Missing project manifest"))?;
+        if doc.data != *next {
+            let patched =
+                open_deveco_json5_edit::patch(&doc.text, &doc.data, next).map_err(invalid)?;
+            changes.push(Change {
+                path,
+                original: Some(doc.text.clone()),
+                next: patched,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn array(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+fn name(v: &Value) -> String {
+    string(&v["name"]).unwrap_or_default()
+}
+fn dependency(spec: &Value, source: &str, modules: &[StructureModule]) -> Option<String> {
+    let spec = spec.as_str()?;
+    if let Some(module) = spec.strip_prefix("@module:") {
+        return modules
+            .iter()
+            .find(|v| v.name == module)
+            .map(|v| v.name.clone());
+    }
+    let path = spec.strip_prefix("file:")?;
+    let mut target = PathBuf::from(source);
+    for part in Path::new(path).components() {
+        match part {
+            Component::Normal(x) => target.push(x),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !target.pop() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    modules
+        .iter()
+        .find(|m| {
+            Path::new(m.source.trim_start_matches("./"))
+                == target.strip_prefix(".").unwrap_or(&target)
+        })
+        .map(|m| m.name.clone())
+}
+
+fn load(root: &Path) -> CoreResult<(Workspace, Snapshot)> {
+    let mut w = Workspace {
+        root: root.canonicalize().map_err(io)?,
+        docs: BTreeMap::new(),
+    };
+    let profile = w.load(PROFILE, false)?;
+    super::validate_build_profile(&profile)?;
+    let app = &profile["app"];
+    let scope = w.load(SCOPE, true)?;
+    let package = w.load(PACKAGE, true)?;
+    let packages = SCOPES
+        .into_iter()
+        .map(|key| {
+            let rows = package[key]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect();
+            (key.to_owned(), rows)
+        })
+        .collect();
+    let mut draft = Snapshot {
+        packages,
+        bundle_name: string(&scope["app"]["bundleName"]).unwrap_or_default(),
+        products: array(&app["products"])
+            .iter()
+            .map(|p| ProductInfo {
+                name: name(p),
+                signing_config: string(&p["signingConfig"]),
+                bundle_name: string(&p["bundleName"]),
+                runtime_os: string(&p["runtimeOS"]),
+                compile_sdk_version: string(&p["compileSdkVersion"]),
+                compatible_sdk_version: string(&p["compatibleSdkVersion"]),
+            })
+            .collect(),
+        build_modes: array(app.get("buildModeSet").unwrap_or(&profile["buildModeSet"]))
+            .iter()
+            .map(name)
+            .collect(),
+        signing_configs: array(&app["signingConfigs"]).iter().map(name).collect(),
+        modules: array(&profile["modules"])
+            .iter()
+            .map(|m| StructureModule {
+                name: name(m),
+                source: string(&m["srcPath"]).unwrap_or_else(|| format!("./{}", name(m))),
+                targets: array(&m["targets"])
+                    .iter()
+                    .map(|t| ModuleTargetInfo {
+                        name: name(t),
+                        apply_to_products: array(&t["applyToProducts"])
+                            .iter()
+                            .filter_map(string)
+                            .collect(),
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let modules = draft.modules.clone();
+    for m in &mut draft.modules {
+        let descriptor = w.load(Path::new(&m.source).join("src/main/module.json5"), true)?;
+        m.kind = string(&descriptor["module"]["type"]).unwrap_or_default();
+        let profile = w.load(Path::new(&m.source).join(PROFILE), true)?;
+        m.api_type = string(&profile["apiType"]).unwrap_or_default();
+        let dir = w.path(&Path::new(&m.source).join("src/main"))?;
+        m.language = [
+            ("ets", "ArkTS"),
+            ("js", "JS"),
+            ("cpp", "C++"),
+            ("cangjie", "Cangjie"),
+            ("rust", "Rust"),
+        ]
+        .iter()
+        .filter(|(path, _)| dir.join(path).is_dir())
+        .map(|(_, label)| *label)
+        .collect::<Vec<_>>()
+        .join(", ");
+        let pkg = w.load(Path::new(&m.source).join("oh-package.json5"), true)?;
+        for group in GROUPS {
+            if let Some(deps) = pkg[group].as_object() {
+                for spec in deps.values() {
+                    if let Some(n) = dependency(spec, &m.source, &modules)
+                        && !m.dependencies.contains(&n)
+                    {
+                        m.dependencies.push(n);
+                    }
+                }
+            }
+        }
+    }
+    draft.revision = w.revision();
+    Ok((w, draft))
+}
+
+pub(crate) fn read(root: &Path) -> CoreResult<Snapshot> {
+    load(root).map(|(_, d)| d)
+}
+
+fn unique<'a>(names: impl Iterator<Item = &'a str>) -> CoreResult<()> {
+    let mut used = BTreeSet::new();
+    for n in names {
+        if n.trim() != n || n.is_empty() || n.contains(['\n', '\r', '\0']) || !used.insert(n) {
+            return Err(invalid("Missing or duplicate project structure name"));
+        }
+    }
+    Ok(())
+}
+
+fn validate(d: &Snapshot) -> CoreResult<()> {
+    unique(d.products.iter().map(|p| p.name.as_str()))?;
+    unique(d.modules.iter().map(|m| m.name.as_str()))?;
+    unique(d.build_modes.iter().map(String::as_str))?;
+    for p in &d.products {
+        if let Some(config) = &p.signing_config
+            && !config.is_empty()
+            && !d.signing_configs.contains(config)
+        {
+            return Err(invalid(format!("Unknown signing configuration: {config}")));
+        }
+        if let (Some(target), Some(minimum)) = (
+            p.compile_sdk_version
+                .as_deref()
+                .and_then(super::templates::api),
+            p.compatible_sdk_version
+                .as_deref()
+                .and_then(super::templates::api),
+        ) && minimum > target
+        {
+            return Err(invalid("Compatible SDK exceeds compile SDK"));
+        }
+    }
+    let mut edges = BTreeMap::new();
+    for m in &d.modules {
+        unique(m.targets.iter().map(|t| t.name.as_str()))?;
+        unique(m.dependencies.iter().map(String::as_str))?;
+        for t in &m.targets {
+            for product in &t.apply_to_products {
+                if !d.products.iter().any(|p| p.name == *product) {
+                    return Err(invalid(format!("Unknown target product: {product}")));
+                }
+            }
+        }
+        edges.insert(&m.name, m.dependencies.iter().collect::<BTreeSet<_>>());
+    }
+    while !edges.is_empty() {
+        let Some(leaf) = edges.iter().find_map(|(n, v)| v.is_empty().then_some(*n)) else {
+            return Err(invalid("Missing or circular module dependency"));
+        };
+        edges.remove(leaf);
+        for targets in edges.values_mut() {
+            targets.remove(leaf);
+        }
+    }
+    Ok(())
+}
+
+fn previous(items: &Value, n: &str) -> Value {
+    array(items)
+        .iter()
+        .find(|v| v["name"] == n)
+        .cloned()
+        .unwrap_or_else(|| json!({"name":n}))
+}
+fn optional(item: &mut Value, key: &str, value: &Option<String>) {
+    if string(&item[key]) == *value {
+        return;
+    }
+    if let Some(v) = value {
+        item[key] = json!(v);
+    } else if let Some(obj) = item.as_object_mut() {
+        obj.remove(key);
+    }
+}
+
+fn update_profile(profile: &mut Value, base: &Snapshot, d: &Snapshot) {
+    if base.products != d.products {
+        let items = &profile["app"]["products"];
+        let products: Vec<_> = d
+            .products
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                let mut row = previous(items, &p.name);
+                if !base.products.iter().any(|q| q.name == p.name)
+                    && let Some(old) = base.products.get(index)
+                    && !d.products.iter().any(|q| q.name == old.name)
+                {
+                    row = previous(items, &old.name);
+                    row["name"] = json!(p.name);
+                }
+                optional(&mut row, "signingConfig", &p.signing_config);
+                optional(&mut row, "bundleName", &p.bundle_name);
+                optional(&mut row, "runtimeOS", &p.runtime_os);
+                optional(&mut row, "compileSdkVersion", &p.compile_sdk_version);
+                optional(&mut row, "compatibleSdkVersion", &p.compatible_sdk_version);
+                row
+            })
+            .collect();
+        profile["app"]["products"] = Value::Array(products);
+    }
+    if base.build_modes != d.build_modes {
+        let container = if profile.get("buildModeSet").is_some()
+            && profile["app"].get("buildModeSet").is_none()
+        {
+            &mut *profile
+        } else {
+            &mut profile["app"]
+        };
+        container["buildModeSet"] = Value::Array(
+            d.build_modes
+                .iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let mut row = previous(&container["buildModeSet"], mode);
+                    if !base.build_modes.contains(mode)
+                        && let Some(old) = base.build_modes.get(index)
+                        && !d.build_modes.contains(old)
+                    {
+                        row = previous(&container["buildModeSet"], old);
+                        row["name"] = json!(mode);
+                    }
+                    row
+                })
+                .collect(),
+        );
+    }
+    if base.modules != d.modules {
+        let modules: Vec<_> = d
+            .modules
+            .iter()
+            .map(|m| {
+                let old = base
+                    .modules
+                    .iter()
+                    .find(|v| v.source == m.source)
+                    .or_else(|| base.modules.iter().find(|v| v.name == m.name));
+                let mut row = previous(&profile["modules"], old.map_or(&m.name, |m| &m.name));
+                row["name"] = json!(m.name);
+                if old.is_none_or(|v| v.source != m.source) {
+                    row["srcPath"] = json!(m.source);
+                }
+                if old.is_none_or(|v| v.targets != m.targets) {
+                    let targets: Vec<_> = m
+                        .targets
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let mut target = previous(&row["targets"], &t.name);
+                            if let Some(old) = old
+                                && !old.targets.iter().any(|v| v.name == t.name)
+                                && let Some(was) = old.targets.get(i)
+                                && !m.targets.iter().any(|v| v.name == was.name)
+                            {
+                                target = previous(&row["targets"], &was.name);
+                                target["name"] = json!(t.name);
+                            }
+                            if !t.apply_to_products.is_empty()
+                                || target.get("applyToProducts").is_some()
+                            {
+                                target["applyToProducts"] = json!(t.apply_to_products);
+                            }
+                            target
+                        })
+                        .collect();
+                    row["targets"] = Value::Array(targets);
+                }
+                row
+            })
+            .collect();
+        profile["modules"] = Value::Array(modules);
+    }
+}
+
+fn project_packages(
+    w: &mut Workspace,
+    base: &Snapshot,
+    d: &Snapshot,
+    changes: &mut Vec<Change>,
+) -> CoreResult<()> {
+    if d.packages == base.packages {
+        return Ok(());
+    }
+    if d.packages.keys().ne(base.packages.keys()) {
+        return Err(invalid("Invalid project dependency scope"));
+    }
+    let mut pkg = w.load(PACKAGE, false)?;
+    for key in SCOPES {
+        let values = &d.packages[key];
+        if *values == base.packages[key] {
+            continue;
+        }
+        unique(values.iter().map(|(k, _)| k.as_str()))?;
+        if pkg.get(key).is_none() {
+            pkg[key] = json!({});
+        }
+        let deps = pkg[key]
+            .as_object_mut()
+            .ok_or_else(|| invalid("Invalid package dependency object"))?;
+        deps.retain(|_, v| !v.is_string());
+        for (name, version) in values {
+            if deps.contains_key(name)
+                || version.trim().is_empty()
+                || version.contains(['\r', '\n', '\0'])
+            {
+                return Err(invalid("Invalid package dependency"));
+            }
+            deps.insert(name.clone(), json!(version));
+        }
+    }
+    w.plan(Path::new(PACKAGE), &pkg, changes)
+}
+
+fn plan_packages(
+    w: &mut Workspace,
+    base: &Snapshot,
+    d: &Snapshot,
+    changes: &mut Vec<Change>,
+) -> CoreResult<()> {
+    let mut folders = BTreeSet::new();
+    for m in &d.modules {
+        let dir = Path::new(&m.source);
+        let path = w.path(dir)?;
+        if path == w.root || !folders.insert(path.clone()) {
+            return Err(invalid("Duplicate or invalid module source directory"));
+        }
+        let old = base.modules.iter().find(|v| v.source == m.source);
+        if old.is_none() && !path.is_dir() {
+            return Err(invalid("Select an existing module directory"));
+        }
+        let manifest = dir.join("oh-package.json5");
+        let mut package = w.load(&manifest, true)?;
+        if old.is_some_and(|v| v.dependencies == m.dependencies && v.name == m.name) {
+            continue;
+        }
+        if package.is_null() {
+            return Err(invalid("Missing module oh-package.json5"));
+        }
+        if let Some(original) = old
+            && original.name != m.name
+            && package["name"] == original.name
+        {
+            package["name"] = json!(m.name);
+        }
+        let mut kept = BTreeSet::new();
+        for group in GROUPS {
+            if let Some(deps) = package.get_mut(group).and_then(Value::as_object_mut) {
+                deps.retain(|_, spec| {
+                    let Some(n) = dependency(spec, &m.source, &base.modules) else {
+                        return true;
+                    };
+                    if m.dependencies.contains(&n) {
+                        kept.insert(n);
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+        }
+        for n in m.dependencies.iter().filter(|n| !kept.contains(*n)) {
+            if GROUPS.iter().any(|g| package[*g].get(n).is_some()) {
+                return Err(invalid(format!("Existing package dependency: {n}")));
+            }
+            let module = d
+                .modules
+                .iter()
+                .find(|other| other.name == *n)
+                .ok_or_else(|| invalid("Unknown dependency"))?;
+            let descriptor = w.load(
+                Path::new(&module.source).join("src/main/module.json5"),
+                true,
+            )?;
+            let key = if matches!(
+                descriptor["module"]["type"].as_str(),
+                Some("shared" | "hsp")
+            ) {
+                "dynamicDependencies"
+            } else {
+                "dependencies"
+            };
+            if !package[key].is_null() && !package[key].is_object() {
+                return Err(invalid("Invalid package dependency object"));
+            }
+            package[key][n] = json!(format!("@module:{n}"));
+        }
+        w.plan(&manifest, &package, changes)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn save(
+    project: &dyn ProjectService,
+    root: &Path,
+    d: &Snapshot,
+) -> CoreResult<Snapshot> {
+    let (mut w, base) = load(root)?;
+    if d.revision != base.revision {
+        return Err(invalid("Project files changed. Reopen Project Structure."));
+    }
+    if d.signing_configs != base.signing_configs {
+        return Err(invalid("Edit signing material in Signing Configs"));
+    }
+    validate(d)?;
+    let mut changes = Vec::new();
+    let mut profile = w.load(PROFILE, false)?;
+    update_profile(&mut profile, &base, d);
+    super::validate_build_profile(&profile)?;
+    w.plan(PROFILE, &profile, &mut changes)?;
+    if d.bundle_name != base.bundle_name {
+        if d.bundle_name.len() > 128
+            || !d.bundle_name.contains('.')
+            || !d.bundle_name.split('.').all(|v| {
+                v.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            return Err(invalid("Invalid bundle name"));
+        }
+        let mut scope = w.load(SCOPE, false)?;
+        if !scope["app"].is_object() {
+            return Err(invalid("Missing app descriptor"));
+        }
+        scope["app"]["bundleName"] = json!(d.bundle_name);
+        w.plan(SCOPE, &scope, &mut changes)?;
+    }
+    project_packages(&mut w, &base, d, &mut changes)?;
+    if d.modules != base.modules {
+        plan_packages(&mut w, &base, d, &mut changes)?;
+    }
+    if !changes.is_empty() {
+        commit(project, &w.root, &changes, "Project Structure")?;
+    }
+    read(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ProjectManager;
+    use open_deveco_core::IdePreferences;
+
+    #[test]
+    fn preferences_persist_only_valid_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("prefs.db");
+        let pm = ProjectManager::with_db_path(db.clone());
+        let mut prefs = pm.load_preferences().unwrap();
+        assert_eq!(prefs, IdePreferences::default());
+        prefs.editor_font = "monospace".into();
+        prefs.terminal_env.insert("COLOR".into(), "1".into());
+        prefs.tab_width = 4;
+        pm.save_preferences(&prefs).unwrap();
+        let expected = prefs.clone();
+        prefs.terminal_env.insert("X=Y".into(), "ignored".into());
+        assert!(pm.save_preferences(&prefs).is_err());
+        assert_eq!(
+            ProjectManager::with_db_path(db).load_preferences().unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn structure_preserves_unknown_fields_and_rejects_stale_or_unsafe_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pm = ProjectManager::with_db_path(root.join("prefs.db"));
+        let profile = root.join(PROFILE);
+        fs::write(&profile,r#"{
+            // keep release defaults
+            app:{products:[{name:'prod',custom:5,compatibleSdkVersion:12}],signingConfigs:[{name:'local',material:{storeFile:'untouched'}}]},
+            modules:[{name:'entry',srcPath:'./entry',targets:[{name:'default',custom:true}]},{name:'shared',srcPath:'./shared'}]
+        }"#).unwrap();
+        fs::create_dir(root.join("AppScope")).unwrap();
+        fs::write(
+            root.join(SCOPE),
+            "{app:{bundleName:'org.example.one',vendor:'custom'}}",
+        )
+        .unwrap();
+        for module in ["entry", "shared"] {
+            fs::create_dir_all(root.join(module).join("src/main")).unwrap();
+            fs::write(
+                root.join(module).join("oh-package.json5"),
+                "{dependencies:{local:'1.0.0'}}",
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("shared/src/main/module.json5"),
+            "{module:{type:'shared'}}",
+        )
+        .unwrap();
+        fs::write(
+            root.join(PACKAGE),
+            "{devDependencies:{/* user */ helper:'1.0.0', scoped:{file:'local'}}}",
+        )
+        .unwrap();
+        let mut d = pm.project_structure(root).unwrap();
+        let before = d.clone();
+        d.packages.get_mut("devDependencies").unwrap()[0].1 = "2.0.0".into();
+        d.products[0].compile_sdk_version = Some("6.1.1(24)".into());
+        d.products[0].signing_config = Some("local".into());
+        d.build_modes.push("release".into());
+        d.modules[0].targets[0]
+            .apply_to_products
+            .push("prod".into());
+        d.modules[0].dependencies.push("shared".into());
+        d.bundle_name = "org.example.two".into();
+        let mut after = pm.save_project_structure(root, &d).unwrap();
+        assert_eq!(after.packages, d.packages);
+        let pkg = fs::read_to_string(root.join(PACKAGE)).unwrap();
+        assert!(pkg.contains("/* user */") && pkg.contains("scoped") && pkg.contains("2.0.0"));
+        assert_eq!(after.modules, d.modules);
+        assert_eq!(after.products, d.products);
+        assert_eq!(after.build_modes, d.build_modes);
+        assert_eq!(after.bundle_name, d.bundle_name);
+        let text = fs::read_to_string(&profile).unwrap();
+        for extra in [
+            "// keep release defaults",
+            "custom:5",
+            "custom:true",
+            "storeFile:'untouched'",
+            "compatibleSdkVersion:12",
+        ] {
+            assert!(text.contains(extra), "{text}");
+        }
+        let pkg = root.join("entry/oh-package.json5");
+        let package = fs::read_to_string(&pkg).unwrap();
+        assert!(
+            package.contains("dynamicDependencies")
+                && package.contains("@module:shared")
+                && package.contains("local:'1.0.0'")
+        );
+        assert!(pm.save_project_structure(root, &before).is_err());
+        after.modules[1].dependencies.push("entry".into());
+        assert!(pm.save_project_structure(root, &after).is_err());
+        after.modules[1].dependencies.clear();
+        after.modules[1].source = "../outside".into();
+        assert!(pm.save_project_structure(root, &after).is_err());
+        assert_eq!(fs::read_to_string(&profile).unwrap(), text);
+        let mut after = pm.project_structure(root).unwrap();
+        after.modules[0].dependencies.clear();
+        after.modules.pop();
+        pm.save_project_structure(root, &after).unwrap();
+        assert!(root.join("shared/oh-package.json5").is_file());
+        assert!(!fs::read_to_string(pkg).unwrap().contains("@module"));
+    }
+}

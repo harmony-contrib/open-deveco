@@ -26,6 +26,7 @@ use watcher::WorkspaceWatcher;
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
+    git_options: std::sync::RwLock<Option<git::Options>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
@@ -44,6 +45,7 @@ impl ProjectManager {
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db: ProjectDb::new(db_path),
+            git_options: Default::default(),
             project_directory: None,
             watcher: WorkspaceWatcher::new(),
         }
@@ -53,6 +55,24 @@ impl ProjectManager {
     pub fn with_project_directory(mut self, path: PathBuf) -> Self {
         self.project_directory = Some(path);
         self
+    }
+
+    fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        let settings = self.git_options.read().unwrap().clone();
+        let options = match settings {
+            Some(v) => v,
+            None => {
+                let mut lock = self.git_options.write().unwrap();
+                if let Some(v) = lock.as_ref() {
+                    v.clone()
+                } else {
+                    let options = git::Options::from(&self.db.load_preferences()?);
+                    *lock = Some(options.clone());
+                    options
+                }
+            }
+        };
+        git::scoped(options, f)
     }
 
     pub fn db_path(&self) -> &Path {
@@ -245,6 +265,29 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        self.db.load_preferences()
+    }
+    fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        let mut options = self.git_options.write().unwrap();
+        self.db.save_preferences(prefs)?;
+        *options = Some(git::Options::from(prefs));
+        Ok(())
+    }
+    fn project_structure(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::read(root)
+    }
+    fn save_project_structure(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::ProjectStructureSnapshot,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::save(self, root, draft)
+    }
+
     fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
         self.db.load_keymap()
     }
@@ -310,11 +353,11 @@ impl ProjectService for ProjectManager {
     }
 
     fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
-        git::roots::discover(folders)
+        self.with_git(|| git::roots::discover(folders))
     }
 
     fn git_init(&self, folder: &Path) -> CoreResult<()> {
-        git::roots::init(folder)
+        self.with_git(|| git::roots::init(folder))
     }
 
     fn take_preview_changed(&self) -> bool {
@@ -541,7 +584,7 @@ impl ProjectService for ProjectManager {
         workspace_root: &Path,
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
-        git::vcs::execute(workspace_root, request)
+        self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
     fn git_line_changes(
@@ -551,18 +594,19 @@ impl ProjectService for ProjectManager {
         buffer: &str,
         annotate: bool,
     ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
-        git::vcs::editor_info(workspace_root, relative_path, buffer, annotate)
+        self.with_git(|| git::vcs::editor_info(workspace_root, relative_path, buffer, annotate))
     }
 
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
-        git::git_branch(workspace_root)
+        self.with_git(|| git::git_branch(workspace_root))
     }
 
     fn git_clone(&self, repo_url: &str, target_dir: &Path) -> CoreResult<()> {
         log::info!("Cloning git repository to {}", target_dir.display());
-        git::git_clone(repo_url, target_dir).inspect_err(|err| {
-            log::error!("git clone failed: {err}");
-        })
+        self.with_git(|| git::git_clone(repo_url, target_dir))
+            .inspect_err(|err| {
+                log::error!("git clone failed: {err}");
+            })
     }
 
     fn git_file_history(
@@ -571,7 +615,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         limit: usize,
     ) -> CoreResult<Vec<GitCommitEntry>> {
-        git::git_file_history(workspace_root, relative_path, limit)
+        self.with_git(|| git::git_file_history(workspace_root, relative_path, limit))
     }
 
     fn git_diff_file(
@@ -580,7 +624,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: Option<&str>,
     ) -> CoreResult<String> {
-        git::git_diff_file(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_diff_file(workspace_root, relative_path, commit))
     }
 
     fn git_show_file_at_commit(
@@ -589,14 +633,15 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: &str,
     ) -> CoreResult<String> {
-        git::git_show_file_at_commit(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_show_file_at_commit(workspace_root, relative_path, commit))
     }
 
     fn git_rollback_file(&self, workspace_root: &Path, relative_path: &str) -> CoreResult<()> {
         log::warn!("Rolling back '{}' via git checkout", relative_path);
-        git::git_rollback_file(workspace_root, relative_path).inspect_err(|err| {
-            log::error!("git rollback failed for '{relative_path}': {err}");
-        })
+        self.with_git(|| git::git_rollback_file(workspace_root, relative_path))
+            .inspect_err(|err| {
+                log::error!("git rollback failed for '{relative_path}': {err}");
+            })
     }
 }
 

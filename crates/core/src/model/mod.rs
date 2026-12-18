@@ -14,7 +14,9 @@ pub use emulator::*;
 mod creation;
 mod event;
 mod lsp;
+mod preferences;
 mod preview;
+pub use preferences::*;
 mod project;
 pub use creation::*;
 pub use preview::{

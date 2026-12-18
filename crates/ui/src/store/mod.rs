@@ -8,11 +8,11 @@ use std::sync::{Mutex, OnceLock};
 use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
-    LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
-    SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint, ToolchainSettings,
-    WorkspaceSymbol,
+    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, IdePreferences, LanguageId,
+    LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
+    OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations,
+    SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint,
+    ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
@@ -299,6 +299,9 @@ pub(super) struct IdeState {
     resources: Vec<ResourceEntry>,
     outline: Vec<OutlineSymbol>,
     toolchain: ToolchainSettings,
+    preferences: IdePreferences,
+    pref_draft: IdePreferences,
+    preference_error: Option<SharedString>,
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
     settings_page: SettingsPage,
@@ -475,6 +478,10 @@ impl Default for IdeState {
             }
         };
 
+        let preferences = services.project.load_preferences().unwrap_or_else(|e| {
+            notice = Some(e.to_string().into());
+            IdePreferences::default()
+        });
         let mut toolchain = services
             .project
             .load_toolchain_settings()
@@ -579,6 +586,9 @@ impl Default for IdeState {
             rename_error: None,
             resources: Vec::new(),
             outline: Vec::new(),
+            pref_draft: preferences.clone(),
+            preferences,
+            preference_error: None,
             toolchain_draft: toolchain.clone(),
             toolchain,
             show_settings_modal: false,

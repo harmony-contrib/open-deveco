@@ -2,6 +2,7 @@
 mod configs;
 mod keys;
 mod package;
+mod structure;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -40,6 +41,7 @@ enum Page {
 struct Session {
     page: Page,
     root: PathBuf,
+    structure: structure::Editor,
     draft: SigningSettings,
     original: SigningSettings,
     config: usize,
@@ -134,27 +136,31 @@ fn open(page: Page) {
         s.fields.insert("signing.years", "25".into());
     });
     if page == Page::Structure {
-        let result = app_services()
-            .build
-            .signing_provider()
-            .map(|p| p.settings(&root));
-        match result {
-            Some(Ok(draft)) => {
-                let active = store::active_product();
-                state().update(|s| {
-                    let product = if draft.products.iter().any(|p| p.name == active) {
-                        active
-                    } else {
-                        draft.selected_product.clone()
-                    };
-                    s.original = draft.clone();
-                    s.draft = draft;
-                    s.select(product);
-                });
-            }
-            Some(Err(e)) => error(e.to_string()),
-            None => error(nsh_core::t!("signing.unavailable")),
+        structure::load(&root);
+        load_signing(&root);
+    }
+}
+fn load_signing(root: &std::path::Path) {
+    let result = app_services()
+        .build
+        .signing_provider()
+        .map(|p| p.settings(root));
+    match result {
+        Some(Ok(draft)) => {
+            let active = store::active_product();
+            state().update(|s| {
+                let product = if draft.products.iter().any(|p| p.name == active) {
+                    active
+                } else {
+                    draft.selected_product.clone()
+                };
+                s.original = draft.clone();
+                s.draft = draft;
+                s.select(product);
+            });
         }
+        Some(Err(e)) => error(e.to_string()),
+        None => error(nsh_core::t!("signing.unavailable")),
     }
 }
 pub(crate) fn open_structure() {
@@ -209,7 +215,7 @@ pub(crate) fn structure() -> impl IntoElement {
         "signing.structure",
         (980., 610.),
         Lucide::FolderCog,
-        configs::body,
+        structure::body,
     )
 }
 pub(crate) fn wizard() -> impl IntoElement {
@@ -529,10 +535,40 @@ mod tests {
                     },
                     ..Default::default()
                 });
+                state().update(|s| s.original = s.draft.clone());
             }))
             .child(wizard())
             .child(structure())
     }
+    #[test]
+    fn project_pages_keep_edits_and_guard_the_shared_signing_file() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("项目结构")?;
+        app.press("项目结构")?;
+        app.wait_for("基本信息")?;
+        app.press("构建模式")?;
+        app.press("添加构建模式")?;
+        app.type_text("id:structure.mode", "staging")?;
+        app.press("模块")?;
+        app.press("添加已有模块")?;
+        app.type_text("id:structure.module", "widgets")?;
+        app.type_text("id:structure.src", "./widgets")?;
+        app.press("添加构建目标")?;
+        app.type_text("id:structure.target", "default")?;
+        app.press("项目")?;
+        app.press("构建模式")?;
+        app.wait_for("staging")?;
+        app.press("签名配置")?;
+        app.wait_for("切换签名配置页前，请先应用当前修改。")?;
+        app.press("取消")?;
+        app.press("项目结构")?;
+        app.press("模块")?;
+        app.wait_for("请添加已有模块来编辑构建目标。")?;
+        app.press("取消")
+    }
+
     #[test]
     fn add_bind_and_remove_in_project_structure() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -541,6 +577,7 @@ mod tests {
         app.wait_for("项目结构")?;
         app.press("项目结构")?;
         app.wait_for("签名配置")?;
+        app.press("签名配置")?;
         app.press("添加签名配置")?;
         app.wait_for("org.example.app")?;
         app.type_text("id:signing.name", "demo")?;

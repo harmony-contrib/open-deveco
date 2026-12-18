@@ -1,0 +1,90 @@
+//! Persistent IDE preferences and editable, revision-checked project metadata.
+use super::{ModuleTargetInfo, ProductInfo};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PullStrategy {
+    Configured,
+    Merge,
+    Rebase,
+    #[default]
+    FastForward,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdePreferences {
+    pub editor_font: String,
+    pub font_size: u16,
+    pub line_height_percent: u16,
+    pub tab_width: u8,
+    pub spaces: bool,
+    pub wrap: bool,
+    pub ligatures: bool,
+    pub format_on_save: bool,
+    pub inlay_hints: bool,
+    pub git: String,
+    pub pull: PullStrategy,
+    pub terminal_shell: String,
+    pub terminal_env: BTreeMap<String, String>,
+    pub http_proxy: String,
+}
+
+impl Default for IdePreferences {
+    fn default() -> Self {
+        Self {
+            editor_font: String::new(),
+            font_size: 14,
+            line_height_percent: 150,
+            tab_width: 2,
+            spaces: true,
+            wrap: false,
+            ligatures: false,
+            format_on_save: false,
+            inlay_hints: true,
+            git: String::new(),
+            pull: PullStrategy::Configured,
+            terminal_shell: String::new(),
+            terminal_env: BTreeMap::new(),
+            http_proxy: String::new(),
+        }
+    }
+}
+
+// Environment variables and proxy URLs may contain credentials.
+impl std::fmt::Debug for IdePreferences {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdePreferences")
+            .field("font_size", &self.font_size)
+            .field("tab_width", &self.tab_width)
+            .field("pull", &self.pull)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureModule {
+    pub name: String,
+    pub source: String,
+    pub kind: String,
+    pub api_type: String,
+    pub language: String,
+    pub targets: Vec<ModuleTargetInfo>,
+    /// Names of other workspace modules referenced by the module's package manifest.
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectStructureSnapshot {
+    /// Digest of the manifests underlying the draft. A stale save is rejected.
+    pub revision: String,
+    pub bundle_name: String,
+    pub products: Vec<ProductInfo>,
+    pub build_modes: Vec<String>,
+    pub modules: Vec<StructureModule>,
+    /// Editable string versions in the project manifest, grouped by OHPM scope.
+    pub packages: BTreeMap<String, Vec<(String, String)>>,
+    /// Names only. Signing materials remain in the signing service.
+    pub signing_configs: Vec<String>,
+}

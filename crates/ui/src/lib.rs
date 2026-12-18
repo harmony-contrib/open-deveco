@@ -228,7 +228,7 @@ mod tests {
         app.wait_for("Open-DevEco")?;
         app.press_key("mod+,")?;
         app.wait_for("主题配色")?;
-        app.press("关闭")
+        app.press("取消")
     }
 
     #[test]
