@@ -115,14 +115,14 @@ fn paint(s: &InspectorPanelState, viewport: (f32, f32)) -> Painter {
             });
         } else {
             painter = painter
-                .fill_color(hsla(0.58, 0.81, 0.6, 0.06))
+                .fill_color(color(crate::theme::role("ring")).opacity(0.06))
                 .fill_rect(x, y, w, h);
         }
         let line = if selected { 2.5 } else { 0.9 };
         let tint = if selected {
-            hsla(0.08, 1., 0.53, 1.)
+            color(crate::theme::warning())
         } else {
-            hsla(0.58, 0.81, 0.6, 0.77)
+            color(crate::theme::role("ring")).opacity(0.77)
         };
         painter = painter
             .stroke_color(tint)

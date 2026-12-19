@@ -186,7 +186,7 @@ fn counters(summary: CoverageSummary) -> impl IntoElement {
                     if count.total == 0 {
                         theme().muted_foreground
                     } else if count.covered == count.total {
-                        crate::theme::SUCCESS
+                        crate::theme::success()
                     } else if count.covered == 0 {
                         theme().destructive
                     } else {

@@ -74,7 +74,7 @@ fn status_key(status: TestStatus) -> &'static str {
 }
 fn status_color(status: TestStatus) -> AdaptiveColor {
     match status {
-        TestStatus::Passed => crate::theme::SUCCESS,
+        TestStatus::Passed => crate::theme::success(),
         TestStatus::Failed => theme().destructive,
         TestStatus::Running => theme().primary,
         TestStatus::Skipped => theme().muted_foreground,
@@ -658,7 +658,7 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
             .disabled(disabled)
             .on_press(move || testing::run(id.clone()))
             .child(lucide_icon(Lucide::Play, 12., || {
-                color(crate::theme::SUCCESS)
+                color(crate::theme::success())
             }))
             .child(
                 text(SharedString::from(format!(
@@ -679,7 +679,7 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
                 .disabled(disabled)
                 .on_press(move || testing::debug(debug_id.clone()))
                 .child(lucide_icon(Lucide::Bug, 12., || {
-                    color(crate::theme::SUCCESS)
+                    color(crate::theme::success())
                 }))
                 .child(
                     text(tr("plugin_tools.debug_case"))

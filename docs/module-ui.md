@@ -34,7 +34,7 @@
 | [../crates/ui/src/modals/](../crates/ui/src/modals/mod.rs) | 工作区交互（`entry.rs` 管理工程树行内编辑与删除确认，`lsp.rs` 管理光标旁的重命名、代码动作、签名帮助与工作区符号跳转；`dialogs.rs`：多模板新建项目、Git 仓库克隆、本地历史 Diff 恢复） |
 | [../crates/ui/src/windows/](../crates/ui/src/windows/mod.rs) | 独立工具窗口宿主（`ohpm.rs` 分作用域依赖/手动添加/过滤/分页管理、`device.rs` 设备与 HiLog 调度、`settings.rs` 原生路径选择与实时路径校验） |
 | [../crates/ui/src/controls.rs](../crates/ui/src/controls.rs) | 复用 NSH 基础控件封装（按钮、标签、图标按钮、下拉菜单、右键上下文菜单） |
-| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | DevEco 明暗主题 Token（`apply_ide_theme`） |
+| [../crates/ui/src/theme.rs](../crates/ui/src/theme.rs) | 工作台外观、编辑器和终端配色、JSON 导入导出与热加载 |
 | [../crates/ui/build.rs](../crates/ui/build.rs) | 从锁定的 Lucide SVG 图集生成具名常量，输出到 Cargo 的 `OUT_DIR` |
 | [../crates/ui/src/icons.rs](../crates/ui/src/icons.rs) | 定义 `Lucide` 图标类型，支持响应式切换并内嵌品牌标识 `assets/icon.svg` |
 | [icons/semantic.rs](../crates/ui/src/icons/semantic.rs) | 工具窗口、项目模板、文件、目录、资源、符号和诊断的图标与颜色映射 |
@@ -60,6 +60,29 @@
 项目树和编辑器标签栏的标题区均高 40 px，左右工具条各宽 40 px。项目树以 20 px 行高显示可折叠的根节点、工程名和路径。首次打开只展开当前文件的上级目录，点击标签会在项目树中显示对应文件。窄面板将全部展开与折叠移至「项目视图选项」。使用 `⌘1`（Windows 和 Linux 为 `Ctrl+1`）切换项目树。32 px 状态栏左侧的路径支持悬停查看全文。
 
 文件树与标签页都优先使用插件图标，未命中时按文件名、扩展名与语言回退。主题可通过 `project-badge`、`icon-code`、`icon-data`、`icon-success`、`icon-warning` 调整图标颜色。工具条与面板标题从同一份枚举映射取图标。`LoaderCircle` 由 NSH 的 `animate_spin` 驱动，操作结束后移除动画。启动和手动刷新设备均在后台调用 `DeviceService`，工具链变更后舍弃旧结果。
+
+### 主题和配色方案
+
+在欢迎页的「自定义」或设置的「外观与行为」选择浅色、深色、高对比度主题，也可以勾选「与系统同步」。跟随系统时，用右侧齿轮指定系统进入深色模式后使用普通深色或高对比度。欢迎页实时保存，设置页先预览，点击「应用」或「确定」保存。点击「取消」恢复上次保存的配色。
+
+编辑器默认继承主题。设置里的终端可跟随编辑器，也可固定使用另一套配色。[语法高亮器](../crates/ui/src/highlighter.rs)将关键字、注释、装饰器等语法捕获映射到 NSH 颜色角色，切换主题时无需重新解析文档。终端用同一组颜色生成 Ghostty 的背景、选区、光标和 ANSI 色板。
+
+在「编辑器配色方案」旁的齿轮菜单中可以导入和导出 JSON。可先导出，再修改需要的颜色。以下主题只覆盖指定字段，其余沿用内置主题。
+
+~~~json
+{
+  "name": "Harbor",
+  "cssVars": {
+    "light": { "primary": "#1445AA", "syntax-comment": "#526378" },
+    "dark": { "primary": "#82B7FF", "syntax-comment": "#A3BBCA" }
+  },
+  "syntax": { "keyword": "#9564BC", "decorator": "#AD5C79" }
+}
+~~~
+
+颜色采用 `#RRGGBB` 格式。内置角色见[明暗配色](../crates/ui/src/theme/base.json)和[高对比度配色](../crates/ui/src/theme/contrast.json)。`cssVars` 还支持分别指定 `editor-background`、`terminal-background` 等颜色。`syntax` 同时覆盖明暗两套语法颜色，装饰器和属性共用 `syntax-attribute`。可选的 `ansi` 数组按照颜色编号提供 16 或 256 项。固定选择编辑器或终端方案后，对应的内置颜色优先。
+
+应用只跟踪主动导入的文件。每秒检查文件版本，内容校验成功后刷新打开的窗口。文件删除、损坏或尚未写完时，保留上一次有效的配色并显示错误。重新保存有效文件即可恢复。文件约束见[主题服务](module-project.md#偏好与项目结构)。
 
 ### 系统菜单和二级窗口
 

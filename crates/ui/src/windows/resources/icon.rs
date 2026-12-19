@@ -381,7 +381,7 @@ fn content() -> AnyElement {
                     .text_size(px(12.0))
                     .text_color(move || {
                         if state().with(|s| s.done.is_some()) {
-                            crate::theme::SUCCESS
+                            crate::theme::success()
                         } else {
                             theme().destructive
                         }

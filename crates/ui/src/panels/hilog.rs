@@ -244,12 +244,11 @@ pub fn hilog_panel() -> impl IntoElement {
                                 .text_size(px(11.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || match lvl {
-                                    HiLogLevel::Error | HiLogLevel::Fatal => {
-                                        color(theme().destructive)
-                                    }
-                                    HiLogLevel::Warn => color(crate::theme::WARNING),
-                                    HiLogLevel::Info => color(theme().foreground),
-                                    HiLogLevel::Debug => color(theme().muted_foreground),
+                                    HiLogLevel::Fatal => color(crate::theme::role("hilog-fatal")),
+                                    HiLogLevel::Error => color(crate::theme::role("hilog-error")),
+                                    HiLogLevel::Warn => color(crate::theme::role("hilog-warn")),
+                                    HiLogLevel::Info => color(crate::theme::role("hilog-info")),
+                                    HiLogLevel::Debug => color(crate::theme::role("hilog-debug")),
                                 });
                             if let Some(link) = link {
                                 nsh_base::button()

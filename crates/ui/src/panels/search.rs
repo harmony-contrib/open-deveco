@@ -445,7 +445,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                 "{} {n}",
                 nsh_core::t!("lookup.changed")
             )))
-            .text_color(|| crate::theme::SUCCESS)
+            .text_color(crate::theme::success)
             .text_size(px(12.)),
         );
     }
@@ -497,7 +497,7 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                 )
                 .child(
                     text(SharedString::from(format!("+ {}", file.after)))
-                        .text_color(|| crate::theme::SUCCESS)
+                        .text_color(crate::theme::success)
                         .text_size(px(12.)),
                 );
         }

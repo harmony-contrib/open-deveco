@@ -110,6 +110,7 @@ pub fn open_sdk_settings() {
 #[derive(Default, Clone)]
 struct Pending {
     theme: Option<Option<String>>,
+    appearance: Option<open_deveco_core::ThemeSettings>,
     language: Option<LanguageOption>,
     log: Option<LogRecordLevel>,
     keys: Option<open_deveco_core::KeymapSettings>,
@@ -123,9 +124,28 @@ pub(crate) fn draft_theme() -> Option<String> {
         .with(|p| p.theme.clone())
         .unwrap_or_else(|| crate::plugins::catalog().active_theme.clone())
 }
-pub(crate) fn choose_theme(value: Option<String>) {
+pub(crate) fn draft_appearance() -> open_deveco_core::ThemeSettings {
+    pending()
+        .with(|p| p.appearance.clone())
+        .unwrap_or_else(crate::theme::saved)
+}
+pub(crate) fn choose_appearance(value: open_deveco_core::ThemeSettings, id: Option<String>) {
+    let saved = crate::theme::saved();
+    pending().update(|p| p.appearance = (value != saved).then_some(value));
     let current = crate::plugins::catalog().active_theme.clone();
-    pending().update(|p| p.theme = (value != current).then_some(value));
+    pending().update(|p| p.theme = (id != current).then_some(id.clone()));
+    if show_settings_modal() {
+        crate::theme::preview(draft_appearance(), id)
+    }
+}
+pub(crate) fn choose_theme(value: Option<String>) {
+    choose_appearance(
+        open_deveco_core::ThemeSettings {
+            custom: None,
+            ..draft_appearance()
+        },
+        value,
+    );
 }
 pub(crate) fn draft_language() -> LanguageOption {
     pending().with(|p| p.language).unwrap_or_else(ui_language)
@@ -177,7 +197,11 @@ pub(crate) fn preference_error() -> Option<SharedString> {
 pub(crate) fn settings_changed() -> bool {
     mcp::changed()
         || pending().with(|p| {
-            p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some()
+            p.theme.is_some()
+                || p.appearance.is_some()
+                || p.language.is_some()
+                || p.log.is_some()
+                || p.keys.is_some()
         })
         || state().with(|s| s.pref_draft != s.preferences || s.toolchain_draft != s.toolchain)
 }
@@ -187,6 +211,7 @@ pub fn toolchain_changed() -> bool {
 }
 
 pub fn close_settings_modal() {
+    crate::theme::restore();
     pending().set(Pending::default());
     state().update(|s| {
         mcp::discard(s);
@@ -384,19 +409,15 @@ fn persist_toolchain(close: bool) {
         if let Some(level) = changes.log {
             services.project.save_log_level(level)?;
         }
-        if let Some(theme) = &changes.theme {
-            services
-                .plugins
-                .set_theme(theme.as_deref())
-                .map_err(open_deveco_core::CoreError::InvalidInput)?;
+        if changes.appearance.is_some() || changes.theme.is_some() {
+            crate::theme::persist(changes.appearance.clone(), draft_theme())?;
+        } else {
+            crate::theme::restore();
         }
         mcp::apply()
     };
     match persist() {
         Ok(()) => {
-            if changes.theme.is_some() {
-                crate::plugins::refresh_catalog();
-            }
             if let Some(keys) = changes.keys {
                 crate::workbench::apply_keymap(keys);
             }

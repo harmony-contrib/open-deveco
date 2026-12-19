@@ -264,7 +264,7 @@ fn row_view(action: &ToolAction, row: Row<'_>, debuggers: &[ToolAction]) -> impl
                 .text_size(px(12.0))
                 .text_color(move || match status {
                     "plugin_tools.failed_case" | "plugin_tools.conflicted" => theme().destructive,
-                    "plugin_tools.passed" => crate::theme::SUCCESS,
+                    "plugin_tools.passed" => crate::theme::success(),
                     _ => theme().ring,
                 }),
         )

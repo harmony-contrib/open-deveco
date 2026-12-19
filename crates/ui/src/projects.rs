@@ -208,6 +208,7 @@ fn mount(id: WorkspaceId, folders: Vec<PathBuf>, title: Signal<String>) -> impl 
         }
     });
     window.on_close_press(|_| {
+        crate::theme::restore();
         store::session::save();
         if store::build_busy() {
             store::cancel_active_build();

@@ -619,14 +619,14 @@ pub(super) fn overlay_box(
             if selected {
                 theme().primary
             } else {
-                crate::theme::WARNING.opacity(0.75)
+                crate::theme::warning().opacity(0.75)
             }
         })
         .bg(move || {
             if selected {
                 theme().primary.opacity(0.15)
             } else {
-                crate::theme::WARNING.opacity(0.04)
+                crate::theme::warning().opacity(0.04)
             }
         })
         .pointer_events(PointerEvents::None)
@@ -784,7 +784,7 @@ fn inspector_canvas() -> impl IntoElement {
                                     .relative()
                                     .w(px(screen_w as f32 * scale))
                                     .h(px(screen_h as f32 * scale))
-                                    .bg(|| hsla(0., 0., 1., 1.))
+                                    .bg(|| color(crate::theme::role("preview-surface")))
                                     .rounded(px(4.0))
                                     .overflow_hidden();
 
@@ -808,7 +808,9 @@ fn inspector_canvas() -> impl IntoElement {
                                             .child(
                                                 text(tr("panels.inspector_no_screenshot"))
                                                     .text_size(px(11.0))
-                                                    .text_color(|| hsla(0., 0., 1., 1.)),
+                                                    .text_color(|| {
+                                                        color(crate::theme::role("preview-content"))
+                                                    }),
                                             ),
                                     );
                                 }
@@ -1071,14 +1073,14 @@ fn inspector_tree_pane() -> impl IntoElement {
                                         })
                                         .when(node.oversized_image(), |v| {
                                             v.child(badge_pill(tr("inspector.oversized"), || {
-                                                crate::theme::WARNING
+                                                crate::theme::warning()
                                             }))
                                         })
                                         .when_some(node.memory_bytes, |v, b| {
                                             v.child(badge_pill(format!("{b} B"), || theme().ring))
                                         })
                                         .when(clickable, |v| {
-                                            v.child(badge_pill("Click", || crate::theme::SUCCESS))
+                                            v.child(badge_pill("Click", crate::theme::success))
                                         }),
                                 )
                                 .when(!bounds.is_empty(), |v| {
@@ -1285,7 +1287,7 @@ fn inspector_props_pane() -> impl IntoElement {
                                 ));
                                 if node.oversized_image() {
                                     col = col.child(badge_pill(tr("inspector.oversized"), || {
-                                        crate::theme::WARNING
+                                        crate::theme::warning()
                                     }));
                                 }
                             }

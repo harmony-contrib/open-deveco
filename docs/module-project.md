@@ -63,6 +63,10 @@
 
 ## 偏好与项目结构
 
+[主题服务](../crates/project/src/theme.rs)在 SQLite 的 `ide.appearance` 中保存工作台模式、编辑器和终端方案、跟随系统时的深色偏好以及用户选择的 JSON 路径。首次读取时若没有该项，使用 `ide.welcome` 中的 `dark` 字段。未选过主题时跟随系统。
+
+主题文件必须是用户指定的绝对路径，扩展名为 `.json`，上限为 256 KiB。服务拒绝符号链接和非普通文件。导出时先校验整份文档，再将同目录的临时文件原子替换到指定位置。配色字段与示例见[主题和配色方案](module-ui.md#主题和配色方案)。
+
 `ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。每个工程服务按需缓存 Git 可执行文件、代理与拉取策略。保存偏好后，各窗口的下一次 Git 操作会从各自的配置库重新读取这些设置。环境变量只传递给子进程。
 
 [工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。

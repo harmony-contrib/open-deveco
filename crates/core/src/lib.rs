@@ -63,6 +63,10 @@ pub mod services;
 #[cfg(feature = "ide")]
 pub mod source;
 #[cfg(feature = "ide")]
+mod theme;
+#[cfg(feature = "ide")]
+pub use theme::{ColorScheme, ThemeColors, ThemeDocument, ThemeMode, ThemeSettings, ThemeUpdate};
+#[cfg(feature = "ide")]
 mod workbench;
 #[cfg(feature = "ide")]
 pub use workbench::{

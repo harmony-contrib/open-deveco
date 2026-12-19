@@ -89,7 +89,7 @@ fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
 
 fn initialize_ui() {
     plugins::initialize();
-    welcome::recent::apply_appearance();
+    theme::initialize();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
 }

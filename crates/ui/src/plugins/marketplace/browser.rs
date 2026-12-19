@@ -136,7 +136,7 @@ fn row(entry: &MarketplaceEntry, current: Signal<Option<Selection>>) -> AnyEleme
         )
         .child(text(tr(action)).text_size(px(12.)).text_color(move || {
             if installable {
-                crate::theme::SUCCESS
+                crate::theme::success()
             } else {
                 theme().muted_foreground
             }

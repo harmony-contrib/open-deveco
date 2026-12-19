@@ -96,7 +96,9 @@ impl EditorTarget {
         });
         computed(move || {
             let snapshot = catalog();
-            if theme::active_plugin_theme(&snapshot).is_none_or(|t| t.syntax.is_empty()) {
+            if !theme::use_plugin_syntax(snapshot.active_theme.as_deref())
+                || theme::active_plugin_theme(&snapshot).is_none_or(|t| t.syntax.is_empty())
+            {
                 return Vec::new();
             }
             let (content, language) = document.get();

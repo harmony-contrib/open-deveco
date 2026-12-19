@@ -596,6 +596,9 @@ fn primary_editor_view() -> impl IntoElement {
             editor()
                 .auto_focus(store::focus_binding())
                 .test_id("workspace-editor")
+                .classes(crate::theme::editor_classes())
+                .bg(|| crate::theme::role("editor-background"))
+                .text_color(|| crate::theme::role("editor-foreground"))
                 .font_family(|| {
                     store::editor_pref(|p| {
                         (!p.editor_font.is_empty())
@@ -905,6 +908,9 @@ fn split_text_view() -> impl IntoElement {
         )
         .child(
             editor()
+                .classes(crate::theme::editor_classes())
+                .bg(|| crate::theme::role("editor-background"))
+                .text_color(|| crate::theme::role("editor-foreground"))
                 .font_family(|| {
                     store::editor_pref(|p| {
                         (!p.editor_font.is_empty())

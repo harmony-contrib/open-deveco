@@ -349,28 +349,6 @@ fn row(key: &'static str, value: impl IntoElement) -> impl IntoElement {
         .child(value)
 }
 pub(super) fn customize() -> impl IntoElement {
-    let themes = crate::plugins::catalog().themes.clone();
-    let mut choices = [
-        ("projects.system", None),
-        ("projects.light", Some(false)),
-        ("projects.dark", Some(true)),
-    ]
-    .into_iter()
-    .map(|(label, dark)| {
-        menu_action(tr(label), move || {
-            if projects::edit_settings(|s| s.dark = dark) {
-                apply_theme(None);
-                apply_appearance();
-            }
-        })
-        .into_element()
-    })
-    .collect::<Vec<_>>();
-    choices.extend(
-        themes
-            .into_iter()
-            .map(|t| menu_action(t.name, move || apply_theme(Some(&t.id))).into_element()),
-    );
     let modes = [
         ("projects.ask", ProjectOpening::Ask),
         ("projects.new", ProjectOpening::New),
@@ -379,36 +357,7 @@ pub(super) fn customize() -> impl IntoElement {
     view()
         .w_full()
         .flex_col()
-        .gap_1()
-        .p_3()
-        .rounded(|| theme().radius)
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .child(row(
-            "projects.theme",
-            config_menu(
-                Lucide::Palette,
-                || {
-                    let c = crate::plugins::catalog();
-                    c.themes
-                        .iter()
-                        .find(|t| Some(&t.id) == c.active_theme.as_ref())
-                        .map_or_else(
-                            || {
-                                tr(match projects::settings().dark {
-                                    None => "projects.system",
-                                    Some(true) => "projects.dark",
-                                    Some(false) => "projects.light",
-                                })()
-                            },
-                            |t| t.name.clone().into(),
-                        )
-                },
-                || px(255.),
-                choices,
-            ),
-        ))
+        .gap_2()
         .child(row(
             "prefs.family",
             config_menu(
@@ -516,29 +465,6 @@ pub(super) fn customize() -> impl IntoElement {
             ),
         ))
 }
-pub(crate) fn apply_appearance() {
-    use nsh_core::platform::Appearance;
-    nsh_core::element::set_color_scheme(match projects::settings().dark {
-        Some(true) => Appearance::Dark,
-        Some(false) => Appearance::Light,
-        None => Appearance::System,
-    });
-}
-fn apply_theme(id: Option<&str>) {
-    match app_services().plugins.set_theme(id) {
-        Ok(_) => {
-            crate::plugins::refresh_catalog();
-            projects::other_windows(|| {
-                if let Err(e) = app_services().plugins.set_theme(id) {
-                    log::warn!("Theme: {e}");
-                }
-                crate::plugins::refresh_catalog();
-            });
-        }
-        Err(e) => store::welcome_error(e.to_string()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -217,7 +217,7 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
                         .child(text(tr("inspector.live")).text_size(px(12.)).text_color(
                             move || {
                                 if live() {
-                                    crate::theme::SUCCESS
+                                    crate::theme::success()
                                 } else {
                                     theme().muted_foreground
                                 }

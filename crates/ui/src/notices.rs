@@ -62,8 +62,8 @@ fn item(n: Notice, transient: bool) -> View {
         .child(lucide_icon(icon, 16., move || {
             color(match n.level {
                 Level::Error => theme().destructive,
-                Level::Warning => crate::theme::WARNING,
-                Level::Success => crate::theme::SUCCESS,
+                Level::Warning => crate::theme::warning(),
+                Level::Success => crate::theme::success(),
                 Level::Info => theme().ring,
             })
         }))

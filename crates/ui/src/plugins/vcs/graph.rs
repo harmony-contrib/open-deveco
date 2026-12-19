@@ -413,7 +413,7 @@ fn commits() -> AnyElement {
                     if index % 2 == 0 {
                         theme().ring
                     } else {
-                        crate::theme::SUCCESS
+                        crate::theme::success()
                     }
                 }),
             );
@@ -424,7 +424,7 @@ fn commits() -> AnyElement {
                     .max_w(px(128.))
                     .truncate()
                     .text_size(px(11.))
-                    .text_color(|| crate::theme::SUCCESS),
+                    .text_color(crate::theme::success),
             );
         }
         line = line

@@ -190,7 +190,7 @@ fn plugin_card(
                     }),
                     move || {
                         if enabled {
-                            crate::theme::SUCCESS
+                            crate::theme::success()
                         } else {
                             theme().muted_foreground
                         }
@@ -637,10 +637,16 @@ pub(crate) fn settings_themes() -> impl IntoElement {
             let snapshot = catalog();
             let staged = crate::store::draft_theme();
             let active = staged.as_ref();
+            let builtin_or_plugin = crate::store::draft_appearance().custom.is_none();
             std::iter::once(None)
                 .chain(snapshot.themes.iter().map(Some))
                 .map(|theme| {
-                    theme_choice(theme, theme.map(|t| &t.id) == active, &base).into_element()
+                    theme_choice(
+                        theme,
+                        builtin_or_plugin && theme.map(|t| &t.id) == active,
+                        &base,
+                    )
+                    .into_element()
                 })
                 .collect::<Vec<_>>()
         }))

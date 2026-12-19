@@ -51,8 +51,8 @@ fn outcome(value: QualityOutcome) -> impl IntoElement {
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || match value {
-            QualityOutcome::Pass => crate::theme::SUCCESS,
-            QualityOutcome::Warning => crate::theme::WARNING,
+            QualityOutcome::Pass => crate::theme::success(),
+            QualityOutcome::Warning => crate::theme::warning(),
             QualityOutcome::Fail => theme().destructive,
             QualityOutcome::Unavailable => theme().muted_foreground,
         })
@@ -352,7 +352,14 @@ pub(super) fn graphics() -> impl IntoElement {
                         format!("{n}×")
                     })
                     .text_size(px(12.))
-                    .text_color(level_color(n)),
+                    // Keep the screenshot overlay fixed and adapt the legend
+                    // to the IDE surface so all four levels stay legible.
+                    .text_color(move || match n {
+                        1 => theme().ring,
+                        2 => crate::theme::success(),
+                        3 => crate::theme::warning(),
+                        _ => theme().destructive,
+                    }),
                 );
             }
             body = body

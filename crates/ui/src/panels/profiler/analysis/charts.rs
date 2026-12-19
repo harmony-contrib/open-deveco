@@ -287,11 +287,8 @@ fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
         let n = &r.flame_nodes[i];
         let report = r.clone();
         let label = describe(n, total);
-        let hue = if !q.is_empty() && n.symbol.to_lowercase().contains(&q) {
-            0.42
-        } else {
-            0.02 + ((i + depth * 3) % 13) as f32 * 0.009
-        };
+        let matched = !q.is_empty() && n.symbol.to_lowercase().contains(&q);
+        let shade = (i + depth * 3) % 13;
         canvas = canvas.child(
             button()
                 .absolute()
@@ -300,8 +297,8 @@ fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
                 .w(px((w - 0.6).max(1.)))
                 .h(px(19.))
                 .overflow_hidden()
-                .bg(move || hsla(hue, 0.81, 0.68, 1.))
-                .hover(|s| s.bg(hsla(0.55, 0.7, 0.72, 1.)))
+                .bg(move || crate::theme::flame(matched, shade))
+                .hover(|s| s.bg(|| color(crate::theme::role("chart-hover"))))
                 .tooltip(tooltip().child(text(label.clone())))
                 .on_press(move || source(&report.flame_nodes[i], &label))
                 .when(w > 18., |v| {
@@ -311,7 +308,7 @@ fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
                             .w_full()
                             .px_1()
                             .text_size(px(10.))
-                            .text_color(hsla(0., 0., 0.12, 1.)),
+                            .text_color(|| color(crate::theme::role("chart-ink"))),
                     )
                 }),
         );

@@ -401,6 +401,43 @@ impl EditorHighlighter for KeywordHighlighter {
     }
 }
 
+/// Resolve scheme names using the same capture classification as the parser.
+/// NSH looks up these adaptive colors when drawing cached EditorTokens, so a
+/// theme switch does not have to parse or replace an open document.
+pub(crate) fn apply_scheme(
+    palette: &mut nsh_core::element::Tokens,
+    syntax: &BTreeMap<String, String>,
+) {
+    use EditorToken::*;
+    use nsh_core::prelude::{AdaptiveColor, Hsla};
+    for (scope, value) in syntax {
+        // Exact plugin scopes use the parser worker's overlay. A rule for
+        // e.g. function.method must not recolor every function name.
+        if scope.contains(['.', ' ']) {
+            continue;
+        }
+        let role = match scope.as_str() {
+            "attribute" | "attr" => "attribute",
+            "title" => "title",
+            "type" | "builtin" => "type",
+            "operator" => "operator",
+            _ => match captures::editor_token(scope) {
+                Some(Keyword) => "keyword",
+                Some(Comment) => "comment",
+                Some(Number) => "number",
+                Some(String) => "string",
+                Some(Title) => "title",
+                Some(Built) => "type",
+                Some(Attr) => "attribute",
+                _ => continue,
+            },
+        };
+        if let Ok(tint) = Hsla::parse_hex(value) {
+            palette.set_color(&format!("syntax-{role}"), AdaptiveColor::new(tint, tint));
+        }
+    }
+}
+
 pub(crate) fn syntax_colors(generation: u64, language: &str, text: &str) -> ColoredRanges {
     Overlay::ranges(generation, language, text)
 }

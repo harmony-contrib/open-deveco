@@ -970,7 +970,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                                         .gap_1()
                                         .child(badge_pill(
                                             tr("panels.ohpm_installed_badge"),
-                                            || crate::theme::SUCCESS,
+                                            crate::theme::success,
                                         ))
                                         .child(version_badge(move || -> SharedString {
                                             installed_version_in_scope(&n2, selected_scope())
@@ -1024,7 +1024,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .child(lucide_icon(Lucide::Heart, 11.0, || {
-                            hsla(0.96, 0.72, 0.64, 1.0)
+                            color(crate::theme::role("error"))
                         }))
                         .child(
                             text(likes_str)
@@ -1039,7 +1039,7 @@ fn ohpm_package_card(pkg: OhpmRegistryPackage) -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .child(lucide_icon(Lucide::Star, 11.0, || {
-                            hsla(0.11, 0.78, 0.60, 1.0)
+                            color(crate::theme::role("warning"))
                         }))
                         .child(
                             text(popularity_str)

@@ -1022,6 +1022,7 @@ pub fn local_history_modal() -> impl IntoElement {
                                         ))
                                         .child(
                                             diff_view()
+                                                .classes(crate::theme::diff_classes())
                                                 .flex_1()
                                                 .w_full()
                                                 .h_full()

@@ -320,6 +320,7 @@ fn appearance() -> impl IntoElement {
         .w_full()
         .flex_col()
         .gap_5()
+        .child(crate::theme::selector(true))
         .child(group("welcome.language_title", language_choices()))
         .child(view().w_full().h(px(1.0)).bg(|| theme().border))
         .child(crate::plugins::settings_themes())
@@ -782,7 +783,7 @@ fn sdk_installed_group() -> impl IntoElement {
                                 || {
                                     text(tr("settings.sdk_active"))
                                         .text_size(px(11.5))
-                                        .text_color(|| crate::theme::SUCCESS)
+                                        .text_color(crate::theme::success)
                                 },
                             ))
                             .child(when(
@@ -965,7 +966,7 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
                 .text_size(px(11.5))
                 .text_color(move || {
                     if pkg.installed {
-                        crate::theme::SUCCESS
+                        crate::theme::success()
                     } else {
                         theme().muted_foreground
                     }
@@ -1104,9 +1105,9 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
     let status = computed(move || validate_path(kind, &get_val()));
     let tint = move || match status.get() {
         PathValidation::Empty => theme().muted_foreground,
-        PathValidation::Ready => crate::theme::SUCCESS,
+        PathValidation::Ready => crate::theme::success(),
         PathValidation::PathCommand => theme().ring,
-        PathValidation::Missing => crate::theme::WARNING,
+        PathValidation::Missing => crate::theme::warning(),
     };
     view()
         .h(px(20.0))

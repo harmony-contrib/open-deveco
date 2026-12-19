@@ -93,34 +93,6 @@ impl Session {
     }
 }
 
-fn palette() -> SharedString {
-    let colors = theme();
-    let background = color(colors.background);
-    // Keep all ANSI slots legible on the active editor surface. TrueColor
-    // output and the 240 extended xterm colors retain their original values.
-    let ansi = if background.luminance() < 0.35 {
-        [
-            "#202124", "#f07178", "#83c785", "#e5c07b", "#70a5f9", "#c792ea", "#55b9bc", "#c2c6cf",
-            "#878d99", "#ff9197", "#a0dc9d", "#f7d995", "#97c1ff", "#dfb0fa", "#85d9dc", "#ffffff",
-        ]
-    } else {
-        [
-            "#1e1f22", "#b72836", "#237338", "#875400", "#205ec4", "#8b399d", "#00696e", "#666a70",
-            "#565c66", "#d12d41", "#268340", "#9c6507", "#286bd6", "#a342b8", "#06787b", "#474b54",
-        ]
-    };
-    serde_json::json!({
-        "palette": ansi,
-        "background": background.to_hex(),
-        "foreground": color(colors.foreground).to_hex(),
-        "cursor": color(colors.ring).to_hex(),
-        "selectionBackground": color(colors.sidebar_primary).to_hex(),
-        "selectionForeground": color(colors.sidebar_primary_foreground).to_hex(),
-    })
-    .to_string()
-    .into()
-}
-
 pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
     let surface = component_ref::<nsh_ghostty::GhosttyTerminal>();
     let content = element_ref();
@@ -229,7 +201,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
                 .component_ref(&surface)
                 .test_id(&format!("terminal-surface-{id}"))
                 .renderer(TerminalRendererMode::Canvas)
-                .custom_theme(palette)
+                .custom_theme(crate::theme::terminal)
                 .font_size(px(13.0))
                 .line_height(px(18.0))
                 .padding(px(9.0))
