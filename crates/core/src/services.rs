@@ -1206,6 +1206,15 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    /// Run a command in the current suspended frame. Reject stale frame handles.
+    fn debug_command(
+        &self,
+        _session_id: &str,
+        _revision: u64,
+        _command: crate::DebugCommand,
+    ) -> CoreResult<crate::DebugResponse> {
+        Err(crate::CoreError::NotImplemented("debug command"))
+    }
     fn record_ark_profile(
         &self,
         _target: &crate::ProfileTarget,
@@ -1627,6 +1636,24 @@ pub trait SdkService: Send + Sync {
 
 /// Blocking service. The host runs it on a worker and owns cancellation.
 pub trait TestService: Send + Sync {
+    fn create_test(
+        &self,
+        _project: &ProjectInfo,
+        _source: &Path,
+        _line: u32,
+        _kind: crate::TestKind,
+        _mock: bool,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("create test"))
+    }
+    fn export_report(
+        &self,
+        _project: &ProjectInfo,
+        _results: &[crate::TestResult],
+        _format: crate::TestReportFormat,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("export test report"))
+    }
     fn name(&self) -> &'static str;
     fn discover(&self, project: &ProjectInfo) -> CoreResult<Vec<crate::TestSuite>>;
     fn run(

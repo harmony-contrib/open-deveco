@@ -54,6 +54,10 @@ fn picker() -> impl IntoElement {
             if source.get_untracked() != expected {
                 return;
             }
+            if session::device() != expected {
+                open.set(false);
+                return;
+            }
             match result {
                 Ok(Ok(processes)) => {
                     if processes.is_empty() {
@@ -144,8 +148,9 @@ fn picker() -> impl IntoElement {
                                             .hover(|s| s.bg(|| theme().accent))
                                             .on_press(move || {
                                                 open.set(false);
-                                                if session::device() == source.get_untracked() {
-                                                    session::select_process(process.clone());
+                                                let id = session::device();
+                                                if !id.is_empty() && id == source.get_untracked() {
+                                                    session::select_process(process.clone(), id);
                                                 }
                                             })
                                             .child(

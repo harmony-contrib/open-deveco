@@ -65,16 +65,21 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
                 list.iter()
                     .any(|d| d.id == *id && d.state == DeviceState::Online)
             };
-            s.selected_device_id = s
-                .pending_emulator
-                .take()
-                .filter(online)
-                .or_else(|| s.selected_device_id.take().filter(online))
-                .or_else(|| {
+            if let Some(emulator) = s.pending_emulator.take().filter(online) {
+                s.run_devices = None;
+                s.selected_device_id = Some(emulator);
+            } else if let Some(targets) = &mut s.run_devices {
+                // Never silently deploy to an unchecked replacement when
+                // every device the user chose has disconnected.
+                targets.retain(online);
+                s.selected_device_id = targets.first().cloned();
+            } else {
+                s.selected_device_id = s.selected_device_id.take().filter(online).or_else(|| {
                     list.iter()
                         .find(|d| d.state == DeviceState::Online)
                         .map(|d| d.id.clone())
                 });
+            }
             s.devices = list;
             if announce {
                 s.status_message = StatusText::Custom(
@@ -91,6 +96,9 @@ fn apply_devices(s: &mut IdeState, result: Result<Vec<DeviceInfo>, String>, anno
         Ok(_) => {
             s.devices.clear();
             s.selected_device_id = None;
+            if let Some(targets) = &mut s.run_devices {
+                targets.clear();
+            }
             if announce {
                 s.status_message = StatusText::Key("status.no_hdc_device");
             }
@@ -116,12 +124,53 @@ pub fn devices() -> Vec<DeviceInfo> {
     state().with(|s| s.devices.clone())
 }
 
+pub(crate) fn run_targets() -> Vec<String> {
+    state().with(|s| {
+        s.run_devices
+            .clone()
+            .unwrap_or_else(|| s.selected_device_id.clone().into_iter().collect())
+    })
+}
+pub(crate) fn set_run_targets(mut targets: Vec<String>) {
+    targets.sort();
+    targets.dedup();
+    if targets.is_empty() {
+        return;
+    }
+    state().update(|s| {
+        if let Some(idx) = targets
+            .iter()
+            .position(|id| Some(id) == s.selected_device_id.as_ref())
+        {
+            targets.swap(0, idx);
+        }
+        s.pending_emulator = None;
+        s.selected_device_id = targets.first().cloned();
+        s.run_devices = Some(targets);
+        s.reload = None;
+    });
+}
 pub fn selected_device_id() -> Option<String> {
     state().with(|s| s.selected_device_id.clone())
 }
 
+/// Consumers that can access a device must not pick an unchecked fallback.
+pub(crate) fn selected_online_device() -> Option<String> {
+    state().with(|s| {
+        let id = s.selected_device_id.as_ref()?;
+        if s.run_devices.as_ref().is_some_and(|ids| !ids.contains(id)) {
+            return None;
+        }
+        s.devices
+            .iter()
+            .find(|d| d.id == *id && d.state == DeviceState::Online)
+            .map(|d| d.id.clone())
+    })
+}
+
 pub fn select_device(device_id: String) {
     state().update(|s| {
+        s.run_devices = None;
         s.pending_emulator = None;
         s.selected_device_id = Some(device_id.clone());
         s.status_message = StatusText::Custom(
@@ -218,6 +267,59 @@ mod tests {
         ] {
             assert_eq!(device_label(name, id).as_str(), expected);
         }
+    }
+
+    #[component]
+    fn MultipleTargets() -> impl IntoElement {
+        crate::i18n::init_i18n(LanguageOption::En);
+        let refresh = |ids: &[&str]| {
+            let online = ids
+                .iter()
+                .map(|id| DeviceInfo {
+                    id: (*id).into(),
+                    name: "Phone".into(),
+                    is_emulator: false,
+                    state: DeviceState::Online,
+                })
+                .collect();
+            state().update(|s| apply_devices(s, Ok(online), false));
+        };
+        refresh(&["a", "b", "c"]);
+        set_run_targets(vec!["b".into(), "a".into()]);
+        view()
+            .flex_col()
+            .child(text(|| {
+                format!("Targets {:?} {:?}", selected_device_id(), run_targets())
+            }))
+            .child(
+                nsh_base::button()
+                    .on_press(move || refresh(&["b", "c"]))
+                    .child(text("Disconnect one")),
+            )
+            .child(
+                nsh_base::button()
+                    .on_press(move || refresh(&["c"]))
+                    .child(text("Disconnect all")),
+            )
+            .child(
+                nsh_base::button()
+                    .on_press(move || select_device("c".into()))
+                    .child(text("Use c")),
+            )
+    }
+    #[test]
+    fn selected_targets_do_not_fall_back_to_unchecked_devices() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(nsh_testing::windowed_root::<
+            MultipleTargets,
+        >()))
+        .unwrap();
+        app.wait_for(r#"Targets Some("a") ["a", "b"]"#)?;
+        app.press("Disconnect one")?;
+        app.wait_for(r#"Targets Some("b") ["b"]"#)?;
+        app.press("Disconnect all")?;
+        app.wait_for("Targets None []")?;
+        app.press("Use c")?;
+        app.wait_for(r#"Targets Some("c") ["c"]"#)
     }
 
     struct DelayedDevice(Mutex<mpsc::Receiver<()>>);

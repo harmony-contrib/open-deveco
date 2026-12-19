@@ -211,6 +211,7 @@ pub(crate) fn can_pause() -> bool {
 }
 pub(crate) fn can_resume() -> bool {
     debug_controls() == DebugControls::Paused
+        && !super::read_debug(|s| s.offline).unwrap_or_default()
 }
 
 pub(crate) fn can_stop_debugging() -> bool {

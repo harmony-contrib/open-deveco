@@ -84,7 +84,7 @@
 | 预览与布局检查 | [预览器](docs/module-preview.md)可在匹配的 SDK 上运行像素预览 [#5](https://github.com/harmony-contrib/open-deveco/issues/5)。[布局检查器](docs/module-device.md)可联动截屏和组件树 [#15](https://github.com/harmony-contrib/open-deveco/issues/15)。支持实时布局、状态绑定、渲染树、3D 图层及离线快照 [#77](https://github.com/harmony-contrib/open-deveco/issues/77)、多设备同屏与保留状态的热重载 [#78](https://github.com/harmony-contrib/open-deveco/issues/78) | — |
 | 设备与模拟器 | [设备工具](docs/module-device.md)支持 QEMU 管理 [#7](https://github.com/harmony-contrib/open-deveco/issues/7)、文件传输、无线连接、应用管理、投屏与 HiLog [#17](https://github.com/harmony-contrib/open-deveco/issues/17)。[应用检查器](docs/module-device.md)可读取可调试应用的数据并检查网络事件 [#34](https://github.com/harmony-contrib/open-deveco/issues/34) | 虚拟传感器、轨迹及快照控制 [#86](https://github.com/harmony-contrib/open-deveco/issues/86) |
 | 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启，可拆分终端并为每个会话注入工程环境 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) | — |
-| 调试与测试 | [调试器](docs/module-dap.md)支持 ArkTS 会话 [#6](https://github.com/harmony-contrib/open-deveco/issues/6) 和 Native 附加调试 [#16](https://github.com/harmony-contrib/open-deveco/issues/16)。[Hypium](docs/module-test.md)支持用例树、执行、失败重跑与覆盖率 [#8](https://github.com/harmony-contrib/open-deveco/issues/8) | 统一调用栈、内存调试与设备测试扩展 [#80](https://github.com/harmony-contrib/open-deveco/issues/80)、执行控制及预览器调试 [#92](https://github.com/harmony-contrib/open-deveco/issues/92) |
+| 调试与测试 | [调试器](docs/module-dap.md)支持 ArkTS 会话 [#6](https://github.com/harmony-contrib/open-deveco/issues/6) 和 Native 附加调试 [#16](https://github.com/harmony-contrib/open-deveco/issues/16)。[Hypium](docs/module-test.md)支持用例树、执行、失败重跑与覆盖率 [#8](https://github.com/harmony-contrib/open-deveco/issues/8)，以及统一调用栈、内存调试与设备测试扩展 [#80](https://github.com/harmony-contrib/open-deveco/issues/80) | 执行控制及预览器调试 [#92](https://github.com/harmony-contrib/open-deveco/issues/92) |
 | 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19) | 应用质量巡检与过度绘制分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) |
 | 版本控制 | [Git 工作流](docs/module-project.md)支持变更树、暂存提交、分支管理与行内标记 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) | 非快进拉取、变基、拣选、暂存工作区和提交检查 [#82](https://github.com/harmony-contrib/open-deveco/issues/82) |
 | 平台扩展 | [本地插件平台](docs/phase-7-platform.md)提供 Rust SDK、Wasm 宿主和权限控制 [#50](https://github.com/harmony-contrib/open-deveco/issues/50)。[AI 助手](docs/module-ai.md)支持手动调用 MCP 工具 [#23](https://github.com/harmony-contrib/open-deveco/issues/23) | IDE 作为 MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84)、插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) |
@@ -166,7 +166,7 @@
 
 ### Phase 7：深度对标 DevEco Studio 与跨端发布（进行中）
 
-- [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、设备断点调试、失败重跑及行和分支覆盖率。
+- [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、本地及设备断点调试、失败重跑、行和分支覆盖率、测试生成及报告导出。
 - [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持搜索分类和切换外观、插件、SDK 与工具链、日志四个标签。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
@@ -199,6 +199,7 @@
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
+   - [x] [#80](https://github.com/harmony-contrib/open-deveco/issues/80) 支持同线程混合帧、异步调用链、智能步入、数据断点、内存与转储查看、多设备运行和 [Hypium 测试扩展](docs/module-test.md)。
    - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
    - [#24](https://github.com/harmony-contrib/open-deveco/issues/24) [鸿蒙宿主](docs/module-harmonyos.md) 在 ArkUI 表面复用欢迎页与工作区，提供应用内代码分析、编辑和预览。设备桥接、终端与远程构建另行接入。
 

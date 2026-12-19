@@ -158,6 +158,7 @@ fn shell() -> impl IntoElement {
             .child(modals::folders::window())
             .child(modals::clone_repo_modal())
             .child(windows::attach::window())
+            .child(windows::debug_targets::windows())
             .child(windows::breakpoints::window())
             .child(windows::signing::structure())
             .child(windows::signing::wizard())

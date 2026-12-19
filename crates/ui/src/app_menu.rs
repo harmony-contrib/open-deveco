@@ -397,6 +397,36 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                 action("inspection.inspect", store::inspection::start),
                 action_if(document, "inspection.fix", store::inspection::fix_current),
                 action_if(
+                    store::testing::can_generate(),
+                    "testing.create_local",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::LocalTest,
+                            false,
+                        )
+                    },
+                ),
+                action_if(
+                    store::testing::can_generate(),
+                    "testing.create_instrument",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::OhosInstrumentTest,
+                            false,
+                        )
+                    },
+                ),
+                action_if(
+                    store::testing::can_generate(),
+                    "testing.create_mock",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::LocalTest,
+                            true,
+                        )
+                    },
+                ),
+                action_if(
                     document,
                     "modals.code_actions_title",
                     store::request_code_actions_at_cursor,
@@ -430,6 +460,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             "panels.debug_step_into",
                             store::debug_step_into,
                         ),
+                        action_if(store::can_resume(), "debugger.smart", store::smart_step),
                         action_if(
                             store::can_resume(),
                             "panels.debug_step_out",
@@ -478,6 +509,12 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "attach.menu",
                     crate::windows::attach::open,
                 ),
+                action_if(
+                    !busy && !store::debug_active(),
+                    "debugger.dump",
+                    crate::windows::debug_targets::core,
+                ),
+                action("debugger.multiple", crate::windows::debug_targets::devices),
                 action("debugger.view", crate::windows::breakpoints::open),
                 action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(

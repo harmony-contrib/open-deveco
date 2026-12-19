@@ -318,6 +318,28 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
     }
+    if let Some(file) = editor.index().and_then(store::plugin_file)
+        && file.path.ends_with(".ets")
+        && !file.path.ends_with(".test.ets")
+    {
+        use open_deveco_core::TestKind::*;
+        let line = event.position.line.saturating_add(1);
+        for (key, kind, mock) in [
+            ("testing.create_local", LocalTest, false),
+            ("testing.create_instrument", OhosInstrumentTest, false),
+            ("testing.create_mock", LocalTest, true),
+        ] {
+            let path = file.full_path.clone();
+            items.push(
+                MenuItem::new(nsh_core::t!(key))
+                    .disabled(store::build_busy() || store::debug_active())
+                    .on_select(move || {
+                        editor.focused();
+                        store::testing::generate(path.clone(), line, kind, mock)
+                    }),
+            );
+        }
+    }
     if source_open() && target.context().has_selection {
         use open_deveco_core::ai::Task;
         for (key, task) in [

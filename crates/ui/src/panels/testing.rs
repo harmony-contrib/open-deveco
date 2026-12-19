@@ -32,7 +32,17 @@ fn disabled() -> bool {
 }
 fn actions(id: TestId) -> View {
     let mut actions = row();
-    if id.kind == TestKind::OhosInstrumentTest {
+    {
+        let coverage_id = id.clone();
+        actions = actions.child(
+            icon_button(
+                Lucide::ChartNoAxesColumn,
+                tr("testing.with_coverage"),
+                || false,
+                move || testing::cover(coverage_id.clone()),
+            )
+            .disabled(disabled),
+        );
         let target = id.clone();
         actions = actions.child(
             icon_button(
@@ -114,6 +124,26 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                     )
                     .disabled(|| !testing::can_cover())
                     .test_id("hypium.cover"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::FileCode,
+                        tr("testing.export_xml"),
+                        || false,
+                        || testing::export(open_deveco_core::TestReportFormat::JunitXml),
+                    )
+                    .disabled(|| !testing::can_export())
+                    .test_id("hypium.export.xml"),
+                )
+                .child(
+                    icon_button(
+                        Lucide::FileText,
+                        tr("testing.export_html"),
+                        || false,
+                        || testing::export(open_deveco_core::TestReportFormat::Html),
+                    )
+                    .disabled(|| !testing::can_export())
+                    .test_id("hypium.export.html"),
                 )
                 .child(
                     icon_button(
@@ -639,7 +669,7 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
                 .text_color(|| theme().muted_foreground),
             ),
     );
-    if debug_id.kind == TestKind::OhosInstrumentTest {
+    {
         lens = lens.child(
             button()
                 .h(px(21.))

@@ -160,7 +160,8 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **ArkTS 调试适配器（外部可选）** | `ohosvscode/arkts-dap`（参考 `ohosvscode/debugger`） | `ohosvscode`（Rust 编写） | 标准 DAP ↔ ArkJS CDP 协议桥接器，支持 Worker 多线程调试与 SourceMap | **已支持由 `crates/dap` 自动探测托管** |
 | **内置 ArkJS CDP WebSocket 桥接** | 自研纯 Rust RFC 6455 WebSocket + ArkJS CDP 客户端（`crates/dap/src/cdp_bridge.rs`） | 自研（参考 `arkcompiler/toolchain`） | 无需外置 `arkts-dap` 二进制，直连 `hdc fport tcp:<port> ark:<pid>@Debugger` 完成断点、单步、栈帧、变量与求值 | **已集成**（Phase 5） |
 | **IDE 侧 DAP 客户端** | 自研 DAP `Content-Length` Stdio/TCP 客户端（`crates/dap/src/dap_client.rs`） | 自研 | 断点管理、单步步入/步过/跳出、调用栈、作用域变量、表达式求值 | **已集成**（Phase 5） |
-| **C / C++ Native 调试** | `lldb-dap`（来自 OpenHarmony NDK LLVM） | OHOS NDK | 调试 Rust / C++ 编译出的 `.so` 动态库 | **`crates/dap` 已预留 `LldbDap` 探测入口**，跨语言混合栈与端侧 `lldb-server` 自动化推送于 Phase 7 补全 |
+| **C / C++ Native 调试** | `lldb-dap`（来自 OpenHarmony NDK LLVM） | OHOS NDK | 调试 Rust / C++ 编译出的 `.so` 动态库 | 由 `crates/dap` 调度端侧服务、混合调用栈和离线转储，复用 `base64` 0.22（MIT OR Apache-2.0）解码内存响应 |
+| **Hypium 测试扩展** | `oxc_allocator`、`oxc_ast`、`oxc_parser`、`oxc_span`（MIT），`oxc_sourcemap` 9（BSD-3-Clause），`globset` 0.4（MIT / Unlicense），`tempfile` 3（MIT OR Apache-2.0） | 复用工作区锁定版本 | 读取声明、映射 LCOV、筛选覆盖率路径、暂存测试文件与报告 | [测试模块](docs/module-test.md) |
 
 ---
 

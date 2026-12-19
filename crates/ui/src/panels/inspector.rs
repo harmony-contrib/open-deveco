@@ -13,9 +13,7 @@ use nsh_base::{button, h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{LineHeight, PointerEvents, PressEvent};
-use open_deveco_core::{
-    DeviceState, UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceSearchMatch,
-};
+use open_deveco_core::{UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceSearchMatch};
 
 use crate::controls::{
     badge_pill, empty_state_card, icon_button, item_background, lucide_icon, primary_icon_button,
@@ -1365,12 +1363,12 @@ mod tests {
     use nsh_testing::Headless;
     use open_deveco_core::{
         AppServices, BuildArtifact, BuildService, BuildTarget, CoreError, CoreResult, DapService,
-        DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, Diagnostic, LanguageId,
-        LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService, LspService,
-        OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind, ProfilerService,
-        ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord, ResourceEntry,
-        SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService, TerminalService,
-        ToolchainSettings, UiInspectorSnapshot, WorkspaceSearchMatch,
+        DebugSessionConfig, DebugSessionHandle, DeviceInfo, DeviceService, DeviceState, Diagnostic,
+        LanguageId, LanguageToolchainReport, LanguageToolchainService, LogRecordLevel, LogService,
+        LspService, OutlineSymbol, PreviewService, PreviewState, ProfileSampleKind,
+        ProfilerService, ProjectInfo, ProjectService, ProjectTreeItem, RecentProjectRecord,
+        ResourceEntry, SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SdkService,
+        TerminalService, ToolchainSettings, UiInspectorSnapshot, WorkspaceSearchMatch,
     };
 
     use super::*;
@@ -1472,12 +1470,18 @@ mod tests {
             "mock-inspector-device"
         }
         fn list_devices(&self) -> CoreResult<Vec<DeviceInfo>> {
-            Ok(Vec::new())
+            Ok(vec![DeviceInfo {
+                id: "third".into(),
+                name: "Phone".into(),
+                is_emulator: false,
+                state: DeviceState::Online,
+            }])
         }
         fn install_package(&self, _: &str, _: &Path) -> CoreResult<()> {
             Ok(())
         }
-        fn capture_ui_inspector(&self, _: &str) -> CoreResult<UiInspectorSnapshot> {
+        fn capture_ui_inspector(&self, id: &str) -> CoreResult<UiInspectorSnapshot> {
+            assert_eq!(id, "third");
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.snapshot.clone())
         }
@@ -1757,6 +1761,7 @@ mod tests {
     fn InspectorHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
+        store::refresh_devices();
         view()
             .w(px(460.0))
             .h(px(900.0))
@@ -1857,6 +1862,39 @@ mod tests {
         );
     }
 
+    #[component]
+    fn DisconnectedInspector() -> impl IntoElement {
+        store::set_run_targets(vec!["first".into(), "second".into()]);
+        inspector_harness()
+    }
+
+    #[test]
+    fn inspector_rejects_unchecked_device_after_all_targets_disconnect() -> Result<(), String> {
+        let _lock = INSPECTOR_TEST_LOCK.lock().unwrap();
+        let mut services = app_services();
+        let _restore = RestoreServices(services.clone());
+        let calls = Arc::new(AtomicUsize::new(0));
+        services.device = Arc::new(MockDevice {
+            calls: calls.clone(),
+            snapshot: mock_snapshot(),
+        });
+        set_app_services(services);
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(520.0), Points(920.0)),
+            ..EngineConfig::new(Root::of::<DisconnectedInspector>())
+        })
+        .unwrap();
+        app.wait_for("已检测到设备数量: 1")?;
+        app.press("id:inspector-process")?;
+        app.wait_for("请选择在线设备。")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("请选择在线设备。", Duration::from_millis(600))?;
+        app.press("抓取布局树")?;
+        app.wait_for("请选择在线设备。")?;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+
     #[test]
     fn inspector_canvas_tree_and_props_work_in_headless() -> Result<(), String> {
         let _lock = INSPECTOR_TEST_LOCK.lock().unwrap();
@@ -1906,6 +1944,7 @@ mod tests {
         })
         .expect("headless inspector panel should start");
 
+        app.wait_for("已检测到设备数量: 1")?;
         app.wait_for("抓取布局树")?;
         app.wait_for("设备截屏画布")?;
         app.press("抓取布局树")?;

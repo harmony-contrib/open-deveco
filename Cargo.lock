@@ -7997,6 +7997,7 @@ dependencies = [
 name = "open-deveco-dap"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "log",
  "open-deveco-core",
  "serde_json",
@@ -8264,9 +8265,15 @@ dependencies = [
 name = "open-deveco-test"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "json5 1.3.8",
  "libc",
  "open-deveco-core",
+ "oxc_allocator 0.159.0",
+ "oxc_ast 0.159.0",
+ "oxc_parser 0.159.0",
+ "oxc_sourcemap",
+ "oxc_span 0.159.0",
  "roxmltree",
  "serde_json",
  "tempfile",

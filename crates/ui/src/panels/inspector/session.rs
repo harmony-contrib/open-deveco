@@ -39,14 +39,7 @@ impl Frame {
 }
 
 pub(super) fn device() -> String {
-    store::selected_device_id()
-        .or_else(|| {
-            store::devices()
-                .into_iter()
-                .find(|d| d.state == DeviceState::Online)
-                .map(|d| d.id)
-        })
-        .unwrap_or_default()
+    store::selected_online_device().unwrap_or_default()
 }
 
 pub(super) fn stop() {
@@ -61,11 +54,24 @@ pub(super) fn stop() {
 pub(super) fn start(live: bool) {
     stop();
     let id = device();
+    if id.is_empty() {
+        inspector_state().update(|s| {
+            s.device = None;
+            s.process = None;
+        });
+        fail(nsh_core::t!("panels.profiler_no_device"));
+        return;
+    }
     let service = app_services().device;
     let tools = store::current_toolchain();
     let inbox = Arc::new(Mutex::new(Inbox::default()));
-    let pid = inspector_state().with_untracked(|s| s.process.as_ref().map(|p| p.pid));
+    // A toolbar change can arrive before the next poll clears the old PID.
+    let mut pid = None;
     inspector_state().update(|s| {
+        if s.device.as_ref() != Some(&id) {
+            s.process = None;
+        }
+        pid = s.process.as_ref().map(|p| p.pid);
         s.busy = true;
         s.live = live && pid.is_some();
         s.offline = None;
@@ -203,8 +209,9 @@ pub(super) fn select_tree(s: &mut InspectorPanelState, render: bool) {
     s.selected_idx = index;
 }
 
-pub(super) fn select_process(p: DeviceProcessInfo) {
+pub(super) fn select_process(p: DeviceProcessInfo, id: String) {
     inspector_state().update(|s| {
+        s.device = Some(id);
         s.process = Some(p);
         s.snapshot = None;
         s.nodes.clear();
