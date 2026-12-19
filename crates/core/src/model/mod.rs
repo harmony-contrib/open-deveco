@@ -16,8 +16,8 @@ mod lsp;
 mod preview;
 mod project;
 pub use preview::{
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
-    PreviewRequest, PreviewTarget, PreviewUpdate,
+    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewPreset,
+    PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate,
 };
 
 pub use build::{

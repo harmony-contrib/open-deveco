@@ -201,6 +201,16 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    fn preview_presets(&self, _root: &Path) -> CoreResult<Vec<crate::PreviewPreset>> {
+        Ok(Vec::new())
+    }
+    fn save_preview_presets(
+        &self,
+        _root: &Path,
+        _presets: &[crate::PreviewPreset],
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("preview profiles"))
+    }
     fn load_keymap(&self) -> CoreResult<crate::KeymapSettings> {
         Ok(crate::KeymapSettings::default())
     }
@@ -898,6 +908,39 @@ pub trait PreviewService: Send + Sync {
     /// Queue an incremental build and replace the old session, even on a repeated path.
     fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
         self.start_preview(&request.entry_file)
+    }
+    fn reload_profiles(
+        &self,
+        mut request: PreviewRequest,
+        profiles: &[crate::PreviewDeviceProfile],
+        _mode: crate::PreviewReload,
+    ) -> CoreResult<()> {
+        let [profile] = profiles else {
+            return Err(crate::CoreError::NotImplemented(
+                "multiple preview profiles",
+            ));
+        };
+        request.target.profile = profile.clone();
+        self.reload_preview(request)
+    }
+    fn poll_profile(&self, index: usize) -> (PreviewState, PreviewUpdate) {
+        if index == 0 {
+            (self.state(), self.poll_preview())
+        } else {
+            (PreviewState::Stopped, PreviewUpdate::default())
+        }
+    }
+    fn send_profile_input(&self, index: usize, event: PreviewInputEvent) -> CoreResult<()> {
+        if index == 0 {
+            self.send_input(event)
+        } else {
+            Err(crate::CoreError::NotImplemented(
+                "multiple preview profiles",
+            ))
+        }
+    }
+    fn create_preview_mocks(&self, _root: &Path, _entry: &Path) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("preview mock generation"))
     }
     fn send_input(&self, _event: PreviewInputEvent) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("preview input"))

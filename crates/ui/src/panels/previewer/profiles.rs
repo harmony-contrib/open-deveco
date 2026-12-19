@@ -1,0 +1,641 @@
+//! Profile selection and per-device controls. Each slot owns its screen,
+//! hit-testing geometry and input route for the lifetime of the preview.
+use super::*;
+use crate::controls::{option_checkbox, primary_button, secondary_button};
+use nsh_base::{SliderValue, slider};
+
+pub(super) fn grid(panel: Panel, width: Signal<f32>, height: Signal<f32>) -> impl IntoElement {
+    dynamic(move || {
+        let count = panel.count.get();
+        let cols = count.min(2);
+        let rows = count.div_ceil(cols);
+        let cell = signal(0.);
+        let cell_width =
+            move || (width.get() / cols as f32).max(if count == 1 { 1. } else { 168. });
+        effect(move || {
+            cell.set((height.get() / rows as f32).max(if count == 1 { 1. } else { 200. }));
+            for i in 0..count {
+                panel.views[i].available.set(cell_width());
+            }
+        });
+        let mut list = view().flex_col().w(move || px(cell_width() * cols as f32));
+        for row in 0..rows {
+            let mut devices = view().flex_row().w_full().h(move || px(cell.get()));
+            for index in row * cols..((row + 1) * cols).min(count) {
+                let slot = panel.slot(index);
+                devices = devices.child(
+                    view()
+                        .w(move || px(cell_width()))
+                        .h_full()
+                        .min_h(px(0.))
+                        .flex_col()
+                        .child(when(
+                            move || index > 0 && !slot.error.get().is_empty(),
+                            move || error_banner(move || slot.error.get()),
+                        ))
+                        .child(
+                            when(
+                                move || slot.frame.with(Option::is_some),
+                                move || device_view(slot, cell),
+                            )
+                            .otherwise(move || {
+                                view().size_full().items_center().justify_center().child(
+                                    text(move || device_label(slot))
+                                        .text_color(|| theme().muted_foreground)
+                                        .text_size(px(12.)),
+                                )
+                            }),
+                        ),
+                );
+            }
+            list = list.child(devices);
+        }
+        scroll().horizontal().flex_1().w_full().min_h(px(0.)).child(
+            scroll()
+                .w(move || px(cell_width() * cols as f32))
+                .h_full()
+                .child(list),
+        )
+    })
+}
+
+pub(super) fn font_slider(panel: Panel) -> impl IntoElement {
+    let percent = signal(100.);
+    effect(move || percent.set(panel.target.with(|t| f64::from(t.profile.font_scale))));
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .w_full()
+        .child(
+            slider()
+                .min(85.)
+                .max(200.)
+                .step(5.)
+                .accessibility_label(tr("panels.preview_font"))
+                .value(move || SliderValue::Single(percent.get()))
+                .track_style(|s| s.h(px(24.)).flex_1().justify_center())
+                .indicator_style(|s| s.h(px(3.)).bg(|| theme().primary))
+                .thumb_style(|s| s.size(px(12.)).rounded(px(6.)).bg(|| theme().primary))
+                .on_change(move |v: &SliderValue| {
+                    if let SliderValue::Single(v) = v {
+                        percent.set(*v)
+                    }
+                })
+                .on_change_end(move |v: &SliderValue| {
+                    if let SliderValue::Single(v) = v {
+                        panel.profile(|p| p.font_scale = *v as u16)
+                    }
+                }),
+        )
+        .child(
+            text(move || format!("{:.2}×", percent.get() / 100.))
+                .text_size(px(11.))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+pub(super) fn create_mocks(panel: Panel) {
+    if let Some(source) = panel.source.get_untracked() {
+        match app_services()
+            .preview
+            .create_preview_mocks(&source.root, &source.entry)
+        {
+            Ok(path) => {
+                store::refresh_workspace_tree();
+                store::open_diagnostic_location(path, 1, 1);
+                if !panel.paused.get_untracked() {
+                    panel.launch(false);
+                }
+            }
+            Err(e) => {
+                panel.output.append(0, e.to_string());
+                panel.output.visible.set(true)
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Draft {
+    original: Option<String>,
+    fields: [String; 5],
+    device: PreviewDevice,
+    locale: String,
+    dark: bool,
+    error: String,
+}
+impl Draft {
+    fn new(p: Option<PreviewPreset>) -> Self {
+        let original = p.as_ref().map(|p| p.id.clone());
+        let preset = p.unwrap_or_else(|| PreviewPreset {
+            id: String::new(),
+            profile: PreviewDeviceProfile::default(),
+            corner_radius: None,
+        });
+        let v = preset.profile;
+        Self {
+            original,
+            fields: [
+                preset.id,
+                v.width.to_string(),
+                v.height.to_string(),
+                v.dpi.to_string(),
+                preset
+                    .corner_radius
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ],
+            device: v.device,
+            locale: v.locale,
+            dark: v.dark,
+            error: String::new(),
+        }
+    }
+    fn value(&self) -> Option<PreviewPreset> {
+        let [id, width, height, dpi, radius] = &self.fields;
+        let mut profile = PreviewDeviceProfile::new(self.device);
+        profile.width = width.trim().parse().ok()?;
+        profile.height = height.trim().parse().ok()?;
+        profile.landscape = profile.width > profile.height;
+        profile.dpi = dpi.trim().parse().ok()?;
+        profile.locale = self.locale.clone();
+        profile.dark = self.dark;
+        let corner_radius = if radius.trim().is_empty() {
+            None
+        } else {
+            Some(radius.trim().parse().ok()?)
+        };
+        if !profile.valid()
+            || id.trim().is_empty()
+            || id.len() > 96
+            || corner_radius.is_some_and(|r| r > profile.width.min(profile.height) / 2)
+        {
+            return None;
+        }
+        Some(PreviewPreset {
+            id: id.trim().into(),
+            profile,
+            corner_radius,
+        })
+    }
+}
+fn custom(panel: Panel, list: Vec<PreviewPreset>) -> bool {
+    match app_services()
+        .project
+        .save_preview_presets(&store::current_project_root(), &list)
+    {
+        Ok(()) => {
+            panel.custom.set(list);
+            true
+        }
+        Err(e) => {
+            panel.output.append(0, e.to_string());
+            panel.output.visible.set(true);
+            false
+        }
+    }
+}
+fn current(slot: Panel) -> PreviewPreset {
+    let v = slot.views[slot.index];
+    PreviewPreset {
+        id: v.name.get().unwrap_or_default(),
+        profile: v.target.get().profile,
+        corner_radius: v.radius.get(),
+    }
+}
+fn assign(slot: Panel, next: &PreviewPreset) {
+    let v = slot.views[slot.index];
+    v.name.set((!next.id.is_empty()).then(|| next.id.clone()));
+    v.radius.set(next.corner_radius);
+    v.target.update(|t| t.profile = next.profile.clone());
+}
+fn select(panel: Panel, item: &PreviewPreset) {
+    let n = panel.count.get_untracked();
+    let index = if panel.multi.get_untracked() { n } else { 0 };
+    if index >= panel.views.len() {
+        return;
+    }
+    assign(panel.slot(index), item);
+    if index > 0 {
+        panel.slot(index).clear();
+    }
+    panel.count.set(index + 1);
+    panel.manager.set(false);
+    panel.launch_mode(PreviewReload::Profiles);
+}
+fn remove(panel: Panel, index: usize) {
+    let n = panel.count.get_untracked();
+    if n <= 1 || index >= n {
+        return;
+    }
+    for i in index..n - 1 {
+        let next = current(panel.slot(i + 1));
+        assign(panel.slot(i), &next);
+    }
+    panel.slot(n - 1).clear();
+    panel.count.set(n - 1);
+    panel.active.set(0);
+    panel.launch_mode(PreviewReload::Profiles);
+}
+fn builtin(device: PreviewDevice) -> PreviewPreset {
+    PreviewPreset {
+        id: String::new(),
+        profile: PreviewDeviceProfile::new(device),
+        corner_radius: None,
+    }
+}
+fn toggle(panel: Panel, enabled: bool) {
+    panel.multi.set(enabled);
+    panel.active.set(0);
+    let main = current(panel);
+    let mut n = 1;
+    if enabled {
+        for device in [
+            PreviewDevice::Phone,
+            PreviewDevice::Unfolded,
+            PreviewDevice::Tablet,
+        ] {
+            if main.profile.device != device {
+                assign(panel.slot(n), &builtin(device));
+                n += 1;
+            }
+        }
+    }
+    panel.count.set(n);
+    for i in 1..panel.views.len() {
+        panel.slot(i).clear()
+    }
+    panel.launch_mode(PreviewReload::Profiles);
+}
+fn close(panel: Panel) {
+    panel.manager.set(false);
+    panel.draft.set(None);
+}
+fn submit(panel: Panel) {
+    let Some(draft) = panel.draft.get_untracked() else {
+        return;
+    };
+    let invalid = || {
+        panel.draft.update(|d| {
+            if let Some(d) = d {
+                d.error = tr("profiles.invalid")().to_string()
+            }
+        })
+    };
+    let Some(value) = draft.value() else {
+        invalid();
+        return;
+    };
+    let mut items = panel.custom.get_untracked();
+    if items
+        .iter()
+        .any(|i| i.id == value.id && Some(&i.id) != draft.original.as_ref())
+    {
+        invalid();
+        return;
+    }
+    if let Some(item) = items
+        .iter_mut()
+        .find(|i| Some(&i.id) == draft.original.as_ref())
+    {
+        *item = value.clone()
+    } else {
+        items.push(value.clone())
+    }
+    if !custom(panel, items) {
+        return;
+    }
+    panel.draft.set(None);
+    if let Some(old) = draft.original {
+        for i in 0..panel.count.get_untracked() {
+            if panel.views[i].name.get_untracked().as_deref() == Some(&old) {
+                assign(panel.slot(i), &value);
+                panel.launch_mode(PreviewReload::Profiles);
+                break;
+            }
+        }
+    }
+}
+fn label(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+fn row() -> View {
+    view()
+        .flex_row()
+        .w_full()
+        .items_center()
+        .gap_1()
+        .min_w(px(0.))
+}
+fn editor(panel: Panel) -> impl IntoElement {
+    let update = move |cb: &dyn Fn(&mut Draft)| {
+        panel.draft.update(|d| {
+            if let Some(d) = d {
+                cb(d)
+            }
+        })
+    };
+    let field = move |i: usize| {
+        text_field()
+            .h(px(30.))
+            .min_w(px(0.))
+            .flex_1()
+            .value(move || {
+                panel
+                    .draft
+                    .with(|d| d.as_ref().map(|v| v.fields[i].clone()).unwrap_or_default())
+            })
+            .on_change(move |s: &str| update(&|d| d.fields[i] = s.to_string()))
+            .on_submit(move |_: &str| submit(panel))
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1p5()
+        .child(label("profiles.id"))
+        .child(row().child(field(0).test_id("profiles.name").auto_focus(true)))
+        .child(label("profiles.device"))
+        .child(config_menu(
+            Lucide::Smartphone,
+            move || {
+                let kind = panel
+                    .draft
+                    .with(|d| d.as_ref().map(|d| d.device).unwrap_or_default());
+                tr(DEVICES.iter().find(|(d, _)| *d == kind).unwrap().1)()
+            },
+            || px(225.),
+            DEVICES
+                .iter()
+                .map(|&(kind, key)| {
+                    menu_action(tr(key), move || {
+                        update(&|d| {
+                            d.device = kind;
+                            let p = PreviewDeviceProfile::new(kind);
+                            d.fields[1] = p.width.to_string();
+                            d.fields[2] = p.height.to_string();
+                            d.fields[3] = p.dpi.to_string();
+                        })
+                    })
+                    .into_element()
+                })
+                .collect(),
+        ))
+        .child(label("profiles.resolution"))
+        .child(row().child(field(1)).child(text("×")).child(field(2)))
+        .child(label("panels.preview_locale"))
+        .child(config_menu(
+            Lucide::Languages,
+            move || {
+                panel.draft.with(|d| {
+                    d.as_ref()
+                        .map(|d| d.locale.clone())
+                        .unwrap_or_default()
+                        .into()
+                })
+            },
+            || px(210.),
+            [
+                "zh_CN", "zh_TW", "en_US", "ru_RU", "de_DE", "fr_FR", "ja_JP", "ko_KR",
+            ]
+            .into_iter()
+            .map(|locale| {
+                menu_action(locale, move || update(&|d| d.locale = locale.to_string()))
+                    .into_element()
+            })
+            .collect(),
+        ))
+        .child(option_checkbox(
+            "panels.preview_dark",
+            move || panel.draft.with(|d| d.as_ref().is_some_and(|d| d.dark)),
+            move |v| update(&|d| d.dark = v),
+        ))
+        .child(label("profiles.dpi"))
+        .child(row().child(field(3)))
+        .child(label("profiles.radius"))
+        .child(row().child(field(4)))
+        .child(
+            text(move || {
+                panel
+                    .draft
+                    .with(|d| d.as_ref().map(|v| v.error.clone()).unwrap_or_default())
+            })
+            .text_size(px(11.))
+            .text_color(|| theme().destructive),
+        )
+        .child(
+            row()
+                .justify_end()
+                .child(secondary_button(tr("modals.cancel"), move || {
+                    panel.draft.set(None)
+                }))
+                .child(primary_button(tr("profiles.ok"), move || submit(panel))),
+        )
+}
+
+fn list(panel: Panel) -> impl IntoElement {
+    dynamic(move || {
+        let n = panel.count.get();
+        let multi = panel.multi.get();
+        let mut content = view()
+            .w_full()
+            .flex_col()
+            .gap_1()
+            .child(option_checkbox(
+                "profiles.multi",
+                move || panel.multi.get(),
+                move |enabled| toggle(panel, enabled),
+            ))
+            .child(label("profiles.running"));
+        let mut active = vec![];
+        for i in 0..n {
+            let slot = panel.slot(i);
+            let preset = current(slot);
+            let mut line = row()
+                .child(lucide_icon(Lucide::Smartphone, 14., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(move || device_label(slot))
+                        .text_size(px(13.))
+                        .flex_1()
+                        .truncate()
+                        .text_color(|| theme().foreground),
+                );
+            if !preset.id.is_empty() {
+                let id = preset.id.clone();
+                line = line.child(icon_button(
+                    Lucide::Pencil,
+                    tr("profiles.edit"),
+                    || false,
+                    move || {
+                        let item = panel
+                            .custom
+                            .with_untracked(|items| items.iter().find(|v| v.id == id).cloned());
+                        panel.draft.set(Some(Draft::new(item)))
+                    },
+                ));
+            }
+            active.push(preset);
+            if n > 1 {
+                line = line.child(icon_button(
+                    Lucide::Minus,
+                    tr("profiles.remove"),
+                    || false,
+                    move || remove(panel, i),
+                ));
+            }
+            content = content.child(line.h(px(29.)));
+        }
+        content = content.child(label("profiles.available"));
+        let all = DEVICES
+            .iter()
+            .map(|&(d, _)| builtin(d))
+            .chain(panel.custom.get());
+        for preset in all {
+            if active.iter().any(|p| {
+                p.id == preset.id && (!p.id.is_empty() || p.profile.device == preset.profile.device)
+            }) {
+                continue;
+            }
+            let name: SharedString = if preset.id.is_empty() {
+                tr(DEVICES
+                    .iter()
+                    .find(|(d, _)| *d == preset.profile.device)
+                    .unwrap()
+                    .1)()
+            } else {
+                preset.id.clone().into()
+            };
+            let item = preset.clone();
+            let mut line = row().child(
+                button()
+                    .h(px(29.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .px_1()
+                    .disabled(move || multi && n == 4)
+                    .disabled_style(|s| s.opacity(0.45))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .on_press(move || select(panel, &item))
+                    .child(lucide_icon(Lucide::Smartphone, 14., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(name)
+                            .text_size(px(13.))
+                            .truncate()
+                            .text_color(|| theme().foreground),
+                    ),
+            );
+            if !preset.id.is_empty() {
+                let p = preset.clone();
+                line = line
+                    .child(icon_button(
+                        Lucide::Pencil,
+                        tr("profiles.edit"),
+                        || false,
+                        move || panel.draft.set(Some(Draft::new(Some(p.clone())))),
+                    ))
+                    .child(icon_button(
+                        Lucide::Trash,
+                        tr("profiles.delete"),
+                        || false,
+                        move || {
+                            let mut items = panel.custom.get_untracked();
+                            items.retain(|p| p.id != preset.id);
+                            custom(panel, items);
+                        },
+                    ));
+            }
+            content = content.child(line);
+        }
+        content.child(secondary_button(tr("profiles.new"), move || {
+            panel.draft.set(Some(Draft::new(None)))
+        }))
+    })
+}
+pub(super) fn manager(panel: Panel, room: Signal<f32>) -> impl IntoElement {
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| close(panel),
+    );
+    view()
+        .absolute()
+        .right(px(5.))
+        .top(px(74.))
+        .z_index(40)
+        .w(move || px((room.get() - 10.).clamp(140., 330.)))
+        .max_h(relative(0.8))
+        .flex_col()
+        .p_2()
+        .gap_2()
+        .rounded(px(6.))
+        .bg(|| theme().card)
+        .border_1()
+        .border_color(|| theme().border)
+        .child(
+            row()
+                .justify_between()
+                .child(
+                    text(move || {
+                        tr(
+                            match panel
+                                .draft
+                                .with(|d| d.as_ref().map(|v| v.original.is_some()))
+                            {
+                                Some(true) => "profiles.edit",
+                                Some(false) => "profiles.create",
+                                None => "profiles.title",
+                            },
+                        )()
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(|| theme().foreground),
+                )
+                .child(icon_button(
+                    Lucide::X,
+                    tr("tab_menu.close"),
+                    || false,
+                    move || close(panel),
+                )),
+        )
+        .child(
+            scroll().w_full().min_h(px(0.)).child(
+                when(
+                    move || panel.draft.with(Option::is_some),
+                    move || editor(panel),
+                )
+                .otherwise(move || list(panel)),
+            ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_size_rotation_and_bezel_are_validated() {
+        let mut draft = Draft::new(None);
+        assert!(draft.value().is_none());
+        draft.fields[0] = "Large display".into();
+        draft.fields[1] = "2000".into();
+        draft.fields[2] = "1000".into();
+        assert!(draft.value().unwrap().profile.landscape);
+        draft.fields[4] = "501".into();
+        assert!(draft.value().is_none());
+        draft.fields[4] = "400".into();
+        draft.fields[3] = "0".into();
+        assert!(draft.value().is_none());
+    }
+}

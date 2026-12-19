@@ -144,7 +144,7 @@
 
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
    - [x] 支持 SDK 预览进程、页面与组件、卡片、设备形态切换、输入回传、源码双向定位和保存增量重载。无匹配引擎时保留结构化预览。
-   - [ ] 保留运行时状态的快速更新、多设备同屏和独立字体缩放。
+   - [x] Stage 页面局部热更新、多设备同屏、自定义设备配置、独立字号、API Mock 和 PreviewerLog。
 2. **Profiler 深度采样与崩溃符号反解（`PLACEHOLDER-07` 深化）**：
    - [x] [Profiler](docs/module-profiler.md) 接入 Ark CDP 与 HDC，支持 CPU 火焰图、堆快照支配树及对比、PSS、帧与启动时间轴和整机网络速率。
    - [ ] 扩展 `rawheap` 与能耗分析。
