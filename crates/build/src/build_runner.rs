@@ -9,6 +9,7 @@ use crate::runner::resolve_executable;
 /// 构建与签名流水线运行器。
 #[derive(Default)]
 pub struct BuildRunner {
+    pub(super) cloud_cli: Option<PathBuf>,
     pub(super) remote: Option<Arc<dyn open_deveco_core::RemoteSigner>>,
     #[cfg(test)]
     pub(super) signing_dir: Option<PathBuf>,
@@ -55,17 +56,34 @@ fn resolve_tool(
         .map(str::trim)
         .filter(|v| !v.is_empty() && *v != tool && !names.contains(v))
     {
-        // Volta and similar shims dispatch on argv[0]. Keep the configured link name
-        // while resolving relative paths before the working directory changes.
-        return std::fs::metadata(path)
-            .and_then(|_| std::path::absolute(path))
-            .map_err(|e| {
-                CoreError::ProcessFailed(format!("configured {tool} executable {path}: {e}"))
-            });
+        let input = open_deveco_core::path::expand_user_input_path(path);
+        return open_deveco_core::path::resolve_executable(&input, dirs).ok_or_else(|| {
+            CoreError::ProcessFailed(format!("configured {tool} executable {path} was not found"))
+        });
     }
     resolve_executable(None, names, dirs).ok_or_else(|| {
         CoreError::ProcessFailed(format!(
             "{tool} not found. Install {tool} or configure its path in Toolchains"
         ))
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_the_selected_dispatcher_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("dispatcher");
+        std::fs::write(&target, b"").unwrap();
+        for name in ["arkdown", "other"] {
+            let alias = tmp.path().join(name);
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            let tools = ToolchainSettings {
+                arkdown_path: Some(format!("\"{}\"", alias.display())),
+                ..Default::default()
+            };
+            assert_eq!(BuildRunner::resolve_arkdown(&tools, &[]).unwrap(), alias);
+        }
+    }
 }

@@ -18,12 +18,20 @@ pub(super) enum Query {
     Annotations,
     GitRoots,
     GitStatus,
+    VisionPrimary,
+    VisionSplit,
+    LensesPrimary,
+    LensesSplit,
     InlayPrimary,
     InlaySplit,
     GitPrimary,
     GitSplit,
     Lint,
     Inspection,
+    Migration,
+    MigrationVersions,
+    MigrationProfile,
+    CodeLinter,
     FixDocument,
     Format,
     Completion,
@@ -34,6 +42,10 @@ pub(super) enum Query {
     References,
     Rename,
     Refactor,
+    Transform,
+    Hierarchy,
+    Api,
+    Documentation,
     Actions,
     Workspace,
     SearchText,
@@ -42,8 +54,10 @@ pub(super) enum Query {
 impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
+            Self::VisionPrimary | Self::VisionSplit => 120,
+            Self::LensesPrimary | Self::LensesSplit => 250,
             Self::Analysis | Self::Annotations => 90,
-            Self::Workspace => 70,
+            Self::Workspace | Self::Api => 70,
             Self::Inspection | Self::SearchText => 150,
             Self::InlayPrimary | Self::InlaySplit | Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,
@@ -58,6 +72,9 @@ impl Query {
 #[derive(Clone, Default)]
 pub(super) struct Ticket(Arc<AtomicBool>);
 impl Ticket {
+    pub(super) fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
     pub(super) fn cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }

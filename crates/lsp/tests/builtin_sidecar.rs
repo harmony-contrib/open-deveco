@@ -13,6 +13,9 @@ use open_deveco_lsp::{
 };
 use serde_json::{Value, json};
 
+#[path = "builtin_sidecar/vision.rs"]
+mod vision;
+
 #[derive(Default)]
 struct Host(RwLock<Arc<Catalog>>);
 
@@ -228,6 +231,7 @@ fn main() -> CoreResult<()> {
     assert_ne!(cpp["pid"], reloaded["pid"]);
     assert_eq!(reloaded["text"], edited);
     manager.close_document(&tsx)?;
+    vision::exercise(&manager, &root)?;
     settings.sdk_path = Some(sdk.to_string_lossy().into());
     manager.configure_workspace(&root, &settings);
     let reset = inspect(&manager, &ets, &edited)?;
@@ -329,6 +333,7 @@ fn server(arkts: bool) -> CoreResult<()> {
                 if arkts {
                     capabilities["diagnosticProvider"] = json!({});
                 }
+                vision::advertise(params, &mut capabilities, arkts);
                 json!({"capabilities":capabilities})
             }
             "textDocument/didOpen" => {
@@ -394,7 +399,10 @@ fn server(arkts: bool) -> CoreResult<()> {
             }]}),
             "shutdown" => Value::Null,
             "exit" => break,
-            _ => continue,
+            method => match vision::respond(method, params, &docs) {
+                Some(value) => value,
+                None => continue,
+            },
         };
         write_lsp_frame(
             &mut output,

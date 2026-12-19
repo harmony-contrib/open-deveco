@@ -37,6 +37,8 @@
 
 工作区激活时，桌面端将已获权的 `run.task`、`test.runner` 和 `vcs.action` 加入工具列表。Wasm 动作通过 `PluginService` 调用。本机动作只使用用户配置的路径、参数与工作区。测试和变更报告由宿主统一校验，再通过 `ToolResult::Report` 交给工作台。调试适配器支持 launch 和 attach，插件权限失效后结束对应会话。
 
+设置 `OPEN_DEVECO_AGC_CLI` 可选择实现[签名适配协议](module-build.md#调试签名适配协议)的本机程序。宿主仅加载显式指定的绝对路径。认证由外部程序完成，未配置时仍可使用本地签名。
+
 ## 3. 语法工作进程和原生语言服务
 
 `AppServices.syntax` 与 LSP 插件适配器共享[语法服务](module-syntax.md)。宿主在装配服务之前识别内部 `--syntax-worker` 参数，子进程只处理经过长度限制的语法请求。禁用、卸载或重新加载插件会清除对应缓存。`--headless` 显示内置语法数量。
@@ -76,3 +78,25 @@ python3 scripts/release/package.py
 - Linux x86_64 使用 `dpkg-deb`、AppImage 工具和固定版本的运行时。将[工作流](../.github/workflows/release.yml)中指定的两个 AppImage 文件放在 `RUNNER_TEMP` 指向的目录中并校验其摘要。便携包仍需要系统的图形库，AppImage 直接挂载还需要 FUSE。
 
 打包时从[语言服务构建脚本](../scripts/build-arkts-lsp.sh)输出目录读取宿主、语言服务和许可证。每个包附带根目录的 `LICENSE`、`README.md`、`locales/` 和 ArkTS 查询许可。使用 `python3 -m unittest discover -s scripts/release` 检查归档布局、清单完整性和安装器条目。将四个目标的产物汇集到 `dist/` 后可运行 `python3 scripts/release/checksums.py` 生成校验清单。
+
+## [MCP 服务端](module-mcp.md)
+
+桌面入口通过 `set_mcp_factory` 注入工作区级服务工厂。使用 `open-deveco --mcp-stdio <workspace>` 时宿主启动独立协议进程，跳过桌面窗口。
+
+## 云开发适配器
+
+桌面宿主从 `OPEN_DEVECO_AGC_CLI` 读取用户配置的绝对可执行文件路径。仅使用可信的外部程序，配置后重新启动 IDE。未配置时仍可生成端云工程并在本机运行 Node.js。远程操作及凭据保管约定见[构建服务](module-build.md#agc-云服务适配器)。
+
+## 预览调试装配
+
+宿主将同一份 `DapService` 注入 `ArkPreviewService::with_debugger` 和调试工具窗口。预览器管理进程生命周期，调试服务管理 Ark CDP 连接，两个功能模块通过 [core 契约](module-core.md) 协作。
+
+## IDE 更新、内存提醒与异常退出
+
+在「设置 → 外观与行为 → 系统设置 → 更新」选择正式版或预览版通道。自动检查默认关闭。启用后，桌面宿主首次打开窗口时查询 GitHub Releases，后续工程窗口复用同一宿主。手动检查可从「帮助 → 检查更新」或 macOS 应用菜单打开。设置页的手动检查使用当前草稿中的通道和 HTTP 代理，保存后才用于下次启动。
+
+检查使用最近一百条发布记录，跳过草稿和无法解析为语义版本的标签。正式版还排除预发布标记和带预发布后缀的版本。检查只展示版本和更新说明，下载按钮打开对应的发布页。忽略一个版本后，自动检查仍会提示之后的新版本。手动检查可以重新查看被忽略的版本。启动时网络不可用会记入本地日志。
+
+「系统设置」可启用状态栏内存显示并设置提醒阈值。桌面端读取当前进程的驻留内存，Windows 使用工作集。超过阈值时可关闭大型面板或重启 IDE。选择停用可关闭提醒。
+
+桌面进程的 panic hook 在日志目录写入经过筛选的报告。正常退出会清除已处理的 panic 标记。下次启动如发现遗留标记，会提示打开本地报告或预览问题草稿。打开 GitHub 草稿前先确认版本及平台信息，日志和报告由用户自行决定是否分享。

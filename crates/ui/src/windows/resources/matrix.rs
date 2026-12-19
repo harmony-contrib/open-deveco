@@ -36,11 +36,40 @@ struct EditCell {
 }
 
 fn state() -> Signal<MatrixState> {
-    global::<MatrixState>()
+    crate::projects::local::<MatrixState>()
 }
 
 fn editing_signal() -> Signal<Option<EditCell>> {
-    global::<Option<EditCell>>()
+    crate::projects::local::<Option<EditCell>>()
+}
+
+pub(super) fn reset_workspace() {
+    state().update(|s| {
+        *s = MatrixState {
+            generation: s.generation + 1,
+            ..Default::default()
+        }
+    });
+    editing_signal().set(None);
+}
+
+#[cfg(test)]
+pub(super) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))) {
+    visit(&mut |id| {
+        state().update(|s| s.filter = format!("filter-{id}"));
+        start_edit(&format!("title_{id}"), "en_US", None);
+    });
+    visit(&mut |id| {
+        let before = state().get_untracked();
+        assert_eq!(before.filter, format!("filter-{id}"));
+        assert_eq!(
+            editing_signal().get_untracked().unwrap().name,
+            format!("title_{id}")
+        );
+        reset_workspace();
+        assert_ne!(state().with_untracked(|s| s.generation), before.generation);
+        assert!(editing_signal().get_untracked().is_none());
+    });
 }
 
 pub(crate) fn is_open() -> bool {
@@ -147,35 +176,7 @@ fn save_edit() {
         value: edit.value.clone(),
     };
     let project = app_services().project;
-    let generation = state().with_untracked(|s| s.generation);
-    state().update(|s| {
-        s.busy = true;
-        s.message.clear();
-    });
-    crate::plugins::background_task(
-        move |_| {
-            project
-                .upsert_resource(&root, &request)
-                .map_err(|e| e.to_string())
-        },
-        move |result| {
-            if state().with_untracked(|s| s.generation) != generation {
-                return;
-            }
-            match result {
-                Ok(path) => {
-                    store::files_written(std::slice::from_ref(&path));
-                    editing_signal().set(None);
-                    state().update(|s| s.busy = false);
-                    reload();
-                }
-                Err(err) => state().update(|s| {
-                    s.busy = false;
-                    s.message = err;
-                }),
-            }
-        },
-    );
+    write_cell(Some(edit), move || project.upsert_resource(&root, &request));
 }
 
 fn delete_cell(row: &str, qualifier: &str, cell: &ResourceTableCell) {
@@ -192,34 +193,50 @@ fn delete_cell(row: &str, qualifier: &str, cell: &ResourceTableCell) {
         expected: cell.value.clone(),
     };
     let project = app_services().project;
-    let generation = state().with_untracked(|s| s.generation);
-    state().update(|s| {
-        s.busy = true;
-        s.message.clear();
-    });
-    crate::plugins::background_task(
-        move |_| {
-            project
-                .delete_resource(&root, &request)
-                .map_err(|e| e.to_string())
-        },
-        move |result| {
-            if state().with_untracked(|s| s.generation) != generation {
-                return;
-            }
-            match result {
-                Ok(path) => {
-                    store::files_written(std::slice::from_ref(&path));
-                    state().update(|s| s.busy = false);
-                    reload();
+    write_cell(None, move || project.delete_resource(&root, &request));
+}
+
+fn write_cell(
+    saved: Option<EditCell>,
+    write: impl FnOnce() -> open_deveco_core::CoreResult<PathBuf> + Send + 'static,
+) {
+    // Setting busy rebuilds every row, including the button's owner. Start
+    // the write on the originating project, so its completion sees the same
+    // table generation even after the row has been disposed.
+    crate::plugins::app_owner().run(|| {
+        let (busy, generation) = state().with_untracked(|s| (s.busy, s.generation));
+        if busy {
+            return;
+        }
+        state().update(|s| {
+            s.busy = true;
+            s.message.clear();
+        });
+        crate::plugins::background_task(
+            move |_| write().map_err(|e| e.to_string()),
+            move |result| {
+                if state().with_untracked(|s| s.generation) != generation {
+                    return;
                 }
-                Err(err) => state().update(|s| {
-                    s.busy = false;
-                    s.message = err;
-                }),
-            }
-        },
-    );
+                match result {
+                    Ok(path) => {
+                        store::files_written(std::slice::from_ref(&path));
+                        if saved.is_some()
+                            && editing_signal().with_untracked(|draft| *draft == saved)
+                        {
+                            editing_signal().set(None);
+                        }
+                        state().update(|s| s.busy = false);
+                        reload();
+                    }
+                    Err(err) => state().update(|s| {
+                        s.busy = false;
+                        s.message = err;
+                    }),
+                }
+            },
+        );
+    });
 }
 
 pub(crate) fn window() -> impl IntoElement {
@@ -682,6 +699,7 @@ mod headless_tests {
                 modules: Vec::new(),
                 products: Vec::new(),
                 build_modes: Vec::new(),
+                arkui_x: None,
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
@@ -764,6 +782,16 @@ mod headless_tests {
             ))
         }
         fn resource_table(&self, root: &Path, dir: &Path, kind: &str) -> CoreResult<ResourceTable> {
+            let mut rows = self.rows.clone();
+            for edit in self.writes.lock().unwrap().iter() {
+                if let Some(cell) = rows
+                    .iter_mut()
+                    .find(|row| row.name == edit.name)
+                    .and_then(|row| row.cells.iter_mut().find(|c| c.qualifier == edit.qualifier))
+                {
+                    cell.value = Some(edit.value.clone());
+                }
+            }
             Ok(ResourceTable {
                 directory: if dir.as_os_str().is_empty() {
                     root.join("entry/src/main/resources")
@@ -772,7 +800,7 @@ mod headless_tests {
                 },
                 kind: kind.to_owned(),
                 qualifiers: vec!["base".into(), "zh_CN".into(), "en_US".into()],
-                rows: self.rows.clone(),
+                rows,
             })
         }
         fn read_media_preview(&self, _: &Path, _: &Path) -> CoreResult<MediaPreview> {
@@ -961,6 +989,7 @@ mod headless_tests {
 
     #[component]
     fn TableHarness() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         crate::plugins::initialize();
@@ -1050,19 +1079,24 @@ mod headless_tests {
 
         // Edit missing en_US cell via button and save.
         app.press("缺少翻译")?;
-        app.type_text("id:resource-table.edit:title:en_US", "Title")?;
+        app.type_text("id:resource-table.edit:title:en_US", "US title")?;
         app.press("id:resource-table.save:title:en_US")?;
-        app.wait_for("Title")?;
+        // The base-language Title is visible even before a write completes.
+        app.wait_for_gone(
+            "id:resource-table.edit:title:en_US",
+            std::time::Duration::from_secs(3),
+        )?;
+        app.wait_for("US title")?;
         {
             let edits = writes.lock().unwrap();
             let last = edits.last().expect("save should call upsert_resource");
             assert_eq!(last.qualifier, "en_US");
             assert_eq!(last.kind, "string");
             assert_eq!(last.name, "title");
-            assert_eq!(last.value, "Title");
+            assert_eq!(last.value, "US title");
         }
         // Close the window so the shared open state does not leak to later tests.
-        app.press_window_close("open-deveco-resource-table")?;
+        app.press_window_close("open-deveco-resource-table-8")?;
         Ok(())
     }
 }

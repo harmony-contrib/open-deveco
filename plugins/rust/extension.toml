@@ -14,4 +14,4 @@ name = "rust-analyzer"
 targets = ["rust"]
 priority = 0
 adapter = "rust-analyzer"
-methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "implementation", "references", "rename", "codeAction", "inlayHint", "documentHighlight", "codeLens", "linkedEditingRange", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]

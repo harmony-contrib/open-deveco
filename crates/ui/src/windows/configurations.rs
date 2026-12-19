@@ -1,7 +1,7 @@
 //! Project-owned Run/Debug Configurations dialog.
 mod pages;
 
-use nsh_base::{button, theme, title_bar};
+use nsh_base::{button, theme};
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{BuildTarget, Deployment};
 
@@ -41,27 +41,16 @@ fn content() -> impl IntoElement {
         .min_h(px(0.))
         .bg(|| theme().sidebar)
         .text_color(|| theme().foreground)
-        .child({
-            let area = computed(nsh_core::element::desktop::title_bar);
-            title_bar()
-                .w_full()
-                .h(px(30.))
-                .items_center()
-                .justify_center()
-                .child(
-                    view()
-                        .flex_1()
-                        .pl(move || area.get().right)
-                        .pr(move || area.get().left)
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            text(tr("run_config.title"))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(13.)),
-                        ),
-                )
-        })
+        .child(
+            crate::controls::viewport::title_bar(34.).child(
+                crate::controls::viewport::centered_title().child(
+                    text(tr("run_config.title"))
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.)),
+                ),
+            ),
+        )
         .child(view().w_full().h(px(1.)).bg(|| theme().border))
         .child(
             view()

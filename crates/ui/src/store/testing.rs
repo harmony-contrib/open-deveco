@@ -150,6 +150,99 @@ pub(crate) fn run_coverage() {
     }
 }
 
+pub(crate) fn cover(id: TestId) {
+    start(None, vec![id], Mode::Coverage)
+}
+
+pub(crate) fn can_export() -> bool {
+    !running()
+        && tree().with(|s| {
+            !s.results.is_empty() && s.results.values().all(|r| r.status != TestStatus::Running)
+        })
+}
+pub(crate) fn export(format: open_deveco_core::TestReportFormat) {
+    if !can_export() {
+        return;
+    }
+    let service = app_services().tests;
+    let project = state().with_untracked(|s| s.project.clone());
+    let root = project.root.clone();
+    let results = tree().with_untracked(|s| s.results.values().cloned().collect::<Vec<_>>());
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .export_report(&project, &results, format)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if super::current_project_root() != root {
+                return;
+            }
+            match result {
+                Ok(path) => {
+                    super::set_status_custom(path.display().to_string());
+                    drop(nsh_core::element::open_path(&path));
+                }
+                Err(e) => tree().update(|t| t.error = e),
+            }
+        },
+    );
+}
+pub(crate) fn can_generate() -> bool {
+    !super::build_busy()
+        && !super::debug_active()
+        && state().with(|s| {
+            s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|file| {
+                    file.path.ends_with(".ets")
+                        && s.project
+                            .modules
+                            .iter()
+                            .any(|module| file.full_path.starts_with(module.root.join("src/main")))
+                })
+        })
+}
+pub(crate) fn generate_current(kind: TestKind, mock: bool) {
+    if can_generate()
+        && let Some(file) = super::active_file_index().and_then(super::plugin_file)
+    {
+        generate(file.full_path, super::editor_cursor_pos().0, kind, mock)
+    }
+}
+pub(crate) fn generate(path: std::path::PathBuf, line: u32, kind: TestKind, mock: bool) {
+    if super::build_busy() || super::debug_active() {
+        return;
+    }
+    if super::has_dirty_path(|p| p == path || p.ends_with("List.test.ets")) {
+        super::set_status_custom(nsh_core::t!("testing.save"));
+        return;
+    }
+    let service = app_services().tests;
+    let project = state().with_untracked(|s| s.project.clone());
+    let root = project.root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .create_test(&project, &path, line, kind, mock)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if super::current_project_root() != root {
+                return;
+            }
+            match result {
+                Ok(file) => {
+                    super::files_written(&[file.with_file_name("List.test.ets"), file.clone()]);
+                    super::open_tab_by_path(&file);
+                    refresh();
+                }
+                Err(e) => super::set_status_custom(e),
+            }
+        },
+    );
+}
+
 pub(crate) fn rerun_failed() {
     let targets = tree().with_untracked(|t| {
         t.results
@@ -221,7 +314,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
             if let Some((module, kind)) = &req.group {
                 return *module != id.module || *kind != id.kind;
             }
-            if req.coverage {
+            if req.coverage && req.targets.is_empty() {
                 return id.kind != TestKind::LocalTest;
             }
             !req.targets.is_empty()

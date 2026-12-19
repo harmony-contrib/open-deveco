@@ -403,6 +403,7 @@ pub(super) fn review(plan: &vcs::Preview, error: Option<String>) -> AnyElement {
         Operation::Fetch => "vcs.fetch",
         Operation::Push => "vcs.push",
         Operation::Pull => "vcs.pull",
+        Operation::Workflow(ref flow) => workflows::title(flow),
         _ => "vcs.status",
     };
     let summary = &plan.detail;
@@ -424,7 +425,30 @@ pub(super) fn review(plan: &vcs::Preview, error: Option<String>) -> AnyElement {
     if let Some(message) = error {
         form = form.child(note(SharedString::from(message)));
     }
-    form.child(primary_button(tr("vcs.confirm"), confirm))
+    let (warnings, reviewed) =
+        crate::projects::local::<Window>().with(|w| (w.warnings.clone(), w.reviewed));
+    let label = if warnings.is_empty() {
+        "vcs.confirm"
+    } else {
+        form = form
+            .child(
+                text(tr("vcs.check_errors"))
+                    .text_color(|| theme().destructive)
+                    .text_size(px(12.)),
+            )
+            .child(
+                scroll()
+                    .w_full()
+                    .max_h(px(130.))
+                    .child(code(&warnings.join("\n"))),
+            );
+        if reviewed {
+            "vcs.commit_anyway"
+        } else {
+            "vcs.review_errors"
+        }
+    };
+    form.child(primary_button(tr(label), confirm))
         .child(secondary_button(
             tr(back_label(Some(&plan.operation))),
             back,
@@ -463,9 +487,9 @@ pub(crate) fn toolbar() -> AnyElement {
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
         }
-        bar.child(icon_button(
+        bar.child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();
@@ -514,16 +538,11 @@ pub(super) fn render(w: Window) -> AnyElement {
     }
     if !native {
         shell = shell.child(tabs);
-    } else if store::git::merging() && !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
-        shell = shell.child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .p_1()
-                .child(note(tr("vcs.merging")))
-                .child(action("vcs.abort", Operation::AbortMerge)),
-        );
+    } else if !matches!(w.result.as_deref(), Some(Response::Preview(_))) {
+        shell = shell.child(workflows::tabs(&w));
+        if let Some(state) = store::git::progress() {
+            shell = shell.child(workflows::banner(state));
+        }
     }
     if native
         && w.changes.iter().any(|c| c.status == ChangeKind::Conflicted)
@@ -561,6 +580,9 @@ pub(super) fn render(w: Window) -> AnyElement {
                 .size_full()
                 .child(view().w_full().p_2().child(body(provider, data, w.page)))
                 .into_element(),
+            Some(Response::Snapshot(vcs::Snapshot::Changes(items))) => {
+                workflows::saved(w.saved_shelf, items)
+            }
             _ => tree::changes(&w, provider),
         }
     };

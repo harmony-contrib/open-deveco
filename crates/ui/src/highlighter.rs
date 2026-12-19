@@ -56,6 +56,14 @@ static JSON5_LANGUAGE: EditorLanguage = EditorLanguage::new("JSON5")
     .block_comment("/*", "*/")
     .tab_size(2);
 
+static HML_LANGUAGE: EditorLanguage = EditorLanguage::new("HML")
+    .extensions(&["hml"])
+    .block_comment("<!--", "-->")
+    .brackets(&[('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')])
+    .auto_close(&[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')])
+    .word_chars("-$")
+    .tab_size(2);
+
 static CANGJIE_LANGUAGE: EditorLanguage = EditorLanguage::new("Cangjie")
     .extensions(&["cj"])
     .line_comment("//")
@@ -63,6 +71,16 @@ static CANGJIE_LANGUAGE: EditorLanguage = EditorLanguage::new("Cangjie")
     .brackets(&[('(', ')'), ('[', ']'), ('{', '}')])
     .word_chars("@")
     .tab_size(4);
+static IDL_LANGUAGE: EditorLanguage = EditorLanguage::new("IDL")
+    .aliases(&["idl"])
+    .extensions(&["idl"])
+    .line_comment("//")
+    .block_comment("/*", "*/");
+static TAIHE_LANGUAGE: EditorLanguage = EditorLanguage::new("Taihe")
+    .aliases(&["taihe"])
+    .extensions(&["taihe"])
+    .line_comment("//")
+    .block_comment("/*", "*/");
 static CMAKE_LANGUAGE: EditorLanguage = EditorLanguage::new("CMake")
     .extensions(&["cmake"])
     .line_comment("#")
@@ -72,8 +90,11 @@ static CMAKE_LANGUAGE: EditorLanguage = EditorLanguage::new("CMake")
 pub(crate) fn register_ide_languages() {
     register_language(&CANGJIE_LANGUAGE);
     register_language(&CMAKE_LANGUAGE);
+    register_language(&IDL_LANGUAGE);
+    register_language(&TAIHE_LANGUAGE);
     register_language(&ARKTS_LANGUAGE);
     register_language(&JSON5_LANGUAGE);
+    register_language(&HML_LANGUAGE);
     Overlay::initialize();
     register_plugin_languages(&app_services().plugins.catalog());
 }

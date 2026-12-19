@@ -8,7 +8,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use open_deveco_core::{MediaKind, MediaPreview};
 
-use crate::controls::secondary_icon_button;
+use crate::controls::icon_button;
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::services::app_services;
@@ -36,31 +36,87 @@ impl MediaZoom {
 #[derive(Clone)]
 struct LoadedMedia {
     path: PathBuf,
-    preview: Result<MediaPreview, String>,
+    preview: Result<std::sync::Arc<MediaPreview>, String>,
 }
 
 #[derive(Clone, Default)]
-struct MediaState {
+struct MediaState<const SPLIT: bool> {
     loaded: Option<LoadedMedia>,
     pending: Option<PathBuf>,
     zoom: MediaZoom,
+    generation: u64,
 }
 
-fn state() -> Signal<MediaState> {
-    global::<MediaState>()
+fn state<const SPLIT: bool>() -> Signal<MediaState<SPLIT>> {
+    crate::projects::local::<MediaState<SPLIT>>()
 }
 
-pub(crate) fn zoom() -> MediaZoom {
-    state().with(|s| s.zoom)
+pub(crate) fn reset_workspace() {
+    reset::<false>();
+    reset::<true>();
 }
 
-pub(crate) fn set_zoom(next: MediaZoom) {
-    state().update(|s| s.zoom = next);
+fn reset<const SPLIT: bool>() {
+    state::<SPLIT>().update(|s| {
+        *s = MediaState {
+            generation: s.generation + 1,
+            ..Default::default()
+        }
+    });
 }
 
-fn ensure_loaded(path: &Path) {
+fn request_current<const SPLIT: bool>(path: &Path, generation: u64) -> bool {
+    state::<SPLIT>()
+        .with_untracked(|s| s.generation == generation && s.pending.as_deref() == Some(path))
+}
+
+#[cfg(test)]
+pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))) {
+    let mode = |id| {
+        if id == 0 {
+            MediaZoom::Double
+        } else {
+            MediaZoom::Actual
+        }
+    };
+    let file = Path::new("logo.png");
+    visit(&mut |id| {
+        set_zoom::<false>(mode(id));
+        set_zoom::<true>(mode(1 - id));
+        state::<false>().update(|s| s.pending = Some(file.into()));
+    });
+    visit(&mut |id| {
+        assert_eq!(zoom::<false>(), mode(id));
+        assert_eq!(zoom::<true>(), mode(1 - id));
+        let generation = state::<false>().with_untracked(|s| s.generation);
+        assert!(request_current::<false>(file, generation));
+        reset_workspace();
+        state::<false>().update(|s| s.pending = Some(file.into()));
+        assert!(!request_current::<false>(file, generation));
+        assert_eq!(zoom::<false>(), MediaZoom::Fit);
+        assert_eq!(zoom::<true>(), MediaZoom::Fit);
+        reset_workspace();
+    });
+}
+
+pub(crate) fn zoom<const SPLIT: bool>() -> MediaZoom {
+    state::<SPLIT>().with(|s| s.zoom)
+}
+
+pub(crate) fn set_zoom<const SPLIT: bool>(next: MediaZoom) {
+    state::<SPLIT>().update(|s| s.zoom = next);
+}
+
+fn media_root(folders: Vec<PathBuf>, path: &Path) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .filter(|folder| path.starts_with(folder))
+        .max_by_key(|folder| folder.components().count())
+}
+
+fn ensure_loaded<const SPLIT: bool>(path: &Path) {
     let requested = path.to_path_buf();
-    let should_load = state().with_untracked(|s| {
+    let should_load = state::<SPLIT>().with_untracked(|s| {
         !s.loaded
             .as_ref()
             .is_some_and(|loaded| loaded.path == requested)
@@ -69,8 +125,17 @@ fn ensure_loaded(path: &Path) {
     if !should_load {
         return;
     }
-    state().update(|s| s.pending = Some(requested.clone()));
-    let root = store::current_project_root();
+    state::<SPLIT>().update(|s| {
+        s.generation += 1;
+        // A rapid switch back to the previous image must supersede this request too.
+        s.loaded = None;
+        s.pending = Some(requested.clone());
+    });
+    let generation = state::<SPLIT>().with_untracked(|s| s.generation);
+    // A second workspace folder may own the file. Only supply roots from
+    // this window; the project service checks the canonical path again.
+    let root = media_root(untracked(store::workspace_folders), path)
+        .unwrap_or_else(|| untracked(store::current_project_root));
     let project = app_services().project;
     let target = requested.clone();
     crate::plugins::background_task(
@@ -80,23 +145,22 @@ fn ensure_loaded(path: &Path) {
                 .map_err(|e| e.to_string())
         },
         move |result| {
-            let current = state().with_untracked(|s| s.pending.as_ref() == Some(&requested));
-            if !current {
+            if !request_current::<SPLIT>(&requested, generation) {
                 return;
             }
-            state().update(|s| {
+            state::<SPLIT>().update(|s| {
                 s.pending = None;
                 s.loaded = Some(LoadedMedia {
                     path: requested,
-                    preview: result,
+                    preview: result.map(std::sync::Arc::new),
                 });
             });
         },
     );
 }
 
-fn current_preview() -> Option<LoadedMedia> {
-    state().with(|s| s.loaded.clone())
+fn current_preview<const SPLIT: bool>() -> Option<LoadedMedia> {
+    state::<SPLIT>().with(|s| s.loaded.clone())
 }
 
 fn checkerboard(width: f32, height: f32) -> impl IntoElement {
@@ -139,7 +203,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn toolbar(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
+fn toolbar<const SPLIT: bool>(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
     let (kind_label, info) = match &loaded.preview {
         Ok(p) => {
             let kind = if p.kind == MediaKind::Svg {
@@ -154,23 +218,28 @@ fn toolbar(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
         }
         Err(_) => ("media.kind_image", String::new()),
     };
+    let room = signal(350f32);
     view()
         .w_full()
         .min_w(px(0.0))
         .h(px(34.0))
-        .px_2p5()
+        .flex_shrink(0.)
+        .px_1p5()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap_2()
+        .gap_1p5()
         .border_b_1()
         .border_color(|| theme().border)
         .bg(|| theme().card)
+        .on_layout(move |b: &Bounds<Points>| room.set(b.size.width.0))
         .child(
             view()
+                .flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
                 .flex_row()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .child(
                     text(tr(kind_label))
                         .text_size(px(12.0))
@@ -179,59 +248,98 @@ fn toolbar(loaded: &LoadedMedia, fit: Signal<f32>) -> impl IntoElement {
                 )
                 .child(
                     text(SharedString::from(info))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
                         .text_size(px(11.5))
                         .text_color(|| theme().muted_foreground),
                 ),
         )
         .child(
             view()
+                .flex_shrink(0.)
                 .flex_row()
                 .items_center()
                 .gap_1()
                 .child(
-                    secondary_icon_button(Lucide::Maximize, tr("media.fit"), move || {
-                        set_zoom(MediaZoom::Fit)
-                    })
-                    .test_id("media.fit"),
+                    icon_button(
+                        Lucide::Maximize,
+                        tr("media.fit"),
+                        || zoom::<SPLIT>() == MediaZoom::Fit,
+                        || set_zoom::<SPLIT>(MediaZoom::Fit),
+                    )
+                    .test_id(if SPLIT {
+                        "media.split.fit"
+                    } else {
+                        "media.fit"
+                    }),
                 )
                 .child(
-                    secondary_icon_button(Lucide::Scan, tr("media.actual"), move || {
-                        set_zoom(MediaZoom::Actual)
-                    })
-                    .test_id("media.actual"),
+                    icon_button(
+                        Lucide::Scan,
+                        tr("media.actual"),
+                        || zoom::<SPLIT>() == MediaZoom::Actual,
+                        || set_zoom::<SPLIT>(MediaZoom::Actual),
+                    )
+                    .test_id(if SPLIT {
+                        "media.split.actual"
+                    } else {
+                        "media.actual"
+                    }),
                 )
                 .child(
-                    secondary_icon_button(Lucide::ZoomIn, tr("media.double"), move || {
-                        set_zoom(MediaZoom::Double)
-                    })
-                    .test_id("media.double"),
+                    icon_button(
+                        Lucide::ZoomIn,
+                        tr("media.double"),
+                        || zoom::<SPLIT>() == MediaZoom::Double,
+                        || set_zoom::<SPLIT>(MediaZoom::Double),
+                    )
+                    .test_id(if SPLIT {
+                        "media.split.double"
+                    } else {
+                        "media.double"
+                    }),
                 )
-                .child(
-                    view()
-                        .h(px(20.0))
-                        .px_1p5()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .bg(|| theme().muted)
-                        .child(
-                            text(move || SharedString::from(format!("{:.0}%", fit.get() * 100.0)))
+                .child(when(
+                    move || room.get() >= 200.,
+                    move || {
+                        view()
+                            .h(px(20.0))
+                            .px_1p5()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .bg(|| theme().muted)
+                            .child(
+                                text(move || {
+                                    SharedString::from(format!(
+                                        "{:.0}%",
+                                        zoom::<SPLIT>().scale(fit.get()) * 100.0
+                                    ))
+                                })
                                 .text_size(px(11.0))
                                 .text_color(|| theme().muted_foreground),
-                        ),
-                ),
+                            )
+                    },
+                )),
         )
 }
 
 /// Render the media preview for a raster or SVG path.
 pub fn media_preview_view(path: &Path) -> impl IntoElement {
+    preview::<false>(path)
+}
+
+pub(super) fn preview<const SPLIT: bool>(path: &Path) -> impl IntoElement {
     let requested = path.to_path_buf();
     let load_path = path.to_path_buf();
     // Trigger the async load from an effect so rendering stays a pure read.
-    effect(move || ensure_loaded(&load_path));
+    effect(move || ensure_loaded::<SPLIT>(&load_path));
     let fit = signal(1.0f32);
+    let viewport = signal((0f32, 0f32));
     dynamic(move || {
-        let Some(loaded) = current_preview().filter(|loaded| loaded.path == requested) else {
+        let Some(loaded) = current_preview::<SPLIT>().filter(|loaded| loaded.path == requested)
+        else {
             return view()
                 .w_full()
                 .h_full()
@@ -247,7 +355,7 @@ pub fn media_preview_view(path: &Path) -> impl IntoElement {
                     .w_full()
                     .h_full()
                     .flex_col()
-                    .child(toolbar(&loaded, fit))
+                    .child(toolbar::<SPLIT>(&loaded, fit))
                     .child(
                         view()
                             .flex_1()
@@ -266,7 +374,7 @@ pub fn media_preview_view(path: &Path) -> impl IntoElement {
         };
         let base_w = preview.width.max(1) as f32;
         let base_h = preview.height.max(1) as f32;
-        let scale = zoom().scale(fit.get());
+        let scale = zoom::<SPLIT>().scale(fit.get());
         let width = base_w * scale;
         let height = base_h * scale;
         let image_view = match preview.kind {
@@ -290,7 +398,7 @@ pub fn media_preview_view(path: &Path) -> impl IntoElement {
             .min_w(px(0.0))
             .min_h(px(0.0))
             .flex_col()
-            .child(toolbar(&loaded, fit))
+            .child(toolbar::<SPLIT>(&loaded, fit))
             .child(
                 scroll()
                     .flex_1()
@@ -298,29 +406,44 @@ pub fn media_preview_view(path: &Path) -> impl IntoElement {
                     .min_w(px(0.0))
                     .min_h(px(0.0))
                     .on_layout(move |bounds: &Bounds<Points>| {
+                        viewport.set((bounds.size.width.0, bounds.size.height.0));
                         let avail_w = (bounds.size.width.0 - 48.0).max(40.0);
                         let avail_h = (bounds.size.height.0 - 48.0).max(40.0);
-                        let fit_scale = (avail_w / base_w).min(avail_h / base_h).clamp(0.05, 4.0);
+                        let fit_scale = (avail_w / base_w).min(avail_h / base_h).min(4.0);
                         if (fit.get_untracked() - fit_scale).abs() > 0.001 {
                             fit.set(fit_scale);
                         }
                     })
                     .child(
-                        view()
+                        scroll()
+                            .horizontal()
                             .w_full()
-                            .min_h(px(320.0))
-                            .p_3()
-                            .items_center()
-                            .justify_center()
+                            .h(move || px(viewport.get().1.max(height + 24.)))
+                            .flex_shrink(0.)
                             .child(
                                 view()
-                                    .relative()
-                                    .w(px(width))
-                                    .h(px(height))
-                                    .rounded(px(4.0))
-                                    .overflow_hidden()
-                                    .child(checkerboard(width, height))
-                                    .child(view().absolute().left_0().top_0().child(image_view)),
+                                    .w(move || px(viewport.get().0.max(width + 24.)))
+                                    .h_full()
+                                    .flex_shrink(0.)
+                                    .p_3()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        view()
+                                            .relative()
+                                            .w(px(width))
+                                            .h(px(height))
+                                            .rounded(px(4.0))
+                                            .overflow_hidden()
+                                            .child(checkerboard(width, height))
+                                            .child(
+                                                view()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .top_0()
+                                                    .child(image_view),
+                                            ),
+                                    ),
                             ),
                     ),
             )
@@ -346,6 +469,25 @@ mod tests {
     use super::*;
     use crate::i18n::LanguageOption;
     use crate::services::set_app_services;
+
+    #[test]
+    fn media_uses_the_nearest_root_in_this_window_only() {
+        let folders = vec!["first".into(), "second/icons".into(), "second".into()];
+        let icon = Path::new("second/icons/image.png");
+        assert_eq!(
+            media_root(folders.clone(), icon),
+            Some("second/icons".into())
+        );
+        assert_eq!(
+            media_root(folders.clone(), Path::new("second/logo.svg")),
+            Some("second".into())
+        );
+        assert_eq!(
+            media_root(folders, Path::new("second-copy/image.png")),
+            None
+        );
+        assert_eq!(media_root(vec!["first".into()], icon), None);
+    }
 
     struct MockMedia {
         preview: Result<MediaPreview, String>,
@@ -379,6 +521,7 @@ mod tests {
                 modules: Vec::new(),
                 products: Vec::new(),
                 build_modes: Vec::new(),
+                arkui_x: None,
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
@@ -563,6 +706,39 @@ mod tests {
         app.press("id:media.actual")?;
         app.wait_for("id:media.double")?;
         Ok(())
+    }
+
+    #[component]
+    fn SplitHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::plugins::initialize();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/app-icon.png");
+        store::open_diagnostic_location(path.clone(), 1, 1);
+        store::split_tab(
+            store::active_file_index().unwrap(),
+            store::SplitDirection::Down,
+        );
+        view()
+            .w(px(900.))
+            .h(px(560.))
+            .flex_col()
+            .child(view().w_full().h(px(270.)).child(media_preview_view(&path)))
+            .child(super::super::pane::split_editor_view())
+    }
+
+    #[test]
+    fn split_and_primary_show_independent_zoom_controls() -> Result<(), String> {
+        let _restore = install(Ok(rgb_preview()));
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SplitHarness>());
+        config.viewport = Size::new(Points(900.), Points(560.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:media.actual")?;
+        app.wait_for("id:media.split.double")?;
+        app.press("id:media.actual")?;
+        app.press("id:media.split.double")?;
+        app.wait_for("100%")?;
+        app.wait_for("200%")
     }
 
     #[component]

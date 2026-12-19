@@ -13,7 +13,7 @@ use std::{
 fn invalid(s: impl ToString) -> CoreError {
     CoreError::InvalidInput(s.to_string())
 }
-fn native_file(path: &Path) -> bool {
+pub(super) fn native_file(path: &Path) -> bool {
     !matches!(
         path.extension()
             .and_then(|s| s.to_str())
@@ -65,14 +65,68 @@ impl Drop for Forward {
     }
 }
 
+/// Some ArkTS adapters expose stackTrace for a thread stopped externally
+/// by LLDB without sending a second stopped event. Never pause the runtime
+/// or publish a synthetic stop into its live event stream.
+struct CallerStack {
+    key: (u64, u64, i64),
+    session: Arc<ManagedDebugSession>,
+}
+impl CallerStack {
+    fn load(
+        key: (u64, u64, i64),
+        client: &Arc<crate::dap_client::DapClient>,
+        ark: &Snapshot,
+    ) -> Self {
+        use crate::manager::TransportHandle;
+        let client = Arc::clone(client);
+        let snapshot = Arc::new(std::sync::Mutex::new(ark.clone()));
+        let session = Arc::new(ManagedDebugSession {
+            transport: TransportHandle::Dap(Arc::clone(&client)),
+            snapshot: Arc::clone(&snapshot),
+        });
+        let thread_id = key.2;
+        std::thread::spawn(move || {
+            let mut frames = match client.stack_trace(thread_id) {
+                Ok(frames) if frames.is_empty() => return,
+                Ok(frames) => frames,
+                Err(error) => {
+                    log::debug!("No ArkTS callers available on thread {thread_id}: {error}");
+                    return;
+                }
+            };
+            for f in &mut frames {
+                f.origin = open_deveco_core::FrameOrigin::ArkTs;
+            }
+            let mut view = snapshot.lock().unwrap();
+            crate::inspection::clear(&mut view);
+            view.frames = frames;
+            view.active_thread_id = Some(thread_id);
+            view.status = Status::Paused {
+                thread_id,
+                reason: "native".into(),
+            };
+        });
+        Self { key, session }
+    }
+    fn ready(&self) -> bool {
+        matches!(
+            self.session.snapshot.lock().unwrap().status,
+            Status::Paused { .. }
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Group {
+    callers: Option<CallerStack>,
     ark: Option<Handle>,
     native: Option<Handle>,
     active_native: bool,
     paused: [bool; 2],
     revision: u64,
-    previous: Option<(bool, u64)>,
+    main_thread: Option<i64>,
+    previous: Option<(bool, u64, u64)>,
     previous_logs: [Vec<String>; 2],
     console: Vec<String>,
     forwards: Vec<Forward>,
@@ -137,6 +191,35 @@ impl Group {
         self.ark.is_some() && self.native.is_some()
     }
 
+    fn native_callers(
+        &mut self,
+        session: &ManagedDebugSession,
+        ark: &mut Snapshot,
+        native: &Snapshot,
+    ) {
+        use open_deveco_core::{DebugBackendKind, FrameOrigin};
+        if let Status::Paused { thread_id, .. } = native.status
+            && native.selected_frame_id.is_some()
+            && !native.frames.iter().any(|f| f.origin == FrameOrigin::ArkTs)
+            && ark.backend == DebugBackendKind::ArktsDap
+            && ark.status == Status::Running
+            && let crate::manager::TransportHandle::Dap(client) = &session.transport
+        {
+            let key = (native.revision, ark.revision, thread_id);
+            if self.callers.as_ref().is_none_or(|c| c.key != key) {
+                self.callers = Some(CallerStack::load(key, client, ark));
+            }
+            if let Some(callers) = &self.callers
+                && callers.ready()
+            {
+                let mut sample = callers.session.snapshot.lock().unwrap();
+                sample.breakpoints.clone_from(&ark.breakpoints);
+                *ark = sample.clone();
+            }
+        } else if self.callers.take().is_some() && ark.status == Status::Running {
+            self.active_native = true;
+        }
+    }
     fn merge(&mut self, id: &str, ark: Snapshot, native: Snapshot) -> Snapshot {
         let paused = [
             matches!(ark.status, Status::Paused { .. }),
@@ -148,7 +231,7 @@ impl Group {
             self.active_native = false;
         } else if paused[1] && !self.paused[1] {
             self.active_native = true
-        } else if paused[0] && !self.paused[0] {
+        } else if paused[0] && !self.paused[0] && self.callers.is_none() {
             self.active_native = false
         }
         self.paused = paused;
@@ -171,7 +254,19 @@ impl Group {
         }
         self.console
             .drain(..self.console.len().saturating_sub(1000));
-        let (mut view, peer) = if self.active_native {
+        // CDP's main execution context uses a logical id, while LLDB uses
+        // the OS thread id. Worker contexts are not safely interchangeable.
+        let same_thread = match (&ark.status, &native.status) {
+            (Status::Paused { thread_id: a, .. }, Status::Paused { thread_id: n, .. }) => {
+                if ark.backend == open_deveco_core::DebugBackendKind::ArkCdp {
+                    *a == 1 && self.main_thread == Some(*n)
+                } else {
+                    a == n
+                }
+            }
+            _ => false,
+        };
+        let (mut view, mut peer) = if self.active_native {
             (native, ark)
         } else {
             (ark, native)
@@ -181,7 +276,20 @@ impl Group {
         view.peer_status = Some(peer.status);
         view.breakpoints.extend(peer.breakpoints);
         // Variable references and frame ids are private to each engine.
-        let key = (self.active_native, view.revision);
+        if same_thread && view.frames.iter().chain(&peer.frames).all(|f| f.id >= 0) {
+            // DAP frame ids are non-negative. Keep active ids stable for
+            // evaluate/hover and reserve negative ids for the other engine.
+            for f in &mut peer.frames {
+                f.id = !f.id;
+            }
+            if self.active_native {
+                view.frames.extend(peer.frames);
+            } else {
+                peer.frames.append(&mut view.frames);
+                view.frames = peer.frames;
+            }
+        }
+        let key = (self.active_native, view.revision, peer.revision);
         if self.previous != Some(key) {
             self.previous = Some(key);
             self.revision += 1
@@ -238,6 +346,7 @@ impl DapManager {
             return Err(invalid("No device selected"));
         }
         let mut group = Group {
+            main_thread: Some(i64::from(pid)),
             active_native: config.enable_native_lldb && !config.dual_mode,
             ..Default::default()
         };
@@ -332,6 +441,30 @@ impl DapManager {
             .cloned()
             .ok_or_else(|| invalid(format!("Unknown debug session: {id}")))
     }
+    pub(super) fn frame_session(
+        &self,
+        sid: &str,
+        engine: Option<bool>,
+    ) -> CoreResult<Arc<ManagedDebugSession>> {
+        if let Some(group) = self.groups.lock().unwrap().get(sid)
+            && !engine.unwrap_or(group.active_native)
+            && let Some(callers) = &group.callers
+            && callers.ready()
+        {
+            return Ok(Arc::clone(&callers.session));
+        }
+        self.session_for(sid, engine)
+    }
+    pub(super) fn execution_session(&self, sid: &str) -> CoreResult<Arc<ManagedDebugSession>> {
+        // LLDB owns the stop even while inspecting a sampled ArkTS caller.
+        let native_stop = self
+            .groups
+            .lock()
+            .unwrap()
+            .get(sid)
+            .is_some_and(|g| g.callers.as_ref().is_some_and(CallerStack::ready));
+        self.session_for(sid, native_stop.then_some(true))
+    }
     pub(super) fn breakpoint_session(
         &self,
         id: &str,
@@ -370,7 +503,10 @@ impl DapManager {
             return read(id);
         };
         if let (Some(a), Some(n)) = (&g.ark, &g.native) {
-            let (ark, native) = (read(&a.session_id)?, read(&n.session_id)?);
+            let session = self.sessions.lock().unwrap().get(&a.session_id).cloned()?;
+            let mut ark = session.snapshot.lock().unwrap().clone();
+            let native = read(&n.session_id)?;
+            g.native_callers(&session, &mut ark, &native);
             return Some(g.merge(id, ark, native));
         }
         let mut view = read(&g.active().session_id)?;
@@ -505,5 +641,175 @@ mod tests {
             assert!(native_file(Path::new(name)))
         }
         assert!(!native_file(Path::new("index.ets")));
+    }
+}
+
+#[cfg(test)]
+mod mixed_stack {
+    use super::*;
+    use open_deveco_core::{DebugBackendKind as Backend, DebugStackFrame, FrameOrigin};
+    fn stopped(native: bool, thread_id: i64) -> Snapshot {
+        Snapshot {
+            backend: if native {
+                Backend::LldbDap
+            } else {
+                Backend::ArktsDap
+            },
+            status: Status::Paused {
+                thread_id,
+                reason: "breakpoint".into(),
+            },
+            frames: vec![DebugStackFrame {
+                module: None,
+                can_restart: false,
+                origin: if native {
+                    FrameOrigin::Native
+                } else {
+                    FrameOrigin::ArkTs
+                },
+                instruction_pointer: None,
+                id: 0,
+                name: "function".into(),
+                file: None,
+                line: 1,
+                column: 1,
+            }],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn merged_frames_are_native_first_only_on_the_same_thread() {
+        let mut group = Group::default();
+        let view = group.merge("dual", stopped(false, 12), stopped(true, 12));
+        assert_eq!(
+            view.frames
+                .iter()
+                .map(|f| (f.origin, f.id))
+                .collect::<Vec<_>>(),
+            [(FrameOrigin::Native, 0), (FrameOrigin::ArkTs, -1)]
+        );
+        group.active_native = false;
+        let view = group.merge("dual", stopped(false, 12), stopped(true, 12));
+        assert_eq!(view.frames[1].id, 0);
+        assert_eq!(view.frames[0].id, -1);
+        assert_eq!(
+            group
+                .merge("dual", stopped(false, 14), stopped(true, 12))
+                .frames
+                .len(),
+            1
+        );
+        let mut ark = stopped(false, 1);
+        ark.backend = Backend::ArkCdp;
+        group.main_thread = Some(12);
+        assert_eq!(group.merge("dual", ark, stopped(true, 12)).frames.len(), 2);
+    }
+
+    #[test]
+    fn native_stop_queries_ark_callers_and_routes_inspection_to_their_adapter() {
+        use crate::dap_client::{read_dap_frame, write_dap_frame};
+        use open_deveco_core::DapService;
+        use serde_json::json;
+        use std::{
+            io::BufReader,
+            thread,
+            time::{Duration, Instant},
+        };
+        fn adapter(native: bool) -> (String, thread::JoinHandle<()>) {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let task = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut continued = false;
+                while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+                    let cmd = req["command"].as_str().unwrap();
+                    let reply = match cmd {
+                        "initialize" | "disconnect" => json!({}),
+                        "attach" => {
+                            if native {
+                                let event = json!({"type":"event","event":"stopped","body":{"threadId":17,"reason":"breakpoint"}});
+                                write_dap_frame(&mut stream, &event).unwrap();
+                            }
+                            json!({})
+                        }
+                        "threads" => json!({"threads":[{"id":17,"name":"main"}]}),
+                        "stackTrace" => {
+                            assert_eq!(req["arguments"]["threadId"], 17);
+                            let file = if native { "bridge.cpp" } else { "Page.ets" };
+                            json!({"stackFrames":[{"id":8,"name":"call","instructionPointerReference":"0x1000","source":{"path":file},"line":2,"column":1}]})
+                        }
+                        "scopes" => {
+                            assert_eq!(req["arguments"]["frameId"], 8);
+                            json!({"scopes":[{"name":"Local","variablesReference":3}]})
+                        }
+                        "variables" => {
+                            let value = if native { "native" } else { "ark" };
+                            json!({"variables":[{"name":"lang","value":value,"variablesReference":0}]})
+                        }
+                        "continue" => {
+                            assert!(native);
+                            continued = true;
+                            json!({})
+                        }
+                        _ => panic!("Unexpected command {cmd}"),
+                    };
+                    let response = json!({"type":"response","success":true,"request_seq":req["seq"],"command":cmd,"body":reply});
+                    write_dap_frame(&mut stream, &response).unwrap();
+                    if cmd == "disconnect" {
+                        break;
+                    }
+                }
+                assert_eq!(continued, native);
+            });
+            (address, task)
+        }
+        let (a, at) = adapter(false);
+        let (n, nt) = adapter(true);
+        let dap = DapManager::new();
+        let ark = dap.connect_dap_tcp(&a, Config::default()).unwrap();
+        let native = dap
+            .connect_dap_tcp(
+                &n,
+                Config {
+                    pid: Some(17),
+                    enable_native_lldb: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let id = "mixed";
+        dap.groups.lock().unwrap().insert(
+            id.to_owned(),
+            Group {
+                ark: Some(ark),
+                native: Some(native),
+                ..Default::default()
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let view = loop {
+            let view = dap.snapshot(id).unwrap();
+            if view.frames.len() == 2 {
+                break view;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(view.backend, Backend::LldbDap);
+        assert_eq!(view.variables[0].value, "native");
+        assert_eq!(view.frames[1].origin, FrameOrigin::ArkTs);
+        dap.select_frame(id, view.frames[1].id).unwrap();
+        let view = dap.snapshot(id).unwrap();
+        assert_eq!(view.backend, Backend::ArktsDap);
+        assert_eq!(view.variables[0].value, "ark");
+        dap.continue_execution(id).unwrap();
+        assert!(dap.snapshot(id).unwrap().frames.is_empty());
+        dap.stop_session(&Handle {
+            session_id: id.into(),
+        })
+        .unwrap();
+        at.join().unwrap();
+        nt.join().unwrap();
     }
 }

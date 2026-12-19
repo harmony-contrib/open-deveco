@@ -1,6 +1,6 @@
 //! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
-use crate::i18n::{LanguageOption, tr, tr_string};
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
@@ -26,36 +26,10 @@ fn default_projects_dir() -> String {
     if let Some(dir) = app_services().project.project_directory() {
         return dir.display().to_string();
     }
-    let base = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("OpenDevEcoProjects").display().to_string()
-}
-
-fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-            .filter(|parent| parent.is_dir())
-            .map(Path::to_path_buf)
-    }
-}
-
-fn pick_confirm_label() -> &'static str {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "选择",
-        LanguageOption::ZhTw => "選擇",
-        LanguageOption::En => "Select",
-        LanguageOption::Ru => "Выбрать",
-    }
+    open_deveco_core::AppPaths::discover()
+        .default_projects_dir
+        .display()
+        .to_string()
 }
 
 fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
@@ -63,12 +37,12 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
         super::folders::choose(PathBuf::from(initial_value), Some(on_picked));
         return;
     }
-    let confirm_label = pick_confirm_label();
+    let confirm_label = nsh_core::t!("interaction.pick_confirm_label");
     spawn(async move {
         let mut dialog = OpenDialog::folders()
             .title(title_text)
             .button_label(confirm_label);
-        if let Some(start_dir) = resolve_initial_directory(&initial_value) {
+        if let Some(start_dir) = app_services().project.picker_directory(&initial_value) {
             dialog = dialog.directory(start_dir);
         }
         match pick_paths(dialog).await {
@@ -79,6 +53,7 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
             }
             Ok(None) => {}
             Err(err) => {
+                store::notices::picker_error(&err);
                 log::warn!("Folder picker dialog unavailable: {err}");
             }
         }
@@ -211,20 +186,30 @@ pub(crate) fn dialog_footer() -> View {
 }
 
 pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
+    let narrow = signal(false);
     view()
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 420.))
         .w_full()
         .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_3()
+        .style_when(move || narrow.get(), |s| s.flex_col().items_start().gap_1())
         .child(
             text(tr(key))
                 .w(px(146.))
+                .style_when(move || narrow.get(), |s| s.w_full())
                 .flex_shrink_0()
                 .text_size(px(13.5))
                 .text_color(|| theme().foreground),
         )
-        .child(view().flex_1().min_w(px(0.)).child(input))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                .child(input),
+        )
 }
 
 // ── 2. 克隆 Git 仓库弹窗 ─────────────────────────────────────────────────────
@@ -321,7 +306,7 @@ fn resolve_clone_target(
         }
         manual.to_owned()
     };
-    Ok(PathBuf::from(parent).join(resolved_name))
+    Ok(open_deveco_core::path::expand_user_input_path(parent).join(resolved_name))
 }
 
 fn close_clone_repo() {
@@ -503,10 +488,8 @@ fn clone_content() -> impl IntoElement {
             } else {
                 s.dir_name.trim().to_owned()
             };
-            PathBuf::from(s.parent_dir.trim())
-                .join(dir)
-                .display()
-                .to_string()
+            let path = open_deveco_core::path::expand_user_input_path(&s.parent_dir).join(dir);
+            open_deveco_core::path::display_path(&path)
         })
     };
     dialog_surface(Lucide::FolderGit2, "modals.clone_title")
@@ -530,10 +513,15 @@ fn clone_content() -> impl IntoElement {
                     ))
                     .child(form_row("modals.clone_dir_name", dir))
                     .child(
-                        text(path)
+                        view()
                             .w_full()
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
+                            .tooltip(nsh_base::tooltip().child(text(path)))
+                            .child(
+                                text(move || open_deveco_core::path::elide_middle(&path(), 72))
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
                     )
                     .child(when(
                         move || draft.with(|s| s.error.is_some()),
@@ -1203,6 +1191,7 @@ mod tests {
         }
         fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: "MockApp".to_owned(),
                 root: root.to_path_buf(),
                 bundle_name: Some("com.example.mock".to_owned()),
@@ -1278,6 +1267,7 @@ mod tests {
             let root = config.parent_dir.join(&config.project_name);
             let _ = fs::create_dir_all(&root);
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: config.project_name.clone(),
                 root,
                 bundle_name: Some(config.bundle_name.clone()),
@@ -1526,7 +1516,7 @@ mod tests {
     #[component]
     fn ModalsHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
         view()
             .relative()
             .w_full()

@@ -7,6 +7,8 @@ use crate::plugin::Catalog;
 pub enum LanguageId {
     ArkTs,
     TypeScript,
+    Hml,
+    Css,
     Json5,
     Cpp,
     Cangjie,
@@ -20,6 +22,8 @@ impl LanguageId {
     /// Shared by project scanning, editor and LSP. An extension cannot shadow a built-in.
     pub fn builtin(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "hml" => Some(Self::Hml),
+            "css" => Some(Self::Css),
             "ets" => Some(Self::ArkTs),
             "ts" | "mts" | "cts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
             "json5" | "json" | "jsonc" => Some(Self::Json5),
@@ -46,6 +50,22 @@ impl LanguageId {
 pub struct PluginHighlight {
     pub range: std::ops::Range<usize>,
     pub scope: String,
+}
+
+/// A saved Git worktree snapshot, with zero-based, half-open changed line ranges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintChange {
+    pub relative_path: PathBuf,
+    pub source: String,
+    pub lines: Vec<std::ops::Range<u32>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LintFormat {
+    Sarif,
+    Checkstyle,
+    Html,
+    Junit,
 }
 
 /// 诊断严重级别。
@@ -82,6 +102,53 @@ pub struct TextPosition {
 pub struct TextRange {
     pub start: TextPosition,
     pub end: TextPosition,
+}
+
+/// Uses LSP UTF-16 document positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocumentHighlight {
+    pub range: TextRange,
+    pub kind: HighlightKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HighlightKind {
+    Text,
+    Read,
+    Write,
+}
+
+/// The host navigates known lens actions and never executes a server-supplied command.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LensAction {
+    References(usize),
+    Implementations(usize),
+    Information(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CodeLens {
+    pub range: TextRange,
+    pub action: LensAction,
+    /// Exact same-document locations for local counts. A remote lens can
+    /// defer navigation to the corresponding language server request.
+    pub targets: Option<Vec<TextRange>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkedEditingRanges {
+    pub ranges: Vec<TextRange>,
+    pub word_pattern: Option<String>,
+}
+
+/// Project overrides, independent of global editor preferences.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SaveActions {
+    pub reformat: bool,
+    pub changed_lines_only: bool,
+    pub optimize_imports: bool,
+    pub cleanup: bool,
 }
 
 /// 代码补全条目类型。
@@ -284,4 +351,37 @@ pub struct WorkspaceSymbol {
     pub container: Option<String>,
     pub file: PathBuf,
     pub range: TextRange,
+}
+
+/// Compare an installed SDK's API metadata across two platform levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiMigrationRequest {
+    pub product_name: String,
+    pub root: PathBuf,
+    pub modules: Vec<super::ModuleInfo>,
+    pub from_api: u32,
+    pub to_api: u32,
+    pub memory_mb: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysCapDiagnostic {
+    pub module: String,
+    pub symbol: String,
+    pub diagnostic: Diagnostic,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiMigrationReport {
+    pub files: usize,
+    pub findings: Vec<SysCapDiagnostic>,
+}
+
+/// A reversible, single-buffer native binding suggestion. Positions use UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingEdit {
+    pub file: PathBuf,
+    pub before: String,
+    pub after: String,
+    pub cursor: TextPosition,
 }

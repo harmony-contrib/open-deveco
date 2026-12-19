@@ -66,6 +66,7 @@ pub fn read_lsp_frame(reader: &mut impl BufRead) -> CoreResult<Option<Value>> {
 mod discovery;
 mod protocol;
 mod sync;
+mod vision;
 mod writer;
 
 type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>;
@@ -87,6 +88,7 @@ pub struct LspClient {
     next_id: AtomicI64,
     incremental: bool,
     pull_diagnostics: bool,
+    vision: vision::Features,
     supports_formatting: bool,
     supports_document_symbols: bool,
     pub(crate) supports_workspace_symbols: bool,
@@ -227,6 +229,7 @@ impl LspClient {
             next_id: AtomicI64::new(1),
             incremental: false,
             pull_diagnostics: false,
+            vision: vision::Features::default(),
             supports_formatting: false,
             supports_document_symbols: false,
             supports_workspace_symbols: false,
@@ -252,11 +255,20 @@ impl LspClient {
                     "completion": { "completionItem": { "snippetSupport": true } },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
                     "definition": { "linkSupport": false },
+                    "implementation": { "linkSupport": true },
+                    "typeDefinition": { "linkSupport": false },
+                    "callHierarchy": { "dynamicRegistration": false },
+                    "typeHierarchy": { "dynamicRegistration": false },
                     "references": {},
+                    "documentHighlight": {},
+                    "codeLens": {},
+                    "linkedEditingRange": {},
                     "rename": {},
                     "codeAction": {
+                        "resolveSupport": { "properties": ["edit"] },
+                        "dataSupport": true,
                         "codeActionLiteralSupport": {
-                            "codeActionKind": { "valueSet": ["quickfix", "refactor", "source"] }
+                            "codeActionKind": { "valueSet": ["quickfix", "refactor", "source", "source.organizeImports"] }
                         }
                     },
                     "signatureHelp": {
@@ -293,6 +305,7 @@ impl LspClient {
         let symbols = &init["capabilities"]["documentSymbolProvider"];
         client.supports_document_symbols = symbols == true || symbols.is_object();
         let symbols = &capabilities["workspaceSymbolProvider"];
+        client.vision = vision::Features::new(capabilities);
         client.supports_workspace_symbols = symbols == true || symbols.is_object();
         client.notify("initialized", json!({}))?;
         log::info!("Initialized LSP sidecar '{}'", client.name);
@@ -405,6 +418,10 @@ impl LspClient {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&id);
+                    if method != "initialize" {
+                        let _ = self.notify("$/cancelRequest", json!({"id":id}));
+                        return Ok(json!({"result": null}));
+                    }
                     return Err(CoreError::ProcessFailed("LSP workspace retired".into()));
                 }
                 let remaining = timeout.saturating_sub(started.elapsed());

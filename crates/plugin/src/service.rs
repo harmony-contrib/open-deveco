@@ -54,6 +54,13 @@ fn only_data(reply: &Reply) -> Result<(), String> {
 
 impl PluginHost {
     fn execute(&self, snapshot: &Registry, id: &str, call: &Call) -> Result<Reply, String> {
+        self.execute_inner(snapshot, id, call).inspect_err(|e| {
+            if let Some(entry) = snapshot.entries.get(id) {
+                entry.failure(e);
+            }
+        })
+    }
+    fn execute_inner(&self, snapshot: &Registry, id: &str, call: &Call) -> Result<Reply, String> {
         let compiled = self.compiled(snapshot, id)?;
         let check = || {
             if self.snapshot().catalog.generation == snapshot.catalog.generation {
@@ -66,6 +73,7 @@ impl PluginHost {
         let result = compiled.invoke_with_host(
             &serde_json::to_string(call).map_err(|e| e.to_string())?,
             self.host_context(snapshot, id, &call.request)?,
+            |error| snapshot.entries[id].runtime_failure(error),
         )?;
         check()?;
         serde_json::from_str(&result).map_err(|e| format!("Invalid plugin response: {e}"))

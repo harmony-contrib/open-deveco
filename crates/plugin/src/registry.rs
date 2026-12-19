@@ -16,6 +16,8 @@ use crate::runtime::Compiled;
 pub(super) struct Record {
     pub source: OsString,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<crate::marketplace::Tracked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<crate::source::Pin>,
     pub digest: String,
     pub enabled: bool,
@@ -39,6 +41,8 @@ impl Record {
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Index {
     pub records: BTreeMap<String, Record>,
+    #[serde(default)]
+    pub marketplace: crate::marketplace::Preferences,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_builtins: BTreeSet<String>,
     pub theme: Option<String>,
@@ -76,6 +80,7 @@ pub(super) struct Loaded {
 
 #[derive(Clone)]
 pub(super) struct Entry {
+    pub diagnostics: Arc<std::sync::Mutex<crate::api::PluginDiagnostic>>,
     pub package: Result<Arc<Loaded>, String>,
     pub compiled: Arc<OnceLock<Result<Compiled, String>>>,
 }
@@ -83,6 +88,7 @@ pub(super) struct Entry {
 impl Entry {
     pub fn new(package: Result<&Package, String>) -> Self {
         Self {
+            diagnostics: Default::default(),
             package: package.map(|p| {
                 Arc::new(Loaded {
                     grammars: p.grammars.clone(),
@@ -92,6 +98,24 @@ impl Entry {
             }),
             compiled: Arc::default(),
         }
+    }
+    pub fn loaded(&self, started: std::time::Instant) {
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        d.load_micros = d
+            .load_micros
+            .saturating_add(started.elapsed().as_micros() as u64);
+    }
+    pub fn runtime_failure(&self, failure: crate::runtime::RuntimeFailure) {
+        use crate::runtime::RuntimeFailure;
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        match failure {
+            RuntimeFailure::Timeout => d.timeouts = d.timeouts.saturating_add(1),
+            RuntimeFailure::Trap => d.traps = d.traps.saturating_add(1),
+        }
+    }
+    pub fn failure(&self, error: &str) {
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        d.recent_error = Some(error.chars().take(1024).collect());
     }
     pub fn cancel(&self) {
         if let Some(Ok(compiled)) = self.compiled.get() {
@@ -115,10 +139,15 @@ impl Registry {
         let index = Index::read(dir)?;
         let mut entries = BTreeMap::new();
         for (id, record) in &index.records {
+            let started = std::time::Instant::now();
             let result = if record.valid_digest() {
                 Package::read(&dir.join("packages").join(&record.digest)).and_then(|package| {
                     if package.digest != record.digest || package.manifest.id != *id {
                         return Err("Package fingerprint mismatch".into());
+                    }
+                    if let Some(market) = &record.market {
+                        let pin = record.pin.as_ref().ok_or("Missing marketplace signature")?;
+                        pin.check_key(&market.source.public_key)?;
                     }
                     if let Some(pin) = &record.pin {
                         pin.verify(&package)?;
@@ -128,10 +157,9 @@ impl Registry {
             } else {
                 Err("Invalid package digest".into())
             };
-            entries.insert(
-                id.clone(),
-                Entry::new(result.as_ref().map_err(Clone::clone)),
-            );
+            let entry = Entry::new(result.as_ref().map_err(Clone::clone));
+            entry.loaded(started);
+            entries.insert(id.clone(), entry);
         }
         let mut registry = Self {
             index,
@@ -145,6 +173,25 @@ impl Registry {
         registry.rebuild()?;
         registry.index.theme = saved;
         Ok(registry)
+    }
+
+    pub(super) fn exclude_shadowed(&mut self) {
+        // Ignore only the colliding package for this host. Preserve the
+        // installation and approvals on disk for unrelated embedding hosts.
+        let conflicts: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let package = entry.package.as_ref().ok()?;
+                self.check_reserved(&package.manifest)
+                    .err()
+                    .map(|reason| (id.clone(), reason))
+            })
+            .collect();
+        for (id, reason) in conflicts {
+            log::warn!("Ignoring installed plugin {id}: {reason}");
+            self.entries.insert(id, Entry::new(Err(reason)));
+        }
     }
 
     pub fn check_reserved(&self, manifest: &PluginManifest) -> Result<(), String> {
@@ -222,11 +269,12 @@ impl Registry {
             };
             let m = &loaded.manifest;
             let record = &self.index.records[id];
-            let authorized = record.enabled
-                || self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|dir| record.workspaces.contains(dir));
+            let authorized = !record.withdrawn()
+                && (record.enabled
+                    || self
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|dir| record.workspaces.contains(dir)));
             let values = m.effective_settings(&record.settings);
             let error = values.as_ref().err().cloned();
             let enabled = authorized && error.is_none();
@@ -262,7 +310,7 @@ impl Registry {
             let m = &loaded.manifest;
             // Reserve identifiers across authorized scopes before publishing.
             // A later workspace switch cannot introduce new conflicts.
-            if !record.enabled && record.workspaces.is_empty() {
+            if record.withdrawn() || (!record.enabled && record.workspaces.is_empty()) {
                 continue;
             }
             for cmd in &m.commands {
@@ -356,13 +404,31 @@ pub(super) fn writer_lock(dir: &Path, expected: &Index) -> Result<File, String> 
     Ok(file)
 }
 
-pub(super) fn remove_copy(dir: &Path, record: &Record) {
-    if record.valid_digest() {
-        let path = dir.join("packages").join(&record.digest);
+pub(super) fn remove_copy(dir: &Path, digest: &str) {
+    if crate::source::hex::<32>(digest).is_ok() {
+        let path = dir.join("packages").join(digest);
         if let Err(e) = fs::remove_dir_all(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            log::warn!("Could not retire plugin {}: {e}", record.digest);
+            log::warn!("Could not retire plugin {digest}: {e}");
         }
     }
+}
+
+#[test]
+fn diagnostics_are_per_package_and_track_runtime_failures() {
+    let entry = Entry::new(Err("unavailable".into()));
+    let live = entry.clone();
+    entry.runtime_failure(crate::runtime::RuntimeFailure::Timeout);
+    live.runtime_failure(crate::runtime::RuntimeFailure::Trap);
+    live.failure("Plugin timed out"); // A guest-supplied message cannot increment host counters.
+    live.failure("Invalid plugin response");
+    let data = entry.diagnostics.lock().unwrap();
+    assert_eq!((data.timeouts, data.traps), (1, 1));
+    assert_eq!(
+        data.recent_error.as_deref(),
+        Some("Invalid plugin response")
+    );
+    let replacement = Entry::new(Err("unavailable".into()));
+    assert_eq!(replacement.diagnostics.lock().unwrap().traps, 0);
 }

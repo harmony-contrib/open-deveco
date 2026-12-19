@@ -97,6 +97,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
     let surface = component_ref::<nsh_ghostty::GhosttyTerminal>();
     let content = element_ref();
     let focused = signal(false);
+    crate::controls::viewport::reveal_field(content);
     let id = tab.id;
     let group = tab.group;
     let cwd = tab.cwd.clone();
@@ -185,6 +186,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
     });
 
     view()
+        .test_id("terminal-surface")
         .element_ref(&content)
         .relative()
         .flex_1()

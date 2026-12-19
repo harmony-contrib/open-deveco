@@ -1,6 +1,7 @@
 //! Stable plugin protocol. Depends only on serde, independent of the IDE and Wasm runtime.
 mod condition;
 mod manifest;
+pub mod marketplace;
 pub mod point;
 pub use manifest::{Json5Schema, PluginManifest, ProjectTemplate};
 pub use point::ExtensionPoint;
@@ -35,4 +36,4 @@ pub use protocol::{
     GrammarQueries, HOST_API_VERSION, Language, Menu, PluginInfo, Release, Request, Response,
     SCHEMA_VERSION, Setting, Theme,
 };
-pub use service::{NoPlugins, PluginService};
+pub use service::{NoPlugins, PluginDiagnostic, PluginService};
