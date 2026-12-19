@@ -1,5 +1,8 @@
 //! Source Map v3. All coordinates here are zero-based. A segment maps a
 //! generated range to a single original position, not a linear column offset.
+use open_deveco_core::path::{
+    file_uri_to_path, from_posix_rel_path, path_to_file_uri, to_posix_rel_path,
+};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -39,30 +42,60 @@ fn vlq(input: &mut std::str::Bytes<'_>) -> Option<i64> {
     None
 }
 
-pub(super) fn source_path(name: &str) -> Option<PathBuf> {
+fn windows_absolute(name: &str) -> bool {
+    name.starts_with(r"\\")
+        || matches!(
+            name.as_bytes(),
+            [b'A'..=b'Z' | b'a'..=b'z', b':', b'/' | b'\\', ..]
+        )
+}
+
+fn source_path(name: &str) -> Option<PathBuf> {
     if name
         .get(..5)
         .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
     {
-        open_deveco_core::path::file_uri_to_path(name)
+        file_uri_to_path(name)
+    } else if windows_absolute(name) {
+        // In a native path even the '?' in a verbatim prefix is literal.
+        Some(name.into())
     } else {
         Some(PathBuf::from(name.split(['?', '#']).next()?))
     }
 }
 
+fn workspace_source(root: &Path, base: &Path, path: &Path) -> Option<PathBuf> {
+    // Node emits file:///C:/... for a verbatim workspace. Compare native
+    // aliases at a path boundary, then restore the editor's exact root.
+    if !root.as_os_str().is_empty() && path.to_str().is_some_and(windows_absolute) {
+        return from_posix_rel_path(root, &to_posix_rel_path(root, path)?);
+    }
+    if path.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let path = base.join(path);
+    path.starts_with(root).then_some(path)
+}
+
+pub(super) fn frame_path(root: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let path = source_path(name).filter(|p| !p.as_os_str().is_empty())?;
+    match root {
+        Some(root) => workspace_source(root, root, &path),
+        None => Some(path),
+    }
+}
+
 impl Script {
-    fn parse(root: &Path, map: &Value) -> Option<Self> {
+    fn parse(root: &Path, base: &Path, map: &Value) -> Option<Self> {
         if map["version"] != 3 {
             return None;
         }
-        let base = root.join(source_path(map["sourceRoot"].as_str().unwrap_or(""))?);
+        let source_root = source_path(map["sourceRoot"].as_str().unwrap_or(""))?;
+        let base = workspace_source(root, base, &source_root)?;
         let mut script = Self::default();
         for name in map["sources"].as_array()? {
-            let path = base.join(source_path(name.as_str()?)?);
-            if !path.starts_with(root) || path.components().any(|c| c == Component::ParentDir) {
-                return None;
-            }
-            script.sources.push(path);
+            let source = source_path(name.as_str()?)?;
+            script.sources.push(workspace_source(root, &base, &source)?);
         }
         let (mut source, mut row, mut col) = (0i64, 0i64, 0i64);
         for (line, segments) in map["mappings"].as_str()?.split(';').enumerate() {
@@ -98,10 +131,15 @@ impl Script {
 
 impl Maps {
     pub fn load(root: Option<&Path>, product: Option<&str>) -> Self {
-        Self::load_from(root, product, "build")
+        Self::load_from(root, product, "build", false)
     }
 
-    pub(super) fn load_from(root: Option<&Path>, product: Option<&str>, output: &str) -> Self {
+    pub(super) fn load_from(
+        root: Option<&Path>,
+        product: Option<&str>,
+        output: &str,
+        node: bool,
+    ) -> Self {
         let Some(root) = root else {
             return Self::default();
         };
@@ -196,6 +234,7 @@ impl Maps {
                 .map_err(|e| e.to_string())
                 .and_then(|s| serde_json::from_slice(&s).map_err(|e| e.to_string()))
             {
+                Ok(map) if node => maps.add_at(&map, file.parent()),
                 Ok(map) => maps.add(&map),
                 Err(e) => log::warn!("Cannot read {}: {e}", file.display()),
             }
@@ -220,34 +259,73 @@ impl Maps {
         Ok(())
     }
     fn add(&mut self, map: &Value) {
+        self.add_at(map, None);
+    }
+
+    fn add_at(&mut self, map: &Value, node_dir: Option<&Path>) {
+        let mut insert = |url: &str, value: &Value| {
+            let base = node_dir.unwrap_or(&self.root);
+            let key = if node_dir.is_some() {
+                // Node identifies scripts by their full file URI. A relative
+                // generated file is relative to the source map, not cwd.
+                let Some(path) =
+                    source_path(url).and_then(|path| workspace_source(&self.root, base, &path))
+                else {
+                    return;
+                };
+                path_to_file_uri(&path)
+            } else {
+                url.to_owned()
+            };
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.scripts.entry(key)
+                && let Some(script) = Script::parse(&self.root, base, value)
+            {
+                slot.insert(script);
+            }
+        };
         if let Some(url) = map["file"].as_str() {
-            self.insert(url, map);
+            insert(url, map);
         } else if let Some(entries) = map.as_object() {
             for (url, entry) in entries {
-                self.insert(url, entry)
+                insert(url, entry)
             }
         }
     }
 
-    fn insert(&mut self, url: &str, map: &Value) {
-        if !self.scripts.contains_key(url)
-            && let Some(script) = Script::parse(&self.root, map)
-        {
-            self.scripts.insert(url.to_string(), script);
+    pub(super) fn node_breakpoint(&self, file: &Path, at: Position) -> Option<(String, Position)> {
+        let file = workspace_source(&self.root, &self.root, file)?;
+        match self.generated(&file, at) {
+            Some((url, pos)) => Some((url.to_owned(), pos)),
+            None => Some((path_to_file_uri(&file), at)),
         }
     }
 
     pub fn original(&self, url: &str, at: Position) -> Option<(PathBuf, Position)> {
-        let name = source_path(url)?.to_str()?.replace('\\', "/");
-        let url = name.as_str();
-        let script = self.scripts.get(url).or_else(|| {
-            let mut candidates = self.scripts.iter().filter(|(name, _)| {
-                let suffix = name.rsplit('|').next().unwrap_or(name);
-                url == suffix || url.strip_suffix(suffix).is_some_and(|p| p.ends_with('/'))
-            });
-            let first = candidates.next()?.1;
-            candidates.next().is_none().then_some(first)
-        })?;
+        let file = source_path(url)?;
+        let canonical = if self.root.to_str().is_some_and(windows_absolute)
+            && file.to_str().is_some_and(windows_absolute)
+        {
+            Some(path_to_file_uri(&workspace_source(
+                &self.root, &self.root, &file,
+            )?))
+        } else {
+            None
+        };
+        let name = file.to_str()?.replace('\\', "/");
+        let script = self
+            .scripts
+            .get(url)
+            .or_else(|| canonical.as_ref().and_then(|key| self.scripts.get(key)))
+            .or_else(|| self.scripts.get(&name))
+            .or_else(|| {
+                let url = name.as_str();
+                let mut candidates = self.scripts.iter().filter(|(name, _)| {
+                    let suffix = name.rsplit('|').next().unwrap_or(name);
+                    url == suffix || url.strip_suffix(suffix).is_some_and(|p| p.ends_with('/'))
+                });
+                let first = candidates.next()?.1;
+                candidates.next().is_none().then_some(first)
+            })?;
         let (source, pos) = script
             .forward
             .range((at.0, 0)..=at)
@@ -258,6 +336,12 @@ impl Maps {
     }
 
     pub fn generated(&self, file: &Path, at: Position) -> Option<(&str, Position)> {
+        let alias = if !self.scripts.is_empty() && file.to_str().is_some_and(windows_absolute) {
+            workspace_source(&self.root, &self.root, file)
+        } else {
+            None
+        };
+        let file = alias.as_deref().unwrap_or(file);
         self.scripts.iter().find_map(|(url, script)| {
             let index = script.sources.iter().position(|s| s == file)?;
             let range = (index, (at.0, 0))..=(index, at);
@@ -276,6 +360,89 @@ impl Maps {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn node_frames_preserve_the_windows_workspace_and_reject_escapes() {
+        let root = Path::new(r"\\?\C:\Cloud App #1");
+        let file = root.join("CloudProgram/cloudfunctions/hello/index.js");
+        for source in [
+            "file:///c:/Cloud%20App%20%231/CloudProgram/cloudfunctions/hello/index.js",
+            r"C:\Cloud App #1\CloudProgram\cloudfunctions\hello\index.js",
+            r"\\?\C:\Cloud App #1\CloudProgram\cloudfunctions\hello\index.js",
+            "CloudProgram/cloudfunctions/hello/index.js",
+        ] {
+            assert_eq!(
+                frame_path(Some(root), source).as_deref(),
+                Some(file.as_path())
+            );
+        }
+        for bad in [
+            "file:///D:/Cloud%20App%20%231/index.js",
+            "file:///C:/Cloud%20App%20%2310/index.js",
+            "file:///C:/Cloud%20App%20%231/%2e%2e/index.js",
+            "file:///C:/Cloud%20App%20%231/hello%2Findex.js",
+            "../index.js",
+        ] {
+            assert_eq!(frame_path(Some(root), bad), None, "{bad}");
+        }
+        let share = Path::new(r"\\?\UNC\server\share\cloud");
+        assert_eq!(
+            frame_path(Some(share), "file://server/share/cloud/index.js"),
+            Some(share.join("index.js"))
+        );
+    }
+
+    #[test]
+    fn node_source_maps_resolve_windows_file_uris_against_the_editor_root() {
+        let mut maps = Maps {
+            root: r"\\?\C:\Cloud App".into(),
+            ..Default::default()
+        };
+        maps.add(&json!({"version":3, "file":"out.js", "sourceRoot":"file:///C:/Cloud%20App/src", "sources":["index.ts"], "mappings":"AAAA"}));
+        let source = maps.root.join("src/index.ts");
+        assert_eq!(
+            maps.original("file:///C:/Cloud%20App/out.js", (0, 0)),
+            Some((source.clone(), (0, 0)))
+        );
+        assert_eq!(maps.generated(&source, (0, 0)), Some(("out.js", (0, 0))));
+        assert_eq!(maps.original("file:///D:/outside/out.js", (0, 0)), None);
+        let editor = Path::new(r"c:\Cloud App\src\index.ts");
+        assert_eq!(maps.generated(editor, (0, 0)), Some(("out.js", (0, 0))));
+    }
+
+    #[test]
+    fn node_breakpoints_use_encoded_uris_and_resolve_relative_maps_per_directory() {
+        let root = Path::new(r"\\?\C:\Cloud App #1");
+        let dir = root.join("functions/hello");
+        let mut maps = Maps {
+            root: root.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            maps.node_breakpoint(&dir.join("helper #1.js"), (1, 0)),
+            Some((
+                "file:///C:/Cloud%20App%20%231/functions/hello/helper%20%231.js".into(),
+                (1, 0)
+            ))
+        );
+        assert!(
+            maps.node_breakpoint(Path::new(r"D:\other\index.js"), (0, 0))
+                .is_none()
+        );
+        let uri = "file:///C:/Cloud%20App%20%231/functions/hello/out.js";
+        let source = dir.join("src/index.ts");
+        for key in ["out.js", uri] {
+            maps.scripts.clear();
+            maps.add_at(&json!({"version":3, "file":key, "sourceRoot":"src", "sources":["index.ts"], "mappings":";AAAA"}), Some(&dir));
+            assert_eq!(
+                maps.node_breakpoint(&source, (0, 0)),
+                Some((uri.into(), (1, 0)))
+            );
+            assert_eq!(maps.original(uri, (1, 0)), Some((source.clone(), (0, 0))));
+            assert_eq!(maps.original("file:///D:/other/out.js", (1, 0)), None);
+        }
+    }
+
     #[test]
     fn hvigor_reverse_columns_unmapped_and_negative_deltas() {
         let mut maps = Maps {

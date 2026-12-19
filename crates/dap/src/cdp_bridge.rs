@@ -29,6 +29,7 @@ pub struct CdpClient {
     pending: Arc<Mutex<HashMap<i64, mpsc::Sender<CoreResult<Value>>>>>,
     next_handle: AtomicI64,
     state: Mutex<Runtime>,
+    node: bool,
     pub(super) maps: Mutex<Maps>,
     breakpoint_lock: Mutex<()>,
     local_test: std::sync::atomic::AtomicBool,
@@ -125,6 +126,7 @@ impl CdpClient {
             pending,
             next_handle: AtomicI64::new(2),
             state: Mutex::new(Runtime::main()),
+            node: !target.is_empty(),
             maps: Mutex::default(),
             breakpoint_lock: Mutex::default(),
             local_test: Default::default(),
@@ -300,8 +302,12 @@ impl CdpClient {
         local_test: bool,
     ) -> CoreResult<()> {
         self.local_test.store(local_test, Ordering::Release);
-        *self.maps.lock().unwrap() =
-            Maps::load_from(root, product, if local_test { ".test" } else { "build" });
+        *self.maps.lock().unwrap() = Maps::load_from(
+            root,
+            product,
+            if local_test { ".test" } else { "build" },
+            self.node,
+        );
         self.enable_target(1)?;
         // Some Ark builds only expose a single debugger, without the Target domain.
         if let Err(e) = self.send(
@@ -398,14 +404,17 @@ impl CdpClient {
             let args = {
                 let maps = self.maps.lock().unwrap();
                 let line = bp.line.saturating_sub(1);
-                let mut args = if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
+                let mut args = if self.node {
+                    let Some((url, (l, c))) = maps.node_breakpoint(file, (line, 0)) else {
+                        // Breakpoints from another workspace root do not belong to this session.
+                        continue;
+                    };
+                    json!({"url":url,"lineNumber":l,"columnNumber":c})
+                } else if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
                     json!({"url":url,"lineNumber":l,"columnNumber":c})
                 } else {
-                    let path = file
-                        .strip_prefix(&maps.root)
-                        .unwrap_or(file)
-                        .to_string_lossy()
-                        .replace('\\', "/");
+                    let path = open_deveco_core::path::to_posix_rel_path(&maps.root, file)
+                        .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"));
                     json!({"urlRegex":format!("(?:^|/|\\|){}$",regex_escape_literal(path.trim_start_matches('/'))),"lineNumber":line,"columnNumber":0})
                 };
                 if let Some(condition) = condition(bp) {
@@ -995,18 +1004,7 @@ impl CdpClient {
                 if let Some((file, pos)) = self.maps.lock().unwrap().original(&url, pos) {
                     (Some(file), pos)
                 } else {
-                    let file = crate::source_map::source_path(&url)
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .and_then(|path| {
-                            let Some(root) = root else { return Some(path) };
-                            let path = root.join(path);
-                            (path.starts_with(root)
-                                && !path
-                                    .components()
-                                    .any(|c| c == std::path::Component::ParentDir))
-                            .then_some(path)
-                        });
-                    (file, pos)
+                    (crate::source_map::frame_path(root, &url), pos)
                 };
             let mut scopes = Vec::new();
             for (index, scope) in cf["scopeChain"]
