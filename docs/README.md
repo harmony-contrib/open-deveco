@@ -39,7 +39,7 @@
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
-| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、7 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[远端、历史、储藏与补丁操作](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
+| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、8 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[远端、历史、储藏与补丁操作](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 构建执行、诊断与耗时分析、包体检查、产物检索及纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |

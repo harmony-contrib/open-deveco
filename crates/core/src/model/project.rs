@@ -364,10 +364,11 @@ pub enum ProjectTemplateKind {
     CangjieInterop,
     WebAbility,
     ServiceWidget,
+    CloudProgram,
 }
 
 impl ProjectTemplateKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::EmptyAbility,
         Self::AtomicService,
         Self::NativeCpp,
@@ -375,6 +376,7 @@ impl ProjectTemplateKind {
         Self::CangjieInterop,
         Self::WebAbility,
         Self::ServiceWidget,
+        Self::CloudProgram,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -386,6 +388,7 @@ impl ProjectTemplateKind {
             Self::CangjieInterop => "cangjie_interop",
             Self::WebAbility => "web_ability",
             Self::ServiceWidget => "service_widget",
+            Self::CloudProgram => "cloud_program",
         }
     }
 }

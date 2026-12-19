@@ -366,7 +366,10 @@ fn scaffold_template_files(
                 "import { webview } from '@kit.ArkWeb';\n\n@Entry\n@Component\nstruct Index {\n  private controller: webview.WebviewController = new webview.WebviewController();\n\n  build() {\n    Web({ src: $rawfile('index.html'), controller: this.controller })\n  }\n}\n",
             )?;
         }
-        ProjectTemplateKind::EmptyAbility => {
+        ProjectTemplateKind::CloudProgram | ProjectTemplateKind::EmptyAbility => {
+            if template == ProjectTemplateKind::CloudProgram {
+                crate::cloud::starter(root, name)?;
+            }
             if let Some(entry) = source {
                 return write_template_file(module, "src/main/ets/pages/Index.ets", entry);
             }
@@ -543,6 +546,13 @@ mod tests {
                 ProjectTemplateKind::CangjieInterop => assert!(
                     read("studio/src/main/cangjie/cjpm.toml").contains("cjc-version = \"1.0.0\"")
                 ),
+                ProjectTemplateKind::CloudProgram => {
+                    assert!(read("studio/src/main/ets/cloud/hello.ets").contains("invoke('hello'"));
+                    assert!(
+                        read("CloudProgram/cloudfunctions/hello/index.js")
+                            .contains("exports.handler")
+                    );
+                }
                 ProjectTemplateKind::EmptyAbility => assert!(
                     read("studio/src/main/ets/pages/Index.ets").contains(r#"Hello \"world\""#)
                 ),

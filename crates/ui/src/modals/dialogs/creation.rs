@@ -32,6 +32,7 @@ fn builtin(kind: ProjectTemplateKind) -> ProjectTemplateMeta {
         RustNative => ("modals.tpl_rust", "wizard.rust"),
         CangjieInterop => ("modals.tpl_cj", "wizard.cj"),
         WebAbility => ("wizard.tpl_web", "wizard.web"),
+        CloudProgram => ("cloud.template", "cloud.intro"),
         ServiceWidget => ("wizard.tpl_widget", "wizard.widget"),
     };
     ProjectTemplateMeta {

@@ -407,7 +407,7 @@ fn records() -> impl IntoElement {
         ))
 }
 
-fn frame_row(frame: CrashStackFrame, index: usize) -> impl IntoElement {
+pub(super) fn frame_row(frame: CrashStackFrame, index: usize) -> impl IntoElement {
     let file = frame.file.clone();
     let line = frame.line.unwrap_or(1);
     let col = frame.column.unwrap_or(1);

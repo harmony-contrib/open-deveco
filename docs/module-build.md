@@ -127,3 +127,28 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 [产物检查](../crates/build/src/release/package.rs)交叉核对 `pack.info`、内嵌模块清单、版本和包名，拒绝路径异常、缺包、重复权限和调试产物。存在 SDK 的 `PermissionDefinitions.json` 时，还按权限级别和 profile 中的 ACL 检查受限权限。签名服务分别签署 APP 与从中提取的独立 HAP/HSP 并验签。
 
 所有产品通过后，整批归档出现在 `build/releases/<批次>/<产品>/`。每个产品包含已签名的包，模块子目录保存本轮目标的 `nameCache.json` 和 `sourceMaps.map`。取消任务、缺少映射或校验失败均不会发布本批次。映射含有源码信息，应与分发用的安装包分开保管。
+
+## 本地云函数
+
+[CloudRuntime](../crates/build/src/cloud.rs)从工具链设置或系统路径选择工作区之外的 Node.js。工作目录为 `CloudProgram/cloudfunctions/<name>`。请求体通过标准输入传入，最多 256 KiB。函数可导出 `handler`、`main`、`default` 或函数本身。第一个参数为请求 JSON，第二个参数包含 `functionName`。运行器等待 Promise 完成，返回 JSON 结果，普通运行超时 30 秒，调试超时 10 分钟。调试通过[本机 Node Inspector](module-dap.md#node-inspector)接入。
+
+本地运行会执行工程中的 JavaScript，拥有当前用户的文件和网络权限。请仅运行受信任的工程。运行器不会主动安装依赖，已有工程的依赖需先行准备。
+
+## AGC 云服务适配器
+
+宿主通过 `BuildRunner::with_cloud_cli` 指定受信任的绝对可执行文件路径。桌面环境变量为 `OPEN_DEVECO_AGC_CLI`。连接账号前不调用适配器。登录、令牌更新和注销由适配器负责，令牌只保存在操作系统凭据库。工程和 IDE 仅使用账号显示名及应用标识。不要把令牌写入文件、命令行、日志或响应。
+
+云操作以操作名作为唯一参数，每次调用接收一个标准输入 JSON 对象并输出一行 `{"ok":true,"result":...}`。无返回值的操作可省略 `result`。失败时返回 `{"ok":false}` 或非零退出码。响应不超过 4 MiB，超时 120 秒。适配器应在读取文件时重新检查目录边界，拒绝链接和不属于指定资源的内容。
+
+| 操作 | 输入字段 | 结果 |
+| --- | --- | --- |
+| `cloud-account`、`cloud-sign-in` | 空对象 | `{"label":"…"}`，未登录时前者返回 `null` |
+| `cloud-sign-out`、`cloud-projects` | 空对象 | 注销无返回值，应用列表为含 `id`、`name`、`bundle` 的对象数组 |
+| `cloud-deploy` | `app`、`kind`、`path` | 部署指定模块、函数、对象、数据或 UTD |
+| `cloud-sync-schema` | `app`、`path` | 同步 `clouddb/objecttypes` 中的对象定义 |
+| `apm-faults` | `app`、`days` | 含 `fingerprint`、`title`、`kind`、`timestamp`、`stack` 及版本和设备字段的故障数组 |
+| `apm-metrics` | `app`、`days` | 含 `name`、`value`、`unit` 和 `timestamp` 的指标数组 |
+| `apm-upload-mapping` | `app`、`sourceMap`、`nameCache` | 上传单个模块的映射，缺少名称缓存时 `nameCache` 为 `null` |
+| `cloud-review-status` | `app` | `{"status":"…"}` |
+
+“上传产品”复核发布签名、包摘要和签名类型后，由 `AppDistributionProvider` 执行 `paccheck` 并调用适配器的 `distribute` 操作。缺少分发提供者时操作失败。进度显示开始、包预检通过和上传完成三个阶段。关闭窗口可取消本地进程，无法撤回已由远端接受的包。

@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
 mod agc;
+pub(crate) use agc::distribute;
 mod certificates;
 pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;

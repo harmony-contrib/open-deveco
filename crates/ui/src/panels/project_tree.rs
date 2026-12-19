@@ -77,6 +77,10 @@ pub fn left_explorer_panel() -> View {
             move || store::active_left_tab() == LeftToolTab::Search,
             search_panel_body,
         ))
+        .child(when(
+            || store::active_left_tab() == LeftToolTab::Cloud,
+            super::cloud::sidebar,
+        ))
 }
 
 fn view_menu() -> impl IntoElement {
@@ -102,6 +106,7 @@ fn view_menu() -> impl IntoElement {
                     LeftToolTab::Resource,
                     LeftToolTab::Structure,
                     LeftToolTab::Search,
+                    LeftToolTab::Cloud,
                 ]
                 .map(|tab| {
                     context_menu_action(

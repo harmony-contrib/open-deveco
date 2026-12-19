@@ -252,6 +252,73 @@ mod tests {
         json!({"app":{"bundleName":"org.example.app","versionCode":1,"versionName":"1.0","debug":false,"minAPIVersion":12,"targetAPIVersion":15},
         "module":{"name":"entry","type":"entry","deviceTypes":["phone"]}})
     }
+    #[cfg(unix)]
+    #[test]
+    fn cloud_distribution_rejects_bad_manifests_before_contacting_the_adapter() {
+        use open_deveco_core::cloud::AppDistributionProvider;
+        use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let cli = dir.join("local-adapter");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+[ "$1" = distribute ] || exit 1
+cat >/dev/null
+echo "sent" >> calls
+echo '{"accepted":true}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let runner = crate::BuildRunner {
+            signing_dir: Some(dir.join("private")),
+            ..Default::default()
+        }
+        .with_agc_cli(cli.clone())
+        .with_cloud_cli(cli);
+        let file = dir.join("demo.app");
+        let fixture = |entry: Value| {
+            let pack = json!({"summary":{"app":{"bundleName":"org.example.app","version":{"code":1,"name":"1.0"}}},"packages":[{"name":"entry"}]});
+            let hap = package(&[("module.json", entry.to_string().into_bytes())]);
+            fs::write(
+                &file,
+                package(&[
+                    ("pack.info", pack.to_string().into_bytes()),
+                    ("entry.hap", hap),
+                ]),
+            )
+            .unwrap();
+        };
+        let cancel = AtomicBool::new(false);
+        let mut wrong = manifest();
+        wrong["app"]["debug"] = json!(true);
+        fixture(wrong);
+        assert!(runner.upload("team", &file, &cancel, &mut |_| {}).is_err());
+        assert!(!dir.join("calls").exists());
+        fixture(manifest());
+        let stopped = AtomicBool::new(false);
+        assert!(
+            runner
+                .upload("team", &file, &stopped, &mut |n| if n == 25 {
+                    stopped.store(true, std::sync::atomic::Ordering::Release)
+                })
+                .is_err()
+        );
+        assert!(!dir.join("calls").exists());
+        let mut progress = vec![];
+        runner
+            .upload("team", &file, &cancel, &mut |n| progress.push(n))
+            .unwrap();
+        assert_eq!(progress, [0, 25, 100]);
+        assert_eq!(
+            fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
     #[test]
     fn nested_delivery_packages_require_consistent_release_metadata() {
         let temp = tempfile::tempdir().unwrap();

@@ -161,6 +161,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | :--- | :--- | :--- | :--- | :--- |
 | **ArkTS 调试适配器（外部可选）** | `ohosvscode/arkts-dap`（参考 `ohosvscode/debugger`） | `ohosvscode`（Rust 编写） | 标准 DAP ↔ ArkJS CDP 协议桥接器，支持 Worker 多线程调试与 SourceMap | **已支持由 `crates/dap` 自动探测托管** |
 | **内置 ArkJS CDP WebSocket 桥接** | 自研纯 Rust RFC 6455 WebSocket + ArkJS CDP 客户端（`crates/dap/src/cdp_bridge.rs`） | 自研（参考 `arkcompiler/toolchain`） | 无需外置 `arkts-dap` 二进制，直连 `hdc fport tcp:<port> ark:<pid>@Debugger` 完成断点、单步、栈帧、变量与求值 | **已集成**（Phase 5） |
+| **云函数与 Node Inspector** | 外部 Node.js、`uuid` 1、`base64` 0.22 | [工作区依赖](Cargo.toml) | 内置 CDP 客户端通过本机临时端口和 Inspector 目标路径连接云函数 | 两个 Rust 依赖均为 MIT 或 Apache-2.0，Node.js 独立运行 |
 | **IDE 侧 DAP 客户端** | 自研 DAP `Content-Length` Stdio/TCP 客户端（`crates/dap/src/dap_client.rs`） | 自研 | 断点管理、单步步入/步过/跳出、调用栈、作用域变量、表达式求值 | **已集成**（Phase 5） |
 | **C / C++ Native 调试** | `lldb-dap`（来自 OpenHarmony NDK LLVM） | OHOS NDK | 调试 Rust / C++ 编译出的 `.so` 动态库 | 由 `crates/dap` 调度端侧服务、混合调用栈和离线转储，复用 `base64` 0.22（MIT OR Apache-2.0）解码内存响应 |
 | **Hypium 测试扩展** | `oxc_allocator`、`oxc_ast`、`oxc_parser`、`oxc_span`（MIT），`oxc_sourcemap` 9（BSD-3-Clause），`globset` 0.4（MIT / Unlicense），`tempfile` 3（MIT OR Apache-2.0） | 复用工作区锁定版本 | 读取声明、映射 LCOV、筛选覆盖率路径、暂存测试文件与报告 | [测试模块](docs/module-test.md) |
@@ -189,7 +190,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **`PLACEHOLDER-03`** | **HarmonyOS NEXT 闭源 SDK 与模拟器** | 使用用户自行安装和授权的 DevEco 工具链，仓库不分发闭源程序或镜像 | 设置页指定本地 SDK。设备管理器读取已有模拟器配置并通过外部 `Emulator` 管理本次启动的进程。新建和修改闭源实例仍在 DevEco Studio 完成 |
 | **`PLACEHOLDER-04`** | **ArkTS 语言与 SDK 版本覆盖** | 现有服务已接入 OHOS OXC 与 tsrs，各 SDK 版本的声明与诊断仍需逐项验证 | 使用真实项目与多版本 SDK 增加回归用例 |
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
-| **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
+| **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 云开发、APM 和上架通过 [AGC 外部适配器](docs/module-build.md#agc-云服务适配器) 对接，令牌由适配器保存在系统凭据库，仓库不包含私有 SDK 或账号 |
 | **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 堆栈反解 | 后续扩展 `rawheap` 与能耗分析 |
 | **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | 已支持[本地和 HTTPS 声明式清单](docs/module-project.md#外部模板清单)。复用 serde_json 与 ureq | 可扩展内置生成器与预设参数，禁止执行远端脚本 |
 

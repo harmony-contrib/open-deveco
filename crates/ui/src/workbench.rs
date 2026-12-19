@@ -136,6 +136,9 @@ actions! {
         "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
         "tabs.inspector", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Inspector);
         "inspector.bindings_action", "", "", always, crate::panels::inspector::show_bindings;
+        "cloud.title", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Cloud);
+        "cloud.analyzer", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Operation);
+        "cloud.requestor", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Requestor);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;

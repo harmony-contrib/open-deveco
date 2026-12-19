@@ -743,6 +743,7 @@ pub fn close_clone_repo_modal() {
 fn release_workspace_documents(services: &AppServices) {
     super::mcp::stop();
     super::session::save();
+    super::cloud::reset();
     crate::windows::signing::close();
     if super::build_busy() {
         super::cancel_active_build();

@@ -282,6 +282,9 @@ pub trait LspService: Send + Sync {
 
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
+    fn cloud_project(&self) -> Option<&dyn crate::cloud::CloudProject> {
+        None
+    }
     fn name(&self) -> &'static str;
     /// Validate module SysCap/RPCID inputs before launching a build.
     fn validate_syscap(
@@ -887,6 +890,9 @@ pub trait BuildService: Send + Sync {
     ) -> CoreResult<BuildReport> {
         Err(crate::CoreError::NotImplemented("Hvigor task"))
     }
+    fn cloud_runtime(&self) -> Option<&dyn crate::cloud::CloudRuntime> {
+        None
+    }
     fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
         Err(crate::CoreError::NotImplemented("package analysis"))
     }
@@ -1264,6 +1270,13 @@ pub trait DapService: Send + Sync {
     ) -> CoreResult<crate::DebugResponse> {
         Err(crate::CoreError::NotImplemented("debug command"))
     }
+    fn attach_node(
+        &self,
+        _inspector: &crate::cloud::Inspector,
+        _config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        Err(crate::CoreError::NotImplemented("Node Inspector"))
+    }
     fn record_ark_profile(
         &self,
         _target: &crate::ProfileTarget,
@@ -1483,6 +1496,16 @@ pub trait ProfilerService: Send + Sync {
         _bundle: &str,
     ) -> CoreResult<Arc<dyn crate::NetworkCapture>> {
         Err(crate::CoreError::NotImplemented("inspect_network"))
+    }
+    fn symbolicate_cloud_fault(
+        &self,
+        _fault: &crate::cloud::Fault,
+        _root: &Path,
+        _archive: Option<&Path>,
+        _tools: &ToolchainSettings,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<crate::SymbolicatedFaultLog> {
+        Err(crate::CoreError::NotImplemented("APM symbolication"))
     }
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)

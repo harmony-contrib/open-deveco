@@ -131,18 +131,24 @@ impl RemoteSigner for AgcCli {
     }
     fn distribute(&self, team: &str, app: &Path) -> CoreResult<()> {
         crate::paccheck::archive(app, None)?;
-        if run_signing_adapter(
-            &self.path,
-            "distribute",
-            json!({"team":team,"app":app}),
-            &self.cancel,
-        )?["accepted"]
-            != true
-        {
-            return Err(invalid("AGC rejected APP"));
-        }
-        Ok(())
+        distribute(&self.path, team, app, &self.cancel)
     }
+}
+
+// Both callers preflight the selected APP. Upload Product can be cancelled
+// independently from the build that created the package.
+pub(crate) fn distribute(
+    path: &Path,
+    team: &str,
+    app: &Path,
+    cancel: &AtomicBool,
+) -> CoreResult<()> {
+    if run_signing_adapter(path, "distribute", json!({"team":team,"app":app}), cancel)?["accepted"]
+        != true
+    {
+        return Err(invalid("AGC rejected APP"));
+    }
+    Ok(())
 }
 
 fn request_debug(

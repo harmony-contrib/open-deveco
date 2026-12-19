@@ -59,6 +59,7 @@ struct Session {
     step_two: bool,
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
+    transfer: Option<package::Transfer>,
     busy: bool,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     message: String,
@@ -125,6 +126,7 @@ fn busy() -> bool {
     state().with(|s| s.busy)
 }
 pub(crate) fn close() {
+    package::cancel_upload();
     if state().with_untracked(|s| s.page == Page::Release && s.release.running) {
         store::cancel_active_build()
     }
@@ -446,6 +448,9 @@ fn input(key: &'static str, ext: &'static str, secret: bool) -> View {
             state().update(|s| {
                 s.fields.insert(key, value);
                 s.message.clear();
+                if matches!(key, "signing.team" | "signing.package") && !s.busy {
+                    s.transfer = None;
+                }
                 if key == "signing.package" {
                     s.report = None
                 }

@@ -8001,6 +8001,7 @@ dependencies = [
  "log",
  "open-deveco-core",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

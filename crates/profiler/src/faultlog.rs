@@ -375,5 +375,51 @@ pub(super) fn symbolicate(
     Ok(report)
 }
 
+/// An APM record supplies only text. Mapping paths come solely from the
+/// release archive selected in this workspace.
+pub(super) fn cloud(
+    fault: &open_deveco_core::cloud::Fault,
+    root: &Path,
+    archive: Option<&Path>,
+    tools: &ToolchainSettings,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> CoreResult<SymbolicatedFaultLog> {
+    let root = root.canonicalize().map_err(invalid)?;
+    let mut options = FaultLogOptions {
+        file_name: fault.kind.to_ascii_lowercase(),
+        cancel,
+        ..Default::default()
+    };
+    if let Some(folder) = archive {
+        let base = root.join("build/releases");
+        if !folder.starts_with(base) || folder.canonicalize().map_err(invalid)? != folder {
+            return Err(invalid("Choose a release archive in this workspace"));
+        }
+        for (file, slot) in [
+            ("sourceMaps.map", &mut options.source_map),
+            ("nameCache.json", &mut options.name_cache),
+        ] {
+            let file = folder.join(file);
+            if !file.exists() && file.ends_with("nameCache.json") {
+                continue;
+            }
+            if file.canonicalize().map_err(invalid)? != file || !file.is_file() {
+                return Err(invalid("Invalid release mapping"));
+            }
+            *slot = Some(file);
+        }
+    }
+    if fault.stack.len() > 2 * 1024 * 1024 {
+        return Err(invalid("APM stack exceeds 2 MiB"));
+    }
+    let mut report = symbolicate(&fault.stack, &root, tools, &options)?;
+    report.summary.timestamp = fault.timestamp.clone();
+    report.summary.kind = fault.kind.clone();
+    if !fault.title.is_empty() {
+        report.summary.summary = fault.title.clone();
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests;

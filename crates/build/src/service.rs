@@ -134,6 +134,9 @@ impl BuildService for BuildRunner {
         hvigor::run(self, req, task)
     }
 
+    fn cloud_runtime(&self) -> Option<&dyn open_deveco_core::cloud::CloudRuntime> {
+        Some(self)
+    }
     fn analyze_package(&self, path: &Path) -> CoreResult<open_deveco_core::PackageAnalysisReport> {
         crate::analyzer::analyze(path)
     }

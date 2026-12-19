@@ -6,6 +6,7 @@
 mod analyzer;
 mod arkdown;
 mod build_runner;
+mod cloud;
 mod hot_reload;
 mod hvigor;
 mod ohpm_rs;

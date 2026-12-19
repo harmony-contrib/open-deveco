@@ -82,3 +82,7 @@ python3 scripts/release/package.py
 ## [MCP 服务端](module-mcp.md)
 
 桌面入口通过 `set_mcp_factory` 注入工作区级服务工厂。使用 `open-deveco --mcp-stdio <workspace>` 时宿主启动独立协议进程，跳过桌面窗口。
+
+## 云开发适配器
+
+桌面宿主从 `OPEN_DEVECO_AGC_CLI` 读取用户配置的绝对可执行文件路径。仅使用可信的外部程序，配置后重新启动 IDE。未配置时仍可生成端云工程并在本机运行 Node.js。远程操作及凭据保管约定见[构建服务](module-build.md#agc-云服务适配器)。

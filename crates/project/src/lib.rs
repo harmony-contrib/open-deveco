@@ -1,6 +1,7 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
 mod catalog;
+mod cloud;
 mod db;
 mod diagnostics;
 mod git;
@@ -100,6 +101,9 @@ impl ProjectManager {
 }
 
 impl ProjectService for ProjectManager {
+    fn cloud_project(&self) -> Option<&dyn open_deveco_core::cloud::CloudProject> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
     }

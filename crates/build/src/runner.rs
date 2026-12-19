@@ -1,5 +1,6 @@
 //! 跨平台异步/流式子进程调度器（支持实时输出采集、超时控制与取消令牌）。
 
+pub(super) mod cloud;
 use std::env;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

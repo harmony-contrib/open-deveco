@@ -88,7 +88,9 @@ fn assemble_workspace(
     let sdk: Arc<dyn SdkService> = project.clone();
     let mut build = BuildRunner::new();
     if let Some(path) = std::env::var_os("OPEN_DEVECO_AGC_CLI").filter(|p| !p.is_empty()) {
-        build = build.with_agc_cli(path.into());
+        build = build
+            .with_agc_cli(path.clone().into())
+            .with_cloud_cli(path.into());
     }
     let build = Arc::new(build);
     let ai = Some({
