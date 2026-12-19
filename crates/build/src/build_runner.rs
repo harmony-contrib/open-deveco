@@ -55,9 +55,13 @@ fn resolve_tool(
         .map(str::trim)
         .filter(|v| !v.is_empty() && *v != tool && !names.contains(v))
     {
-        return std::fs::canonicalize(path).map_err(|e| {
-            CoreError::ProcessFailed(format!("configured {tool} executable {path}: {e}"))
-        });
+        // Volta and similar shims dispatch on argv[0]. Keep the configured link name
+        // while resolving relative paths before the working directory changes.
+        return std::fs::metadata(path)
+            .and_then(|_| std::path::absolute(path))
+            .map_err(|e| {
+                CoreError::ProcessFailed(format!("configured {tool} executable {path}: {e}"))
+            });
     }
     resolve_executable(None, names, dirs).ok_or_else(|| {
         CoreError::ProcessFailed(format!(

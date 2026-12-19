@@ -84,10 +84,13 @@ fn sdk_directories(toolchain: &ToolchainSettings) -> Option<PathBuf> {
 fn arkts_options(toolchain: &ToolchainSettings, hms_path: Option<PathBuf>) -> Value {
     let mut options = json!({"ets":{}});
     let sdk = sdk_directories(toolchain).map(|sdk| {
-        [sdk.join("default/openharmony"), sdk.join("openharmony")]
-            .into_iter()
-            .find(|dir| dir.join("ets").is_dir())
-            .unwrap_or(sdk)
+        [
+            sdk.join("default").join("openharmony"),
+            sdk.join("openharmony"),
+        ]
+        .into_iter()
+        .find(|dir| dir.join("ets").is_dir())
+        .unwrap_or(sdk)
     });
     if let Some(path) = &sdk {
         options["ets"]["sdkPath"] = json!(path);

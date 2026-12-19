@@ -166,6 +166,12 @@ impl ProjectService for FallbackStub {
     fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
         Ok(())
     }
+    #[cfg(test)]
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        folders
+            .iter()
+            .try_for_each(|path| self.watch_workspace(path))
+    }
     fn take_workspace_changed(&self) -> bool {
         false
     }
@@ -375,6 +381,7 @@ impl open_deveco_core::TestService for FallbackStub {
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
+        ai: None,
         plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
         plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
         syntax: Arc::new(open_deveco_core::NoSyntax),

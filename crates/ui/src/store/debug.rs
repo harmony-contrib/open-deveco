@@ -269,7 +269,7 @@ pub(super) fn deploy(debug: bool) {
                 if index == 0 {
                     combined.reload_ready = result.reload_ready;
                 }
-                combined.elapsed_ms += result.elapsed_ms;
+                combined.append_timings(result.task_timings, result.elapsed_ms);
                 combined.logs.extend(result.logs);
                 combined.diagnostics.extend(result.diagnostics);
                 if !result.success {

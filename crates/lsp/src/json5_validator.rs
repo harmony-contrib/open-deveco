@@ -27,6 +27,16 @@ pub fn lint_json5_with(
     workspace_root: Option<&Path>,
     sdk_root: Option<&Path>,
 ) -> Vec<Diagnostic> {
+    lint_with_plugins(path, content, resources, workspace_root, sdk_root, &[])
+}
+pub(crate) fn lint_with_plugins(
+    path: &Path,
+    content: &str,
+    resources: &[ResourceEntry],
+    workspace_root: Option<&Path>,
+    sdk_root: Option<&Path>,
+    extensions: &[open_deveco_core::plugin::Extension],
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let parsed: Value = match json5::from_str(content) {
         Ok(v) => v,
@@ -44,12 +54,44 @@ pub fn lint_json5_with(
             return diags;
         }
     };
+    let locations = std::cell::LazyCell::new(|| locate::scan_objects(content));
+    for ext in extensions.iter().filter(|e| {
+        e.point == "json5.schema"
+            && e.config["filename"]
+                .as_str()
+                .is_some_and(|name| path.file_name() == Some(name.as_ref()))
+    }) {
+        let Some(declaration) = ext.json5_schema() else {
+            continue;
+        };
+        let Some(validator) = build_validator(&declaration.schema) else {
+            log::warn!("Invalid plugin schema {}", ext.id);
+            continue;
+        };
+        for error in validator.iter_errors(&parsed).take(100) {
+            let pointer = locate::parse_pointer(&error.instance_path().to_string());
+            let span = span_for_path(&locations, &pointer, &error);
+            let (line, column) = span
+                .as_ref()
+                .map(|r| locate::line_col_1based(content, r.start))
+                .unwrap_or((1, 1));
+            diags.push(Diagnostic {
+                file: path.to_owned(),
+                line,
+                column,
+                severity: schema_severity(error.kind()),
+                code: Some(ext.id.clone()),
+                message: error.to_string(),
+                range: span.map(|r| locate::range_of(content, &r)),
+            });
+        }
+    }
     let Some(kind) = schema_kind_for_path(path, content) else {
         return diags;
     };
     let schema = schema::schema_for_with_sdk(kind, sdk_root);
     let schema = schema.as_ref();
-    let locations = locate::scan_objects(content);
+    let locations = std::cell::LazyCell::force(&locations);
 
     let Some(validator) = build_validator(schema) else {
         return diags;
@@ -57,7 +99,7 @@ pub fn lint_json5_with(
     for error in validator.iter_errors(&parsed) {
         let pointer = error.instance_path().to_string();
         let segment_path = locate::parse_pointer(&pointer);
-        let span = span_for_path(&locations, &segment_path, &error);
+        let span = span_for_path(locations, &segment_path, &error);
         let (line, column) = span
             .as_ref()
             .map(|r| locate::line_col_1based(content, r.start))
@@ -87,7 +129,7 @@ pub fn lint_json5_with(
         path,
         content,
         &parsed,
-        &locations,
+        locations,
         resources,
         workspace_root,
         &mut diags,
@@ -891,4 +933,34 @@ fn collect_resource_refs(
         }
         _ => {}
     }
+}
+
+#[test]
+fn plugin_schemas_are_scoped_and_locate_the_invalid_property() {
+    let extension = open_deveco_core::plugin::Extension {
+        point: "json5.schema".into(),
+        id: "sample.rules".into(),
+        version: 1,
+        config: serde_json::json!({"filename":"custom.json5","schema":{"type":"object","properties":{"port":{"type":"integer"}},"required":["port"]}}),
+        ..Default::default()
+    };
+    let lint = |name: &str, content: &str| {
+        lint_with_plugins(
+            Path::new(name),
+            content,
+            &[],
+            None,
+            None,
+            std::slice::from_ref(&extension),
+        )
+    };
+    let errors = lint("custom.json5", "{\n port:'invalid',\n}");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        (errors[0].line, errors[0].code.as_deref()),
+        (2, Some("sample.rules"))
+    );
+    assert!(lint("other.json5", "{}").is_empty());
+    assert!(lint("custom.json5", "{port: 3}").is_empty());
+    assert_eq!(lint("custom.json5", "{}").len(), 1);
 }

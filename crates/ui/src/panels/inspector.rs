@@ -1910,6 +1910,7 @@ mod tests {
             }],
         });
         set_app_services(AppServices {
+            ai: None,
             tests: prev.tests,
             plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
             plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),

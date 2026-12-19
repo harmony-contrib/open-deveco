@@ -204,7 +204,7 @@ pub(crate) fn workspace_folders() -> Vec<PathBuf> {
 }
 
 pub(crate) fn attach_folders() {
-    let mut folders = workspace_folders();
+    let folders = workspace_folders();
     spawn(async move {
         match pick_paths(
             OpenDialog::folders()
@@ -213,20 +213,29 @@ pub(crate) fn attach_folders() {
         )
         .await
         {
-            Ok(Some(paths)) if folders == workspace_folders() => {
-                if let Err(e) = extend_roots(&mut folders, paths)
-                    .and_then(|_| app_services().project.watch_folders(&folders))
-                {
-                    set_status_custom(e.to_string());
-                    return;
-                }
-                state().update(|s| s.folders = folders);
-                refresh_workspace_tree();
-            }
+            Ok(Some(paths)) if folders == workspace_folders() => attach_paths(paths),
             Err(e) => set_status_custom(e.to_string()),
             _ => {}
         }
     });
+}
+
+pub(crate) fn attach_paths(paths: Vec<PathBuf>) {
+    let mut folders = workspace_folders();
+    let count = folders.len();
+    if let Err(error) = extend_roots(&mut folders, paths) {
+        set_status_custom(error.to_string());
+        return;
+    }
+    if folders.len() == count {
+        return;
+    }
+    if let Err(error) = app_services().project.watch_folders(&folders) {
+        set_status_custom(error.to_string());
+        return;
+    }
+    state().update(|s| s.folders = folders);
+    refresh_workspace_tree();
 }
 
 fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()> {
@@ -387,6 +396,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.recent_projects = recent_projects;
         }
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
+            s.analysis = Default::default();
             s.reload = None;
             s.watches = watches;
             s.exceptions = Default::default();
@@ -397,6 +407,10 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
             s.show_bottom_panel = false;
         }
         s.maximized_bottom_tab = None;
+        s.navigation = Default::default();
+        s.formats = Default::default();
+        s.pending_jump = None;
+        super::ai::reset();
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
@@ -624,7 +638,11 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
                 LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript
             )
         })
-        .or_else(|| (!files.is_empty()).then_some(0))
+        .or_else(|| {
+            files
+                .iter()
+                .position(|f| !analysis::is_package(&f.full_path))
+        })
 }
 
 #[derive(Clone, Default)]
@@ -740,6 +758,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
         native::reset(s);
+        super::ai::reset();
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;
@@ -965,7 +984,8 @@ fn structure_file(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|n| n.to_str()),
         Some("app.json5" | "build-profile.json5" | "oh-package.json5")
-    )
+    ) || path.ends_with("src/main/module.json5")
+        || path.ends_with("src/main/config.json")
 }
 pub(crate) fn dirty_structure_files() -> bool {
     state().with_untracked(|s| {
@@ -1030,6 +1050,7 @@ pub(crate) fn refresh_after_branch_switch() {
             .filter_map(|i| s.files.get(*i))
             .filter(|f| {
                 !f.dirty
+                    && !analysis::is_package(&f.full_path)
                     && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
             })
             .map(|f| (f.full_path.clone(), f.content.clone()))
@@ -1129,6 +1150,14 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
+            } else if analysis::is_package(&p) {
+                // External and ignored build outputs are absent from the project tree.
+                if p.is_file()
+                    && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
+                {
+                    next_tabs.push(new_files.len());
+                    new_files.push(previous.clone());
+                }
             } else if let Err(err) = services.lsp.close_document(&p) {
                 log::warn!("LSP removed document: {err}");
             }
@@ -1331,6 +1360,13 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[test]
+    fn structure_file_includes_stage_and_fa_module_descriptors() {
+        assert!(structure_file(Path::new("studio/src/main/module.json5")));
+        assert!(structure_file(Path::new("legacy/src/main/config.json")));
+        assert!(!structure_file(Path::new("studio/resources/config.json")));
+    }
 
     #[component]
     fn OpenProject() -> impl IntoElement {

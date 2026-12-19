@@ -41,6 +41,7 @@ pub(crate) enum Request {
     Module(NewModuleConfig),
     Page(NewPageConfig),
     Ability(NewAbilityConfig),
+    Widget(open_deveco_core::NewWidgetConfig),
 }
 
 fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
@@ -52,6 +53,7 @@ fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
         Request::Page(c) if c.kind == PageKind::Component => return false,
         Request::Page(c) => &c.module,
         Request::Ability(c) => &c.module,
+        Request::Widget(c) => &c.module,
     };
     project
         .modules
@@ -97,6 +99,7 @@ pub(crate) fn submit(
                 Request::Module(c) => service.add_module(&root, &c),
                 Request::Page(c) => service.add_page(&root, &c),
                 Request::Ability(c) => service.add_ability(&root, &c),
+                Request::Widget(c) => service.add_widget(&root, &c),
             })
             .await
             .map_err(|e| e.to_string())

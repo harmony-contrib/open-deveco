@@ -1,0 +1,210 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader},
+    net::TcpListener,
+    thread,
+};
+
+fn mock(
+    replies: Vec<(&'static str, &'static str)>,
+) -> (String, thread::JoinHandle<Vec<(String, Value)>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (
+        url,
+        thread::spawn(move || {
+            let mut received = vec![];
+            for (kind, body) in replies {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&s);
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut head).unwrap(), 0)
+                }
+                let n = head
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; n];
+                reader.read_exact(&mut bytes).unwrap();
+                received.push((head, serde_json::from_slice(&bytes).unwrap()));
+                write!(s,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            }
+            received
+        }),
+    )
+}
+fn settings(endpoint: String) -> AiSettings {
+    AiSettings {
+        endpoint,
+        enabled: true,
+        model: "local".into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn openai_streams_context_and_never_persists_a_secret() {
+    let (url, server) = mock(vec![(
+        "text/event-stream",
+        ": ping\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n",
+    )]);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("settings.json");
+    let ai = Assistant::open(path.clone()).unwrap();
+    let req = AiRequest {
+        task: Task::Fix,
+        context: AiContext {
+            code: "const a".into(),
+            diagnostic: "bad".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    assert!(ai.provider().is_err());
+    ai.configure(settings(format!("{url}/v1")), "test-secret".into())
+        .unwrap();
+    let mut chunks = vec![];
+    let provider = ai.provider().unwrap();
+    // An already queued request must not move to a newly configured server.
+    ai.configure(settings("http://127.0.0.1:1".into()), String::new())
+        .unwrap();
+    provider
+        .stream(&req, &cancel, &mut |s| chunks.push(s.to_owned()))
+        .unwrap();
+    assert_eq!(chunks, ["你", "好"]);
+    let (head, body) = server.join().unwrap().pop().unwrap();
+    assert!(head.starts_with("POST /v1/chat/completions "));
+    assert!(head.contains("Bearer test-secret"));
+    assert!(
+        body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("bad")
+    );
+    assert!(!fs::read_to_string(&path).unwrap().contains("test-secret"));
+    assert_eq!(Assistant::open(path).unwrap().settings(), ai.settings());
+    ai.configure(settings("https://example.org/v1".into()), String::new())
+        .unwrap();
+    assert!(ai.session.read().unwrap().key.is_empty());
+}
+#[test]
+fn ollama_handles_partial_output_and_cancellation() {
+    let stream = "{\"message\":{\"content\":\"A\"},\"done\":false}\n{\"message\":{\"content\":\"B\"},\"done\":true}\n";
+    let (url, server) = mock(vec![("application/x-ndjson", stream)]);
+    let ai = Assistant::default();
+    ai.configure(
+        AiSettings {
+            provider: Provider::Ollama,
+            ..settings(url)
+        },
+        String::new(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut text = String::new();
+    ai.provider()
+        .unwrap()
+        .stream(&AiRequest::default(), &cancel, &mut |s| text.push_str(s))
+        .unwrap();
+    assert_eq!(text, "AB");
+    assert!(server.join().unwrap()[0].0.starts_with("POST /api/chat "));
+    let mut first = String::new();
+    assert!(
+        stream::read(stream.as_bytes(), Provider::Ollama, &cancel, &mut |s| {
+            first.push_str(s);
+            cancel.store(true, Ordering::Release);
+        })
+        .is_err()
+    );
+    assert_eq!(first, "A");
+    cancel.store(false, Ordering::Release);
+    assert!(
+        stream::read(
+            stream.lines().next().unwrap().as_bytes(),
+            Provider::Ollama,
+            &cancel,
+            &mut |_| {}
+        )
+        .is_err()
+    );
+}
+#[test]
+fn rejects_insecure_or_ambiguous_remote_endpoints() {
+    for url in [
+        "file:///tmp/example",
+        "http://localhost.example",
+        "http://localhost@remote.test",
+        "http://127.0.0.1.evil",
+        "https://example.org/?token=a",
+    ] {
+        assert!(local(url).is_err(), "{url}");
+    }
+}
+#[test]
+fn tools_require_explicit_calls_and_do_not_receive_model_keys() {
+    let init = (
+        "application/json",
+        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+    );
+    let ready = ("application/json", "");
+    let (url, server) = mock(vec![
+        init,
+        ready,
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"count","inputSchema":{}}]}}"#,
+        ),
+        init,
+        ready,
+        (
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"42"}]}}"#,
+        ),
+    ]);
+    let ai = Assistant::default();
+    ai.configure(
+        AiSettings {
+            mcp_endpoint: url,
+            ..settings("https://example.org/v1".into())
+        },
+        "model-secret".into(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let ai = ai.provider().unwrap();
+    assert_eq!(ai.tools(&cancel).unwrap()[0].name, "count");
+    assert!(ai.call_tool("count", "{}", &cancel).unwrap().contains("42"));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[2].1["method"], "tools/list");
+    assert_eq!(requests[5].1["method"], "tools/call");
+    assert!(requests.iter().all(|(h, _)| !h.contains("model-secret")));
+}
+
+#[test]
+fn truncated_generations_cannot_be_applied() {
+    for (provider, body) in [
+        (
+            Provider::OpenAi,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"A\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            Provider::Ollama,
+            "{\"message\":{\"content\":\"A\"},\"done\":true,\"done_reason\":\"length\"}\n",
+        ),
+    ] {
+        assert!(
+            stream::read(
+                body.as_bytes(),
+                provider,
+                &AtomicBool::new(false),
+                &mut |_| {}
+            )
+            .is_err()
+        );
+    }
+}

@@ -1,6 +1,7 @@
 //! DevEco-style module and source creation dialogs.
 mod form;
 mod gallery;
+mod widget;
 
 use std::path::{Path, PathBuf};
 
@@ -28,9 +29,15 @@ pub(crate) enum Kind {
     Component,
     Ability,
     Form,
+    StaticWidget,
+    DynamicWidget,
 }
 
 impl Kind {
+    pub(crate) const WIDGETS: [Self; 2] = [Self::StaticWidget, Self::DynamicWidget];
+    fn is_widget(self) -> bool {
+        Self::WIDGETS.contains(&self)
+    }
     pub(crate) const ALL: [Self; 5] = [
         Self::Module,
         Self::Page,
@@ -46,6 +53,8 @@ impl Kind {
             Self::Component => "scaffold.component",
             Self::Ability => "scaffold.ability",
             Self::Form => "scaffold.form",
+            Self::StaticWidget => "widget.static",
+            Self::DynamicWidget => "widget.dynamic",
         }
     }
 
@@ -56,6 +65,7 @@ impl Kind {
             Self::Component => "scaffold.component_title",
             Self::Ability => "scaffold.ability_title",
             Self::Form => "scaffold.form_title",
+            Self::StaticWidget | Self::DynamicWidget => "widget.title",
         }
     }
 
@@ -65,13 +75,15 @@ impl Kind {
             Self::Page => Lucide::FileCode,
             Self::Component => Lucide::Blocks,
             Self::Ability => Lucide::AppWindow,
-            Self::Form => Lucide::LayoutGrid,
+            Self::StaticWidget | Self::DynamicWidget | Self::Form => Lucide::LayoutGrid,
         }
     }
 
     fn can_use(self, kind: ModuleKind) -> bool {
-        !matches!(self, Self::Ability | Self::Form)
-            || matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
+        !matches!(
+            self,
+            Self::Ability | Self::Form | Self::StaticWidget | Self::DynamicWidget
+        ) || matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
     }
 
     pub(crate) fn open(self, tree_dir: Option<&str>) {
@@ -92,20 +104,27 @@ impl Kind {
 }
 
 pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
-    Kind::ALL
-        .into_iter()
-        .map(|kind| {
-            let dir = dir.clone();
-            context_menu_action(
-                Some(kind.icon()),
-                tr(kind.key()),
-                None,
-                || false,
-                move || kind.open(dir.as_deref()),
-            )
-            .into_element()
-        })
-        .collect()
+    let entry = |kind: Kind| {
+        let dir = dir.clone();
+        context_menu_action(
+            Some(kind.icon()),
+            tr(kind.key()),
+            None,
+            || false,
+            move || kind.open(dir.as_deref()),
+        )
+        .into_element()
+    };
+    let mut entries: Vec<_> = Kind::ALL.into_iter().map(entry).collect();
+    entries.push(
+        crate::controls::context_submenu(
+            Some(Lucide::LayoutGrid),
+            tr("widget.title"),
+            Kind::WIDGETS.map(entry),
+        )
+        .into_element(),
+    );
+    entries
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -123,6 +142,7 @@ struct Draft {
     kind: Kind,
     step: Step,
     template: gallery::Tile,
+    widget: open_deveco_core::NewWidgetConfig,
     query: String,
     entry: bool,
     module: String,
@@ -149,7 +169,7 @@ impl Draft {
     fn start(kind: Kind, project: ProjectInfo, dir: &Path, active: &str, from_tree: bool) -> Self {
         let mut d = Self {
             kind,
-            step: if kind == Kind::Module {
+            step: if kind == Kind::Module || kind.is_widget() {
                 Step::Template
             } else {
                 Step::Source
@@ -204,6 +224,9 @@ impl Draft {
             }
             .into()
         };
+        if kind.is_widget() {
+            d.init_widget(tr_string("widget.summary")());
+        }
         d.project = Some(project);
         if kind == Kind::Module {
             d.choose(gallery::Tile::Empty);
@@ -244,6 +267,9 @@ impl Draft {
     }
 
     fn error_key(&self) -> Option<&'static str> {
+        if self.kind.is_widget() {
+            return self.widget_error();
+        }
         if self.step == Step::Template {
             return self.matches().is_empty().then_some("scaffold.no_matches");
         }
@@ -290,6 +316,7 @@ impl Draft {
 
     fn next(&self) -> Option<Step> {
         match self.step {
+            Step::Template if self.kind.is_widget() => Some(Step::Source),
             Step::Template => Some(Step::Module),
             Step::Module if self.needs_ability() => Some(Step::Ability),
             _ => None,
@@ -328,6 +355,14 @@ impl Draft {
                     PageKind::Component
                 },
             }),
+            Kind::StaticWidget | Kind::DynamicWidget => {
+                Request::Widget(open_deveco_core::NewWidgetConfig {
+                    module,
+                    name,
+                    ability: self.ability_name.clone(),
+                    ..self.widget.clone()
+                })
+            }
             Kind::Ability | Kind::Form => Request::Ability(NewAbilityConfig {
                 module,
                 name,
@@ -393,14 +428,14 @@ pub(crate) fn module_window() -> impl IntoElement {
         "open-deveco-new-module",
         WindowKind::Dialog,
         (996., 664.),
-        tr_string("scaffold.title"),
-        || draft().with(|d| d.project.is_some() && d.kind == Kind::Module),
+        || draft().with(|d| tr_string(d.kind.title())()),
+        || draft().with(|d| d.project.is_some() && (d.kind == Kind::Module || d.kind.is_widget())),
         |open| {
             if !open {
                 close()
             }
         },
-        || content(Kind::Module),
+        || content(draft().with_untracked(|d| d.kind)),
     )
 }
 
@@ -410,7 +445,7 @@ pub(crate) fn source_window() -> impl IntoElement {
         WindowKind::Dialog,
         (590., 380.),
         || draft().with(|d| tr_string(d.kind.title())()),
-        || draft().with(|d| d.project.is_some() && d.kind != Kind::Module),
+        || draft().with(|d| d.project.is_some() && d.kind != Kind::Module && !d.kind.is_widget()),
         |open| {
             if !open {
                 close()
@@ -438,7 +473,7 @@ fn content(kind: Kind) -> impl IntoElement {
     });
     let disabled = || draft().with(|d| d.busy || d.error_key().is_some());
     let previous_disabled = move || step.get() == Step::Template || draft().with(|d| d.busy);
-    let module = kind == Kind::Module;
+    let module = kind == Kind::Module || kind.is_widget();
     dialog_surface(kind.icon(), kind.title())
         .child(
             view()
@@ -452,6 +487,8 @@ fn content(kind: Kind) -> impl IntoElement {
                 .child(module.then(|| {
                     text(move || {
                         tr(match step.get() {
+                            Step::Template if kind.is_widget() => "widget.choose",
+                            Step::Source if kind.is_widget() => "widget.configure",
                             Step::Template => "scaffold.choose",
                             Step::Module => "scaffold.configure",
                             _ => "scaffold.configure_ability",
@@ -461,6 +498,8 @@ fn content(kind: Kind) -> impl IntoElement {
                     .text_size(px(17.))
                 }))
                 .child(dynamic(move || match step.get() {
+                    Step::Template if kind.is_widget() => widget::gallery().into_element(),
+                    Step::Source if kind.is_widget() => widget::form().into_element(),
                     Step::Template => gallery::gallery().into_element(),
                     s => form::fields(s).into_element(),
                 }))

@@ -271,6 +271,10 @@ fn candidates(req: &BuildRequest) -> Vec<PathBuf> {
     files
 }
 
+pub(crate) fn output_header(line: &str) -> bool {
+    line.trim().starts_with("Build outputs (")
+}
+
 /// Arkdown reports outputs for dependencies too. Restrict the summary to the selected
 /// module, product, target and extension. Quiet builds can only return a new/modified file.
 pub fn discover_artifact(
@@ -278,9 +282,7 @@ pub fn discover_artifact(
     lines: &[String],
     started: std::time::SystemTime,
 ) -> Option<PathBuf> {
-    let summary = lines
-        .iter()
-        .rposition(|s| s.trim().starts_with("Build outputs ("));
+    let summary = lines.iter().rposition(|s| output_header(s));
     let reported = summary.map(|i| {
         lines[i + 1..]
             .iter()
@@ -296,3 +298,6 @@ pub fn discover_artifact(
             .is_ok_and(|date| date >= started),
     })
 }
+
+mod timings;
+pub(crate) use timings::{history, task_timings, trace};

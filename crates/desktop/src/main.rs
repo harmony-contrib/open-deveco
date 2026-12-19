@@ -91,7 +91,17 @@ fn assemble_workspace(
     );
     let sdk: Arc<dyn SdkService> = project.clone();
     let build = Arc::new(BuildRunner::new());
+    let ai = dirs::config_dir().map(|dir| {
+        let path = dir.join("open-deveco/assistant.json");
+        Arc::new(
+            open_deveco_ai::Assistant::open(path).unwrap_or_else(|error| {
+                log::error!("Cannot load assistant settings: {error}");
+                open_deveco_ai::Assistant::default()
+            }),
+        ) as Arc<dyn open_deveco_core::ai::AiService>
+    });
     let services = AppServices {
+        ai,
         tests: Arc::new(open_deveco_test::HypiumRunner::new(
             build.clone(),
             device.clone(),
