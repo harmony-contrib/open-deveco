@@ -287,6 +287,7 @@ pub(super) fn deploy(debug: bool) {
         })()
         .map_err(|e| e.to_string());
         let mut started_hilog = false;
+        let mut launch_pid = None;
         let mut debug_session = None;
         let deploy_note =
             report
@@ -334,7 +335,7 @@ pub(super) fn deploy(debug: bool) {
                             launch_args,
                         })
                         .map_err(|e| e.to_string())?;
-                    if debug {
+                    if debug || (reloadable && config.auto_apply) {
                         let deadline =
                             std::time::Instant::now() + std::time::Duration::from_secs(5);
                         let pid = loop {
@@ -344,14 +345,20 @@ pub(super) fn deploy(debug: bool) {
                                 .resolve_pid(&device_id, &bundle_name)
                                 .map_err(|e| e.to_string())?
                             {
-                                break found;
+                                break Some(found);
                             }
                             if std::time::Instant::now() >= deadline {
-                                return Err(format!("No running process for {bundle_name}"));
+                                if debug {
+                                    return Err(format!("No running process for {bundle_name}"));
+                                }
+                                break None;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         };
-                        settings.pid = Some(pid);
+                        settings.pid = pid;
+                        launch_pid = pid;
+                    }
+                    if debug {
                         cancel.check().map_err(|e| e.to_string())?;
                         let session = start(&services, settings).map_err(|e| e.to_string());
                         if session.is_ok() {
@@ -369,6 +376,8 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                launch_pid,
+                profile: config.name,
             }
         } else {
             BuildJobKind::Run {
@@ -376,6 +385,8 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                launch_pid,
+                profile: config.name,
             }
         };
         let _ = tx.send(BuildJobOutcome {

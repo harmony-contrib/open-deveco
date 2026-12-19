@@ -52,6 +52,7 @@ struct Session {
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
     busy: bool,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     message: String,
     failed: bool,
     id: u64,
@@ -116,7 +117,11 @@ fn busy() -> bool {
     state().with(|s| s.busy)
 }
 pub(crate) fn close() {
-    let id = state().with_untracked(|s| s.id + 1);
+    let id = state().with_untracked(|s| {
+        s.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        s.id + 1
+    });
     state().set(Session {
         id,
         ..Default::default()

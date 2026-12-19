@@ -368,6 +368,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
             s.analysis = Default::default();
             s.reload = None;
+            s.hvigor = None;
             s.watches = watches;
             s.exceptions = Default::default();
             s.breakpoints.clear();

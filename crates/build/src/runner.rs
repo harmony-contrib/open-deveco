@@ -326,10 +326,16 @@ fn terminate(child: &mut std::process::Child) {
 pub(super) const LOCAL_SIGNING_REQUIRED: &str =
     "[sign] Arkdown could not decode the local signing credentials";
 
+pub(super) const HVIGOR_LOCAL_SIGNING_REQUIRED: &str =
+    "[sign] Hvigor cannot decode the local signing credentials";
+
 fn redact(mut line: String, secrets: &[String]) -> String {
     // Classify before redaction. Never retain any part of a credential-bearing line.
     if line.trim().starts_with("error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters") {
         return LOCAL_SIGNING_REQUIRED.into();
+    }
+    if line.contains("Error Message: The length of the storePassword or keyPassword field in the signature configuration is less than 32.") {
+        return HVIGOR_LOCAL_SIGNING_REQUIRED.into();
     }
     let lower = line.to_ascii_lowercase();
     if lower.contains("password") {
@@ -339,4 +345,69 @@ fn redact(mut line: String, secrets: &[String]) -> String {
         line = line.replace(secret, "[redacted]")
     }
     line
+}
+
+/// A private protocol separate from the live build streams. Never expose the
+/// adapter's request, stderr, raw response or authentication errors in logs.
+pub(super) fn run_signing_adapter(
+    adapter: &Path,
+    operation: &'static str,
+    request: serde_json::Value,
+    cancel: &AtomicBool,
+) -> CoreResult<serde_json::Value> {
+    use std::io::{Read, Write};
+    let failure = || CoreError::ProcessFailed(format!("AGC {operation} failed"));
+    if cancel.load(Ordering::Acquire) {
+        return Err(failure());
+    }
+    let mut cmd = Command::new(adapter);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .arg(operation)
+        .current_dir(adapter.parent().ok_or_else(failure)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failure())?;
+    let mut input = child.stdin.take().ok_or_else(failure)?;
+    let output = child.stdout.take().ok_or_else(failure)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = input.write_all(request.to_string().as_bytes());
+        drop(input);
+        let mut buf = vec![];
+        let limit = 4 * 1024 * 1024;
+        if result.is_ok()
+            && output.take(limit + 1).read_to_end(&mut buf).is_ok()
+            && buf.len() as u64 <= limit
+        {
+            let _ = tx.send(buf);
+        }
+    });
+    let start = Instant::now();
+    loop {
+        if cancel.load(Ordering::Acquire) || start.elapsed() >= Duration::from_secs(90) {
+            terminate(&mut child);
+            return Err(failure());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let bytes = rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(|_| failure())?;
+                return serde_json::from_slice(&bytes).map_err(|_| failure());
+            }
+            Ok(Some(_)) => return Err(failure()),
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                terminate(&mut child);
+                return Err(failure());
+            }
+        }
+    }
 }

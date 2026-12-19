@@ -29,6 +29,7 @@ pub(crate) mod emulator;
 mod execution;
 pub(crate) mod git;
 pub(crate) mod hilog;
+pub(crate) mod hvigor;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;
@@ -179,6 +180,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Hvigor,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -188,6 +190,7 @@ impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::DeviceFiles => "device_tools.files",
+            Self::Hvigor => "hvigor.title",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
         }
@@ -338,6 +341,7 @@ pub(super) struct IdeState {
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
     pending_jump: Option<(u32, u32)>,
+    hvigor: Option<hvigor::Listing>,
     reload: Option<build::ReloadTarget>,
     watches: Vec<String>,
     exceptions: open_deveco_core::ExceptionBreakpoints,
@@ -405,12 +409,16 @@ pub(super) enum BuildJobKind {
     Build,
     Run {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
     },
     Debug {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
@@ -620,6 +628,7 @@ impl Default for IdeState {
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
             pending_jump: None,
+            hvigor: None,
             reload: None,
             watches: Vec::new(),
             exceptions: Default::default(),

@@ -5,6 +5,7 @@ pub mod build_logs;
 pub mod debug;
 mod faultlog;
 pub mod hilog;
+pub(crate) mod hvigor;
 pub mod inspector;
 pub mod previewer;
 pub mod problems;

@@ -40,15 +40,15 @@ pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]
 pub use model::{
-    AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
-    CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
-    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
+    AbilityKind, BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest, BuildTarget,
+    BuildTask, CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind,
+    DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
     DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceFileEntry,
     DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen, DeviceState,
     Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload,
     EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorSpec, EmulatorStatus,
     ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry,
-    HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest,
+    HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, HvigorTask, IdeEvent, InlayHint, KeyRequest,
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
     LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
     ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig,

@@ -176,6 +176,9 @@ impl DeviceService for DeviceManager {
     fn send_device_input(&self, device_id: &str, input: DeviceInput) -> CoreResult<()> {
         screen::input(&self.current_toolchain(), device_id, input)
     }
+    fn signing_udid(&self, device_id: &str) -> CoreResult<String> {
+        hdc::signing_udid(&self.current_toolchain(), device_id)
+    }
     fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {
         hdc::apply_patch(&self.current_toolchain(), device_id, patch)
     }

@@ -37,6 +37,8 @@
 
 工作区激活时，桌面端将已获权的 `run.task`、`test.runner` 和 `vcs.action` 加入工具列表。Wasm 动作通过 `PluginService` 调用。本机动作只使用用户配置的路径、参数与工作区。测试和变更报告由宿主统一校验，再通过 `ToolResult::Report` 交给工作台。调试适配器支持 launch 和 attach，插件权限失效后结束对应会话。
 
+设置 `OPEN_DEVECO_AGC_CLI` 可选择实现[签名适配协议](module-build.md#调试签名适配协议)的本机程序。宿主仅加载显式指定的绝对路径。认证由外部程序完成，未配置时仍可使用本地签名。
+
 ## 3. 语法工作进程和原生语言服务
 
 `AppServices.syntax` 与 LSP 插件适配器共享[语法服务](module-syntax.md)。宿主在装配服务之前识别内部 `--syntax-worker` 参数，子进程只处理经过长度限制的语法请求。禁用、卸载或重新加载插件会清除对应缓存。`--headless` 显示内置语法数量。

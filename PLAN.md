@@ -127,7 +127,7 @@
 3. **测试与代码质量体系**：
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
-   - 通过宿主注入的 `RemoteSigner` 接入实际 AGC 账号、自动申请与分发服务，完善多 Target App Pack 打包；
+   - [x] [#79](https://github.com/harmony-contrib/open-deveco/issues/79) [Hvigor 构建与签名](docs/module-build.md)支持按运行配置切换后端、发现并执行自定义任务、保存时自动推送 HQF、通过外部 AGC 适配器申请调试材料和 APP 发布预检。
    - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。
    - [x] [#17](https://github.com/harmony-contrib/open-deveco/issues/17) [设备工具](docs/module-device.md)支持浏览和传输设备文件、无线连接、已安装应用管理、截屏与投屏控制、GIF 录制。HiLog 支持跟踪当前应用进程、组合筛选、导出和点击堆栈跳转。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
@@ -148,5 +148,5 @@
 
 - 工程按 product、target 和模式构建，支持四种产物、清理、重建、缓存与签名选择。依赖操作与工程同步使用嵌入式 ohpm-core。
 - 运行与调试共用多套配置。按项目保存活动项，按需共享，安装多个 HAP/HSP 后再启动 Ability。
-- 工具栏、菜单、状态栏和底部面板共享前台任务与调试会话状态。调试 HAP 支持监听源码保存并生成本地补丁，设备推送待接入。
+- 工具栏、菜单、状态栏和底部面板共享前台任务与调试会话状态。调试 HAP 支持监听源码保存并生成本地补丁，可按运行配置自动签名并推送至当前运行设备。
 - [上游限制](docs/module-build.md#当前工具边界)涉及原子化服务、自定义模式、签名开关、DebugLine 和原子保存时的文件监听。真机联调另需有效设备、签名和调试服务。

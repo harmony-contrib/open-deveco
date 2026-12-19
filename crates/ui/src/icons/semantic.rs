@@ -197,6 +197,7 @@ impl RightPanelTab {
         match self {
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
+            Self::Hvigor => Lucide::Layers,
             Self::Inspector => Lucide::ScanEye,
         }
     }
@@ -333,6 +334,7 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Hvigor,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Inspector,

@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
+mod agc;
 mod certificates;
 pub(crate) use certificates::certificate;
 mod config;
@@ -840,6 +841,73 @@ echo 'KEYPASSWORD = differentSecret' >&2
             assert!(runner.run_build(&request).is_err());
         }
         assert_eq!(fingerprints.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hvigor_local_signing_recovers_only_the_selected_fresh_vault_package() {
+        use open_deveco_core::{BuildBackend, BuildRequest, BuildService};
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runner = BuildRunner {
+            signing_dir: Some(root.join("private")),
+            ..Default::default()
+        };
+        fs::write(root.join("build-profile.json5"),r#"{app:{products:[{name:'demo',signingConfig:'debug'}]},modules:[{name:'entry',srcPath:'entries/app'}]}"#).unwrap();
+        let mut settings = runner.settings(&root).unwrap();
+        settings
+            .configs
+            .push(runner.generate_debug("debug", "org.test.demo").unwrap());
+        runner.save(&root, &settings).unwrap();
+        fs::write(root.join("base.hap"), tiny_stored_hap()).unwrap();
+        let wrapper = root.join("hvigorw");
+        fs::write(&wrapper,r#"#!/bin/sh
+set -eu
+case "$*" in *"--no-incremental"*) ;; *) exit 2 ;; esac
+out=entries/app/build/demo/outputs/mobile
+mkdir -p "$out"
+if ! test -f stale; then cp base.hap "$out/entry-mobile-unsigned.hap"; fi
+echo '> hvigor Finished :entry:mobile@PackageHap... after 301 ms'
+if test -f extra; then echo '> hvigor ERROR: Failed :entry:customPlugin...'; fi
+echo '> hvigor ERROR: Failed :entry:mobile@SignHap...'
+if test -f wrong; then echo '> hvigor ERROR: 00303107 Configuration Error'; else echo '> hvigor ERROR: 00303116 Configuration Error'; fi
+if ! test -f unrelated; then echo 'Error Message: The length of the storePassword or keyPassword field in the signature configuration is less than 32. At file: build-profile.json5'; fi
+echo 'storePassword=private-value'
+echo '> hvigor ERROR: BUILD FAILED in 5 seconds'
+if test -f abort; then exit 1; fi
+exit 255
+"#).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = BuildRequest {
+            workspace_root: root.clone(),
+            module_name: "entry".into(),
+            module_root: Some(root.join("entries/app")),
+            product_name: "demo".into(),
+            target_name: "mobile".into(),
+            sign: true,
+            ..Default::default()
+        };
+        req.toolchain.build_backend = BuildBackend::Hvigor;
+        let report = runner.run_build(&req).unwrap();
+        let output = report.artifact.unwrap();
+        assert!(
+            report.success
+                && output.signed
+                && output
+                    .output_path
+                    .ends_with("demo/outputs/mobile/entry-mobile-signed.hap")
+        );
+        assert!(
+            !format!("{:?} {:?}", report.logs, runner.drain_output()).contains("private-value")
+        );
+        for flag in ["extra", "wrong", "stale", "unrelated", "abort"] {
+            fs::write(root.join(flag), "").unwrap();
+            assert!(!runner.run_build(&req).is_ok_and(|r| r.success), "{flag}");
+            fs::remove_file(root.join(flag)).unwrap();
+        }
+        req.sign = false;
+        assert!(!runner.run_build(&req).unwrap().success);
     }
 
     #[test]

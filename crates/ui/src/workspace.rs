@@ -1397,7 +1397,13 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Hvigor,
+                    crate::panels::hvigor::panel,
+                )
+                .otherwise(auxiliary_tools)
+            })
         }),
     )
 }
@@ -1464,6 +1470,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(right(RightPanelTab::DeviceFiles))
+        .child(right(RightPanelTab::Hvigor))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
         .child(

@@ -1465,6 +1465,8 @@ mod configuration_tests {
                     target_name: "lite".into(),
                     target: BuildTarget::Hsp,
                     build_mode: BuildMode::Custom("test".into()),
+                    auto_apply: true,
+                    build_backend: Some(open_deveco_core::BuildBackend::Arkdown),
                     deployment: Deployment::InstallOnly,
                     extra_args: vec!["--coverage".into()],
                     launch_args: vec!["--ps".into(), "key".into(), "hello world".into()],
@@ -1480,6 +1482,7 @@ mod configuration_tests {
             arkdown_path: Some("/tools/arkdown".into()),
             ohpm_path: Some("/tools/ohpm-rs".into()),
             hvigorw_path: Some("/tools/hvigorw".into()),
+            build_backend: open_deveco_core::BuildBackend::Hvigor,
             disable_build_cache: true,
             build_jobs: std::num::NonZeroU16::new(4),
             ..Default::default()

@@ -1,0 +1,221 @@
+//! Task discovery is explicit. Simply restoring a tool window must never run
+//! a project's TypeScript plugins, especially when using the Arkdown backend.
+use super::*;
+use open_deveco_core::{BuildMode, BuildRequest, BuildTask, HvigorTask, ModuleKind};
+
+#[derive(Clone)]
+pub(super) struct Listing {
+    product: String,
+    mode: BuildMode,
+    tasks: Vec<HvigorTask>,
+}
+
+fn modules(s: &IdeState) -> Vec<(String, String)> {
+    let active = configurations::active(s);
+    s.project
+        .modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .targets
+                .iter()
+                .filter(|target| target.applies_to(&active.product_name))
+                .map(|target| (module.name.clone(), target.name.clone()))
+        })
+        .collect()
+}
+
+pub(crate) fn tasks() -> (String, Vec<HvigorTask>) {
+    state().with(|s| {
+        let active = configurations::active(s);
+        let scopes = modules(s);
+        let mut rows = vec![];
+        let mut add = |module: &Option<(String, String)>, name: &str, group: &str| {
+            rows.push(HvigorTask {
+                module: module.clone(),
+                group: group.into(),
+                name: name.into(),
+                description: String::new(),
+            })
+        };
+        for name in ["assembleApp", "clean"] {
+            add(&None, name, "build")
+        }
+        for name in ["tasks", "taskTree"] {
+            add(&None, name, "help")
+        }
+        for scope in &scopes {
+            let kind = s
+                .project
+                .modules
+                .iter()
+                .find(|m| m.name == scope.0)
+                .map(|m| &m.kind);
+            let name = match kind {
+                Some(ModuleKind::Har) => "assembleHar",
+                Some(ModuleKind::Hsp) => "assembleHsp",
+                _ => "assembleHap",
+            };
+            add(&Some(scope.clone()), name, "build");
+            add(&Some(scope.clone()), "tasks", "help");
+        }
+        if let Some(list) = &s.hvigor
+            && list.product == active.product_name
+            && list.mode == active.build_mode
+        {
+            for task in &list.tasks {
+                if task
+                    .module
+                    .as_ref()
+                    .is_none_or(|pair| scopes.contains(pair))
+                    && !rows
+                        .iter()
+                        .any(|row| row.module == task.module && row.name == task.name)
+                {
+                    rows.push(task.clone())
+                }
+            }
+        }
+        (s.project.name.clone(), rows)
+    })
+}
+
+pub(crate) fn modes() -> (String, Vec<String>) {
+    state().with(|s| {
+        (
+            configurations::active(s).build_mode.as_str().into(),
+            s.project.build_modes.clone(),
+        )
+    })
+}
+
+pub(crate) fn change_product(product: &str) {
+    let mut profiles = state().with_untracked(|s| s.profiles.clone());
+    state().with_untracked(|s| {
+        configurations::choose_product(&s.project, &mut profiles.items[profiles.active], product)
+    });
+    configurations::persist(profiles);
+}
+
+fn start() -> BuildRequest {
+    let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
+    state().update(|s| {
+        s.job = Some(execution::Job::new(Activity::Build(BuildTask::Build)));
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Key("status.build_progress");
+    });
+    crate::plugins::build_started("hvigor");
+    request
+}
+
+pub(crate) fn refresh() {
+    if build_busy() {
+        return;
+    }
+    let mut request = start();
+    let scopes = state().with_untracked(modules);
+    // These flags belong to the instrumentation settings of Arkdown,
+    // not the wrapper's introspection command.
+    request.sanitizer = None;
+    request.binxo = false;
+    request.black_coverage = false;
+    request.extra_args.clear();
+    let service = app_services().build;
+    let root = request.workspace_root.clone();
+    let product = request.product_name.clone();
+    let mode = request.build_mode.clone();
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || service.hvigor_tasks(&request, &scopes))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|res| res.map_err(|e| e.to_string()));
+            let cancelled = cancelling();
+            crate::plugins::build_finished(result.is_ok() && !cancelled, false);
+            state().update(|s| {
+                s.job = None;
+                if cancelled || s.project.root != root {
+                    s.status_message = StatusText::Key("status.build_cancelled");
+                    return;
+                }
+                match result {
+                    Ok(tasks) => {
+                        s.hvigor = Some(Listing {
+                            product,
+                            mode,
+                            tasks,
+                        });
+                        s.status_message = StatusText::Key("hvigor.loaded");
+                    }
+                    Err(e) => {
+                        push_log(s, format!("[hvigor] {e}"));
+                        s.status_message = StatusText::Custom(e.into());
+                    }
+                }
+            });
+        })
+    });
+}
+
+pub(crate) fn run(task: HvigorTask) {
+    if build_busy() {
+        return;
+    }
+    let mut request = start();
+    if let Some((name, target)) = &task.module {
+        request.module_name = name.clone();
+        request.target_name = target.clone();
+        request.module_root = state().with_untracked(|s| {
+            s.project
+                .modules
+                .iter()
+                .find(|m| m.name == *name)
+                .map(|m| m.root.clone())
+        });
+    }
+    state().update(|s| s.reload = None);
+    let service = app_services().build;
+    let (tx, rx) = std::sync::mpsc::channel();
+    *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    std::thread::spawn(move || {
+        let report = service
+            .run_hvigor_task(&request, &task)
+            .map_err(|e| e.to_string());
+        let _ = tx.send(BuildJobOutcome {
+            kind: BuildJobKind::Build,
+            report,
+            deploy_note: None,
+            started_hilog: false,
+            debug_session: None,
+        });
+    });
+}
+
+pub(crate) fn command(input: &str) -> bool {
+    let input = input.trim().strip_prefix("hvigor ").unwrap_or(input).trim();
+    let mut task = HvigorTask::default();
+    let name = if let Some((module, name)) = input.trim_start_matches(':').split_once(':') {
+        task.module = state().with_untracked(|s| {
+            let scopes = modules(s);
+            let active = configurations::active(s);
+            scopes
+                .iter()
+                .filter(|(m, t)| m == module || format!("{m}@{t}") == module)
+                .min_by_key(|(_, t)| t != &active.target_name)
+                .cloned()
+        });
+        if task.module.is_none() {
+            return false;
+        }
+        name
+    } else {
+        input
+    };
+    if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
+        return false;
+    }
+    task.name = name.into();
+    run(task);
+    true
+}

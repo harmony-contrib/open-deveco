@@ -87,6 +87,8 @@
 
 ## 工程变体和运行配置
 
+全局构建后端由 SQLite 的 `toolchain.build_backend` 保存，未设置时使用 Arkdown。运行配置可在 `build_backend` 中覆盖后端，并通过 `auto_apply` 选择保存时自动应用增量补丁。旧配置默认跟随全局后端并关闭自动推送。
+
 读取各产品的签名、包名、SDK 与运行系统，以及 `buildModeSet`。按 `srcPath` 定位模块，合并根与模块声明的 `targets`，同名目标保留 `applyToProducts` 约束。共享库模块按 HSP 处理。读取清单时解析 `file:` 与 `@module:` 依赖路径，供多包部署匹配本地 HSP。
 
 配置按工程根路径保存在 SQLite。勾选存储为项目文件时，仅将共享项写入 `.run/open-deveco.json`。本机环境变量、符号目录与附加构建参数只留在本地。首次打开工程且没有本地记录时读取项目文件，之后优先使用 SQLite。注意启动和安装参数会随配置共享，避免在其中填写密钥。

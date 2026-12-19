@@ -422,6 +422,23 @@ fn toolchains() -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(group(
+            "hvigor.backend",
+            view().flex_row().gap_2().children(
+                [
+                    (open_deveco_core::BuildBackend::Arkdown, "Arkdown"),
+                    (open_deveco_core::BuildBackend::Hvigor, "Hvigor (hvigorw)"),
+                ]
+                .map(|(backend, label)| {
+                    crate::controls::scope_chip(
+                        label,
+                        move || store::draft_backend() == backend,
+                        move || store::set_draft_backend(backend),
+                    )
+                    .into_element()
+                }),
+            ),
+        ))
         .child(sdk_toolchain_group())
         .child(runtime_toolchain_group())
 }
@@ -1253,7 +1270,7 @@ mod tests {
             "Node.js - 浏览…",
             "JAVA_HOME - 浏览…",
             "Rust 原生构建 - 浏览…",
-            "Stage 预览 - 浏览…",
+            "Hvigor - 浏览…",
         ] {
             let layout = app
                 .screen()
@@ -1337,11 +1354,9 @@ mod tests {
             after_reqs
         );
 
-        // The Rust and Stage tools contribute to the runtime group only.
-        for (button, badge) in [
-            ("Rust 原生构建 - 浏览…", "2/5"),
-            ("Stage 预览 - 浏览…", "3/5"),
-        ] {
+        // The Rust and Hvigor tools contribute to the runtime group only.
+        for (button, badge) in [("Rust 原生构建 - 浏览…", "2/5"), ("Hvigor - 浏览…", "3/5")]
+        {
             app.on_pick_paths(vec![dummy_arkdown.clone()])?;
             app.press(button)?;
             app.wait_for(badge)?;

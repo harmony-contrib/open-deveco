@@ -3,14 +3,14 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use open_deveco_core::{
-    BuildArtifact, BuildReport, BuildRequest, BuildService, BuildTarget, BuildTask, CoreError,
-    CoreResult, OhpmOperation, SigningProvider, ToolchainSettings,
+    BuildArtifact, BuildBackend, BuildReport, BuildRequest, BuildService, BuildTarget, BuildTask,
+    CoreError, CoreResult, HvigorTask, OhpmOperation, SigningProvider, ToolchainSettings,
 };
 
 use crate::runner::{
     CommandSpec, resolve_executable, run_streaming_command, toolchain_env_and_paths,
 };
-use crate::{BuildRunner, arkdown, parser, signing};
+use crate::{BuildRunner, arkdown, hvigor, parser, signing};
 
 impl BuildRunner {
     pub(super) fn execute(
@@ -21,7 +21,7 @@ impl BuildRunner {
         environment: &[(String, String)],
     ) -> CoreResult<BuildReport> {
         self.execute_with_outputs(root, tools, commands, environment)
-            .map(|(report, _)| report)
+            .map(|(report, _, _)| report)
     }
 
     fn execute_with_outputs(
@@ -30,7 +30,8 @@ impl BuildRunner {
         tools: &ToolchainSettings,
         commands: Vec<(PathBuf, Vec<String>)>,
         environment: &[(String, String)],
-    ) -> CoreResult<(BuildReport, Vec<String>)> {
+    ) -> CoreResult<(BuildReport, Vec<String>, Option<i32>)> {
+        let mut exit = None;
         let mut outputs = Vec::new();
         let started = Instant::now();
         let mut logs = Vec::new();
@@ -82,6 +83,7 @@ impl BuildRunner {
                 &self.stream_output,
                 &self.cancel_flag,
             )?;
+            exit = result.exit_code;
             success = result.success() || (watching && result.cancelled);
             log::info!(
                 "Build step exited {:?} in {} ms",
@@ -116,11 +118,22 @@ impl BuildRunner {
             elapsed_ms: started.elapsed().as_millis() as u64,
             artifact: None,
         };
-        Ok((report, outputs))
+        Ok((report, outputs, exit))
     }
 }
 
 impl BuildService for BuildRunner {
+    fn hvigor_tasks(
+        &self,
+        req: &BuildRequest,
+        modules: &[(String, String)],
+    ) -> CoreResult<Vec<HvigorTask>> {
+        hvigor::list(self, req, modules)
+    }
+    fn run_hvigor_task(&self, req: &BuildRequest, task: &HvigorTask) -> CoreResult<BuildReport> {
+        hvigor::run(self, req, task)
+    }
+
     fn analyze_package(&self, path: &Path) -> CoreResult<open_deveco_core::PackageAnalysisReport> {
         crate::analyzer::analyze(path)
     }
@@ -136,7 +149,7 @@ impl BuildService for BuildRunner {
     }
 
     fn name(&self) -> &'static str {
-        "build-runner(ohpm-core+arkdown+sign)"
+        "build-runner(ohpm-core+arkdown+hvigor+sign)"
     }
 
     fn sync_project(&self, root: &Path) -> CoreResult<()> {
@@ -177,9 +190,14 @@ impl BuildService for BuildRunner {
 
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        let program =
-            Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
-        let args = arkdown::check_args(req)?;
+        let (program, args) = if req.toolchain.build_backend == BuildBackend::Hvigor {
+            (hvigor::wrapper(req)?, hvigor::args(req, None, "init")?)
+        } else {
+            (
+                Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?,
+                arkdown::check_args(req)?,
+            )
+        };
         let mut report = if req.workspace_root.join("oh-package.json5").is_file() {
             crate::ohpm_rs::run(
                 self,
@@ -250,19 +268,45 @@ impl BuildService for BuildRunner {
             && matches!(req.task, BuildTask::Build | BuildTask::Rebuild))
         .then(|| self.product_config(&req.workspace_root, &req.product_name))
         .transpose()?;
-        let program =
-            Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
+        let wrapper =
+            req.toolchain.build_backend == BuildBackend::Hvigor && req.task != BuildTask::HotReload;
+        // A vault-backed profile needs a fresh unsigned package even when
+        // the previous source state would otherwise be a cache hit.
+        if wrapper
+            && matches!(target, BuildTarget::Hap | BuildTarget::Hsp)
+            && config
+                .as_ref()
+                .is_some_and(|cfg| hvigor::vault_profile(&req, cfg))
+        {
+            req.toolchain.disable_build_cache = true;
+        }
+        let program = if wrapper {
+            hvigor::wrapper(&req)?
+        } else {
+            Self::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?
+        };
+        if target == BuildTarget::App && req.task != BuildTask::Clean {
+            crate::paccheck::project(&req)?
+        }
         let mut steps = Vec::new();
         if matches!(req.task, BuildTask::Clean | BuildTask::Rebuild) {
             steps.push((
                 program.clone(),
-                vec!["clean".into(), "--project".into(), ".".into()],
+                if wrapper {
+                    hvigor::args(&req, None, "clean")?
+                } else {
+                    vec!["clean".into(), "--project".into(), ".".into()]
+                },
             ));
         }
         let mut _patch = None;
         if req.task != BuildTask::Clean {
             // Validate arguments before a rebuild removes the previous outputs.
-            let mut args = arkdown::build_args(&req)?;
+            let mut args = if wrapper {
+                hvigor::assembly(&req)?
+            } else {
+                arkdown::build_args(&req)?
+            };
             if req.task == BuildTask::HotReload {
                 _patch = crate::hot_reload::PatchConfig::prepare(&req)?;
                 args.extend(["--action".into(), "hot-reload-build".into()]);
@@ -270,7 +314,7 @@ impl BuildService for BuildRunner {
             steps.push((program, args));
         }
         let started = SystemTime::now();
-        let (mut report, outputs) = self.execute_with_outputs(
+        let (mut report, outputs, exit) = self.execute_with_outputs(
             &req.workspace_root,
             &req.toolchain,
             steps,
@@ -302,9 +346,29 @@ impl BuildService for BuildRunner {
             );
             Ok::<_, CoreError>(artifact)
         };
+        // Hvigor rejects the empty password fields of a vault-backed profile.
+        // Never turn other script, packaging, cancellation or signing errors into success.
+        if wrapper
+            && !report.success
+            // Hvigor reports -1 (255 when truncated to a POSIX status).
+            && matches!(exit, Some(-1 | 255))
+            && let Some(cfg) = config.as_ref()
+            && hvigor::local_signing_required(&req, &report, cfg)
+            && !self.cancel_flag.load(Ordering::SeqCst)
+        {
+            let path = hvigor::artifact(&req, &report, started, true)?;
+            report.artifact = Some(sign_local(&mut report, cfg.clone(), &path)?);
+            report.success = true;
+            crate::runner::push_stream_line(
+                &self.stream_output,
+                "[sign] Signed the Hvigor package with the local product identity.",
+            );
+            return Ok(report);
+        }
         // Arkdown can package a valid HAP but fail to read a locally stored
         // signing password. Only recover this specific final-stage failure.
-        if !report.success
+        if !wrapper
+            && !report.success
             && let Some(cfg) = config.as_ref()
             && target == BuildTarget::Hap
             && report
@@ -335,13 +399,20 @@ impl BuildService for BuildRunner {
         if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
             return Ok(report);
         }
-        let path = parser::discover_artifact(&req, &outputs, started).ok_or_else(|| {
-            CoreError::ProcessFailed(format!(
-                "Arkdown did not report a .{} artifact in {}",
-                target.as_str(),
-                parser::output_dir(&req).display()
-            ))
-        })?;
+        let path = if wrapper {
+            hvigor::artifact(&req, &report, started, false)?
+        } else {
+            parser::discover_artifact(&req, &outputs, started).ok_or_else(|| {
+                CoreError::ProcessFailed(format!(
+                    "Arkdown did not report a .{} artifact in {}",
+                    target.as_str(),
+                    parser::output_dir(&req).display()
+                ))
+            })?
+        };
+        if target == BuildTarget::App {
+            crate::paccheck::archive(&path, config.as_ref())?
+        }
         let signed = parser::signed(&path);
         report.artifact = Some(match config {
             Some(cfg) if !signed => sign_local(&mut report, cfg, &path)?,

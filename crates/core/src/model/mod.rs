@@ -21,8 +21,9 @@ pub use preview::{
 };
 
 pub use build::{
-    BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask, DebuggerType,
-    Deployment, HotReloadPatch, RunConfiguration, RunConfigurations, Sanitizer, SigningConfig,
+    BuildArtifact, BuildBackend, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
+    DebuggerType, Deployment, HotReloadPatch, HvigorTask, RunConfiguration, RunConfigurations,
+    Sanitizer, SigningConfig,
 };
 pub use debug::{
     DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
