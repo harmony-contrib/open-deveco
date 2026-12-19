@@ -28,11 +28,13 @@ mod device;
 mod editor;
 pub(crate) mod emulator;
 mod execution;
+pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;
+pub(crate) mod navigation;
 mod ohpm;
 mod plugin;
 mod project;
@@ -344,6 +346,8 @@ pub(super) struct IdeState {
     native_job: Option<native::Job>,
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
+    navigation: navigation::Navigation,
+    formats: format::Formats,
     pending_jump: Option<(u32, u32)>,
     reload: Option<build::ReloadTarget>,
     watches: Vec<String>,
@@ -633,6 +637,8 @@ impl Default for IdeState {
             native_job: None,
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
+            navigation: Default::default(),
+            formats: Default::default(),
             pending_jump: None,
             reload: None,
             watches: Vec::new(),

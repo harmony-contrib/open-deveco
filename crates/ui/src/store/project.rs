@@ -382,6 +382,9 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.show_bottom_panel = false;
         }
         s.maximized_bottom_tab = None;
+        s.navigation = Default::default();
+        s.formats = Default::default();
+        s.pending_jump = None;
         super::ai::reset();
         s.project = project;
         s.tree_nodes = tree_nodes;

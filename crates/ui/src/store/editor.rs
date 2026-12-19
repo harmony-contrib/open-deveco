@@ -322,6 +322,10 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
 }
 
 pub fn select_file(index: usize) {
+    select(index, true);
+}
+
+pub(super) fn select(index: usize, record: bool) {
     let services = app_services();
     state().update(|s| {
         let (full_path, rel_path, language, loaded_text) = {
@@ -372,6 +376,13 @@ pub fn select_file(index: usize) {
             s.open_tabs.push(index);
         }
         if s.active_file_index != Some(index) {
+            if record {
+                super::navigation::remember(s);
+            }
+            // Replacing the NSH buffer reports a new selection. It belongs
+            // to this switch and must not push another entry at line one.
+            s.navigation.arriving = true;
+            s.pending_jump = None;
             s.editor_cursor_line = 1;
             s.editor_cursor_col = 1;
         }
@@ -757,6 +768,10 @@ pub fn commit_rename_tab() {
         let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
 
         if let Some(entry) = s.files.get_mut(idx) {
+            s.navigation.rename(&entry.full_path, &new_full_path);
+            if let Some(format) = s.formats.remove(&entry.full_path) {
+                s.formats.insert(new_full_path.clone(), format);
+            }
             entry.full_path = new_full_path;
             entry.path = new_rel.clone();
             entry.display_name = new_name.clone().into();
@@ -805,16 +820,23 @@ pub fn update_active_content(next: SharedString) {
         let Some(idx) = s.active_file_index else {
             return;
         };
-        let (full_path, language) = {
+        let (full_path, language, next) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
+            let next = super::format::encode(&s.formats, file, next);
             if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
                 return;
             }
+            super::navigation::edited(
+                &mut s.navigation,
+                &file.full_path,
+                file.content.as_deref().unwrap_or(""),
+                &next,
+            );
             file.content = Some(next.clone());
             file.dirty = true;
-            (file.full_path.clone(), file.language)
+            (file.full_path.clone(), file.language, next)
         };
         if s.plugin_undo
             .as_ref()
@@ -835,8 +857,17 @@ pub fn update_split_content(next: SharedString) {
     state().update(|s| {
         if let Some(idx) = s.split_file_index
             && let Some(file) = s.files.get_mut(idx)
-            && file.content.as_ref() != Some(&next)
         {
+            let next = super::format::encode(&s.formats, file, next);
+            if file.content.as_ref() == Some(&next) {
+                return;
+            }
+            super::navigation::edited(
+                &mut s.navigation,
+                &file.full_path,
+                file.content.as_deref().unwrap_or(""),
+                &next,
+            );
             if s.plugin_undo
                 .as_ref()
                 .is_some_and(|undo| undo.contains(&file.full_path))
@@ -975,10 +1006,11 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             })
     });
     if let Some(idx) = existing {
-        select_file(idx);
+        state().update(super::navigation::remember);
+        select(idx, false);
         state().update(|s| {
             if s.active_file_index == Some(idx) {
-                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+                super::navigation::request(s, line, column);
                 s.status_message =
                     StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
             }
@@ -1010,9 +1042,10 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 dirty: false,
                 pinned: false,
             });
+            super::navigation::remember(s);
             s.open_tabs.push(idx);
             s.active_file_index = Some(idx);
-            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            super::navigation::request(s, line, column);
             let _ = services.lsp.open_document(&file, language, &text);
             refresh_active_lsp_analysis(&services, s);
             s.status_message =
@@ -1139,6 +1172,7 @@ pub fn editor_cursor_pos() -> (u32, u32) {
 
 pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
     state().update(|s| {
+        super::navigation::moved(s, line1);
         s.editor_cursor_line = line1.max(1);
         s.editor_cursor_col = col1.max(1);
     });

@@ -270,6 +270,29 @@ tree_menu:
   rename_file: "Rename..."
   delete: "Delete..."
 
+navigation:
+  lf: 'LF - Unix (\n)'
+  crlf: 'CRLF - Windows (\r\n)'
+  cr: 'CR - Classic Mac OS (\r)'
+  goto: "Go to Line:Column"
+  position: "[Line] [:column]"
+  invalid: "Enter a location within this file."
+  back: "Back"
+  forward: "Forward"
+  mark: "Toggle Bookmark"
+  next: "Next Bookmark"
+  next_match: "Add Selection for Next Occurrence"
+  ending: "Line Separator"
+  encoding: "File Encoding"
+  add_bom: "Add BOM"
+  remove_bom: "Remove BOM"
+  indent: "Indents Detection"
+  spaces: "spaces"
+  tabs: "Tab width"
+  default: "Use Editor Settings"
+  lock: "Make editor read-only"
+  unlock: "Enable editing"
+
 editor:
   close_tab: "Close Tab"
   unsaved: "Unsaved changes"
