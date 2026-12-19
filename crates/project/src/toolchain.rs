@@ -74,6 +74,22 @@ fn detect_toolchain_with_sdk(
         extra_bins.push(home.join(".cargo/bin"));
     }
 
+    // Resolve the SDK's own preview toolchain before global launchers.
+    // PATH may contain a package-manager shim with no installed hvigorw.
+    let studio_tools = sdk_path
+        .as_deref()
+        .and_then(|sdk| {
+            Path::new(sdk)
+                .ancestors()
+                .find(|dir| dir.join("tools/hvigor/bin").is_dir())
+        })
+        .map(|p| p.join("tools"));
+    let bundled = |path: &str, executables: &[&str]| {
+        studio_tools
+            .as_ref()
+            .and_then(|tools| check_dir(&tools.join(path), executables))
+            .or_else(|| find_executable(executables, &extra_bins))
+    };
     ToolchainSettings {
         sdk_path,
         arkdown_path: find_executable(
@@ -84,9 +100,9 @@ fn detect_toolchain_with_sdk(
             &["ohpm-rs", "ohpm-rs.exe", "ohpmrs", "ohpmrs.exe"],
             &extra_bins,
         ),
-        hvigorw_path: find_executable(&["hvigorw", "hvigorw.bat"], &extra_bins),
+        hvigorw_path: bundled("hvigor/bin", &["hvigorw", "hvigorw.bat"]),
         hdc_path: hdc_path.or_else(|| find_executable(&["hdc", "hdc.exe"], &extra_bins)),
-        node_path: find_executable(&["node", "node.exe"], &extra_bins),
+        node_path: bundled("node/bin", &["node", "node.exe"]),
         java_home,
         ndk_path,
         previewer_path,
@@ -95,7 +111,7 @@ fn detect_toolchain_with_sdk(
 }
 
 /// 收集 SDK 根目录下所有可能的版本根，按 API 版本从高到低排序（首选最新版本）。
-fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
+pub(crate) fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let has_direct_components = ["toolchains", "native", "previewer", "ets"]
         .iter()
@@ -130,6 +146,85 @@ fn sdk_version_roots(sdk_root: &Path) -> Vec<PathBuf> {
         roots.push(sdk_root.to_path_buf());
     }
     roots
+}
+
+pub(crate) fn project_sdk_versions(root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
+    let mut versions = std::collections::BTreeSet::new();
+    for dir in sdk_version_roots(root).into_iter().chain([
+        root.to_owned(),
+        root.join("default/openharmony"),
+        root.join("openharmony"),
+    ]) {
+        if dir
+            .file_name()
+            .is_some_and(|v| v.to_string_lossy().to_ascii_lowercase().starts_with("api"))
+        {
+            versions.insert(api_level(&dir));
+        }
+        for manifest in [
+            "ets/oh-uni-package.json",
+            "oh-uni-package.json",
+            "js/oh-uni-package.json",
+        ] {
+            if let Ok(bytes) = std::fs::read(dir.join(manifest))
+                && let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && let Some(level) = meta.get("apiVersion")
+                && let Ok(n) = level.as_str().unwrap_or(&level.to_string()).parse::<u32>()
+            {
+                versions.insert(n);
+            }
+        }
+    }
+    let maximum = versions
+        .iter()
+        .copied()
+        .filter(|n| (4..1000).contains(n))
+        .max()
+        .unwrap_or(0);
+    // A bundled SDK can target earlier releases even when those SDKs are not installed.
+    let mut releases = std::collections::BTreeMap::new();
+    for base in [
+        root.join("default"),
+        root.to_owned(),
+        root.parent().unwrap_or(root).to_owned(),
+    ] {
+        let path = base.join("hms/ets/build-tools/ts-checker-hooks/sdkApiVersionMap.json");
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(map) =
+                serde_json::from_slice::<std::collections::BTreeMap<String, Vec<String>>>(&bytes)
+        {
+            for (key, values) in map {
+                if let Some(value) = values.first()
+                    && let Some(api) = crate::scanner::parse_sdk_api(value)
+                    && api <= maximum
+                    && (key == api.to_string() || key == *value)
+                {
+                    releases.insert(api, value.clone());
+                }
+            }
+            break;
+        }
+    }
+    for &api in &versions {
+        if (4..=maximum).contains(&api) {
+            releases.entry(api).or_insert_with(|| {
+                if api == 12 {
+                    "5.0.0(12)".into()
+                } else {
+                    api.to_string()
+                }
+            });
+        }
+    }
+    releases
+        .into_iter()
+        .rev()
+        .map(|(api, version)| open_deveco_core::ProjectSdkVersion {
+            api,
+            version,
+            installed: versions.contains(&api),
+        })
+        .collect()
 }
 
 fn api_level(path: &Path) -> u32 {
@@ -241,6 +336,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn widget_preview_uses_the_studio_wrapper_and_node_for_its_sdk() {
+        let temp = tempfile::tempdir().unwrap();
+        let sdk = temp.path().join("sdk/default/openharmony");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let wrapper = temp.path().join("tools/hvigor/bin/hvigorw");
+        let node = temp.path().join("tools/node/bin/node");
+        for executable in [&wrapper, &node] {
+            std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+            std::fs::write(executable, "").unwrap();
+        }
+        let settings = detect_toolchain_with_sdk(Some(sdk.to_string_lossy().into_owned()), None);
+        assert_eq!(settings.hvigorw_path.map(PathBuf::from), Some(wrapper));
+        assert_eq!(settings.node_path.map(PathBuf::from), Some(node));
+    }
+
+    #[test]
     fn detects_versioned_sdk_hdc_ndk_and_previewer_paths() {
         let root =
             std::env::temp_dir().join(format!("open_deveco_toolchain_{}", std::process::id()));
@@ -252,33 +363,17 @@ mod tests {
             std::fs::create_dir_all(root.join(api).join("previewer")).unwrap();
         }
         let settings = detect_toolchain_with_sdk(Some(root.display().to_string()), None);
-        assert!(
-            settings
-                .hdc_path
-                .as_deref()
-                .unwrap_or_default()
-                .contains("API14/toolchains/hdc"),
-            "{:?}",
-            settings.hdc_path
-        );
-        assert!(
-            settings
-                .ndk_path
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with("API14/native"),
-            "{:?}",
-            settings.ndk_path
-        );
-        assert!(
-            settings
-                .previewer_path
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with("API14/previewer"),
-            "{:?}",
-            settings.previewer_path
-        );
+        let latest = root.join("API14");
+        for (actual, relative) in [
+            (settings.hdc_path, "toolchains/hdc"),
+            (settings.ndk_path, "native"),
+            (settings.previewer_path, "previewer"),
+        ] {
+            assert_eq!(
+                actual.map(std::path::PathBuf::from),
+                Some(latest.join(relative))
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

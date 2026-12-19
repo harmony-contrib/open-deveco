@@ -49,6 +49,7 @@ fn Harness() -> impl IntoElement {
         .flex_col()
         .child(primary_button("Module", || start(Kind::Module)))
         .child(primary_button("Page", || start(Kind::Page)))
+        .child(primary_button("Widget", || start(Kind::DynamicWidget)))
         .child(module_window())
         .child(source_window())
 }
@@ -118,4 +119,46 @@ fn module_request_keeps_entry_type_product_filter_and_export_choice() {
     assert_eq!(c.products, ["pro"]);
     assert_eq!(c.directory, Path::new("libs"));
     assert!(!c.exported);
+}
+
+#[test]
+fn widget_wizard_filters_templates_and_keeps_sizes_between_steps() -> Result<(), String> {
+    let mut app = start_harness();
+    app.wait_for("Widget")?;
+    app.press("Widget")?;
+    app.wait_for("id:widget.hello")?;
+    app.type_text("id:scaffold-search", "list")?;
+    app.wait_for_gone("id:widget.hello", Duration::from_secs(1))?;
+    app.press("id:widget.list")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("id:widget.name")?;
+    app.press("2*4")?;
+    app.press("2*2")?;
+    app.press("上一步")?;
+    app.wait_for("id:widget.list")?;
+    app.press("id:scaffold-advance")?;
+    app.wait_for("id:widget-default")?;
+    app.press("取消")?;
+    app.wait_for_gone("id:widget.name", Duration::from_secs(1))
+}
+
+#[test]
+fn widget_configuration_tracks_a_supported_default_and_module_provider() {
+    let mut d = Draft {
+        kind: Kind::StaticWidget,
+        module: "entry".into(),
+        ..Default::default()
+    };
+    d.init_widget("Daily news".to_owned());
+    d.step = Step::Source;
+    d.dimension("2*2", false);
+    assert_eq!(d.error_key(), Some("widget.need_size"));
+    d.dimension("6*4", true);
+    let Request::Widget(c) = d.request() else {
+        panic!("Expected widget")
+    };
+    assert_eq!(c.ability, "EntryFormAbility");
+    assert_eq!(c.default_dimension, "6*4");
+    assert_eq!(c.dimensions, ["6*4"]);
+    assert!(!c.dynamic);
 }

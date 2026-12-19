@@ -34,6 +34,7 @@ fn unsaved_indicator() -> impl IntoElement {
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
+    let package = computed(store::analysis::active_package);
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -201,7 +202,16 @@ pub fn editor_pane() -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || store::active_file_index().is_some(),
+            move || package.get().is_some(),
+            move || {
+                dynamic(move || match package.get() {
+                    Some(path) => super::package::inspector(path).into_element(),
+                    None => view().into_element(),
+                })
+            },
+        ))
+        .child(when(
+            move || store::active_file_index().is_some() && package.get().is_none(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -245,7 +255,9 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(plugins::editor_workspace(primary_editor_view())),
+                                    .child(plugins::editor_workspace(super::manifest::workspace(
+                                        primary_editor_view(),
+                                    ))),
                             )
                             .child(
                                 resizable_panel()
@@ -375,8 +387,25 @@ fn to_editor_decorations(
     decos
 }
 
+fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
+    store::inlay_hints(split).into_iter().map(|h| {
+        let pos = EditorPosition::new(h.position.line, h.position.column);
+        let mut d = EditorDecoration::default();
+        d.range = EditorRange::new(pos, pos);
+        d.label = Some(h.label.into());
+        d.label_class = Some("bg-muted text-muted-foreground rounded-sm px-1 text-xs".into());
+        d
+    })
+}
+
+pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
+    nsh_core::FontFeatureSettings::new(&[(*b"liga", on as u32), (*b"calt", on as u32)])
+        .expect("valid OpenType features")
+}
+
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
+    let source = computed(store::active_content);
     let focused = super::find::source_focus();
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
@@ -390,6 +419,7 @@ fn primary_editor_view() -> impl IntoElement {
             store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
+                api.focus();
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
             }
@@ -431,8 +461,29 @@ fn primary_editor_view() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(super::find::bar(EditorTarget::Primary))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| Some(store::format::indent(false).0))
+                .hard_tabs(|| Some(!store::format::indent(false).1))
+                .read_only(|| store::format::locked(false))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Primary))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -443,7 +494,7 @@ fn primary_editor_view() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .value(move || Some(store::active_content()))
+                .value(move || Some(store::format::display(source.get())))
                 .language(move || Some(store::active_editor_language()))
                 .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
                 .decorations(move || {
@@ -453,7 +504,9 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(to_editor_decorations(breakpoints, paused_line));
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
+                    decorations.extend(super::navigation::marks(false));
                     decorations.extend(store::git::decorations(false));
+                    decorations.extend(hint_labels(false));
                     decorations
                 })
                 .blocks(|| {
@@ -477,6 +530,8 @@ fn primary_editor_view() -> impl IntoElement {
                     )
                 })
                 .completion(true)
+                .inline_completion_delay(750.)
+                .on_inline_completion_request(store::ai::inline)
                 .completion_trigger_characters(vec![
                     ".".into(),
                     "@".into(),
@@ -662,6 +717,7 @@ fn signature_help_popup() -> impl IntoElement {
 
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
+    let source = computed(store::split_content);
     let focused = super::find::source_focus();
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
@@ -719,8 +775,29 @@ fn split_editor_view() -> impl IntoElement {
                 ),
         )
         .child(super::find::bar(EditorTarget::Split))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| Some(store::format::indent(true).0))
+                .hard_tabs(|| Some(!store::format::indent(true).1))
+                .read_only(|| store::format::locked(true))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Split))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -729,7 +806,9 @@ fn split_editor_view() -> impl IntoElement {
                 .decorations(move || {
                     let mut decorations = coverage.get();
                     decorations.extend(hypium.get());
+                    decorations.extend(super::navigation::marks(true));
                     decorations.extend(store::git::decorations(true));
+                    decorations.extend(hint_labels(true));
                     decorations.extend(syntax.get());
                     decorations
                 })
@@ -751,7 +830,7 @@ fn split_editor_view() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .value(move || Some(store::split_content()))
+                .value(move || Some(store::format::display(source.get())))
                 .language(move || Some(store::split_editor_language()))
                 .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {

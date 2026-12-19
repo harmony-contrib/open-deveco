@@ -1,4 +1,6 @@
 /target
+/dist/
+/scripts/release/__pycache__/
 /crates/*/target/
 .nsh/
 **/*.rs.bk

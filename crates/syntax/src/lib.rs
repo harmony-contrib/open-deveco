@@ -7,6 +7,7 @@ mod structure;
 #[cfg(test)]
 mod tests;
 mod textmate;
+#[cfg(not(target_env = "ohos"))]
 mod worker;
 
 use engine::{Engine, Snapshot};
@@ -14,15 +15,19 @@ use open_deveco_core::{
     CoreError, CoreResult, PluginHighlight, SyntaxService, SyntaxStructure,
     plugin::{Language, NoPlugins, PluginService},
 };
+#[cfg(not(target_env = "ohos"))]
+use std::path::PathBuf;
 use std::{
     collections::VecDeque,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
+#[cfg(not(target_env = "ohos"))]
 pub use worker::serve as serve_worker;
 
 enum Parser {
     Native(Engine),
+    #[cfg(not(target_env = "ohos"))]
     Guest(worker::Worker),
     TextMate(textmate::Grammar),
     Empty,
@@ -42,6 +47,7 @@ impl Document {
         }
         let output = match &mut self.parser {
             Parser::Native(engine) => engine.parse(text)?,
+            #[cfg(not(target_env = "ohos"))]
             Parser::Guest(worker) => worker.parse(text)?,
             Parser::TextMate(grammar) => Snapshot {
                 tokens: grammar
@@ -68,6 +74,7 @@ struct CacheEntry {
 
 pub struct SyntaxManager {
     plugins: Arc<dyn PluginService>,
+    #[cfg(not(target_env = "ohos"))]
     worker: Option<PathBuf>,
     cache: Mutex<VecDeque<Arc<CacheEntry>>>,
 }
@@ -86,12 +93,14 @@ impl SyntaxManager {
     pub fn new(plugins: Arc<dyn PluginService>) -> Self {
         Self {
             plugins,
+            #[cfg(not(target_env = "ohos"))]
             worker: None,
             cache: Mutex::default(),
         }
     }
 
     /// Only the host chooses this executable. No program path comes from a plugin.
+    #[cfg(not(target_env = "ohos"))]
     pub fn with_worker(mut self, executable: PathBuf) -> Self {
         self.worker = Some(executable);
         self
@@ -122,12 +131,21 @@ impl SyntaxManager {
             .map(Parser::TextMate);
         };
         if !entry.grammar_wasm.is_empty() {
-            let path = self
-                .worker
-                .as_deref()
-                .ok_or("No isolated syntax worker configured")?;
-            let bytes = self.plugins.grammar_bytes(generation, &entry.id)?;
-            worker::Worker::start(path, &entry.grammar, &entry.queries, &bytes).map(Parser::Guest)
+            #[cfg(target_env = "ohos")]
+            {
+                let _ = generation;
+                Err("Wasm syntax workers require a desktop host".into())
+            }
+            #[cfg(not(target_env = "ohos"))]
+            {
+                let path = self
+                    .worker
+                    .as_deref()
+                    .ok_or("No isolated syntax worker configured")?;
+                let bytes = self.plugins.grammar_bytes(generation, &entry.id)?;
+                worker::Worker::start(path, &entry.grammar, &entry.queries, &bytes)
+                    .map(Parser::Guest)
+            }
         } else if !entry.grammar.is_empty() {
             Engine::native(&entry.grammar, &entry.queries).map(Parser::Native)
         } else if !entry.grammar_source.is_empty() || !entry.patterns.is_empty() {
@@ -153,6 +171,7 @@ impl SyntaxManager {
         self.with_document(language, text, |parser, _| {
             let nodes = match parser {
                 Parser::Native(engine) => engine.nodes()?,
+                #[cfg(not(target_env = "ohos"))]
                 Parser::Guest(worker) => worker.nodes()?,
                 _ => return Err("No Tree-sitter grammar registered".into()),
             };

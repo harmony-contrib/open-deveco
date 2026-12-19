@@ -141,14 +141,19 @@ pub fn refresh_sdk_installed() {
                 s.sdk_active_version = active;
                 s.sdk_busy = false;
                 s.sdk_notice = None;
-                s.status_message = StatusText::Key("status.sdk_scanned");
+                s.status_message = StatusText::Key("modals.sdk_scanned");
             });
             check_current_project_sdk();
         }
+        Err(CoreError::NotImplemented(_)) => state().update(|s| {
+            s.sdk_installed.clear();
+            s.sdk_notice = None;
+            s.sdk_busy = false;
+        }),
         Err(err) => {
             state().update(|s| {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("status.sdk_scan_failed")).into(),
+                    format!("{}: {err}", nsh_core::t!("modals.sdk_scan_failed")).into(),
                 );
             });
         }
@@ -162,7 +167,7 @@ fn spawn_sdk_job(task: impl FnOnce() -> SdkJobEvent + Send + 'static) {
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
-        s.status_message = StatusText::Key("status.sdk_busy");
+        s.status_message = StatusText::Key("modals.sdk_busy");
     });
     std::thread::spawn(move || {
         let event = task();
@@ -183,7 +188,12 @@ pub fn fetch_sdk_packages() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     spawn_sdk_job(move || {
@@ -230,7 +240,7 @@ pub fn install_sdk_selected() {
     });
     if packages.is_empty() {
         state().update(|s| {
-            s.status_message = StatusText::Key("status.sdk_nothing_to_install");
+            s.status_message = StatusText::Key("modals.sdk_nothing_to_install");
         });
         return;
     }
@@ -242,7 +252,12 @@ pub fn install_sdk_selected() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     let (tx, rx) = mpsc::channel();
@@ -251,7 +266,7 @@ pub fn install_sdk_selected() {
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
-        s.status_message = StatusText::Key("status.sdk_busy");
+        s.status_message = StatusText::Key("modals.sdk_busy");
     });
     std::thread::spawn(move || {
         let progress_tx = tx.clone();
@@ -276,7 +291,7 @@ pub fn install_sdk_selected() {
 pub fn cancel_sdk_task() {
     SDK_CANCEL.store(true, Ordering::Release);
     state().update(|s| {
-        s.status_message = StatusText::Key("status.sdk_cancelling");
+        s.status_message = StatusText::Key("modals.sdk_cancelling");
     });
 }
 
@@ -294,7 +309,7 @@ pub fn uninstall_sdk_version(api_version: String) {
         Ok(()) => {
             state().update(|s| {
                 s.status_message = StatusText::Custom(
-                    format!("{} {api_version}", nsh_core::t!("status.sdk_uninstalled")).into(),
+                    format!("{} {api_version}", nsh_core::t!("modals.sdk_uninstalled")).into(),
                 );
             });
             refresh_sdk_installed();
@@ -302,7 +317,7 @@ pub fn uninstall_sdk_version(api_version: String) {
         Err(err) => {
             state().update(|s| {
                 s.status_message = StatusText::Custom(
-                    format!("{}: {err}", nsh_core::t!("status.sdk_uninstall_failed")).into(),
+                    format!("{}: {err}", nsh_core::t!("modals.sdk_uninstall_failed")).into(),
                 );
             });
         }
@@ -312,10 +327,29 @@ pub fn uninstall_sdk_version(api_version: String) {
 /// 若已打开工程声明了 `compileSdkVersion` 且本地缺少对应 API 版本，则生成状态栏提示。
 pub fn check_current_project_sdk() {
     let project = state().with(|s| s.project.clone());
+    let mut installed = sdk_installed();
+    // Bundled SDKs are valid compiler targets, but must never appear in the
+    // SDK manager's uninstall list. Include them only in this lookup.
+    if let Some(path) = super::current_toolchain().sdk_path {
+        let root = PathBuf::from(path);
+        installed.extend(
+            app_services()
+                .project
+                .project_sdk_versions(&root)
+                .into_iter()
+                .filter(|v| v.installed)
+                .map(|v| SdkInstalledVersion {
+                    api_version: v.version,
+                    root: root.clone(),
+                    components: Vec::new(),
+                    disk_size_bytes: 0,
+                }),
+        );
+    }
     let notice = project_missing_sdk_notice(
         &project,
         &super::configurations::active_product(),
-        &sdk_installed(),
+        &installed,
     );
     state().update(|s| s.sdk_notice = notice);
 }
@@ -338,11 +372,7 @@ pub fn missing_sdk_version_for_project(
     let found = installed.iter().any(|v| {
         let api = v.api_version.to_ascii_lowercase();
         match &required_api {
-            Some(num) => {
-                api.ends_with(&format!("api{num}"))
-                    || api == *num
-                    || api.contains(&format!("api{num}"))
-            }
+            Some(num) => extract_api_number(&api).as_ref() == Some(num),
             None => api.contains(&required.to_ascii_lowercase()),
         }
     });
@@ -358,7 +388,7 @@ pub fn project_missing_sdk_notice(
     Some(
         format!(
             "{} {required}",
-            nsh_core::t!("status.sdk_missing_for_project")
+            nsh_core::t!("modals.sdk_missing_for_project")
         )
         .into(),
     )
@@ -406,7 +436,7 @@ pub fn set_active_sdk_version(api_version: String) {
         s.status_message = StatusText::Custom(
             format!(
                 "{} {}",
-                nsh_core::t!("status.sdk_activated"),
+                nsh_core::t!("modals.sdk_activated"),
                 version.api_version
             )
             .into(),
@@ -565,7 +595,7 @@ pub fn poll_sdk_events() {
                     s.sdk_packages = packages;
                     s.sdk_busy = false;
                     s.sdk_progress = None;
-                    s.status_message = StatusText::Key("status.sdk_manifest_updated");
+                    s.status_message = StatusText::Key("modals.sdk_manifest_updated");
                 });
             }
             Ok(SdkJobDone::Installed(installed)) => {
@@ -587,7 +617,7 @@ pub fn poll_sdk_events() {
                     s.sdk_busy = false;
                     s.sdk_progress = None;
                     s.sdk_selected.clear();
-                    s.status_message = StatusText::Key("status.sdk_install_done");
+                    s.status_message = StatusText::Key("modals.sdk_install_done");
                 });
                 apply_installed_toolchain(&sdk_installed());
                 check_current_project_sdk();
@@ -597,7 +627,7 @@ pub fn poll_sdk_events() {
                     s.sdk_busy = false;
                     s.sdk_progress = None;
                     s.status_message = StatusText::Custom(
-                        format!("{}: {err}", nsh_core::t!("status.sdk_install_failed")).into(),
+                        format!("{}: {err}", nsh_core::t!("modals.sdk_install_failed")).into(),
                     );
                 });
             }

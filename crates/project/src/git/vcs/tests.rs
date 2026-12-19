@@ -22,6 +22,7 @@ impl Repo {
         std::fs::create_dir(&root).unwrap();
         let repo = Self(root);
         repo.git(&["init", "-b", "main"]);
+        repo.git(&["config", "core.autocrlf", "false"]);
         repo.git(&["config", "user.name", "Open DevEco Test"]);
         repo.git(&["config", "user.email", "test@example.invalid"]);
         repo.git(&["config", "commit.gpgsign", "false"]);
@@ -398,6 +399,13 @@ fn local_remote_sync_rechecks_tip_and_uses_upstream_branch() {
     let Response::Preview(preview) = repo.read(Operation::Pull) else {
         panic!()
     };
+    let mut changed = request(Operation::Pull);
+    changed.confirmation = Some(preview.clone());
+    let options = crate::git::Options {
+        pull: open_deveco_core::PullStrategy::Merge,
+        ..Default::default()
+    };
+    assert!(crate::git::scoped(options, || execute(&repo.0, &changed)).is_err());
     std::fs::write(other.0.join("note"), "2").unwrap();
     other.git(&["commit", "-am", "second"]);
     other.git(&["push", "origin", "main"]);
@@ -407,6 +415,33 @@ fn local_remote_sync_rechecks_tip_and_uses_upstream_branch() {
     assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "1");
     repo.apply(Operation::Pull);
     assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "2");
+    for mode in [
+        open_deveco_core::PullStrategy::Rebase,
+        open_deveco_core::PullStrategy::Merge,
+    ] {
+        let message = format!("{mode:?}");
+        std::fs::write(repo.0.join("local"), &message).unwrap();
+        repo.git(&["add", "local"]);
+        repo.git(&["commit", "-m", &message]);
+        std::fs::write(other.0.join("note"), &message).unwrap();
+        other.git(&["commit", "-am", &message]);
+        other.git(&["push", "origin", "main"]);
+        crate::git::scoped(
+            crate::git::Options {
+                pull: mode,
+                ..Default::default()
+            },
+            || repo.apply(Operation::Pull),
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("note")).unwrap(),
+            message
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("local")).unwrap(),
+            message
+        );
+    }
 }
 
 #[test]

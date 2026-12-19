@@ -40,10 +40,10 @@ Describe the checks and reproduction steps you ran to verify your changes:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
-cargo check --workspace --tests -j 1
-cargo test --workspace -j 1 -- --test-threads=1
-cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo check --workspace --tests
+cargo test --workspace -- --test-threads=1
+cargo build -p open-deveco-desktop && ./target/debug/open-deveco --headless
 ```
 
 ## Checklist
@@ -52,7 +52,7 @@ cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
 - [ ] PR title follows `<area>: <What the change does>` (single lowercase area, imperative English sentence, no `feat:`/`fix:`/`chore:` prefix, no trailing period).
 - [ ] Reviewed all changes in this PR and verified any AI-generated code is accurate, root-cause focused, and free of unrelated cleanup.
 - [ ] Passed the workspace formatting and Clippy checks above with no warnings.
-- [ ] Passed `cargo check --workspace --tests -j 1`, `cargo test --workspace -j 1 -- --test-threads=1`, and `./target/debug/open-deveco --headless`.
+- [ ] Passed `cargo check --workspace --tests`, `cargo test --workspace -- --test-threads=1`, and `./target/debug/open-deveco --headless`.
 - [ ] Synchronized all four locale files (`locales/{zh-CN,en,zh-TW,ru}.yaml`) if user-facing UI strings changed.
 - [ ] Updated `docs/` (`module-*.md` / `phase-*.md`), `PLAN.md`, or `DEPENDENCIES.md` if module interfaces, phases, or dependencies changed.
 - [ ] Attached Before/After desktop screenshots or recordings if the change alters visible UI or interaction.

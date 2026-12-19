@@ -27,6 +27,8 @@
 
 ## 2. 协作者注意事项
 
+- **终端环境**。新会话从工具链设置读取 `OHOS_SDK_HOME`、`JAVA_HOME`、`CANGJIE_HOME`、`CARGO_HOME` 和 `OHOS_NDK_HOME`。终端设置可覆盖这些变量。已配置的 hdc、ohpm-rs、hvigorw、Node、Arkdown、CMake 和 clangd 所在目录，以及 Java、仓颉、Cargo 的 `bin` 目录，去重后排在自定义或继承的 `PATH` 之前。变量只设置在本地子进程上。
+- **设备会话**。选择 HDC Shell 时，服务解析 hdc 程序路径，分别传入 `-t`、设备标识和 `shell` 参数。会话绑定创建时选择的设备，切换设备不会重定向已有会话。
 - **终端生命周期**。Unix 从系统 Shell 列表和 `SHELL` 获取候选程序。Windows 检查 `COMSPEC`、命令提示符和 PowerShell。通过 `CommandBuilder::cwd` 设置工作目录，按网格尺寸创建与缩放 PTY。读取线程保留原始字节，退出后先返回剩余输出，再报告 EOF。关闭时从会话表移除，在后台终止并回收进程。
 
 - 选中设备上的故障记录时，`DeviceService::read_fault_log_full` 只接受故障目录中受支持的文件名，通过同一设备的 HDC 读取全文。摘要和全文共用文件名检查。
@@ -35,7 +37,7 @@
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
 - **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
-- **测试命令**：`cargo test -p open-deveco-device -j 1`
+- **测试命令**：`cargo test -p open-deveco-device`
 
 ## 设备文件与应用
 
@@ -87,8 +89,8 @@
 以下测试分别需要已安装的同架构 Phone 镜像、QEMU 与 HDC，以及对上游校验文件的网络访问。第一条命令在临时目录启动独立实例，`OPEN_DEVECO_QEMU_HEADLESS` 关闭 QEMU 图形输出。
 
 ```sh
-OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device -j 1 local_boot_and_hdc -- --ignored --nocapture
-cargo test -p open-deveco-device -j 1 published_catalog_has_digests -- --ignored
+OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
+cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```
 
 ## 调试应用的数据库与偏好设置

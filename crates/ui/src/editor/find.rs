@@ -47,37 +47,35 @@ pub(crate) fn open(replace: bool) {
         }
     });
 }
-// The focused macOS editor normally consumes Ctrl+H as Backspace and
-// Ctrl+F as cursor movement. Leave other controls' own bindings alone.
+// The native editor claims several search and navigation keys (for
+// example Ctrl+H as Backspace on macOS). Override only while it has focus.
 pub(super) fn source_focus() -> Signal<bool> {
     let focused = signal(false);
-    if nsh_core::element::apple_keys() {
-        effect(move || {
-            if focused.get() {
-                for (action, key, stroke) in crate::workbench::bindings() {
-                    if !["ctrl+h", "ctrl+f"]
-                        .iter()
-                        .any(|k| nsh_core::keymap::Keystroke::parse_with(k, true) == Ok(stroke))
-                    {
-                        continue;
-                    }
-                    nsh_core::element::on_key_with(
-                        &key,
-                        nsh_core::element::KeyOptions {
-                            when: nsh_core::keymap::When::Always,
-                            over_focused: nsh_core::keymap::OverFocused::Always,
-                            ..Default::default()
-                        },
-                        move |_| {
-                            if !crate::modals::is_open() && (action.enabled)() {
-                                (action.run)()
-                            }
-                        },
-                    );
-                }
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for (action, key, _) in crate::workbench::bindings() {
+            if !(action.id.starts_with("navigation.")
+                || matches!(action.id, "lookup.find" | "lookup.replace"))
+            {
+                continue;
             }
-        });
-    }
+            nsh_core::element::on_key_with(
+                &key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    over_focused: nsh_core::keymap::OverFocused::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !crate::modals::is_open() && (action.enabled)() {
+                        (action.run)()
+                    }
+                },
+            );
+        }
+    });
     focused
 }
 
@@ -101,6 +99,12 @@ fn previous() {
     act(|a| a.run(EditorCommand::FindPrevious))
 }
 fn replace(all: bool) {
+    if state()
+        .with_untracked(|s| s.target)
+        .is_some_and(|target| crate::store::format::locked(target == EditorTarget::Split))
+    {
+        return;
+    }
     let value = state().with_untracked(|s| s.value.clone());
     act(|api| {
         if all {
@@ -133,7 +137,7 @@ fn row() -> View {
 pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
     when(
         move || state().with(|s| s.target == Some(target)),
-        || {
+        move || {
             let field = element_ref();
             let section = element_ref();
             let editing = signal(false);
@@ -154,6 +158,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
             });
             let empty = || global::<EditorSearchResult>().with(|s| s.count == 0);
             let show = || state().with(|s| s.replace);
+            let locked = move || crate::store::format::locked(target == EditorTarget::Split);
             view()
                 .element_ref(&section)
                 .flex_col()
@@ -168,15 +173,22 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                 .border_color(|| theme().border)
                 .child(
                     row()
-                        .child(icon_button(
-                            Lucide::Replace,
-                            tr("lookup.replace"),
-                            show,
-                            || state().update(|s| s.replace = !s.replace),
-                        ))
+                        .child(dynamic(move || {
+                            icon_button(
+                                if show() {
+                                    Lucide::ChevronUp
+                                } else {
+                                    Lucide::ChevronDown
+                                },
+                                tr("lookup.replace"),
+                                show,
+                                || state().update(|s| s.replace = !s.replace),
+                            )
+                        }))
                         .child(
                             text_field()
                                 .test_id("find.query")
+                                .max_w(px(380.))
                                 .element_ref(&field)
                                 .auto_focus(true)
                                 .min_w(px(0.))
@@ -187,15 +199,6 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                     state().update(|s| s.search.query = v.to_owned().into())
                                 })
                                 .on_submit(|_: &str| next()),
-                        )
-                        .child(
-                            text(|| {
-                                global::<EditorSearchResult>().with(|s| {
-                                    format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
-                                })
-                            })
-                            .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
                         )
                         .child(icon_button(
                             Lucide::CaseSensitive,
@@ -222,6 +225,15 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                             .test_id("find.regex"),
                         )
                         .child(
+                            text(|| {
+                                global::<EditorSearchResult>().with(|s| {
+                                    format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
+                                })
+                            })
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
                             icon_button(Lucide::ArrowUp, tr("lookup.prev"), || false, previous)
                                 .disabled(empty)
                                 .test_id("find.prev"),
@@ -231,6 +243,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .disabled(empty)
                                 .test_id("find.next"),
                         )
+                        .child(view().flex_1().max_w(relative(0.35)))
                         .child(
                             icon_button(Lucide::X, tr("modals.close"), || false, close)
                                 .test_id("find.close"),
@@ -242,6 +255,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         .child(
                             text_field()
                                 .test_id("find.value")
+                                .max_w(px(380.))
                                 .min_w(px(0.))
                                 .flex_1()
                                 .placeholder(tr_string("lookup.replace"))
@@ -251,12 +265,12 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         )
                         .child(
                             secondary_button(tr("lookup.replace"), || replace(false))
-                                .disabled(empty)
+                                .disabled(move || empty() || locked())
                                 .test_id("find.one"),
                         )
                         .child(
                             secondary_button(tr("lookup.all"), || replace(true))
-                                .disabled(empty)
+                                .disabled(move || empty() || locked())
                                 .test_id("find.all"),
                         )
                 }))

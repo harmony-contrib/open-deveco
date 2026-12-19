@@ -73,6 +73,7 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "h" | "hh" | "hpp" | "hxx" | "inl" => icon(Lucide::FileCodeCorner, Data),
         "yaml" | "yml" => icon(Lucide::ListTree, Success),
         "toml" | "properties" | "ini" => icon(Lucide::FileCog, Neutral),
+        "hap" | "hsp" | "har" | "app" => icon(Lucide::Package, Data),
         "md" | "mdx" => icon(Lucide::FileText, Accent),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => icon(Lucide::FileImage, Success),
         "svg" => icon(Lucide::PenTool, Data),
@@ -111,6 +112,8 @@ pub(crate) fn dir_icon_for_name(name: &str, collapsed: bool) -> IconSpec {
 pub(crate) fn project_icon(kind: Option<ProjectTemplateKind>) -> IconSpec {
     use ProjectTemplateKind::*;
     match kind {
+        Some(WebAbility) => icon(Lucide::Globe, Tone::Code),
+        Some(ServiceWidget) => icon(Lucide::AppWindow, Tone::Data),
         Some(EmptyAbility) => icon(Lucide::AppWindow, Tone::Code),
         Some(AtomicService) => icon(Lucide::Orbit, Tone::Data),
         Some(NativeCpp) => icon(Lucide::CodeXml, Tone::Accent),
@@ -194,6 +197,7 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
             Self::Database => Lucide::Database,
@@ -333,6 +337,7 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Assistant,
                     RightPanelTab::Database,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,

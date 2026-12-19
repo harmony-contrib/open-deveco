@@ -39,7 +39,7 @@
 ## 3. 独立测试验证
 
 ```bash
-cargo test -p open-deveco-profiler -j 1
+cargo test -p open-deveco-profiler
 ```
 
 ## 应用请求分析

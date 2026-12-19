@@ -28,7 +28,7 @@ fn crypto(_: hapsigner::SignError) -> open_deveco_core::CoreError {
     invalid("Check key alias, passwords, X.509 certificate chain and signing material")
 }
 
-pub(super) fn certificate(bytes: &[u8]) -> CoreResult<CertificateInfo> {
+pub(crate) fn certificate(bytes: &[u8]) -> CoreResult<CertificateInfo> {
     let chain = SigningKey::cert_chain_from_bytes(bytes).map_err(crypto)?;
     let der = &chain[0];
     let cert = Certificate::from_der(der)

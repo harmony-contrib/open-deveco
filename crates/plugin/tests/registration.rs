@@ -409,3 +409,76 @@ fn workspace_languages_require_separate_read_and_edit_grants() {
         assert!(error.contains(missing), "{error}");
     }
 }
+
+#[test]
+fn discovers_user_resources_without_executing_or_shadowing_plugins() {
+    let (_root, host) = host();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sample");
+    fs::create_dir(&source).unwrap();
+    let resources = r#"themes=['theme.json']
+[[extensions]]
+id='sample.home'
+point='project.template'
+version=1
+config={title='Home',index='@Entry @Component struct Home {}'}
+[[extensions]]
+id='sample.schema'
+point='json5.schema'
+version=1
+config={filename='custom.json5',schema={type='object',required=['id']}}
+"#;
+    write_manifest(&source, "sample", resources);
+    theme(&source, "#115599");
+    assert_eq!(host.discover_declarative(dir.path()).unwrap(), ["sample"]);
+    let catalog = host.catalog();
+    assert_eq!(catalog.themes[0].colors["primary"], "#115599");
+    assert_eq!(
+        catalog
+            .extensions
+            .iter()
+            .find_map(|e| e.project_template())
+            .unwrap()
+            .title,
+        "Home"
+    );
+    assert!(
+        catalog
+            .extensions
+            .iter()
+            .any(|e| e.json5_schema().is_some())
+    );
+    assert!(host.discover_declarative(dir.path()).unwrap().is_empty());
+    let duplicate = dir.path().join("copy");
+    fs::create_dir(&duplicate).unwrap();
+    theme(&duplicate, "#225588");
+    write_manifest(&duplicate, "sample", THEME);
+    assert!(host.discover_declarative(dir.path()).unwrap().is_empty());
+    host.set_enabled("sample", false).unwrap();
+    theme(&source, "#000000");
+    host.discover_declarative(dir.path()).unwrap();
+    assert!(host.catalog().extensions.is_empty());
+    host.set_enabled("sample", true).unwrap();
+    assert_eq!(host.catalog().themes[0].colors["primary"], "#000000");
+    write_manifest(
+        &source,
+        "sample",
+        &resources.replace("type='object'", "'$ref'='https://example.org/rule'"),
+    );
+    assert!(host.reload("sample").is_err());
+    write_manifest(
+        &source,
+        "sample",
+        &format!("permissions=['editor.read-document']\n{resources}"),
+    );
+    assert!(host.discover_declarative(dir.path()).unwrap().is_empty());
+    assert!(
+        host.catalog()
+            .plugins
+            .iter()
+            .find(|p| p.id == "sample")
+            .unwrap()
+            .permissions
+            .is_empty()
+    );
+}

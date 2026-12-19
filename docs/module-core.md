@@ -6,6 +6,14 @@
 
 ---
 
+## 工程目录选择
+
+`ProjectService::project_directory()` 默认返回 `None`，UI 沿用系统文件选择器。在需要应用内目录选择器的宿主中，服务返回起始目录，并实现 `child_directories(&Path)` 供用户逐级浏览。选择目录后继续复用工程检测与文件树加载流程。
+
+## 构建分析
+
+[分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
+
 ## 工作区代码检查
 
 `LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
@@ -34,6 +42,10 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 ```
 
 `NewModuleConfig.directory` 是相对于工程根的父目录。`NewPageConfig` 和 `NewAbilityConfig` 通过模块名定位，`directory` 相对于该模块的 `src/main/ets`。调用方提供不含扩展名的名称。
+
+### 服务卡片与清单契约
+
+[卡片与清单模型](../crates/core/src/model/manifest.rs)定义 `NewWidgetConfig`、`WidgetTemplate`、`ManifestKind` 和 `ManifestCatalog`。`ProjectService::add_widget` 返回与其他增量创建操作相同的 `ScaffoldResult`。`read_manifest` 和 `patch_manifest` 在调用方提供的文本与结构化数据间转换，磁盘写入仍由编辑器的保存流程负责。`manifest_catalog` 按模块与 SDK 路径获取权限和设备能力。
 
 ## 1. 文件结构
 
@@ -75,7 +87,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
 - `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
-- `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
+- `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭。通过 `open_terminal(TerminalLaunch)` 传入目录、工具链、环境与网格大小。`TerminalTarget` 区分本地 Shell 路径与 HDC 设备标识，旧服务仍可通过默认实现处理本地会话。
   - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。
   - `open_session(&self, cwd: &Path, shell: Option<&Path>, cols: u16, rows: u16) -> CoreResult<u64>` 在指定目录启动会话。传入 `None` 使用默认 Shell。
   - `drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>` 返回原始字节。空数组表示暂时无输出，`None` 表示所有尾部数据已读完且会话结束。
@@ -104,14 +116,14 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 
 - **只放契约，不放实现**：禁止在 `crates/core` 中引入文件解析库、数据库驱动或子进程调用。
 - **演进 Trait 时优先提供默认方法或同步更新所有实现方**：修改 Trait 签名后需检查 `crates/ui/src/services.rs` 中的 `FallbackStub` 以及对应业务 Crate。
-- **测试命令**：`cargo test -p open-deveco-core -j 1`
+- **测试命令**：`cargo test -p open-deveco-core`
 
 ## 4. 插件协议
 
 `open_deveco_core::plugin` 统一定义共享 DTO 和服务契约。`ide` 特性默认启用，包含通用 IDE 领域模型、服务聚合和需要调试模型的 `ToolService`。工作区依赖关闭默认特性，各 IDE crate 显式启用 `ide`。独立[宿主](module-plugin.md)与 [SDK](module-plugin-sdk.md) 只使用插件协议，彼此独立。单独检查插件目标可避免桌面构建时的 Cargo 特性合并。
 
 ```bash
-cargo test -p open-deveco-core --no-default-features -j 1
+cargo test -p open-deveco-core --no-default-features
 cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ```
 
@@ -176,6 +188,10 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
+
+### 创建工程
+
+[创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
 
 ### 应用检查
 

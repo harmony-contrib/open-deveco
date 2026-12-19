@@ -1,7 +1,9 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
+mod catalog;
 mod db;
 mod git;
+mod manifest;
 mod ohpm;
 mod scaffold;
 mod scanner;
@@ -25,6 +27,8 @@ use watcher::WorkspaceWatcher;
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
+    git_options: std::sync::RwLock<Option<git::Options>>,
+    project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
 
@@ -36,17 +40,40 @@ impl Default for ProjectManager {
 
 impl ProjectManager {
     pub fn new() -> Self {
-        Self {
-            db: ProjectDb::new(default_db_path()),
-            watcher: WorkspaceWatcher::new(),
-        }
+        Self::with_db_path(default_db_path())
     }
 
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db: ProjectDb::new(db_path),
+            git_options: Default::default(),
+            project_directory: None,
             watcher: WorkspaceWatcher::new(),
         }
+    }
+
+    /// Use a local project directory as the starting point for the host's folder browser.
+    pub fn with_project_directory(mut self, path: PathBuf) -> Self {
+        self.project_directory = Some(path);
+        self
+    }
+
+    fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        let settings = self.git_options.read().unwrap().clone();
+        let options = match settings {
+            Some(v) => v,
+            None => {
+                let mut lock = self.git_options.write().unwrap();
+                if let Some(v) = lock.as_ref() {
+                    v.clone()
+                } else {
+                    let options = git::Options::from(&self.db.load_preferences()?);
+                    *lock = Some(options.clone());
+                    options
+                }
+            }
+        };
+        git::scoped(options, f)
     }
 
     pub fn db_path(&self) -> &Path {
@@ -57,6 +84,27 @@ impl ProjectManager {
 impl ProjectService for ProjectManager {
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
+    }
+
+    fn project_directory(&self) -> Option<&Path> {
+        self.project_directory.as_deref()
+    }
+
+    fn child_directories(&self, parent: &Path) -> CoreResult<Vec<PathBuf>> {
+        if !parent.is_absolute() {
+            return Err(CoreError::InvalidInput(parent.display().to_string()));
+        }
+        let io_error =
+            |err: std::io::Error| CoreError::Internal(format!("{}: {err}", parent.display()));
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(parent).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            if entry.file_type().map_err(io_error)?.is_dir() {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {
@@ -218,6 +266,29 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        self.db.load_preferences()
+    }
+    fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        let mut options = self.git_options.write().unwrap();
+        self.db.save_preferences(prefs)?;
+        *options = Some(git::Options::from(prefs));
+        Ok(())
+    }
+    fn project_structure(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::read(root)
+    }
+    fn save_project_structure(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::ProjectStructureSnapshot,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::save(self, root, draft)
+    }
+
     fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
         self.db.load_keymap()
     }
@@ -283,11 +354,11 @@ impl ProjectService for ProjectManager {
     }
 
     fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
-        git::roots::discover(folders)
+        self.with_git(|| git::roots::discover(folders))
     }
 
     fn git_init(&self, folder: &Path) -> CoreResult<()> {
-        git::roots::init(folder)
+        self.with_git(|| git::roots::init(folder))
     }
 
     fn take_preview_changed(&self) -> bool {
@@ -376,6 +447,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_page(root, config)
     }
+    fn add_widget(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWidgetConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_widget(root, config)
+    }
+    fn read_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        manifest::read(kind, source)
+    }
+    fn patch_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+        edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        manifest::patch(kind, source, edited)
+    }
+    fn manifest_catalog(
+        &self,
+        file: &Path,
+        sdk: &Path,
+    ) -> CoreResult<open_deveco_core::ManifestCatalog> {
+        manifest::catalog(file, sdk)
+    }
     fn add_ability(
         &self,
         root: &Path,
@@ -383,6 +483,34 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn create_project_with_entry(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry(config, Some(source))?;
+        self.db.upsert_project(&info)?;
+        Ok(info)
+    }
+
+    fn project_sdk_versions(&self, root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
+        toolchain::project_sdk_versions(root)
+    }
+
+    fn project_input_error(
+        &self,
+        config: &NewProjectConfig,
+    ) -> Option<open_deveco_core::ProjectInputError> {
+        scanner::validate_project(config).err()
+    }
+
+    fn project_templates(
+        &self,
+        source: &str,
+    ) -> CoreResult<Vec<open_deveco_core::ProjectTemplateMeta>> {
+        catalog::load(source)
+    }
+
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",
@@ -496,7 +624,7 @@ impl ProjectService for ProjectManager {
         workspace_root: &Path,
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
-        git::vcs::execute(workspace_root, request)
+        self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
     fn git_line_changes(
@@ -506,18 +634,19 @@ impl ProjectService for ProjectManager {
         buffer: &str,
         annotate: bool,
     ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
-        git::vcs::editor_info(workspace_root, relative_path, buffer, annotate)
+        self.with_git(|| git::vcs::editor_info(workspace_root, relative_path, buffer, annotate))
     }
 
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
-        git::git_branch(workspace_root)
+        self.with_git(|| git::git_branch(workspace_root))
     }
 
     fn git_clone(&self, repo_url: &str, target_dir: &Path) -> CoreResult<()> {
         log::info!("Cloning git repository to {}", target_dir.display());
-        git::git_clone(repo_url, target_dir).inspect_err(|err| {
-            log::error!("git clone failed: {err}");
-        })
+        self.with_git(|| git::git_clone(repo_url, target_dir))
+            .inspect_err(|err| {
+                log::error!("git clone failed: {err}");
+            })
     }
 
     fn git_file_history(
@@ -526,7 +655,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         limit: usize,
     ) -> CoreResult<Vec<GitCommitEntry>> {
-        git::git_file_history(workspace_root, relative_path, limit)
+        self.with_git(|| git::git_file_history(workspace_root, relative_path, limit))
     }
 
     fn git_diff_file(
@@ -535,7 +664,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: Option<&str>,
     ) -> CoreResult<String> {
-        git::git_diff_file(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_diff_file(workspace_root, relative_path, commit))
     }
 
     fn git_show_file_at_commit(
@@ -544,14 +673,15 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: &str,
     ) -> CoreResult<String> {
-        git::git_show_file_at_commit(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_show_file_at_commit(workspace_root, relative_path, commit))
     }
 
     fn git_rollback_file(&self, workspace_root: &Path, relative_path: &str) -> CoreResult<()> {
         log::warn!("Rolling back '{}' via git checkout", relative_path);
-        git::git_rollback_file(workspace_root, relative_path).inspect_err(|err| {
-            log::error!("git rollback failed for '{relative_path}': {err}");
-        })
+        self.with_git(|| git::git_rollback_file(workspace_root, relative_path))
+            .inspect_err(|err| {
+                log::error!("git rollback failed for '{relative_path}': {err}");
+            })
     }
 }
 
@@ -827,6 +957,7 @@ mod tests {
                 project_name: "AlphaApp".to_owned(),
                 bundle_name: "com.example.alpha".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         let proj_b = pm
@@ -835,6 +966,7 @@ mod tests {
                 project_name: "BetaApp".to_owned(),
                 bundle_name: "com.example.beta".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(pm.list_recent_projects().unwrap().len(), 2);
@@ -971,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_all_five_project_templates_and_validates_inputs() {
+    fn creates_builtin_project_templates_and_validates_inputs() {
         let temp_root = temp_test_dir("templates");
         let pm = ProjectManager::with_db_path(temp_root.join("db/projects.db"));
 
@@ -983,6 +1115,7 @@ mod tests {
                     project_name: bad_name.to_owned(),
                     bundle_name: "com.example.valid".to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -995,6 +1128,7 @@ mod tests {
                     project_name: "ValidName".to_owned(),
                     bundle_name: bad_bundle.to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -1010,11 +1144,12 @@ mod tests {
                 project_name: "OccupiedApp".to_owned(),
                 bundle_name: "com.example.occupied".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap_err();
         assert!(matches!(occupied_err, CoreError::InvalidInput(_)));
 
-        // Empty existing target directory should succeed
+        // An existing directory is reserved even when empty
         let empty_existing = temp_root.join("EmptyPrecreated");
         fs::create_dir_all(&empty_existing).unwrap();
         let pre = pm
@@ -1023,9 +1158,10 @@ mod tests {
                 project_name: "EmptyPrecreated".to_owned(),
                 bundle_name: "com.example.precreated".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
-            .unwrap();
-        assert_eq!(pre.name, "EmptyPrecreated");
+            .unwrap_err();
+        assert!(matches!(pre, CoreError::InvalidInput(_)));
 
         // 2. EmptyAbility
         let empty_info = pm
@@ -1034,6 +1170,7 @@ mod tests {
                 project_name: "TplEmpty".to_owned(),
                 bundle_name: "com.example.empty".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(empty_info.bundle_name.as_deref(), Some("com.example.empty"));
@@ -1063,6 +1200,7 @@ mod tests {
                 project_name: "TplAtomic".to_owned(),
                 bundle_name: "com.example.atomic".to_owned(),
                 template: ProjectTemplateKind::AtomicService,
+                options: Default::default(),
             })
             .unwrap();
         let atomic_app_json =
@@ -1088,6 +1226,7 @@ mod tests {
                 project_name: "TplCpp".to_owned(),
                 bundle_name: "com.example.cpp".to_owned(),
                 template: ProjectTemplateKind::NativeCpp,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1119,6 +1258,7 @@ mod tests {
                 project_name: "TplRust".to_owned(),
                 bundle_name: "com.example.rust".to_owned(),
                 template: ProjectTemplateKind::RustNative,
+                options: Default::default(),
             })
             .unwrap();
         assert!(rs_info.root.join("native/Cargo.toml").is_file());
@@ -1137,6 +1277,7 @@ mod tests {
                 project_name: "TplCangjie".to_owned(),
                 bundle_name: "com.example.cangjie".to_owned(),
                 template: ProjectTemplateKind::CangjieInterop,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1184,9 +1325,9 @@ mod tests {
             )]
         );
 
-        // create_project also persists to recent_projects
-        assert_eq!(pm.list_recent_projects().unwrap().len(), 6);
-
+        let recent = pm.list_recent_projects().unwrap();
+        assert_eq!(recent.len(), 5);
+        assert!(!recent.iter().any(|p| p.root == empty_existing));
         let _ = fs::remove_dir_all(&temp_root);
     }
 
@@ -1291,6 +1432,8 @@ mod tests {
         let repo = temp_root.join("repo");
         fs::create_dir_all(repo.join("entry/src")).unwrap();
         run_git_test_cmd(&repo, &["init", "-b", "main"]);
+        // The clone does not inherit the source repository's local Git config.
+        fs::write(repo.join(".gitattributes"), "*.ets text eol=lf\n").unwrap();
         run_git_test_cmd(&repo, &["config", "user.name", "OpenDevEco Test"]);
         run_git_test_cmd(&repo, &["config", "user.email", "test@opendeveco.local"]);
         assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));

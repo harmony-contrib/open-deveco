@@ -61,7 +61,7 @@ impl Sidecars {
         language: LanguageId,
     ) -> Option<&Arc<Backend>> {
         let root = self.root.as_ref()?;
-        if !route.enabled(self.oxk) {
+        if manager.in_process_only || !route.enabled(self.oxk) {
             return None;
         }
         Some(self.backends.entry(route).or_insert_with(|| {
@@ -79,6 +79,7 @@ impl Sidecars {
 /// 多语言 LSP 管理器。
 #[derive(Default)]
 pub struct LspManager {
+    pub(crate) in_process_only: bool,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
     pub(super) workspace_root: RwLock<Option<PathBuf>>,
@@ -101,6 +102,14 @@ impl std::fmt::Debug for LspManager {
 impl LspManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Use local parsers and semantic checks without discovering or starting sidecars.
+    pub fn in_process() -> Self {
+        Self {
+            in_process_only: true,
+            ..Self::default()
+        }
     }
 
     pub fn with_toolchains(

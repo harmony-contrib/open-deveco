@@ -8,6 +8,67 @@ use super::*;
 
 use super::requests::{Query, Ticket};
 
+#[derive(Default, Clone)]
+struct Hints([Vec<InlayHint>; 2]);
+pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
+    global::<Hints>().with(|h| h.0[split as usize].clone())
+}
+pub(crate) fn watch_inlay_hints(split: bool) {
+    let lane = if split {
+        Query::InlaySplit
+    } else {
+        Query::InlayPrimary
+    };
+    let doc = computed(move || {
+        if !editor_pref(|p| p.inlay_hints) {
+            return None;
+        }
+        let i = if split {
+            split_file_index()
+        } else {
+            active_file_index()
+        }?;
+        let f = plugin_file(i)?;
+        let content = f
+            .content
+            .filter(|v| !v.is_empty() && v.len() <= 1024 * 1024)?;
+        Some((f.full_path, content))
+    });
+    effect(move || {
+        let snapshot = doc.get();
+        untracked(|| {
+            lane.cancel();
+            let publish = move |items| global::<Hints>().update(|h| h.0[split as usize] = items);
+            publish(Vec::new());
+            let Some((path, content)) = snapshot else {
+                return;
+            };
+            let lsp = app_services().lsp;
+            lane.schedule(
+                move |_, _| {
+                    let line = content.bytes().filter(|b| *b == b'\n').count() as u32;
+                    let column = content
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .encode_utf16()
+                        .count() as u32;
+                    let range = TextRange {
+                        start: TextPosition::default(),
+                        end: TextPosition { line, column },
+                    };
+                    lsp.inlay_hints(&path, &content, range)
+                        .map_err(|e| e.to_string())
+                },
+                move |result| match result {
+                    Ok(items) => publish(items),
+                    Err(e) => log::debug!("Inlay hints: {e}"),
+                },
+            );
+        });
+    });
+}
+
 pub(super) mod history;
 pub(crate) mod refactor;
 #[cfg(test)]
@@ -138,6 +199,18 @@ pub fn trigger_lint() {
 
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
+    format_current(false)
+}
+pub(super) fn format_and_save() {
+    format_current(true)
+}
+fn format_current(save: bool) {
+    if super::format::locked(false) {
+        if save {
+            super::editor::write_active_file();
+        }
+        return;
+    }
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
@@ -147,6 +220,7 @@ pub fn format_active_file() {
         &text,
         |lsp, path, content| lsp.format_document(path, content),
         move |result| {
+            // Formatting is best effort. The query guard discards stale replies.
             state().update(|s| {
                 let Some(idx) = s.active_file_index else {
                     return;
@@ -162,9 +236,16 @@ pub fn format_active_file() {
                 let services = app_services();
                 match result {
                     Ok(formatted) => {
-                        if formatted != content.as_str() {
+                        let formatted = super::format::encode(&s.formats, file, formatted.into());
+                        if formatted != content {
                             if let Some(file) = s.files.get_mut(idx) {
-                                file.content = Some(formatted.clone().into());
+                                super::navigation::edited(
+                                    &mut s.navigation,
+                                    &full_path,
+                                    &content,
+                                    &formatted,
+                                );
+                                file.content = Some(formatted.clone());
                                 file.dirty = true;
                             }
                             let _ = services
@@ -190,7 +271,10 @@ pub fn format_active_file() {
                         push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
                     }
                 }
-            })
+            });
+            if save {
+                super::editor::write_active_file();
+            }
         },
     );
 }

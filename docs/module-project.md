@@ -6,6 +6,8 @@
 
 ---
 
+宿主可通过 `ProjectManager::with_project_directory` 设置默认项目目录。目录选择器通过 `ProjectService::child_directories` 列出当前目录的直接子目录，按路径排序，不递归遍历，也不跟随子目录符号链接。应用能访问的路径由宿主的文件权限决定。
+
 欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
 
 ## 1. 文件结构
@@ -18,7 +20,7 @@
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
-| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 5 套工程模板脚手架（`create_project`）与包名/目录校验 |
+| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 7 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
 | [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
@@ -39,7 +41,7 @@
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
-- **多模板脚手架（`create_project`）**：内置 5 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
+- **多模板脚手架（`create_project`）**：内置 7 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility` 和 `ServiceWidget`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
 - `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
@@ -51,11 +53,17 @@
   - `detect_toolchain_settings` 递归扫描 SDK 根目录下的 `API*` 版本（优先最新版本），自动回填 `hdc`、`ndk_path`、`previewer_path` 以及 `toolchains` 搜索路径；`ToolchainSettings` 持久化新增 `ndk_path` / `previewer_path`；
   - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消、版本化 SDK 工具链探测。
 
-- **测试命令**：`cargo test -p open-deveco-project -j 1`
+- **测试命令**：`cargo test -p open-deveco-project`
 
 ## 插件 API 1.6
 
 `ProjectService::git_vcs` 处理[本地 Git 操作](../crates/project/src/git/vcs.rs)。读取状态、历史和差异时限制输出量。暂存、提交和分支操作使用[两阶段复核](../crates/project/src/git/vcs/review.rs)，将用户选中的操作与仓库状态绑定。冲突可在三栏合并窗口处理，也可以从列表选取一侧的完整文件。两条路径均需要预览和确认。
+
+## 偏好与项目结构
+
+`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。Git 可执行文件与拉取策略按工程服务实例缓存，环境变量只传递给子进程。
+
+[工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。
 
 ## Git 工作流
 
@@ -67,13 +75,13 @@
 - [提交与合并](../crates/project/src/git/vcs/review.rs)支持暂存区提交、修改上次提交和已跟踪文件的单文件提交。单文件模式使用 `git commit --only`，包含该文件已保存的修改，其他暂存文件保留。新文件应先暂存，重命名从暂存区提交。切换和合并需干净工作树。可快进时直接快进，分叉时内置合并停在 `--no-commit` 状态。插件提供方 v1 的 `mergeBranch` 仍只允许快进。删除分支只使用 `-d` 并检查已合入 HEAD。
 - [冲突解决](../crates/project/src/git/vcs/merge.rs)读取索引各阶段和当前文件。支持普通文本冲突、diff3、逐块选择、保留双方、手动修改和接受删除。预览后若文件或索引阶段变化，旧结果失效。确认后写入并暂存，解决所有冲突后提交，或预览并中止合并。二进制冲突需使用外部工具。
 - [历史](../crates/project/src/git/vcs/history.rs)每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
-- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交后仅快进，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
+- [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
 
 ### 验证范围
 
 支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
 
-运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
+运行 `cargo test -p open-deveco-project -- --test-threads=1` 和 `cargo test -p open-deveco-ui -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 
 ## 增量创建
 
@@ -83,7 +91,13 @@
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
-执行 `cargo test -p open-deveco-project -j 1 scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+
+## 服务卡片与 Stage 清单
+
+[服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。
+
+[清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
 
 ## 工程变体和运行配置
 
@@ -100,3 +114,30 @@
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。
+
+### 创建选项
+
+`ProjectService::project_input_error` 和 `create_project` 使用同一套校验规则。前者只检查草稿，后者再次检查并独占创建目标目录。已有文件、目录或链接均会阻止创建，只有成功创建的项目才会加入最近列表。
+
+`NewProjectConfig.options` 中的编译版本和兼容版本写入根构建配置。向导从 SDK 组件清单和本地版本映射读取发行版名称及 API 级别，配置中的 SDK 值保留字符串形式。自定义完整保存路径时，`directory_name` 仅指定最后一级目录名，项目显示名称仍来自包清单。模块名决定模块相对路径、清单和原生库名称。Stage 模型使用 `module.json5` 的 `deviceTypes`。空白模板可为旧版 API 选择 FA 模型，生成 `config.json` 和 JS 页面。指定 Node.js 版本会写入 `.nvmrc`，C++ 标准写入原生编译选项与 CMake，仓颉编译器版本写入 `cjpm.toml`。Rust 模板使用 `ohpm-rs build` 构建原生库。
+
+### 外部模板清单
+
+在模板市场输入含 `templates.json` 的目录、JSON 文件的绝对路径或清单的 HTTPS 地址，点击加载。清单使用 UTF-8，大小不超过 1 MiB，包含 1 到 100 个预设。HTTPS 请求超时为 15 秒，不跟随重定向。只有主动加载时才读取外部清单。
+
+```json
+{
+  "templates": [
+    {
+      "id": "watch",
+      "name": "Watch",
+      "description": "A single-page app for wearables.",
+      "template": "empty_ability",
+      "devices": ["wearable"],
+      "greeting": "Hello Watch"
+    }
+  ]
+}
+```
+
+`id` 在清单内唯一，仅含 ASCII 字母、数字、连字符和下划线。`template` 可选 `empty_ability`、`atomic_service`、`native_cpp`、`rust_native`、`cangjie_interop`、`web_ability` 或 `service_widget`。`devices` 至少包含 `phone`、`tablet`、`2in1`、`car`、`wearable`、`tv` 之一。仅空白模板可设置可选的 `greeting`。生成器对该字符串转义。清单不能提供文件路径、脚本或命令。
