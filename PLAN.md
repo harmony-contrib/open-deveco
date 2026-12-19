@@ -51,7 +51,7 @@
 
 | 工作流 | 主线能力与模块文档 | 后续任务 |
 | --- | --- | --- |
-| 创建和导入 | [工程服务](docs/module-project.md)提供应用与元服务模板、最近项目、已有工程的模块和源码向导 [#10](https://github.com/harmony-contrib/open-deveco/issues/10)。双步向导可选择 SDK、设备与模块配置 [#27](https://github.com/harmony-contrib/open-deveco/issues/27)。还可创建服务卡片并编辑 Stage 清单 [#33](https://github.com/harmony-contrib/open-deveco/issues/33) | 欢迎页和样例库 [#36](https://github.com/harmony-contrib/open-deveco/issues/36)、扩展能力与 ArkUI-X [#81](https://github.com/harmony-contrib/open-deveco/issues/81)、导入导出与迁移 [#88](https://github.com/harmony-contrib/open-deveco/issues/88) |
+| 创建和导入 | [工程服务](docs/module-project.md)提供应用与元服务模板、最近项目、已有工程的模块和源码向导 [#10](https://github.com/harmony-contrib/open-deveco/issues/10)。双步向导可选择 SDK、设备与模块配置 [#27](https://github.com/harmony-contrib/open-deveco/issues/27)。还可创建服务卡片并编辑 Stage 清单 [#33](https://github.com/harmony-contrib/open-deveco/issues/33)。欢迎页可浏览样例并在独立窗口打开项目 [#36](https://github.com/harmony-contrib/open-deveco/issues/36) | 扩展能力与 ArkUI-X [#81](https://github.com/harmony-contrib/open-deveco/issues/81)、导入导出与迁移 [#88](https://github.com/harmony-contrib/open-deveco/issues/88) |
 | 工作台 | [导航与快捷键](docs/module-ui.md)支持全局搜索入口、键位映射和会话恢复 [#20](https://github.com/harmony-contrib/open-deveco/issues/20)。已有图标和工具窗口布局 [#42](https://github.com/harmony-contrib/open-deveco/issues/42)。设置与项目结构可在独立对话框编辑 [#28](https://github.com/harmony-contrib/open-deveco/issues/28) | 主题和编辑器配色 [#29](https://github.com/harmony-contrib/open-deveco/issues/29)、原地菜单 [#40](https://github.com/harmony-contrib/open-deveco/issues/40)、安全区与软键盘 [#41](https://github.com/harmony-contrib/open-deveco/issues/41)、焦点与提示 [#43](https://github.com/harmony-contrib/open-deveco/issues/43) |
 | 工具链与依赖 | [SDK Manager](docs/module-project.md)支持组件下载和多版本切换 [#9](https://github.com/harmony-contrib/open-deveco/issues/9)。项目面板支持 OHPM 多作用域依赖。诊断中心提供工具链检查与依赖冲突树 [#35](https://github.com/harmony-contrib/open-deveco/issues/35) | Kit Assistant 和 Partner SDK [#89](https://github.com/harmony-contrib/open-deveco/issues/89) |
 | 编辑、搜索与资源 | [编辑器](docs/module-ui.md)支持标签和分栏。[工程搜索](docs/module-project.md)支持正则、限定范围、批量替换和资源索引 [#12](https://github.com/harmony-contrib/open-deveco/issues/12)。[编辑器](docs/module-ui.md)提供文件内查找、多光标和导航历史 [#31](https://github.com/harmony-contrib/open-deveco/issues/31) | 媒体与资源表格 [#32](https://github.com/harmony-contrib/open-deveco/issues/32)、Markdown 等通用编辑工具 [#94](https://github.com/harmony-contrib/open-deveco/issues/94) |
@@ -195,3 +195,8 @@
 
 - [x] [设备服务](docs/module-device.md)支持调试应用的数据库快照、表结构、只读 SQL、分页与 XML 偏好设置。
 - [x] [Profiler](docs/module-profiler.md)解析应用上报的 HTTP 诊断事件，在[工具窗口](docs/module-ui.md)显示瀑布图和请求详情。
+
+### 欢迎页和多工程协作（[#36](https://github.com/harmony-contrib/open-deveco/issues/36)）
+
+- [x] [工程窗口](docs/module-ui.md)支持独立工程会话、最近项目分组与置顶、路径重定位和快速偏好设置。
+- [x] [示例库](docs/module-project.md)支持分类查找、刷新索引、阅读说明及克隆打开。

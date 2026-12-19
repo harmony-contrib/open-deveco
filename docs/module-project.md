@@ -61,7 +61,7 @@
 
 ## 偏好与项目结构
 
-`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。Git 可执行文件与拉取策略按工程服务实例缓存，环境变量只传递给子进程。
+`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。每个工程服务按需缓存 Git 可执行文件、代理与拉取策略。保存偏好后，各窗口的下一次 Git 操作会从各自的配置库重新读取这些设置。环境变量只传递给子进程。
 
 [工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。
 
@@ -153,3 +153,9 @@
 [依赖解析器](../crates/project/src/ohpm/analysis.rs)读取根目录和模块的 `oh-package-lock.json5`，通过 `specifiers` 和 `packages` 将声明映射到实际解析版本。树保留传递依赖、循环边和未解析节点，重复子树只展开一次。多个声明范围指向同一个版本时不会产生版本冲突。
 
 选择已解析版本后，工程服务重新核对冲突状态，以增量 JSON5 编辑方式更新根目录 `oh-package.json5` 的 `overrides`。锁文件由 OHPM 安装流程重新生成。涉及本地依赖、Git 源或复杂覆盖规则时应手动检查依赖来源。
+
+### 欢迎页与示例库
+
+[示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
+
+克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。

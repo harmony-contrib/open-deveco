@@ -1,6 +1,7 @@
-//! DevEco Studio 风格的启动欢迎页（对标截图布局，不含右侧 `⋮` 按钮）。
-
+//! Welcome screen, recent project groups, customization and sample imports.
 mod health;
+pub(crate) mod recent;
+pub(crate) mod samples;
 use nsh_base::{button, theme, title_bar};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
@@ -351,27 +352,7 @@ fn projects_body() -> impl IntoElement {
                         )
                 },
             ))
-            .child(each(
-                store::filtered_recent_projects,
-                |item| item.path.clone(),
-                move |item, _| {
-                    let path = item.get_untracked().path;
-                    let badge_path = path.clone();
-                    let open_path = path.clone();
-                    let remove_path = path.clone();
-                    recent_project_row(
-                        move || item.get().name,
-                        path,
-                        move || {
-                            project_icon(
-                                templates.with(|map| map.get(badge_path.as_str()).copied()),
-                            )
-                        },
-                        move || store::open_recent_project(open_path.as_str()),
-                        move || store::remove_recent_project(remove_path.as_str()),
-                    )
-                },
-            )),
+            .child(recent::list(templates)),
     )
 }
 
@@ -383,6 +364,8 @@ fn recent_project_row(
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
     let badge = computed(badge);
+    let actions = recent::actions(path.clone());
+    let check = path.clone();
     view()
         .group()
         .w_full()
@@ -438,16 +421,23 @@ fn recent_project_row(
                                 .group_hover(|s| s.text_color(move || theme().accent_foreground)),
                         )
                         .child(
-                            text(path)
-                                .w_full()
-                                .number_of_lines(1u32)
-                                .text_overflow(EllipsizeMode::Middle)
-                                .text_size(px(12.5))
-                                .line_height(LineHeight::Points(px(18.0)))
-                                .text_color(move || theme().muted_foreground),
+                            text(move || {
+                                if store::missing_recent(std::path::Path::new(check.as_str())) {
+                                    format!("{} · {}", nsh_core::t!("projects.missing"), check)
+                                } else {
+                                    check.to_string()
+                                }
+                            })
+                            .w_full()
+                            .number_of_lines(1u32)
+                            .text_overflow(EllipsizeMode::Middle)
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Points(px(18.0)))
+                            .text_color(move || theme().muted_foreground),
                         ),
                 ),
         )
+        .child(actions)
         .child(
             button()
                 .accessibility_label(tr("welcome.remove_recent"))
@@ -494,6 +484,7 @@ fn customize_panel() -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground),
                 )
+                .child(recent::customize())
                 .child(
                     view()
                         .w_full()
@@ -974,16 +965,16 @@ enum HelpPage {
 }
 
 pub(crate) fn show_learn() {
-    global::<HelpPage>().set(HelpPage::Learn);
+    crate::projects::local::<HelpPage>().set(HelpPage::Learn);
 }
 
 pub(crate) fn show_diagnostics() {
-    global::<HelpPage>().set(HelpPage::Diagnose);
+    crate::projects::local::<HelpPage>().set(HelpPage::Diagnose);
 }
 
 /// Keep the project's buffers open when help is invoked from the workspace.
 pub(crate) fn help_window() -> impl IntoElement {
-    let page = global::<HelpPage>();
+    let page = crate::projects::local::<HelpPage>();
     crate::windows::tool_window(
         "open-deveco-help",
         nsh_core::desktop::WindowKind::Normal,
@@ -1048,6 +1039,7 @@ fn learn_panel() -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground),
                 )
+                .child(samples::learn())
                 .child(info_card(
                     tr("welcome.learn_arch_title"),
                     tr("welcome.learn_arch_desc"),

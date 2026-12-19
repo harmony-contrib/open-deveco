@@ -6,6 +6,7 @@ mod diagnostics;
 mod git;
 mod manifest;
 mod ohpm;
+mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
@@ -13,6 +14,7 @@ mod toolchain;
 mod watcher;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
@@ -24,11 +26,16 @@ use open_deveco_core::{
 use db::{ProjectDb, default_db_path};
 use watcher::WorkspaceWatcher;
 
+// Windows have separate watchers and service objects. Invalidate all cached
+// Git options after a successful preferences write. Each manager still reads
+// only its own database, including in hosts with separate profiles.
+static PREFERENCES_REVISION: AtomicUsize = AtomicUsize::new(0);
+
 /// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
-    git_options: std::sync::RwLock<Option<git::Options>>,
+    git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
@@ -60,18 +67,25 @@ impl ProjectManager {
     }
 
     fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
-        let settings = self.git_options.read().unwrap().clone();
-        let options = match settings {
-            Some(v) => v,
-            None => {
-                let mut lock = self.git_options.write().unwrap();
-                if let Some(v) = lock.as_ref() {
-                    v.clone()
-                } else {
-                    let options = git::Options::from(&self.db.load_preferences()?);
-                    *lock = Some(options.clone());
-                    options
-                }
+        let revision = PREFERENCES_REVISION.load(Ordering::Acquire);
+        let current = |(version, _): &&(usize, git::Options)| *version == revision;
+        let cached = self
+            .git_options
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(current)
+            .cloned();
+        let options = if let Some((_, options)) = cached {
+            options
+        } else {
+            let mut lock = self.git_options.write().unwrap();
+            if let Some((_, options)) = lock.as_ref().filter(current) {
+                options.clone()
+            } else {
+                let options = git::Options::from(&self.db.load_preferences()?);
+                *lock = Some((revision, options.clone()));
+                options
             }
         };
         git::scoped(options, f)
@@ -267,13 +281,45 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn project_directory_exists(&self, root: &Path) -> bool {
+        root.is_dir()
+    }
+    fn samples(&self, refresh: bool) -> CoreResult<Vec<open_deveco_core::SampleProject>> {
+        samples::catalog(&self.db, refresh)
+    }
+    fn sample_readme(&self, sample: &open_deveco_core::SampleProject) -> CoreResult<String> {
+        samples::readme(sample)
+    }
+    fn clone_sample(
+        &self,
+        sample: &open_deveco_core::SampleProject,
+        parent: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        self.with_git(|| samples::import(sample, parent, cancel))
+    }
+    fn load_welcome(&self) -> CoreResult<open_deveco_core::WelcomeSettings> {
+        self.db
+            .load_setting_pub("ide.welcome")?
+            .map(|v| serde_json::from_str(&v).map_err(|e| CoreError::InvalidInput(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn save_welcome(&self, value: &open_deveco_core::WelcomeSettings) -> CoreResult<()> {
+        self.db.save_setting_pub(
+            "ide.welcome",
+            Some(
+                &serde_json::to_string(value)
+                    .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
+            ),
+        )
+    }
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()
     }
     fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
-        let mut options = self.git_options.write().unwrap();
         self.db.save_preferences(prefs)?;
-        *options = Some(git::Options::from(prefs));
+        PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
         Ok(())
     }
     fn project_structure(

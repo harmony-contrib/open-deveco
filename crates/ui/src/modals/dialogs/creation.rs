@@ -178,7 +178,7 @@ impl Draft {
 }
 
 fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 
 fn edit(f: impl FnOnce(&mut NewProjectConfig)) {

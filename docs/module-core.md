@@ -200,3 +200,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 应用检查
 
 [检查接口](../crates/core/src/inspection.rs)以设备和调试包为作用域。`DeviceService::inspect_app` 返回 `AppInspection`，数据库查询通过独立的 `SandboxDatabase` 快照完成。偏好设置修改需携带原始 `PreferencesEntry`。`ProfilerService::inspect_network` 将设备提供的 `NetworkLog` 转换为仅包含请求详情的 `NetworkCapture`。
+
+### 欢迎页数据
+
+`ProjectService` 通过 `load_welcome` 和 `save_welcome` 读写 `WelcomeSettings` 中的打开方式、外观、置顶和分组状态，通过 `project_directory_exists` 检查最近项目目录。`samples` 返回 `SampleProject` 元数据，`sample_readme` 按需读取说明，`clone_sample` 接收取消标记并返回可打开的工程根路径。

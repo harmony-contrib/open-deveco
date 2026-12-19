@@ -154,7 +154,7 @@ fn file_menu_items(index: usize) -> AnyElement {
                     }
                     begin(Provider::git(), op.clone());
                     if matches!(op, Operation::Status) {
-                        global::<Window>().update(|w| w.only = Some(file.clone()));
+                        crate::projects::local::<Window>().update(|w| w.only = Some(file.clone()));
                     }
                 },
             )

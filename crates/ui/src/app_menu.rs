@@ -66,6 +66,7 @@ fn application() -> Item {
 fn file(workspace: bool, document: bool) -> Item {
     let mut new = vec![
         action("menu.new_project", store::open_new_project_modal),
+        action("samples.title", crate::welcome::samples::open),
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
     if workspace {
@@ -493,6 +494,9 @@ pub(crate) fn install() {
         )
     });
     effect(move || {
+        if !crate::projects::active() {
+            return;
+        }
         let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native

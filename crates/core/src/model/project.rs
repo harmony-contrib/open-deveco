@@ -512,3 +512,13 @@ pub struct LanguageBuildReport {
     pub diagnostics: Vec<super::Diagnostic>,
     pub artifacts: Vec<PathBuf>,
 }
+
+/// An indexed project inside an upstream repository. Opening never runs a project script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleProject {
+    pub name: String,
+    pub category: String,
+    pub repository: String,
+    pub path: String,
+    pub tags: Vec<String>,
+}

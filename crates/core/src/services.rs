@@ -201,6 +201,29 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    fn project_directory_exists(&self, _root: &Path) -> bool {
+        true
+    }
+    fn samples(&self, _refresh: bool) -> CoreResult<Vec<crate::SampleProject>> {
+        Ok(Vec::new())
+    }
+    fn sample_readme(&self, _sample: &crate::SampleProject) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("sample documentation"))
+    }
+    fn clone_sample(
+        &self,
+        _sample: &crate::SampleProject,
+        _parent: &Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("sample import"))
+    }
+    fn load_welcome(&self) -> CoreResult<crate::WelcomeSettings> {
+        Ok(Default::default())
+    }
+    fn save_welcome(&self, _value: &crate::WelcomeSettings) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("welcome settings"))
+    }
     fn load_preferences(&self) -> CoreResult<crate::IdePreferences> {
         Ok(Default::default())
     }

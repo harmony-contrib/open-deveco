@@ -153,15 +153,15 @@ impl Session {
 }
 
 pub(super) fn load(doc: &MergeDocument) {
-    global::<Session>().set(Session::new(doc));
+    crate::projects::local::<Session>().set(Session::new(doc));
 }
 pub(super) fn reset() {
-    global::<Session>().set(Default::default());
-    global::<List>().set(Default::default());
+    crate::projects::local::<Session>().set(Default::default());
+    crate::projects::local::<List>().set(Default::default());
 }
 
 fn cancel() {
-    let state = global::<Session>();
+    let state = crate::projects::local::<Session>();
     if state.with_untracked(|s| s.dirty) {
         state.update(|s| s.cancelling = true);
     } else {
@@ -170,7 +170,7 @@ fn cancel() {
 }
 
 pub(crate) fn active() -> bool {
-    global::<Window>()
+    crate::projects::local::<Window>()
         .with(|w| current(w) && matches!(w.result.as_deref(), Some(Response::MergeEditor(_))))
 }
 
@@ -201,7 +201,7 @@ pub(crate) fn window() -> impl IntoElement {
                 |_| cancel(),
             );
             dynamic(|| {
-                let w = global::<Window>().get();
+                let w = crate::projects::local::<Window>().get();
                 if let (Some(Response::MergeEditor(doc)), Some(Operation::MergeEditor { path })) =
                     (w.result.as_deref(), w.operation)
                 {
@@ -286,7 +286,7 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
     };
     let source = SharedString::from(side.unwrap_or_else(|| nsh_core::t!("vcs.absent")));
     let value = source.clone();
-    let session = global::<Session>();
+    let session = crate::projects::local::<Session>();
     let ranges = anchors(&doc, id == 0);
     let mut header = view()
         .w_full()
@@ -390,7 +390,7 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
 }
 
 fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
-    let session = global::<Session>();
+    let session = crate::projects::local::<Session>();
     let refs = std::array::from_fn(|_| component_ref::<Editor>());
     let target = std::path::Path::new(&path);
     let lang = crate::highlighter::editor_language_name(
@@ -578,8 +578,8 @@ fn editor_view(path: String, doc: Arc<MergeDocument>) -> AnyElement {
 struct List(bool);
 
 pub(crate) fn conflicts() -> AnyElement {
-    let visible = global::<List>();
-    let window = global::<Window>().get();
+    let visible = crate::projects::local::<List>();
+    let window = crate::projects::local::<Window>().get();
     let mut names = view().flex_col().w_full();
     let mut conflicts = window
         .changes
@@ -649,10 +649,10 @@ pub(crate) fn conflicts() -> AnyElement {
 }
 
 pub(crate) fn listing() -> bool {
-    global::<List>().with(|s| s.0)
+    crate::projects::local::<List>().with(|s| s.0)
 }
 pub(super) fn show_conflicts() {
-    global::<List>().set(List(true));
+    crate::projects::local::<List>().set(List(true));
 }
 
 #[test]

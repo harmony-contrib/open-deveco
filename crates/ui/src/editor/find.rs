@@ -21,16 +21,17 @@ struct Find {
     focus: u64,
 }
 fn state() -> Signal<Find> {
-    global::<Find>()
+    crate::projects::local::<Find>()
 }
 
 pub(crate) fn open(replace: bool) {
-    let target =
-        if global::<EditorTarget>().get() == EditorTarget::Split && store::split_mode().is_some() {
-            EditorTarget::Split
-        } else {
-            EditorTarget::Primary
-        };
+    let target = if crate::projects::local::<EditorTarget>().get() == EditorTarget::Split
+        && store::split_mode().is_some()
+    {
+        EditorTarget::Split
+    } else {
+        EditorTarget::Primary
+    };
     if target == EditorTarget::Primary
         && (!plugins::source_open() || store::active_file_index().is_none())
     {
@@ -84,7 +85,7 @@ pub(super) fn query(target: EditorTarget) -> Option<EditorSearch> {
 }
 pub(super) fn result(target: EditorTarget, r: &EditorSearchResult) {
     if state().with_untracked(|s| s.target == Some(target)) {
-        global::<EditorSearchResult>().set(r.clone());
+        crate::projects::local::<EditorSearchResult>().set(r.clone());
     }
 }
 fn act(task: impl FnOnce(&EditorApi)) {
@@ -110,7 +111,9 @@ fn replace(all: bool) {
         if all {
             api.replace_all(value);
         } else {
-            if global::<EditorSearchResult>().with_untracked(|r| r.current.is_none()) {
+            if crate::projects::local::<EditorSearchResult>()
+                .with_untracked(|r| r.current.is_none())
+            {
                 api.run(EditorCommand::FindNext);
             }
             api.replace(value);
@@ -120,7 +123,7 @@ fn replace(all: bool) {
 fn close() {
     let target = state().with_untracked(|s| s.target);
     state().update(|s| s.target = None);
-    global::<EditorSearchResult>().set(Default::default());
+    crate::projects::local::<EditorSearchResult>().set(Default::default());
     if let Some(t) = target {
         t.focus_source();
     }
@@ -156,7 +159,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                     crate::bind_main_shortcut("shift+enter", previous);
                 }
             });
-            let empty = || global::<EditorSearchResult>().with(|s| s.count == 0);
+            let empty = || crate::projects::local::<EditorSearchResult>().with(|s| s.count == 0);
             let show = || state().with(|s| s.replace);
             let locked = move || crate::store::format::locked(target == EditorTarget::Split);
             view()
@@ -226,7 +229,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         )
                         .child(
                             text(|| {
-                                global::<EditorSearchResult>().with(|s| {
+                                crate::projects::local::<EditorSearchResult>().with(|s| {
                                     format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
                                 })
                             })
@@ -275,10 +278,10 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         )
                 }))
                 .child(when(
-                    || global::<EditorSearchResult>().with(|r| r.error.is_some()),
+                    || crate::projects::local::<EditorSearchResult>().with(|r| r.error.is_some()),
                     || {
                         text(|| {
-                            global::<EditorSearchResult>()
+                            crate::projects::local::<EditorSearchResult>()
                                 .with(|r| r.error.clone().unwrap_or_default())
                         })
                         .truncate()

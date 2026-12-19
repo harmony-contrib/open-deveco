@@ -330,7 +330,7 @@ impl DoubleShift {
 }
 
 pub(crate) fn cancel_shift_tap() {
-    let state = global::<DoubleShift>();
+    let state = crate::projects::local::<DoubleShift>();
     if state.get_untracked().first.is_some() {
         state.update(|s| s.first = None);
     }

@@ -35,7 +35,7 @@ struct State {
     error: String,
 }
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 fn cancel() {
     state().set(State::default());

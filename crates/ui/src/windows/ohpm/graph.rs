@@ -22,7 +22,7 @@ struct State {
     error: String,
 }
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 fn busy() -> bool {
     state().with(|s| s.busy) || store::ohpm_busy() || store::build_busy()

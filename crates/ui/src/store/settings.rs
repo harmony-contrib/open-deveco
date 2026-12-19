@@ -15,6 +15,7 @@ pub fn set_ui_language(lang: LanguageOption) {
         s.ui_language = lang;
         s.status_message = StatusText::Key("status.language_switched");
     });
+    sync_settings();
 }
 
 pub fn log_level() -> LogRecordLevel {
@@ -44,6 +45,7 @@ pub fn set_log_level(level: LogRecordLevel) {
         s.status_message = StatusText::Key("status.log_level_switched");
         push_log(s, format!("[log] Level switched to {}", level.as_str()));
     });
+    sync_settings();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +109,7 @@ struct Pending {
     keys: Option<open_deveco_core::KeymapSettings>,
 }
 fn pending() -> Signal<Pending> {
-    global::<Pending>()
+    crate::projects::local::<Pending>()
 }
 
 pub(crate) fn draft_theme() -> Option<String> {
@@ -402,6 +404,7 @@ fn persist_toolchain(close: bool) {
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
+            sync_settings();
             if tools_changed {
                 native::prepare(false);
                 refresh_devices();
@@ -417,5 +420,53 @@ fn persist_toolchain(close: bool) {
                 push_log(s, format!("[settings] Save error: {err}"));
             });
         }
+    }
+}
+
+pub(crate) fn sync_settings() {
+    let (lang, level, prefs, tools) = state().with_untracked(|s| {
+        (
+            s.ui_language,
+            s.log_level,
+            s.preferences.clone(),
+            s.toolchain.clone(),
+        )
+    });
+    crate::projects::other_windows(|| {
+        let changed = state().with_untracked(|s| s.toolchain != tools);
+        state().update(|s| {
+            if s.pref_draft == s.preferences {
+                s.pref_draft = prefs.clone();
+            }
+            if s.toolchain_draft == s.toolchain {
+                s.toolchain_draft = tools.clone();
+            }
+            s.preferences = prefs.clone();
+            s.ui_language = lang;
+            s.log_level = level;
+            s.toolchain = tools.clone();
+        });
+        if changed {
+            let services = app_services();
+            services.device.configure_toolchain(&tools);
+            services
+                .lsp
+                .configure_workspace(&super::current_project_root(), &tools);
+        }
+    })
+}
+
+pub(crate) fn quick_font(change: impl Fn(&mut IdePreferences)) {
+    let mut next = preferences();
+    change(&mut next);
+    match app_services().project.save_preferences(&next) {
+        Ok(()) => {
+            state().update(|s| {
+                s.preferences = next;
+                change(&mut s.pref_draft);
+            });
+            sync_settings();
+        }
+        Err(e) => super::welcome_error(e.to_string()),
     }
 }

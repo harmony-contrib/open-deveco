@@ -37,7 +37,7 @@ struct Search {
     focus: u64,
 }
 fn state() -> Signal<Search> {
-    global::<Search>()
+    crate::projects::local::<Search>()
 }
 fn reset(root: PathBuf) {
     state().update(|s| {

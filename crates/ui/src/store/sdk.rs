@@ -5,14 +5,15 @@ use open_deveco_core::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::services::app_services;
 
 use super::*;
 
-static SDK_CANCEL: AtomicBool = AtomicBool::new(false);
-static SDK_RX: OnceLock<Mutex<Option<Receiver<SdkJobEvent>>>> = OnceLock::new();
+fn sdk_cancel() -> Arc<AtomicBool> {
+    crate::projects::local::<Arc<AtomicBool>>().get_untracked()
+}
 
 enum SdkJobEvent {
     Progress(SdkDownloadProgress),
@@ -24,8 +25,8 @@ enum SdkJobDone {
     Installed(Vec<SdkInstalledVersion>),
 }
 
-fn rx_slot() -> &'static Mutex<Option<Receiver<SdkJobEvent>>> {
-    SDK_RX.get_or_init(|| Mutex::new(None))
+fn rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>>>().get_untracked()
 }
 
 pub fn sdk_packages() -> Vec<SdkPackageInfo> {
@@ -163,7 +164,7 @@ pub fn refresh_sdk_installed() {
 fn spawn_sdk_job(task: impl FnOnce() -> SdkJobEvent + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    SDK_CANCEL.store(false, Ordering::Release);
+    sdk_cancel().store(false, Ordering::Release);
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
@@ -262,7 +263,8 @@ pub fn install_sdk_selected() {
     });
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    SDK_CANCEL.store(false, Ordering::Release);
+    let cancel = sdk_cancel();
+    cancel.store(false, Ordering::Release);
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
@@ -280,7 +282,7 @@ pub fn install_sdk_selected() {
                 &|p| {
                     let _ = progress_tx.send(SdkJobEvent::Progress(p));
                 },
-                &|| SDK_CANCEL.load(Ordering::Acquire),
+                &|| cancel.load(Ordering::Acquire),
             )
             .map_err(|e| e.to_string())
             .map(SdkJobDone::Installed);
@@ -289,7 +291,7 @@ pub fn install_sdk_selected() {
 }
 
 pub fn cancel_sdk_task() {
-    SDK_CANCEL.store(true, Ordering::Release);
+    sdk_cancel().store(true, Ordering::Release);
     state().update(|s| {
         s.status_message = StatusText::Key("modals.sdk_cancelling");
     });
@@ -561,7 +563,8 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
 pub fn poll_sdk_events() {
     let mut events = Vec::new();
     {
-        let mut guard = rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             loop {
                 match rx.try_recv() {
