@@ -7,6 +7,7 @@ pub(crate) mod attach;
 pub(crate) mod breakpoints;
 pub(crate) mod configurations;
 pub mod device;
+pub(crate) mod launch;
 pub mod ohpm;
 pub(crate) mod scaffold;
 pub mod settings;

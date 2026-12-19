@@ -53,9 +53,71 @@ pub struct DebugThread {
     pub name: String,
 }
 
+/// Frame identifiers and source lines belong to the current pause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DebugExecutionControl {
+    RestartFrame(i64),
+    SetExecutionPoint {
+        file: PathBuf,
+        line: u32,
+    },
+    RunToCursor {
+        file: PathBuf,
+        line: u32,
+        force: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DebugCapabilities {
+    pub restart_frame: bool,
+    pub goto_targets: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VariableDisplayOptions {
+    pub hex: bool,
+    pub types: bool,
+    pub parameter_types: bool,
+    pub module_name: bool,
+    pub source_name: bool,
+    pub mute: bool,
+}
+
+impl Default for VariableDisplayOptions {
+    fn default() -> Self {
+        Self {
+            hex: false,
+            types: true,
+            parameter_types: true,
+            module_name: false,
+            source_name: true,
+            mute: false,
+        }
+    }
+}
+
+/// Local native launch. Unsupported fields are listed for review and never passed through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchJsonImport {
+    pub configuration: super::build::RunConfiguration,
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub stop_on_entry: bool,
+    pub ignored: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewDebugTarget {
+    pub port: u16,
+    pub handle: DebugSessionHandle,
+}
+
 /// 调试调用栈帧。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugStackFrame {
+    pub module: Option<String>,
+    pub can_restart: bool,
     pub id: i64,
     pub name: String,
     pub file: Option<PathBuf>,
@@ -97,6 +159,8 @@ pub enum DebugSessionStatus {
 /// 调试会话实时快照（供 UI 调试控制台/栈/变量窗格读取）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DebugSessionSnapshot {
+    pub capabilities: DebugCapabilities,
+    pub display: VariableDisplayOptions,
     pub session_id: String,
     pub backend: DebugBackendKind,
     /// In Dual mode this is the state of the other engine.

@@ -72,3 +72,7 @@ python3 scripts/release/package.py
 - Linux x86_64 使用 `dpkg-deb`、AppImage 工具和固定版本的运行时。将[工作流](../.github/workflows/release.yml)中指定的两个 AppImage 文件放在 `RUNNER_TEMP` 指向的目录中并校验其摘要。便携包仍需要系统的图形库，AppImage 直接挂载还需要 FUSE。
 
 打包时从[语言服务构建脚本](../scripts/build-arkts-lsp.sh)输出目录读取宿主、语言服务和许可证。每个包附带根目录的 `LICENSE`、`README.md`、`locales/` 和 ArkTS 查询许可。使用 `python3 -m unittest discover -s scripts/release` 检查归档布局、清单完整性和安装器条目。将四个目标的产物汇集到 `dist/` 后可运行 `python3 scripts/release/checksums.py` 生成校验清单。
+
+## 预览调试装配
+
+宿主将同一份 `DapService` 注入 `ArkPreviewService::with_debugger` 和调试工具窗口。预览器管理进程生命周期，调试服务管理 Ark CDP 连接，两个功能模块通过 [core 契约](module-core.md) 协作。

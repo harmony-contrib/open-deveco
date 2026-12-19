@@ -8,6 +8,7 @@ license.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
 serde_json.workspace = true
+json5.workspace = true
 
 [[test]]
 name = "plugin_adapter"

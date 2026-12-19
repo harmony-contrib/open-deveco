@@ -389,6 +389,49 @@ impl Project {
         }
         Ok(())
     }
+    pub fn prepare_debug(
+        &self,
+        cmd: &mut Command,
+        config: &mut open_deveco_core::DebugSessionConfig,
+        port: u16,
+    ) -> io::Result<PathBuf> {
+        let stage = self
+            .stage
+            .as_ref()
+            .filter(|s| !s.card)
+            .ok_or_else(|| invalid("Previewer (Debug) requires a Stage page"))?;
+        let manifest = read_config(&self.module.join("src/main/module.json5"))?;
+        let info = &manifest["module"];
+        let ability = info["abilities"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|a| a["name"] == info["mainElement"])
+                    .or_else(|| list.first())
+            })
+            .ok_or_else(|| invalid("No preview ability"))?;
+        let name = ability["name"]
+            .as_str()
+            .filter(|s| valid_name(s))
+            .ok_or_else(|| invalid("Invalid ability name"))?;
+        let path = ability["srcEntry"]
+            .as_str()
+            .and_then(|s| s.strip_suffix(".ets"))
+            .map(|s| s.strip_prefix("./").unwrap_or(s))
+            .filter(|s| s.starts_with("ets/") && s.split('/').all(valid_name))
+            .ok_or_else(|| invalid("Invalid ability entry"))?;
+        let map = self.js.join("sourceMaps.map").canonicalize()?;
+        if !map.starts_with(&self.root) || !map.is_file() {
+            return Err(invalid("Invalid preview source map"));
+        }
+        cmd.args(["-d", "-p", &port.to_string(), "-abp", path, "-abn", name]);
+        config.local_debug_port = Some(port);
+        config.workspace_root = Some(self.root.clone());
+        config.bundle_name = stage.bundle.clone();
+        config.ability_name = Some(name.to_owned());
+        Ok(map)
+    }
+
     pub fn launch(&self, req: &PreviewRequest, base: &str, port: u16, sid: &str) -> Command {
         let p = &req.target.profile;
         let mut cmd = Command::new(&self.engine);
@@ -567,6 +610,32 @@ mod tests {
             toolchain: Default::default(),
         }
     }
+    #[test]
+    fn debug_keeps_the_image_socket_and_uses_the_main_ability() {
+        let tmp = tempfile::tempdir().unwrap();
+        let req = stage(tmp.path());
+        let card = Project::resolve(&req, "Previewer".into()).unwrap();
+        let mut cfg = open_deveco_core::DebugSessionConfig::default();
+        let mut launch = card.launch(&req, "pipe", 3211, "token");
+        assert!(card.prepare_debug(&mut launch, &mut cfg, 3212).is_err());
+        write(
+            &req.root.join("entry/src/main/module.json5"),
+            r#"{module:{name:"entry",mainElement:"Home",abilities:[{name:"Other"},{name:"Home",srcEntry:"./ets/home/Home.ets"}]}}"#,
+        );
+        let page = Project::resolve(&req, "Previewer".into()).unwrap();
+        write(&page.js.join("sourceMaps.map"), "{}");
+        let mut launch = page.launch(&req, "pipe", 3211, "token");
+        assert!(!args(&launch).iter().any(|s| s == "-d"));
+        page.prepare_debug(&mut launch, &mut cfg, 3212).unwrap();
+        let flags = args(&launch);
+        assert!(flags.windows(2).any(|pair| pair == ["-lws", "3211"]));
+        assert!(flags.ends_with(
+            &["-d", "-p", "3212", "-abp", "ets/home/Home", "-abn", "Home"].map(String::from)
+        ));
+        assert_eq!(cfg.local_debug_port, Some(3212));
+        assert_eq!(cfg.workspace_root, Some(req.root));
+    }
+
     #[test]
     fn module_product_form_route_and_bundle_are_consistent() {
         let tmp = tempfile::tempdir().unwrap();

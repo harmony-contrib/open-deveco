@@ -18,7 +18,9 @@ use open_deveco_core::{
     PreviewState, PreviewUpdate, ToolchainSettings,
 };
 
+use open_deveco_core::{DapService, DebugSessionConfig, PreviewDebugTarget};
 use session::Session;
+use std::sync::Arc;
 
 const PREVIEWER_REL_DIRS: &[&str] = &[
     "ide/tools/previewer",
@@ -81,8 +83,9 @@ impl Default for PreviewRuntimeState {
 }
 
 /// ArkUI 结构化实时预览引擎与 SDK Previewer 适配器。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ArkPreviewService {
+    dap: Option<Arc<dyn DapService>>,
     in_process_only: bool,
     runtime: Mutex<PreviewRuntimeState>,
 }
@@ -90,7 +93,78 @@ pub struct ArkPreviewService {
 /// 向后兼容旧占位类型名。
 pub type PlaceholderPreviewService = ArkPreviewService;
 
+impl std::fmt::Debug for ArkPreviewService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArkPreviewService").finish_non_exhaustive()
+    }
+}
 impl ArkPreviewService {
+    fn start_request(
+        &self,
+        request: PreviewRequest,
+        debug: Option<session::DebugRequest>,
+    ) -> CoreResult<()> {
+        let p = &request.target.profile;
+        if request.entry_file.as_os_str().is_empty()
+            || !(20..=3000).contains(&p.width)
+            || !(20..=3000).contains(&p.height)
+            || !(120..=640).contains(&p.dpi)
+            || !(50..=200).contains(&p.font_scale)
+            || p.locale.is_empty()
+            || p.locale.len() > 32
+            || !p
+                .locale
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err(CoreError::InvalidInput(
+                "invalid preview entry or device profile".into(),
+            ));
+        }
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if self
+            .session_engine(&request.toolchain, &request.entry_file)
+            .is_some()
+        {
+            let build = !rt.request.as_ref().is_some_and(|prev| {
+                prev.entry_file == request.entry_file
+                    && prev.root == request.root
+                    && prev.toolchain == request.toolchain
+                    && prev.target.component == request.target.component
+                    && prev.target.card == request.target.card
+                    && prev.target.profile != request.target.profile
+                    && rt.session.as_ref().and_then(Session::state) == Some(PreviewState::Running)
+            });
+            if rt.session.is_none() {
+                rt.session =
+                    Some(Session::new().map_err(|e| CoreError::ProcessFailed(e.to_string()))?);
+            }
+            rt.session
+                .as_mut()
+                .unwrap()
+                .start(request.clone(), build, debug)
+                .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+            rt.state = PreviewState::Starting;
+        } else if debug.is_some() {
+            return Err(CoreError::InvalidInput(
+                "Previewer (Debug) requires a Stage SDK Previewer".into(),
+            ));
+        } else {
+            rt.session.take();
+            rt.state = PreviewState::Running;
+        }
+        rt.entry_file = Some(request.entry_file.clone());
+        rt.request = Some(request);
+        Ok(())
+    }
+
+    pub fn with_debugger(dap: Arc<dyn DapService>) -> Self {
+        Self {
+            dap: Some(dap),
+            ..Default::default()
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -298,56 +372,28 @@ impl PreviewService for ArkPreviewService {
     }
 
     fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
-        let p = &request.target.profile;
-        if request.entry_file.as_os_str().is_empty()
-            || !(20..=3000).contains(&p.width)
-            || !(20..=3000).contains(&p.height)
-            || !(120..=640).contains(&p.dpi)
-            || !(50..=200).contains(&p.font_scale)
-            || p.locale.is_empty()
-            || p.locale.len() > 32
-            || !p
-                .locale
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        {
-            return Err(CoreError::InvalidInput(
-                "invalid preview entry or device profile".into(),
-            ));
-        }
-        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        if self
-            .session_engine(&request.toolchain, &request.entry_file)
-            .is_some()
-        {
-            let build = !rt.request.as_ref().is_some_and(|prev| {
-                prev.entry_file == request.entry_file
-                    && prev.root == request.root
-                    && prev.toolchain == request.toolchain
-                    && prev.target.component == request.target.component
-                    && prev.target.card == request.target.card
-                    && prev.target.profile != request.target.profile
-                    && rt.session.as_ref().and_then(Session::state) == Some(PreviewState::Running)
-            });
-            if rt.session.is_none() {
-                rt.session =
-                    Some(Session::new().map_err(|e| CoreError::ProcessFailed(e.to_string()))?);
-            }
-            rt.session
-                .as_mut()
-                .unwrap()
-                .start(request.clone(), build)
-                .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
-            rt.state = PreviewState::Starting;
-        } else {
-            rt.session.take();
-            rt.state = PreviewState::Running;
-        }
-        rt.entry_file = Some(request.entry_file.clone());
-        rt.request = Some(request);
-        Ok(())
+        self.start_request(request, None)
     }
 
+    fn start_debug_preview(
+        &self,
+        request: PreviewRequest,
+        config: DebugSessionConfig,
+    ) -> CoreResult<()> {
+        let dap = self
+            .dap
+            .clone()
+            .ok_or(CoreError::NotImplemented("Previewer (Debug)"))?;
+        self.start_request(request, Some(session::DebugRequest { dap, config }))
+    }
+    fn preview_debug_target(&self) -> Option<PreviewDebugTarget> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+            .as_ref()
+            .and_then(Session::target)
+    }
     fn poll_preview(&self) -> PreviewUpdate {
         self.runtime
             .lock()

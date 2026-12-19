@@ -109,7 +109,7 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         build,
         device: device.clone(),
         dap: dap.clone(),
-        preview: Arc::new(ArkPreviewService::new()),
+        preview: Arc::new(ArkPreviewService::with_debugger(dap.clone())),
         profiler: Arc::new(ArkProfilerService::with_sources(device, dap.clone())),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,

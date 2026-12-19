@@ -31,9 +31,10 @@ pub use build::{
     Deployment, HotReloadPatch, RunConfiguration, RunConfigurations, Sanitizer, SigningConfig,
 };
 pub use debug::{
-    DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
-    DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable, ExceptionBreakpoints,
-    SourceBreakpoint,
+    DebugBackendKind, DebugCapabilities, DebugExecutionControl, DebugScope, DebugSessionConfig,
+    DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugThread,
+    DebugVariable, ExceptionBreakpoints, LaunchJsonImport, PreviewDebugTarget, SourceBreakpoint,
+    VariableDisplayOptions,
 };
 pub use device::{
     DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen,

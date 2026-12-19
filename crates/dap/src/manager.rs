@@ -119,6 +119,8 @@ impl DapManager {
         buffered: Vec<Value>,
         initial: DebugSessionSnapshot,
     ) -> CoreResult<DebugSessionHandle> {
+        let mut initial = initial;
+        initial.capabilities = *client.capabilities.lock().unwrap();
         let session_id = initial.session_id.clone();
         let snapshot = Arc::new(Mutex::new(initial));
         // The event pump cannot own the adapter indefinitely. Dropping the
@@ -182,8 +184,26 @@ impl DapManager {
         port: u16,
         config: &DebugSessionConfig,
     ) -> CoreResult<DebugSessionHandle> {
-        let (client, ev_rx) = CdpClient::connect(port)?;
-        client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
+        self.start_cdp(session_id, port, config, None)
+    }
+
+    pub(super) fn start_cdp(
+        &self,
+        session_id: String,
+        port: u16,
+        config: &DebugSessionConfig,
+        source_map: Option<&std::path::Path>,
+    ) -> CoreResult<DebugSessionHandle> {
+        let (client, ev_rx) = CdpClient::connect_local(port, source_map.is_some())?;
+        if let Some(map) = source_map {
+            let root = config
+                .workspace_root
+                .as_deref()
+                .ok_or_else(crate::inspection::invalid)?;
+            client.prepare_preview(root, map)?;
+        } else {
+            client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
+        }
 
         let mut initial_bps = Vec::new();
         for (file, lines) in group_breakpoints(&config.initial_breakpoints) {
@@ -197,6 +217,10 @@ impl DapManager {
         let snapshot = Arc::new(Mutex::new(DebugSessionSnapshot {
             session_id: session_id.clone(),
             backend: DebugBackendKind::ArkCdp,
+            capabilities: open_deveco_core::DebugCapabilities {
+                restart_frame: true,
+                goto_targets: false,
+            },
             status: DebugSessionStatus::Running,
             active_thread_id: Some(1),
             threads: client.threads_named()?,

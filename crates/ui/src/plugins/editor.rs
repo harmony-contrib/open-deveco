@@ -298,6 +298,9 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     } else {
         Vec::new()
     };
+    if editor == EditorTarget::Primary {
+        items.extend(store::cursor_menu(event.position.line));
+    }
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
     }

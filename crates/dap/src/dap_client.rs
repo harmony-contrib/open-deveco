@@ -154,6 +154,8 @@ struct PendingMap {
 }
 
 pub struct DapClient {
+    pub(super) cursor: crate::controls::Cursor,
+    pub(super) capabilities: Mutex<open_deveco_core::DebugCapabilities>,
     pub(super) maps: Mutex<crate::source_map::Maps>,
     exception_filters: Mutex<Vec<String>>,
     writer: mpsc::SyncSender<Value>,
@@ -232,6 +234,8 @@ impl DapClient {
         let (outgoing, requests) = mpsc::sync_channel::<Value>(64);
         let client = Arc::new(Self {
             maps: Mutex::default(),
+            cursor: Mutex::default(),
+            capabilities: Mutex::default(),
             exception_filters: Mutex::default(),
             writer: outgoing,
             terminate_debuggee,
@@ -364,6 +368,10 @@ impl DapClient {
     }
 
     pub(super) fn remember_filters(&self, caps: &Value) {
+        *self.capabilities.lock().unwrap() = open_deveco_core::DebugCapabilities {
+            restart_frame: caps["supportsRestartFrame"] == true,
+            goto_targets: caps["supportsGotoTargetsRequest"] == true,
+        };
         *self.exception_filters.lock().unwrap() = caps["exceptionBreakpointFilters"]
             .as_array()
             .into_iter()
@@ -532,6 +540,12 @@ impl DapClient {
                             .map(|(p, (l, c))| (Some(p), l.saturating_add(1), c.saturating_add(1)))
                             .unwrap_or((file, line, column));
                         Some(DebugStackFrame {
+                            module: f.get("moduleId").filter(|v| !v.is_null()).map(|x| {
+                                x.as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| x.to_string())
+                            }),
+                            can_restart: f["canRestart"] != false,
                             id,
                             name,
                             file,
@@ -720,6 +734,11 @@ pub fn apply_dap_event(
     let body = event.get("body").cloned().unwrap_or(Value::Null);
     match ev_name {
         "stopped" => {
+            if let Err(e) =
+                crate::controls::restore(&client.cursor, &|file, pts| client.set_points(file, pts))
+            {
+                snapshot.lock().unwrap().console_lines.push(e.to_string());
+            }
             let reason = body
                 .get("reason")
                 .and_then(Value::as_str)

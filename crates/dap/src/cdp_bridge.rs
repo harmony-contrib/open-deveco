@@ -24,6 +24,8 @@ use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub struct CdpClient {
+    pub(super) cursor: crate::controls::Cursor,
+    preview: bool,
     stream: Arc<Mutex<TcpStream>>,
     next_id: AtomicI64,
     pending: Arc<Mutex<HashMap<i64, mpsc::Sender<CoreResult<Value>>>>>,
@@ -44,10 +46,34 @@ impl Drop for CdpClient {
 
 impl CdpClient {
     pub fn connect(port: u16) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::connect_local(port, false)
+    }
+
+    pub(super) fn connect_local(
+        port: u16,
+        preview: bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
         let addr = format!("127.0.0.1:{port}");
-        let mut stream = TcpStream::connect(&addr).map_err(|e| {
-            CoreError::ProcessFailed(format!("failed to connect ArkJS CDP {addr}: {e}"))
-        })?;
+        // The SDK starts its debugger thread after the image websocket.
+        // Wait only for bind/listen, never retry a protocol failure.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match TcpStream::connect(&addr) {
+                Ok(s) => break s,
+                Err(e)
+                    if preview
+                        && e.kind() == std::io::ErrorKind::ConnectionRefused
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => {
+                    return Err(CoreError::ProcessFailed(format!(
+                        "failed to connect ArkJS CDP {addr}: {e}"
+                    )));
+                }
+            }
+        };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -56,7 +82,7 @@ impl CdpClient {
              Host: {addr}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: b3Blbi1kZXZlY28tZGFw\r\n\
+             Sec-WebSocket-Key: b3Blbi1kZXZlY28tZGFwIQ==\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
         stream
@@ -102,6 +128,8 @@ impl CdpClient {
 
         let heap = Arc::new(Mutex::new(None));
         let client = Arc::new(Self {
+            preview,
+            cursor: Mutex::default(),
             heap: heap.clone(),
             stream: Arc::clone(&pong_stream),
             next_id: AtomicI64::new(1),
@@ -138,7 +166,12 @@ impl CdpClient {
                                     .unwrap_or_else(|e| e.into_inner())
                                     .remove(&id);
                                 if let Some(tx) = tx {
-                                    if let Some(err) = msg.get("error") {
+                                    if let Some(err) = msg.get("error").or_else(|| {
+                                        msg.get("result").filter(|r| {
+                                            r["code"].as_i64().is_some_and(|c| c != 0)
+                                                && r["message"].is_string()
+                                        })
+                                    }) {
                                         let m = err
                                             .get("message")
                                             .and_then(Value::as_str)
@@ -289,9 +322,24 @@ impl CdpClient {
         Ok(())
     }
 
+    pub(super) fn prepare_preview(&self, root: &Path, path: &Path) -> CoreResult<()> {
+        let mut maps = Maps::default();
+        maps.root = root.into();
+        let data = std::fs::read(path).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        maps.overlay(&data)?;
+        *self.maps.lock().unwrap() = maps;
+        self.send(1, "Runtime.enable", json!({}))?;
+        self.enable_target(1)
+    }
+
     fn enable_target(&self, id: i64) -> CoreResult<()> {
-        self.send(id, "Debugger.enable", json!({}))?;
-        self.send(id, "Runtime.enable", json!({}))?;
+        let result = self.send(id, "Debugger.enable", json!({}))?;
+        self.state.lock().unwrap().target(id)?.drop_frame = result["protocols"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|v| v == "dropFrame"));
+        if !self.preview {
+            self.send(id, "Runtime.enable", json!({}))?;
+        }
         Ok(())
     }
 
@@ -381,6 +429,22 @@ impl CdpClient {
                 }
                 args
             };
+            if self.preview {
+                let Some(url) = args["url"].as_str() else {
+                    continue;
+                };
+                if !self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .target(id)?
+                    .scripts
+                    .values()
+                    .any(|u| u == url)
+                {
+                    continue;
+                }
+            }
             let response = self.send(id, "Debugger.setBreakpointByUrl", args)?;
             let key = response["breakpointId"]
                 .as_str()
@@ -424,6 +488,25 @@ impl CdpClient {
             ExceptionBreakpoints::All => "all",
         };
         self.send(id, "Debugger.setPauseOnExceptions", json!({"state":state}))?;
+        Ok(())
+    }
+
+    pub(super) fn restart(&self, frame: i64) -> CoreResult<()> {
+        let (id, raw, drop_frame) = {
+            let mut state = self.state.lock().unwrap();
+            let id = state.active;
+            let target = state.target(id)?;
+            (id, target.frame(frame)?.raw.clone(), target.drop_frame)
+        };
+        if drop_frame {
+            self.send(id, "Debugger.dropFrame", json!({"droppedDepth":1}))?;
+        } else {
+            self.send(
+                id,
+                "Debugger.restartFrame",
+                json!({"callFrameId":raw,"mode":"StepInto"}),
+            )?;
+        }
         Ok(())
     }
 
@@ -564,6 +647,7 @@ impl Runtime {
 
 #[derive(Default)]
 struct Target {
+    drop_frame: bool,
     session: Option<String>,
     name: String,
     scripts: HashMap<String, String>,
@@ -815,7 +899,12 @@ impl CdpClient {
     }
 
     fn receive_frames(&self, id: i64, params: &Value, root: Option<&Path>) -> CoreResult<()> {
-        self.state.lock().unwrap().target(id)?.reset();
+        let drop_frame = {
+            let mut state = self.state.lock().unwrap();
+            let target = state.target(id)?;
+            target.reset();
+            target.drop_frame
+        };
         let mut frames = Vec::new();
         for cf in params["callFrames"].as_array().into_iter().flatten() {
             let fid = self.handle();
@@ -879,6 +968,10 @@ impl CdpClient {
                 raw: cf["callFrameId"].clone(),
                 scopes,
                 info: DebugStackFrame {
+                    module: url.split_once('|').map(|(name, _)| name.into()),
+                    can_restart: !drop_frame
+                        || (frames.is_empty()
+                            && params["callFrames"].as_array().is_some_and(|f| f.len() > 1)),
                     id: fid,
                     name: cf["functionName"]
                         .as_str()
@@ -976,13 +1069,52 @@ impl CdpClient {
                         .target(id)?
                         .scripts
                         .insert(script.into(), url.into());
+                    if self.preview {
+                        // Previewer accepts breakpoints only for parsed scripts.
+                        let points = snapshot.lock().unwrap().breakpoints.clone();
+                        for (file, group) in crate::manager::group_breakpoints(&points) {
+                            if group.iter().any(|bp| {
+                                bp.enabled
+                                    && !bp.verified
+                                    && self
+                                        .maps
+                                        .lock()
+                                        .unwrap()
+                                        .generated(&file, (bp.line.saturating_sub(1), 0))
+                                        .is_some_and(|(u, _)| u == url)
+                            }) {
+                                match self.set_points(&file, &group) {
+                                    Ok(updated) => {
+                                        let mut snap = snapshot.lock().unwrap();
+                                        snap.breakpoints.retain(|bp| bp.file != file);
+                                        snap.breakpoints.extend(updated);
+                                    }
+                                    Err(e) => {
+                                        snapshot.lock().unwrap().console_lines.push(e.to_string())
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             "Debugger.paused" => {
+                if self.preview
+                    && params["reason"] == "Break on start"
+                    && params["callFrames"][0]["location"]["lineNumber"] == -1
+                {
+                    self.send(id, "Debugger.resume", json!({}))?;
+                    return Ok(());
+                }
                 match self.filter_hits(id, params, snapshot) {
                     Ok(true) => return Ok(()),
                     Err(e) => snapshot.lock().unwrap().console_lines.push(e.to_string()),
                     _ => {}
+                }
+                if let Err(e) = crate::controls::restore(&self.cursor, &|file, points| {
+                    self.set_points(file, points)
+                }) {
+                    snapshot.lock().unwrap().console_lines.push(e.to_string());
                 }
                 self.receive_frames(id, params, root)?;
                 Inspector::pause(

@@ -29,6 +29,7 @@ const START: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 struct Output {
+    target: Option<PreviewDebugTarget>,
     state: PreviewState,
     changes: PreviewUpdate,
 }
@@ -49,7 +50,27 @@ impl Shared {
     }
 }
 
+use open_deveco_core::{DapService, DebugSessionConfig, DebugSessionStatus, PreviewDebugTarget};
+
+pub(super) struct DebugRequest {
+    pub dap: Arc<dyn DapService>,
+    pub config: DebugSessionConfig,
+}
+struct Attachment {
+    dap: Arc<dyn DapService>,
+    target: PreviewDebugTarget,
+}
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        if let Err(e) = self.dap.stop_session(&self.target.handle) {
+            log::warn!("Stop Previewer debugger: {e}");
+        }
+    }
+}
+
 struct Job {
+    debug: Option<DebugRequest>,
+    source_map: Option<std::path::PathBuf>,
     request: PreviewRequest,
     output: Shared,
     input: mpsc::Receiver<PreviewInputEvent>,
@@ -87,8 +108,19 @@ impl Session {
             active: None,
         })
     }
-    pub fn start(&mut self, request: PreviewRequest, build: bool) -> io::Result<()> {
+    pub fn target(&self) -> Option<PreviewDebugTarget> {
+        self.active
+            .as_ref()
+            .and_then(|(o, _)| o.edit(|s| s.target.clone()))
+    }
+    pub fn start(
+        &mut self,
+        request: PreviewRequest,
+        build: bool,
+        debug: Option<DebugRequest>,
+    ) -> io::Result<()> {
         let output = Shared(Arc::new(Mutex::new(Output {
+            target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
         })));
@@ -97,6 +129,8 @@ impl Session {
             .as_ref()
             .unwrap()
             .send(Job {
+                debug,
+                source_map: None,
                 request,
                 output: output.clone(),
                 input,
@@ -148,6 +182,7 @@ async fn work(mut rx: mpsc::UnboundedReceiver<Job>) {
                     output.log(err.to_string());
                     output.edit(|s| {
                         s.state = PreviewState::Stopped;
+                        s.target=None;
                         s.changes.error = Some(err.to_string());
                     });
                 }
@@ -290,7 +325,8 @@ async fn run(job: &mut Job, version: &mut u64) -> io::Result<()> {
     project.select_output()?;
     let before = *version;
     if let Err(e) = render(job, &project, version).await {
-        if before == *version
+        if job.source_map.is_some()
+            || before == *version
             || !matches!(
                 e.kind(),
                 io::ErrorKind::BrokenPipe
@@ -365,14 +401,17 @@ async fn render(job: &mut Job, project: &Project, version: &mut u64) -> io::Resu
     let base = format!("ode{}", nonce()?);
     let sid = nonce()?;
     let listener = Listener::bind(&base)?;
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-        .local_addr()?
-        .port();
-    let mut child = spawn(
-        project.launch(&job.request, &base, port, &sid),
-        &job.output,
-        false,
-    )?;
+    let image = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let port = image.local_addr()?.port();
+    let mut cmd = project.launch(&job.request, &base, port, &sid);
+    if let Some(debug) = &mut job.debug {
+        let debug_port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        job.source_map = Some(project.prepare_debug(&mut cmd, &mut debug.config, debug_port)?);
+    }
+    drop(image);
+    let mut child = spawn(cmd, &job.output, false)?;
     tokio::select! {
         status = child.0.wait() => Err(disconnected(format!("Previewer exited: {}", status?))),
         result = async {
@@ -490,6 +529,27 @@ async fn communicate(
         Ok::<_, io::Error>(ws)
     })
     .await??;
+    let attachment = if let Some(DebugRequest { dap, config }) = job.debug.take() {
+        let map = job
+            .source_map
+            .clone()
+            .ok_or_else(|| invalid("Missing preview source map"))?;
+        let port = config
+            .local_debug_port
+            .ok_or_else(|| invalid("Missing debug port"))?;
+        let link = tokio::task::spawn_blocking(move || {
+            let handle = dap.attach_previewer(config, &map).map_err(invalid)?;
+            Ok::<_, io::Error>(Attachment {
+                dap,
+                target: PreviewDebugTarget { port, handle },
+            })
+        })
+        .await??;
+        job.output.edit(|s| s.target = Some(link.target.clone()));
+        Some(link)
+    } else {
+        None
+    };
     let mut load = project.load(&job.request);
     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
     heartbeat.tick().await;
@@ -552,6 +612,13 @@ async fn communicate(
                 }
             }
             _ = heartbeat.tick() => {
+                if let Some(link)=&attachment{
+                    match link.dap.snapshot(&link.target.handle.session_id).map(|s|s.status){
+                        Some(DebugSessionStatus::Paused{..})=>{last_seen=Instant::now();continue;}
+                        Some(DebugSessionStatus::Running|DebugSessionStatus::Starting)=>{}
+                        _=>return Err(disconnected("Previewer debugger stopped")),
+                    }
+                }
                 if first && started.elapsed() >= START {
                     return Err(disconnected("preview frame timed out"));
                 }
@@ -604,6 +671,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn display_coalesces_frames_without_rescaling_input_coordinates() {
         let output = Shared(Arc::new(Mutex::new(Output {
+            target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
         })));
@@ -640,6 +708,7 @@ mod tests {
                         target: Default::default(),
                     },
                     true,
+                    None,
                 )
                 .unwrap();
         }

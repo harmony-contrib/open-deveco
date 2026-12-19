@@ -7,6 +7,9 @@ use crate::services::app_services;
 
 use super::*;
 
+mod controls;
+pub(crate) use controls::*;
+
 fn debug_config(
     s: &IdeState,
     device_id: String,
@@ -661,7 +664,17 @@ pub(super) fn release(sid: String) {
 
 pub fn debug_stop() {
     if let Some(sid) = live_session_id() {
-        release(sid)
+        let service = app_services().preview;
+        if service
+            .preview_debug_target()
+            .is_some_and(|t| t.handle.session_id == sid)
+        {
+            if let Err(e) = service.stop_preview() {
+                report_error(e.to_string());
+            }
+        } else {
+            release(sid)
+        }
     }
     state().update(|s| {
         s.reload = None;

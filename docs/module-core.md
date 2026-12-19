@@ -200,3 +200,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 应用检查
 
 [检查接口](../crates/core/src/inspection.rs)以设备和调试包为作用域。`DeviceService::inspect_app` 返回 `AppInspection`，数据库查询通过独立的 `SandboxDatabase` 快照完成。偏好设置修改需携带原始 `PreferencesEntry`。`ProfilerService::inspect_network` 将设备提供的 `NetworkLog` 转换为仅包含请求详情的 `NetworkCapture`。
+
+## 调试会话契约
+
+`DebugExecutionControl` 使用当前暂停时的帧标识和从 1 起的源码行号。`DebugCapabilities` 与 `VariableDisplayOptions` 随会话快照返回。`LaunchJsonImport` 封装本机运行配置、程序、工作目录、入口暂停和忽略字段。`PreviewService::start_debug_preview` 发起异步调试预览，`preview_debug_target` 返回就绪的本机端口和 `DebugSessionHandle`。

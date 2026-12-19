@@ -130,6 +130,11 @@ actions! {
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
         "panels.debug_step_into", "f7", "f11", store::can_resume, store::debug_step_into;
         "panels.debug_step_out", "shift+f8", "shift+f11", store::can_resume, store::debug_step_out;
+        "debugger.launch", "", "", || idle() && !store::debug_active(), crate::windows::launch::open;
+        "debugger.cursor", "alt+f9", "ctrl+f10", store::can_resume, store::run_to_cursor;
+        "debugger.force_cursor", "mod+alt+f9", "", store::can_resume, store::force_to_cursor;
+        "debugger.restart", "", "", store::can_restart, store::restart_current;
+        "debugger.goto", "", "", store::can_jump, store::jump_to_cursor;
         "debugger.resume", "f9", "", store::can_resume, store::debug_continue;
         "panels.debug_pause", "", "f6", store::can_pause, store::debug_pause;
         "debugger.line", "mod+f8", "f9", document, crate::windows::breakpoints::toggle;

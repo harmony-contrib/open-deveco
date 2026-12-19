@@ -44,6 +44,7 @@ struct Panel {
     screen: Signal<(u32, u32)>,
     regions: Signal<Vec<PreviewRegion>>,
     inspect: Signal<bool>,
+    debugging: Signal<bool>,
     status: Signal<PreviewState>,
     error: Signal<SharedString>,
     paused: Signal<bool>,
@@ -69,6 +70,10 @@ impl Panel {
     }
 
     fn stop(self) {
+        self.debugging.set(false);
+        if let Some(target) = app_services().preview.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
         if let Err(err) = app_services().preview.stop_preview() {
             log::warn!("Previewer: {err}");
         }
@@ -90,6 +95,11 @@ impl Panel {
         active: Option<(PathBuf, SharedString)>,
     ) {
         let previous = self.source.get_untracked().filter(|s| s.root == root);
+        // Stack navigation must not replace a paused Previewer with the selected source.
+        if self.debugging.get_untracked() && previous.is_some() {
+            return;
+        }
+
         let Some((entry, content)) = active.and_then(|(path, content)| {
             let source = matches!(path.extension().and_then(|e| e.to_str()), Some("ets"))
                 || (matches!(
@@ -173,6 +183,9 @@ impl Panel {
     }
 
     fn launch(self, clear: bool) {
+        self.launch_mode(clear, false)
+    }
+    fn launch_mode(self, clear: bool, debug: bool) {
         let Some(source) = self.source.get_untracked() else {
             return;
         };
@@ -189,7 +202,16 @@ impl Panel {
             target: self.target.get_untracked(),
         };
         let service = app_services().preview;
-        if let Err(err) = service.reload_preview(request) {
+        if let Some(target) = service.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
+        let result = if debug {
+            store::start_preview_debug(request)
+        } else {
+            service.reload_preview(request)
+        };
+        self.debugging.set(debug);
+        if let Err(err) = result {
             self.stop();
             self.error.set(err.to_string().into());
         } else {
@@ -205,6 +227,16 @@ impl Panel {
     fn poll(self) {
         let service = app_services().preview;
         let update = service.poll_preview();
+        if self.debugging.get_untracked() {
+            if let Some(target) = service.preview_debug_target()
+                && !store::debug_active()
+            {
+                store::show_preview_session(target);
+            }
+            if service.state() == PreviewState::Stopped {
+                self.debugging.set(false);
+            }
+        }
         self.status.set(service.state());
         for line in update.logs {
             store::push_workspace_log(format!("[preview] {line}"));
@@ -233,6 +265,7 @@ pub fn previewer_body() -> impl IntoElement {
         screen: signal((1, 1)),
         regions: signal(Vec::new()),
         inspect: signal(false),
+        debugging: signal(false),
         status: signal(PreviewState::Stopped),
         error: signal(SharedString::default()),
         paused: signal(false),
@@ -259,6 +292,9 @@ pub fn previewer_body() -> impl IntoElement {
         }
     });
     cleanup(move || {
+        if let Some(target) = service.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
         if let Err(e) = service.stop_preview() {
             log::warn!("Previewer: {e}");
         }
@@ -429,6 +465,25 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                         panel.inspect.update(|v| *v = !*v);
                     },
                 )
+            },
+        ))
+        .child(when(
+            move || !panel.lite() && !panel.target.with(|t| t.card),
+            move || {
+                icon_button(
+                    Lucide::Bug,
+                    tr("debugger.preview"),
+                    move || panel.debugging.get(),
+                    move || {
+                        if panel.debugging.get_untracked() {
+                            panel.stop()
+                        } else if !store::debug_active() && !store::build_busy() {
+                            panel.inspect.set(false);
+                            panel.launch_mode(true, true);
+                        }
+                    },
+                )
+                .test_id("debugger.preview")
             },
         ))
         .child(icon_button(

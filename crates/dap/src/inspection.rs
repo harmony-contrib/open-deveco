@@ -89,9 +89,22 @@ pub(crate) trait Inspector {
 
     fn select(&self, snapshot: &Mutex<Snapshot>, frame: i64) -> CoreResult<()> {
         let (revision, watches) = {
-            let s = snapshot.lock().unwrap();
+            let mut s = snapshot.lock().unwrap();
             if !s.frames.iter().any(|f| f.id == frame) {
                 return Err(invalid());
+            }
+            if s.display.mute {
+                s.revision += 1;
+                s.selected_frame_id = Some(frame);
+                s.variables.clear();
+                s.scopes.clear();
+                s.children.clear();
+                for watch in &mut s.watches {
+                    watch.value.clear();
+                    watch.var_type = None;
+                    watch.variables_reference = 0;
+                }
+                return Ok(());
             }
             (s.revision, s.watches.clone())
         };

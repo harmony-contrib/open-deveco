@@ -8,7 +8,9 @@ pub mod cdp_bridge;
 pub mod dap_client;
 
 mod adapter;
+mod controls;
 mod inspection;
+mod launch;
 mod manager;
 mod native;
 mod orchestration;
