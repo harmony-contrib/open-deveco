@@ -1,7 +1,12 @@
 //! Project Structure, Generate Key and CSR, and Upload Product.
 mod configs;
+mod release;
+mod rules;
+pub(crate) use release::{open_release, release_window};
+pub(crate) use rules::{open_rules, rules_panel};
 mod keys;
 mod package;
+mod structure;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -33,6 +38,7 @@ enum Page {
     Closed,
     Structure,
     Wizard,
+    Release,
     Upload,
 }
 
@@ -40,6 +46,8 @@ enum Page {
 struct Session {
     page: Page,
     root: PathBuf,
+    structure: structure::Editor,
+    release: release::Editor,
     draft: SigningSettings,
     original: SigningSettings,
     config: usize,
@@ -52,6 +60,7 @@ struct Session {
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
     busy: bool,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     message: String,
     failed: bool,
     id: u64,
@@ -107,7 +116,7 @@ impl Session {
 }
 
 fn state() -> Signal<Session> {
-    global::<Session>()
+    crate::projects::local::<Session>()
 }
 pub(crate) fn is_open() -> bool {
     state().with(|s| s.page != Page::Closed)
@@ -116,7 +125,14 @@ fn busy() -> bool {
     state().with(|s| s.busy)
 }
 pub(crate) fn close() {
-    let id = state().with_untracked(|s| s.id + 1);
+    if state().with_untracked(|s| s.page == Page::Release && s.release.running) {
+        store::cancel_active_build()
+    }
+    let id = state().with_untracked(|s| {
+        s.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        s.id + 1
+    });
     state().set(Session {
         id,
         ..Default::default()
@@ -134,27 +150,31 @@ fn open(page: Page) {
         s.fields.insert("signing.years", "25".into());
     });
     if page == Page::Structure {
-        let result = app_services()
-            .build
-            .signing_provider()
-            .map(|p| p.settings(&root));
-        match result {
-            Some(Ok(draft)) => {
-                let active = store::active_product();
-                state().update(|s| {
-                    let product = if draft.products.iter().any(|p| p.name == active) {
-                        active
-                    } else {
-                        draft.selected_product.clone()
-                    };
-                    s.original = draft.clone();
-                    s.draft = draft;
-                    s.select(product);
-                });
-            }
-            Some(Err(e)) => error(e.to_string()),
-            None => error(nsh_core::t!("signing.unavailable")),
+        structure::load(&root);
+        load_signing(&root);
+    }
+}
+fn load_signing(root: &std::path::Path) {
+    let result = app_services()
+        .build
+        .signing_provider()
+        .map(|p| p.settings(root));
+    match result {
+        Some(Ok(draft)) => {
+            let active = store::active_product();
+            state().update(|s| {
+                let product = if draft.products.iter().any(|p| p.name == active) {
+                    active
+                } else {
+                    draft.selected_product.clone()
+                };
+                s.original = draft.clone();
+                s.draft = draft;
+                s.select(product);
+            });
         }
+        Some(Err(e)) => error(e.to_string()),
+        None => error(nsh_core::t!("signing.unavailable")),
     }
 }
 pub(crate) fn open_structure() {
@@ -209,7 +229,7 @@ pub(crate) fn structure() -> impl IntoElement {
         "signing.structure",
         (980., 610.),
         Lucide::FolderCog,
-        configs::body,
+        structure::body,
     )
 }
 pub(crate) fn wizard() -> impl IntoElement {
@@ -240,6 +260,7 @@ fn error(message: String) {
     });
 }
 fn note(key: &'static str) {
+    store::notices::post(store::notices::Level::Success, nsh_core::t!(key), None);
     state().update(|s| {
         s.message = nsh_core::t!(key);
         s.failed = false;
@@ -277,7 +298,10 @@ fn run<T: Send + 'static>(
             state().update(|s| s.busy = false);
             match result {
                 Ok(value) => finish(value),
-                Err(e) => error(e),
+                Err(e) => {
+                    store::notices::post(store::notices::Level::Error, e.clone(), None);
+                    error(e)
+                }
             }
         });
     });
@@ -529,10 +553,62 @@ mod tests {
                     },
                     ..Default::default()
                 });
+                state().update(|s| s.original = s.draft.clone());
             }))
+            .child(primary_button(tr("release.title"), || {
+                state().set(Session {
+                    page: Page::Release,
+                    release: release::Editor::fixture(),
+                    ..Default::default()
+                })
+            }))
+            .child(release_window())
             .child(wizard())
             .child(structure())
     }
+    #[test]
+    fn failed_release_restores_the_actions_in_the_same_window() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("构建发布应用")?;
+        app.press("构建发布应用")?;
+        app.wait_for("待构建产品")?;
+        app.press("构建")?;
+        app.wait_for("id:release.error")?;
+        app.press("取消")?;
+        app.wait_for("项目结构")?;
+        Ok(())
+    }
+    #[test]
+    fn project_pages_keep_edits_and_guard_the_shared_signing_file() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("项目结构")?;
+        app.press("项目结构")?;
+        app.wait_for("基本信息")?;
+        app.press("构建模式")?;
+        app.press("添加构建模式")?;
+        app.type_text("id:structure.mode", "staging")?;
+        app.press("模块")?;
+        app.press("添加已有模块")?;
+        app.type_text("id:structure.module", "widgets")?;
+        app.type_text("id:structure.src", "./widgets")?;
+        app.press("添加构建目标")?;
+        app.type_text("id:structure.target", "default")?;
+        app.press("项目")?;
+        app.press("构建模式")?;
+        app.wait_for("staging")?;
+        app.press("签名配置")?;
+        app.wait_for("切换签名配置页前，请先应用当前修改。")?;
+        app.press("取消")?;
+        app.press("项目结构")?;
+        app.press("模块")?;
+        app.wait_for("请添加已有模块来编辑构建目标。")?;
+        app.press("取消")
+    }
+
     #[test]
     fn add_bind_and_remove_in_project_structure() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -541,6 +617,7 @@ mod tests {
         app.wait_for("项目结构")?;
         app.press("项目结构")?;
         app.wait_for("签名配置")?;
+        app.press("签名配置")?;
         app.press("添加签名配置")?;
         app.wait_for("org.example.app")?;
         app.type_text("id:signing.name", "demo")?;

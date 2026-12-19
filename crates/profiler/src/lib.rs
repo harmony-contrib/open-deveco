@@ -6,6 +6,7 @@
 pub mod cpuprofile;
 pub mod faultlog;
 mod heap;
+mod network;
 mod timeline;
 
 mod capture;
@@ -105,6 +106,19 @@ impl ArkProfilerService {
 }
 
 impl ProfilerService for ArkProfilerService {
+    fn inspect_network(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<Arc<dyn open_deveco_core::NetworkCapture>> {
+        let sources = self
+            .sources
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("network source"))?;
+        Ok(Arc::new(network::Capture(
+            sources.device.network_log(id, bundle)?,
+        )))
+    }
     fn name(&self) -> &'static str {
         "profiler-service(cpuprofile+faultlog)"
     }

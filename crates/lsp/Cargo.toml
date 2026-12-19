@@ -7,9 +7,15 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 json5.workspace = true
+regex.workspace = true
+open-deveco-json5-edit.workspace = true
+hapsigner.workspace = true
 jsonschema = { version = "0.66.1", default-features = false }
 log.workspace = true
+open-deveco-interop.workspace = true
+open-deveco-toolchain.workspace = true
 toml.workspace = true
+tempfile.workspace = true
 oxc_allocator.workspace = true
 oxc_formatter.workspace = true
 oxc_parser.workspace = true
@@ -32,6 +38,3 @@ harness = false
 [[test]]
 name = "builtin_sidecar"
 harness = false
-
-[dev-dependencies]
-tempfile.workspace = true

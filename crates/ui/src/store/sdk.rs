@@ -5,14 +5,15 @@ use open_deveco_core::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::services::app_services;
 
 use super::*;
 
-static SDK_CANCEL: AtomicBool = AtomicBool::new(false);
-static SDK_RX: OnceLock<Mutex<Option<Receiver<SdkJobEvent>>>> = OnceLock::new();
+fn sdk_cancel() -> Arc<AtomicBool> {
+    crate::projects::local::<Arc<AtomicBool>>().get_untracked()
+}
 
 enum SdkJobEvent {
     Progress(SdkDownloadProgress),
@@ -24,8 +25,8 @@ enum SdkJobDone {
     Installed(Vec<SdkInstalledVersion>),
 }
 
-fn rx_slot() -> &'static Mutex<Option<Receiver<SdkJobEvent>>> {
-    SDK_RX.get_or_init(|| Mutex::new(None))
+fn rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<SdkJobEvent>>>>>().get_untracked()
 }
 
 pub fn sdk_packages() -> Vec<SdkPackageInfo> {
@@ -163,7 +164,7 @@ pub fn refresh_sdk_installed() {
 fn spawn_sdk_job(task: impl FnOnce() -> SdkJobEvent + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    SDK_CANCEL.store(false, Ordering::Release);
+    sdk_cancel().store(false, Ordering::Release);
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
@@ -188,7 +189,12 @@ pub fn fetch_sdk_packages() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     spawn_sdk_job(move || {
@@ -247,12 +253,18 @@ pub fn install_sdk_selected() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     let (tx, rx) = mpsc::channel();
     *rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-    SDK_CANCEL.store(false, Ordering::Release);
+    let cancel = sdk_cancel();
+    cancel.store(false, Ordering::Release);
     state().update(|s| {
         s.sdk_busy = true;
         s.sdk_progress = None;
@@ -270,7 +282,7 @@ pub fn install_sdk_selected() {
                 &|p| {
                     let _ = progress_tx.send(SdkJobEvent::Progress(p));
                 },
-                &|| SDK_CANCEL.load(Ordering::Acquire),
+                &|| cancel.load(Ordering::Acquire),
             )
             .map_err(|e| e.to_string())
             .map(SdkJobDone::Installed);
@@ -279,7 +291,7 @@ pub fn install_sdk_selected() {
 }
 
 pub fn cancel_sdk_task() {
-    SDK_CANCEL.store(true, Ordering::Release);
+    sdk_cancel().store(true, Ordering::Release);
     state().update(|s| {
         s.status_message = StatusText::Key("modals.sdk_cancelling");
     });
@@ -317,10 +329,29 @@ pub fn uninstall_sdk_version(api_version: String) {
 /// 若已打开工程声明了 `compileSdkVersion` 且本地缺少对应 API 版本，则生成状态栏提示。
 pub fn check_current_project_sdk() {
     let project = state().with(|s| s.project.clone());
+    let mut installed = sdk_installed();
+    // Bundled SDKs are valid compiler targets, but must never appear in the
+    // SDK manager's uninstall list. Include them only in this lookup.
+    if let Some(path) = super::current_toolchain().sdk_path {
+        let root = PathBuf::from(path);
+        installed.extend(
+            app_services()
+                .project
+                .project_sdk_versions(&root)
+                .into_iter()
+                .filter(|v| v.installed)
+                .map(|v| SdkInstalledVersion {
+                    api_version: v.version,
+                    root: root.clone(),
+                    components: Vec::new(),
+                    disk_size_bytes: 0,
+                }),
+        );
+    }
     let notice = project_missing_sdk_notice(
         &project,
         &super::configurations::active_product(),
-        &sdk_installed(),
+        &installed,
     );
     state().update(|s| s.sdk_notice = notice);
 }
@@ -343,11 +374,7 @@ pub fn missing_sdk_version_for_project(
     let found = installed.iter().any(|v| {
         let api = v.api_version.to_ascii_lowercase();
         match &required_api {
-            Some(num) => {
-                api.ends_with(&format!("api{num}"))
-                    || api == *num
-                    || api.contains(&format!("api{num}"))
-            }
+            Some(num) => extract_api_number(&api).as_ref() == Some(num),
             None => api.contains(&required.to_ascii_lowercase()),
         }
     });
@@ -369,7 +396,7 @@ pub fn project_missing_sdk_notice(
     )
 }
 
-fn extract_api_number(raw: &str) -> Option<String> {
+pub(super) fn extract_api_number(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.split('(').nth(1) {
         let digits: String = inner.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -398,7 +425,9 @@ pub fn set_active_sdk_version(api_version: String) {
     state().update(|s| s.sdk_active_version = Some(version.api_version.clone()));
     persist_sdk_config();
     let mut toolchain = state().with(|s| s.toolchain.clone());
-    apply_version_paths(&mut toolchain, &root, &version);
+    app_services()
+        .project
+        .sdk_version_paths(&mut toolchain, &root, &version);
     let _ = services.project.save_toolchain_settings(&toolchain);
     services.device.configure_toolchain(&toolchain);
     let workspace_root = state().with(|s| s.project.root.clone());
@@ -417,41 +446,7 @@ pub fn set_active_sdk_version(api_version: String) {
             .into(),
         );
     });
-}
-
-fn apply_version_paths(
-    toolchain: &mut ToolchainSettings,
-    root: &std::path::Path,
-    version: &SdkInstalledVersion,
-) {
-    toolchain.sdk_path = Some(root.display().to_string());
-    let hdc_names: &[&str] = if cfg!(target_os = "windows") {
-        &["hdc.exe", "hdc"]
-    } else {
-        &["hdc", "hdc.exe"]
-    };
-    let toolchains_dir = version.root.join("toolchains");
-    for name in hdc_names {
-        let candidate = toolchains_dir.join(name);
-        if candidate.is_file() {
-            toolchain.hdc_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
-    for rel in ["previewer", "previewer/common/bin", "ide/tools/previewer"] {
-        let candidate = version.root.join(rel);
-        if candidate.is_dir() {
-            toolchain.previewer_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
-    for rel in ["native", "default/openharmony/native"] {
-        let candidate = version.root.join(rel);
-        if candidate.is_dir() {
-            toolchain.ndk_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
+    super::settings::sync_sdk();
 }
 
 fn api_level(api_version: &str) -> u32 {
@@ -490,7 +485,9 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
             .iter()
             .find(|version| version.api_version.eq_ignore_ascii_case(active))
     }) {
-        apply_version_paths(&mut toolchain, &root, version);
+        app_services()
+            .project
+            .sdk_version_paths(&mut toolchain, &root, version);
     } else if toolchain.sdk_path.is_none() {
         toolchain.sdk_path = Some(root.display().to_string());
     }
@@ -530,13 +527,15 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
         s.toolchain = toolchain.clone();
         s.toolchain_draft = toolchain;
     });
+    super::settings::sync_sdk();
 }
 
 /// 由 UI 定时轮询调用：处理 SDK 后台任务的进度与完成事件。
 pub fn poll_sdk_events() {
     let mut events = Vec::new();
     {
-        let mut guard = rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             loop {
                 match rx.try_recv() {

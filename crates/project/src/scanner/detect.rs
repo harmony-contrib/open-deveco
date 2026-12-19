@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::Path;
 
+use open_deveco_core::path::normalize_workspace_path;
 use open_deveco_core::{
     CoreError, CoreResult, ModuleInfo, ModuleKind, ModuleTargetInfo, ProductInfo, ProjectInfo,
     ProjectTemplateKind,
@@ -40,6 +40,8 @@ struct BuildProfileJson5 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BuildProfileApp {
+    compile_sdk_version: Option<Value>,
+    compatible_sdk_version: Option<Value>,
     products: Option<Vec<BuildProfileProduct>>,
     build_mode_set: Option<Vec<BuildProfileTarget>>,
 }
@@ -88,6 +90,7 @@ struct ModuleJson5 {
 struct ModuleJson5Inner {
     #[serde(rename = "type")]
     kind: Option<String>,
+    #[serde(alias = "deviceType")]
     device_types: Option<Vec<String>>,
     abilities: Option<Vec<ModuleAbility>>,
 }
@@ -109,18 +112,34 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
     {
         return Some(AtomicService);
     }
-    for (path, kind) in [
-        ("native/Cargo.toml", RustNative),
-        ("entry/src/main/cangjie/cjpm.toml", CangjieInterop),
-        ("entry/src/main/cpp/CMakeLists.txt", NativeCpp),
-    ] {
-        if root.join(path).is_file() {
-            return Some(kind);
+    if root.join("native/Cargo.toml").is_file() {
+        return Some(RustNative);
+    }
+    let mut modules = parse_modules(root);
+    if modules.is_empty() {
+        return root
+            .join("entry/src/main/ets")
+            .is_dir()
+            .then_some(EmptyAbility);
+    }
+    modules.sort_by_key(|m| m.kind != ModuleKind::Entry);
+    for module in modules {
+        let main = module.root.join("src/main");
+        for (path, kind) in [
+            ("cangjie/cjpm.toml", CangjieInterop),
+            ("cpp/CMakeLists.txt", NativeCpp),
+            ("resources/base/profile/form_config.json", ServiceWidget),
+            ("resources/rawfile/index.html", WebAbility),
+        ] {
+            if main.join(path).is_file() {
+                return Some(kind);
+            }
+        }
+        if main.join("ets").is_dir() || main.join("config.json").is_file() {
+            return Some(EmptyAbility);
         }
     }
-    root.join("entry/src/main/ets")
-        .is_dir()
-        .then_some(EmptyAbility)
+    None
 }
 
 fn arkui_x(root: &Path) -> Option<open_deveco_core::ArkUiXInfo> {
@@ -156,7 +175,7 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         )));
     }
 
-    let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let root = normalize_workspace_path(workspace_root);
     let folder_name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -187,10 +206,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
                 compile_sdk_version: product
                     .compile_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compile_sdk_version.as_ref())
                     .and_then(json_value_as_string),
                 compatible_sdk_version: product
                     .compatible_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compatible_sdk_version.as_ref())
                     .and_then(json_value_as_string),
             });
         }
@@ -198,6 +219,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if products.is_empty() {
         products.push(ProductInfo {
             name: "default".into(),
+            compile_sdk_version: app
+                .and_then(|a| a.compile_sdk_version.as_ref())
+                .and_then(json_value_as_string),
+            compatible_sdk_version: app
+                .and_then(|a| a.compatible_sdk_version.as_ref())
+                .and_then(json_value_as_string),
             ..Default::default()
         });
     }
@@ -296,6 +323,7 @@ fn modules_from_profile(root: &Path, profile: BuildProfileJson5) -> Vec<ModuleIn
 fn parse_module_metadata(module_root: &Path) -> (ModuleKind, Vec<String>, Vec<String>) {
     let inner =
         parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
+            .or_else(|| parse_json5::<ModuleJson5>(&module_root.join("src/main/config.json")))
             .and_then(|m| m.module);
     let Some(inner) = inner else {
         return (ModuleKind::Entry, Vec::new(), Vec::new());

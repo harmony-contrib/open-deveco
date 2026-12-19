@@ -49,9 +49,14 @@ impl open_deveco_core::DapService for Host {
         &self,
         config: open_deveco_core::DebugSessionConfig,
     ) -> CoreResult<open_deveco_core::DebugSessionHandle> {
-        assert_eq!(config.device_id, "usb1");
-        assert_eq!(config.bundle_name, "org.demo");
-        assert_eq!(config.pid, Some(431));
+        if config.local_test {
+            assert!(config.device_id.is_empty() && config.pid.is_none());
+            assert_eq!(config.initial_breakpoints[0].line, 7);
+        } else {
+            assert_eq!(config.device_id, "usb1");
+            assert_eq!(config.bundle_name, "org.demo");
+            assert_eq!(config.pid, Some(431));
+        }
         assert!(config.local_debug_port.is_some());
         assert_eq!(config.watches, ["count"]);
         Ok(open_deveco_core::DebugSessionHandle {
@@ -166,6 +171,16 @@ fn discovers_both_source_sets_and_keeps_nested_ownership() {
     assert_eq!(tests[2].cases[0].name, "inside");
     assert_eq!(tests[3].kind, TestKind::OhosInstrumentTest);
     assert_eq!(plan(&req, &tests).unwrap().len(), 2);
+    let mut req = req;
+    req.coverage = true;
+    let toolbar = plan(&req, &tests).unwrap();
+    assert_eq!(toolbar.len(), 1);
+    assert_eq!(toolbar[0].kind, TestKind::LocalTest);
+    assert!(toolbar[0].filter.is_none());
+    req.group = Some(("entry".into(), TestKind::OhosInstrumentTest));
+    let explicit = plan(&req, &tests).unwrap();
+    assert_eq!(explicit.len(), 1);
+    assert_eq!(explicit[0].kind, TestKind::OhosInstrumentTest);
 }
 
 #[test]
@@ -443,4 +458,245 @@ fn local_status_log_buffers_partial_frames_and_maps_device_paths() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn generated_suites_register_once_and_follow_the_selected_export() {
+    let (_dir, req) = fixture();
+    let module = &req.project.modules[0].root;
+    fs::create_dir_all(module.join("src/main/ets")).unwrap();
+    let src = module.join("src/main/ets/Sample.ets");
+    fs::write(&src,"export function add(v: number): number {return v + 1;}\nexport class Calc {\n  sum(n: number): number {return n;}\n  private noop(): void {}\n}\n").unwrap();
+    let list = module.join("src/test/List.test.ets");
+    fs::write(
+        &list,
+        "export default function tests() {\n  existing();\n}\n",
+    )
+    .unwrap();
+    let generated = generate::create(&req.project, &src, 1, TestKind::LocalTest, false).unwrap();
+    assert_eq!(
+        generated.with_file_name("List.test.ets"),
+        open_deveco_core::path::normalize_workspace_path(&list)
+    );
+    let text = fs::read_to_string(&generated).unwrap();
+    assert!(text.contains("import { add } from '../main/ets/Sample'"));
+    assert!(text.contains("v: number"), "{text}");
+    assert!(text.contains("expect(add).not().assertUndefined()"));
+    let original = fs::read_to_string(&list).unwrap();
+    assert!(original.contains("addTest();") && original.contains("existing();"));
+    assert!(generate::create(&req.project, &src, 1, TestKind::LocalTest, false).is_err());
+    assert_eq!(original, fs::read_to_string(&list).unwrap());
+    let mock = generate::create(&req.project, &src, 3, TestKind::OhosInstrumentTest, true).unwrap();
+    assert!(mock.ends_with("src/ohosTest/ets/test/CalcMockTest.test.ets"));
+    let text = fs::read_to_string(mock).unwrap();
+    assert!(
+        text.contains("MockCalc")
+            && text.contains("sum(n: number): number {")
+            && text.contains("this.sumCalls += 1;")
+            && !text.contains("noop")
+    );
+    assert!(
+        discover::discover(&req.project)
+            .unwrap()
+            .iter()
+            .any(|s| s.name == "CalcMockTest")
+    );
+}
+
+#[test]
+fn exports_are_escaped_unique_and_never_replace_a_report() {
+    let (_dir, req) = fixture();
+    use open_deveco_core::TestReportFormat::*;
+    let id = discover::discover(&req.project).unwrap()[0].id(None);
+    let cases = [TestResult {
+        id,
+        status: TestStatus::Failed,
+        duration_ms: Some(1510),
+        message: "<script>&\u{1}".into(),
+        location: None,
+    }];
+    let first = export::write(&req.project, &cases, JunitXml).unwrap();
+    let second = export::write(&req.project, &cases, JunitXml).unwrap();
+    assert_ne!(first, second);
+    let xml = fs::read_to_string(first).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    assert_eq!(doc.root_element().attribute("failures"), Some("1"));
+    assert_eq!(
+        doc.descendants()
+            .find(|n| n.has_tag_name("failure"))
+            .unwrap()
+            .text(),
+        Some("<script>&")
+    );
+    let html = fs::read_to_string(export::write(&req.project, &cases, Html).unwrap()).unwrap();
+    assert!(html.contains("&lt;script&gt;&amp;") && !html.contains("<script>"));
+}
+
+#[test]
+fn device_coverage_maps_merges_and_filters_original_lines() {
+    let (_dir, req) = fixture();
+    let root = &req.project.root;
+    let module = &req.project.modules[0];
+    let map = r#"{"build/a.ts":{"version":3,"names":[],"sources":["features/app/src/test/Demo.test.ets"],"mappings":"AACA;AACA"}}"#;
+    let out = coverage::map_lcov("SF:build/a.ts\nDA:1,1\nDA:2,0\nend_of_record\n", map).unwrap();
+    let mut files = coverage::lcov(root, &module.root, &out).unwrap();
+    files.extend(coverage::json(root,&module.root,r#"{"src/test/Demo.test.ets":{"functions":[{"regions":[{"startLoc":{"line":3},"endLoc":{"line":4},"count":4}]}]}}"#).unwrap());
+    coverage::merge(&mut files);
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0]
+            .lines
+            .iter()
+            .map(|l| (l.line, l.hits))
+            .collect::<Vec<_>>(),
+        [(2, 1), (3, 4), (4, 4)]
+    );
+    fs::write(
+        root.join("coverage-filter.json"),
+        "{include:['src/test'],exclude:['**/Demo.test.ets']}",
+    )
+    .unwrap();
+    instrument::Filter::read(root, module)
+        .unwrap()
+        .apply(&req, module, &mut files);
+    assert!(files.is_empty());
+}
+
+#[cfg(unix)]
+fn coverage_fixture() -> (tempfile::TempDir, HypiumRunner, TestRunRequest) {
+    let (_dir, mut req) = fixture();
+    let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
+    let suite = &runner.discover(&req.project).unwrap()[1];
+    req.targets = vec![suite.id(Some(&suite.cases[0]))];
+    req.coverage = true;
+    fs::write(
+        req.project.modules[0]
+            .root
+            .join("src/ohosTest/module.json5"),
+        "{module:{name:'entry_test'}}",
+    )
+    .unwrap();
+    req.toolchain.hvigorw_path = Some(script(
+        &req.project.root,
+        "wrapper",
+        r#"
+case "$*" in *"module=entry@ohosTest"*"assembleHap"*"ohos-test-coverage=true"*) ;; *) exit 1;; esac
+d=features/app/build/demo/outputs/ohosTest
+mkdir -p "$d"
+echo test > "$d/ui-signed.hap""#,
+    ));
+    req.toolchain.hdc_path = Some(script(
+        &req.project.root,
+        "device",
+        r#"
+case "$*" in
+  *"class UI#adds"*"-s coverage true")
+    printf 'SF:src/test/Demo.test.ets\nDA:2,1\nend_of_record\n' > sandbox
+    echo "[PASS] UI#adds (5 ms)";;
+  *"class UI#断言"*"-s coverage true") echo "[PASS] UI#断言 (5 ms)";;
+  "-t usb1 shell -b org.demo "*"stat -c "*data/storage/el2/base/js_coverage.json*)
+    if [ -f sandbox ]; then echo "$(wc -c < sandbox | tr -d ' '):100:2026-01-01 11:34:00.555"; else echo absent; fi;;
+  "-t usb1 file recv -b org.demo /data/storage/el2/base/js_coverage.json "*)
+    cp sandbox "$8"
+    echo pull >> transfers
+    if [ -f replace ]; then echo newer >> sandbox; fi;;
+  *) exit 1;;
+esac"#,
+    ));
+    (_dir, runner, req)
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_coverage_uses_the_target_sandbox_and_preserves_selected_scope() {
+    let (_dir, runner, req) = coverage_fixture();
+    let outline = req.project.modules[0]
+        .root
+        .join(".test/demo/intermediates/ohosTest/init_coverage.json");
+    fs::create_dir_all(outline.parent().unwrap()).unwrap();
+    fs::write(&outline, "stale").unwrap();
+    fs::File::open(outline)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.coverage[0].lines[0].hits, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_case_without_new_report_does_not_count_previous_hits() {
+    let (dir, runner, mut req) = coverage_fixture();
+    let suite = &runner.discover(&req.project).unwrap()[1];
+    req.targets.push(suite.id(Some(&suite.cases[1])));
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(report.results.len(), 2);
+    assert_eq!(report.errors.len(), 1);
+    assert!(report.errors[0].contains("did not update js_coverage.json"));
+    assert_eq!(report.coverage[0].lines[0].hits, 1);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("transfers")).unwrap(),
+        "pull\n"
+    );
+    assert!(dir.path().join("sandbox").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_rejects_report_replaced_during_transfer() {
+    let (dir, runner, req) = coverage_fixture();
+    fs::write(dir.path().join("replace"), "").unwrap();
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert!(report.coverage.is_empty());
+    assert!(!report.errors.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn local_debug_attaches_only_after_the_selected_previewer_is_listening() {
+    let (_dir, mut req) = fixture();
+    let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
+    let suite = &runner.discover(&req.project).unwrap()[0];
+    req.device_id = None;
+    req.targets = vec![suite.id(None)];
+    req.debug = Some(open_deveco_core::DebugSessionConfig {
+        initial_breakpoints: vec![open_deveco_core::SourceBreakpoint {
+            file: req.project.root.join(&suite.file),
+            line: 7,
+            ..Default::default()
+        }],
+        watches: vec!["count".into()],
+        ..Default::default()
+    });
+    req.toolchain.hvigorw_path = Some(script(
+        &req.project.root,
+        "local",
+        r#"
+test -n "$OPEN_DEVECO_HYPIUM_PORT"
+case "$NODE_OPTIONS" in *'--require='*'local-test.cjs'*) ;; *) exit 1;; esac
+d=features/app/.test/demo/intermediates/test/coverage_data
+mkdir -p "$d"
+echo "Init tcp websocket $OPEN_DEVECO_HYPIUM_PORT" > "$d/coverage.log"
+sleep 0.15
+echo "[PASS] Math#adds (2 ms)"
+"#,
+    ));
+    let mut attached = 0;
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |ev| {
+            if matches!(ev, TestEvent::DebugStarted(_)) {
+                attached += 1
+            }
+        })
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(attached, 1);
 }

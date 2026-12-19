@@ -20,6 +20,8 @@ pub(crate) enum SchemaKind {
     FormConfig,
     RouterMap,
     Syscap,
+    Profile(&'static str),
+    LayeredIcon,
     ElementString,
     ElementColor,
     ElementFloat,
@@ -40,6 +42,8 @@ impl SchemaKind {
             Self::FormConfig => "form_config",
             Self::RouterMap => "router_map",
             Self::Syscap => "syscap",
+            Self::Profile(id) => id,
+            Self::LayeredIcon => "layered-icon",
             Self::ElementString => "element-string",
             Self::ElementColor => "element-color",
             Self::ElementFloat => "element-float",
@@ -59,6 +63,7 @@ impl SchemaKind {
             Self::FormConfig => "ohos-form-config-schema",
             Self::RouterMap => "ohos-router-map-schema",
             Self::Syscap => "ohos-syscap-schema",
+            Self::Profile(_) | Self::LayeredIcon => "ohos-profile-schema",
             Self::ElementString => "ohos-element-string-schema",
             Self::ElementColor => "ohos-element-color-schema",
             Self::ElementFloat => "ohos-element-float-schema",
@@ -90,6 +95,8 @@ impl SchemaKind {
             Self::FormConfig => &["form_config.schema.json", "form_config.json.schema.json"],
             Self::RouterMap => &["router_map.schema.json", "router_map.json.schema.json"],
             Self::Syscap => &["syscap.schema.json", "sysCapSchema.json"],
+            Self::Profile(_) => &[],
+            Self::LayeredIcon => &["layered_icon_schema.json"],
             Self::ElementString => &["string.json.schema.json", "element-string.schema.json"],
             Self::ElementColor => &["color.json.schema.json", "element-color.schema.json"],
             Self::ElementFloat => &["float.json.schema.json", "element-float.schema.json"],
@@ -105,6 +112,11 @@ pub(crate) fn schema_kind_for_path(path: &std::path::Path, content: &str) -> Opt
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if path.parent().is_some_and(|p| p.ends_with("profile"))
+        && let Some(kind) = super::profiles::binding(path)
+    {
+        return Some(kind);
+    }
     match file_name.as_str() {
         "app.json5" => Some(SchemaKind::App),
         "module.json5" => Some(SchemaKind::Module),
@@ -116,7 +128,29 @@ pub(crate) fn schema_kind_for_path(path: &std::path::Path, content: &str) -> Opt
         "form_config.json" => Some(SchemaKind::FormConfig),
         "router_map.json" => Some(SchemaKind::RouterMap),
         "syscap.json" => Some(SchemaKind::Syscap),
-        _ => element_kind_for_path(path, &file_name).or(None),
+        "config.json"
+            if path.parent().is_some_and(|p| p.ends_with("main"))
+                || content.contains("deviceConfig")
+                || content.contains("module") =>
+        {
+            let lite = json5::from_str::<Value>(content).ok().is_some_and(|v| {
+                v.pointer("/module/deviceType")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| {
+                        a.iter()
+                            .any(|v| matches!(v.as_str(), Some("liteWearable" | "smartVision")))
+                    })
+            });
+            Some(SchemaKind::Profile(if lite {
+                "configcheck/configSchema_lite"
+            } else {
+                "configcheck/configSchema_rich"
+            }))
+        }
+        "layered_image.json" | "layered_icon.json" => Some(SchemaKind::LayeredIcon),
+        _ => {
+            element_kind_for_path(path, &file_name).or_else(|| super::profiles::by_name(&file_name))
+        }
     }
 }
 
@@ -173,39 +207,34 @@ fn classify_build_profile(path: &std::path::Path, content: &str) -> SchemaKind {
     }
 }
 
-pub(crate) fn schema_for_with_sdk(
+pub(super) fn schema_for_with_sdk(
     kind: SchemaKind,
+    path: &std::path::Path,
     sdk_root: Option<&std::path::Path>,
-) -> std::borrow::Cow<'static, Value> {
+) -> std::sync::Arc<super::sdk::Schema> {
     if let Some(root) = sdk_root
-        && let Some(override_schema) = load_sdk_schema(root, kind)
+        && let Some(schema) = super::sdk::load_sdk_schema(root, path, kind)
     {
-        return std::borrow::Cow::Owned(override_schema);
+        return schema;
     }
-    std::borrow::Cow::Borrowed(schema_for(kind))
-}
-
-fn load_sdk_schema(root: &std::path::Path, kind: SchemaKind) -> Option<Value> {
-    let candidates = [
-        root.join("schemas"),
-        root.join("schema"),
-        root.to_path_buf(),
-        root.join("default").join("openharmony").join("schemas"),
-        root.join("toolchains").join("schemas"),
-        root.join("toolchains").join("schema"),
-    ];
-    for dir in candidates {
-        for name in kind.override_names() {
-            let path = dir.join(name);
-            if let Ok(raw) = std::fs::read_to_string(&path)
-                && let Ok(value) = serde_json::from_str::<Value>(&raw)
-                && value.is_object()
-            {
-                return Some(value);
-            }
-        }
-    }
-    None
+    static BUILTIN: OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<&'static str, std::sync::Arc<super::sdk::Schema>>,
+        >,
+    > = OnceLock::new();
+    let mut cache = BUILTIN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(kind.id())
+        .or_insert_with(|| {
+            std::sync::Arc::new(
+                super::sdk::Schema::compile(schema_for(kind).clone())
+                    .expect("valid internal schema"),
+            )
+        })
+        .clone()
 }
 
 fn schema_for(kind: SchemaKind) -> &'static Value {
@@ -221,6 +250,20 @@ fn schema_for(kind: SchemaKind) -> &'static Value {
         SchemaKind::FormConfig => form_config_schema(),
         SchemaKind::RouterMap => router_map_schema(),
         SchemaKind::Syscap => syscap_schema(),
+        SchemaKind::Profile(_) => {
+            static EMPTY: OnceLock<Value> = OnceLock::new();
+            EMPTY.get_or_init(|| serde_json::json!({"type":"object"}))
+        }
+        SchemaKind::LayeredIcon => {
+            static ICON: OnceLock<Value> = OnceLock::new();
+            ICON.get_or_init(||serde_json::json!({
+            "type":"object","required":["layered-image"],"properties":{"layered-image":{
+                "type":"object","required":["background","foreground"],"properties":{
+                    "background":{"type":"string"},"foreground":{"type":"string"},"mask":{"type":"string"}
+                }
+            }}}))
+        }
+
         SchemaKind::ElementString => element_string_schema(),
         SchemaKind::ElementColor => element_color_schema(),
         SchemaKind::ElementFloat => element_float_schema(),
@@ -589,7 +632,7 @@ fn code_linter_schema() -> &'static Value {
         "properties": {
             "files": {"type": "array", "items": {"type": "string"}, "description": "File glob patterns to lint."},
             "ignore": {"type": "array", "items": {"type": "string"}, "description": "File glob patterns to ignore."},
-            "ruleSet": {"type": "array", "items": {"type": "string", "enum": ["recommended","strict","performance","security","plugin:@arkts/recommended","plugin:@arkts/all","plugin:@arkts/strict","plugin:@typescript-eslint/strict","plugin:@typescript-eslint/recommended", "plugin:@performance/recommended", "plugin:@security/recommended", "plugin:@typescript-eslint/all", "plugin:@performance/all", "plugin:@security/all"]}, "description": "Preset rule sets."},
+            "ruleSet": {"type": "array", "items": {"type": "string", "pattern": "^(recommended|strict|performance|security|correctness|cross-device-app-dev|hw-stylistic|cppaudit|plugin:@(arkts|typescript-eslint|correctness|performance|security|cross-device-app-dev|hw-stylistic|cppaudit|compatibility|previewer|private)/[a-zA-Z0-9_.-]+)$"}, "description": "Preset rule sets."},
             "formatter": {"type":"object","properties":{"indentWidth":{"type":"integer","minimum":1},"quoteStyle":{"enum":["single","double"]},"trailingComma":{"enum":["all","es5","none"]},"semi":{"type":"boolean"},"lineWidth":{"type":"integer","minimum":1}}},
             "rules": {"type": "object", "additionalProperties": {"type": ["string", "array", "integer", "boolean"]}, "description": "Per-rule severity overrides."}
         }

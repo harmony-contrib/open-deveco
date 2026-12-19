@@ -187,7 +187,10 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
         build_mode: c.build_mode.clone(),
         sign: c.sign || product(s).is_some_and(|p| p.sign_on_build),
         extra_args: c.extra_args.clone(),
-        toolchain: s.toolchain.clone(),
+        toolchain: open_deveco_core::ToolchainSettings {
+            build_backend: c.build_backend.unwrap_or(s.toolchain.build_backend),
+            ..s.toolchain.clone()
+        },
         package_registry: super::ohpm::registry(s),
         task,
         environment: c.environment.clone(),
@@ -239,7 +242,9 @@ pub(super) fn persist(profiles: RunConfigurations) -> bool {
         });
         return false;
     }
+    let previous = active_product();
     state().update(|s| s.profiles = profiles);
+    super::migration::product_changed(&previous);
     super::check_current_project_sdk();
     true
 }
@@ -256,6 +261,10 @@ fn quick(change: impl FnOnce(&mut RunConfiguration)) {
     let mut profiles = state().with(|s| s.profiles.clone());
     change(&mut profiles.items[profiles.active]);
     persist(profiles);
+}
+
+pub(crate) fn mode() -> BuildMode {
+    state().with(|s| active(s).build_mode.clone())
 }
 
 pub(crate) fn set_mode(mode: BuildMode) {

@@ -98,21 +98,33 @@ impl<'a> Editor<'a> {
                 add.extend(after[before.len()..].iter().map(|v| format!("{v:#}")));
                 "]"
             }
-            // Signing settings edit or remove entries by name.
+            // Skills, URIs and scalar lists have no unique name. Keep matching
+            // neighbors in place when a row is removed, including their comments.
             (Value::Array(before), Value::Array(after)) => {
                 self.consume("[")?;
-                for v in before {
+                let removed = before.len().saturating_sub(after.len());
+                let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+                let contiguous = removed > 0 && before[prefix + removed..] == after[prefix..];
+                let mut next = after.iter();
+                for (i, value) in before.iter().enumerate() {
+                    let deleted = if contiguous {
+                        (prefix..prefix + removed).contains(&i)
+                    } else {
+                        // Keep stable anchors for non-contiguous named removals.
+                        removed > 0
+                            && before.len() - i > next.len()
+                            && value
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|name| !after.iter().any(|row| row["name"] == name))
+                    };
                     self.member(
                         self.offset(),
-                        v,
-                        after.iter().find(|item| item["name"] == v["name"]),
+                        value,
+                        if deleted { None } else { next.next() },
                     )?;
                 }
-                for value in after {
-                    if !before.iter().any(|item| item["name"] == value["name"]) {
-                        add.push(format!("{value:#}"))
-                    }
-                }
+                add.extend(next.map(|v| format!("{v:#}")));
                 "]"
             }
             _ => {
@@ -179,12 +191,32 @@ impl<'a> Editor<'a> {
         } else {
             self.skip()?
         }
-        if self.peek() == "," {
+        let has_separator = self.peek() == ",";
+        if has_separator {
             self.index += 1
         }
         if new.is_none() {
+            let mut from = start;
+            // The final member has no following separator in strict JSON. Remove
+            // the preceding live comma, skipping any earlier deleted members.
+            if !has_separator
+                && let Some(comma) = self.tokens[..self.index].iter().rev().find(|t| {
+                    t.end <= start
+                        && !self
+                            .changes
+                            .iter()
+                            .any(|(s, text)| text.is_empty() && s.contains(&t.start))
+                })
+                && &self.input[comma.clone()] == ","
+            {
+                if self.input[comma.end..start].trim().is_empty() {
+                    from = comma.start;
+                } else {
+                    self.changes.push((comma.clone(), String::new()));
+                }
+            }
             self.changes
-                .push((start..self.tokens[self.index - 1].end, String::new()));
+                .push((from..self.tokens[self.index - 1].end, String::new()));
         }
         Ok(())
     }
@@ -220,6 +252,44 @@ pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn deleting_or_editing_anonymous_rows_keeps_strict_json_and_neighbor_comments() {
+        let input = r#"{"skills":[{"actions":["a","b"]},{"actions":["c"]}],"keep":true}"#;
+        let old: Value = serde_json::from_str(input).unwrap();
+        let new = json!({"skills":[{"actions":["a"]}]});
+        let out = patch(input, &old, &new).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), new);
+        let input = "{skills:[{actions:['a']}, /* stay */ {actions:['b']}, {actions:['c']}]}";
+        let old: Value = json5::from_str(input).unwrap();
+        let out = patch(
+            input,
+            &old,
+            &json!({"skills":[{"actions":["b"]},{"actions":["c"]}]}),
+        )
+        .unwrap();
+        assert!(out.contains("/* stay */ {actions:['b']}"));
+    }
+
+    #[test]
+    fn removing_final_members_keeps_strict_json_and_preserves_adjacent_comments() {
+        for input in [
+            r#"{"string":[{"name":"keep"},{"name":"b"},{"name":"c"}]}"#,
+            r#"{"string":[{"name":"keep"},/* keep */ {"name":"b"},{"name":"c"}]}"#,
+        ] {
+            let old = json5::from_str::<Value>(input).unwrap();
+            for count in 0..3 {
+                let mut new = old.clone();
+                new["string"].as_array_mut().unwrap().truncate(count);
+                let result = patch(input, &old, &new).unwrap();
+                if input.contains("/*") {
+                    assert!(result.contains("/* keep */"))
+                } else {
+                    assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), new);
+                }
+            }
+        }
+    }
 
     #[test]
     fn appending_preserves_end_of_line_comments_and_indentation() {

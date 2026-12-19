@@ -52,6 +52,22 @@ pub struct PluginHighlight {
     pub scope: String,
 }
 
+/// A saved Git worktree snapshot, with zero-based, half-open changed line ranges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintChange {
+    pub relative_path: PathBuf,
+    pub source: String,
+    pub lines: Vec<std::ops::Range<u32>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LintFormat {
+    Sarif,
+    Checkstyle,
+    Html,
+    Junit,
+}
+
 /// 诊断严重级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
@@ -288,4 +304,37 @@ pub struct WorkspaceSymbol {
     pub container: Option<String>,
     pub file: PathBuf,
     pub range: TextRange,
+}
+
+/// Compare an installed SDK's API metadata across two platform levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiMigrationRequest {
+    pub product_name: String,
+    pub root: PathBuf,
+    pub modules: Vec<super::ModuleInfo>,
+    pub from_api: u32,
+    pub to_api: u32,
+    pub memory_mb: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysCapDiagnostic {
+    pub module: String,
+    pub symbol: String,
+    pub diagnostic: Diagnostic,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiMigrationReport {
+    pub files: usize,
+    pub findings: Vec<SysCapDiagnostic>,
+}
+
+/// A reversible, single-buffer native binding suggestion. Positions use UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingEdit {
+    pub file: PathBuf,
+    pub before: String,
+    pub after: String,
+    pub cursor: TextPosition,
 }

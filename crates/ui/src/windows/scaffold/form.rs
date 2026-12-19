@@ -12,7 +12,7 @@ use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::modals::dialogs::form_row;
 
-fn input(
+pub(super) fn input(
     key: &'static str,
     focus: bool,
     value: fn(&Draft) -> &str,
@@ -128,7 +128,7 @@ fn choices(products: bool) -> View {
     )
 }
 
-fn module_picker() -> View {
+pub(super) fn module_picker() -> View {
     let modules = draft().with_untracked(|d| {
         d.project
             .iter()
@@ -156,7 +156,17 @@ fn module_picker() -> View {
                     })),
             )
             .children(modules.into_iter().map(|name| {
-                menu_action(name.clone(), move || change(|d| d.select_module(&name))).into_element()
+                menu_action(name.clone(), move || {
+                    change(|d| {
+                        if d.kind.is_widget()
+                            && d.ability_name == ability_name(&format!("{}Form", d.module))
+                        {
+                            d.ability_name = ability_name(&format!("{name}Form"));
+                        }
+                        d.select_module(&name)
+                    })
+                })
+                .into_element()
             })),
     )
 }

@@ -114,6 +114,8 @@ pub(crate) fn dir_icon_for_name(name: &str, collapsed: bool) -> IconSpec {
 pub(crate) fn project_icon(kind: Option<ProjectTemplateKind>) -> IconSpec {
     use ProjectTemplateKind::*;
     match kind {
+        Some(WebAbility) => icon(Lucide::Globe, Tone::Code),
+        Some(ServiceWidget) => icon(Lucide::AppWindow, Tone::Data),
         Some(EmptyAbility) => icon(Lucide::AppWindow, Tone::Code),
         Some(AtomicService) => icon(Lucide::Orbit, Tone::Data),
         Some(NativeCpp) => icon(Lucide::CodeXml, Tone::Accent),
@@ -197,10 +199,16 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::Notifications => Lucide::Bell,
             Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
+            Self::Hierarchy => Lucide::GitBranch,
+            Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
+            Self::Database => Lucide::Database,
+            Self::Hvigor => Lucide::Layers,
             Self::Inspector => Lucide::ScanEye,
+            Self::Obfuscation => Lucide::Braces,
         }
     }
 }
@@ -210,13 +218,16 @@ impl BottomTab {
         match self {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
+            Self::CodeLinter => Lucide::CodeXml,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
+            Self::Inspector => Lucide::ScanEye,
             Self::Profiler => Lucide::Gauge,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
             Self::References => Lucide::Link,
             Self::Git => Lucide::GitGraph,
+            Self::ApiChange => Lucide::Scan,
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
         }
@@ -336,10 +347,13 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Notifications,
                     RightPanelTab::Assistant,
+                    RightPanelTab::Database,
+                    RightPanelTab::Hvigor,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
-                    RightPanelTab::Inspector,
+                    RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),
             )

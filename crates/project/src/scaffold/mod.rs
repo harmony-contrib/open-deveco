@@ -2,8 +2,10 @@
 mod plan;
 mod stage;
 mod templates;
+mod widget;
 use stage::extension;
 pub(super) use stage::{add_insight_intent, add_startup_task, add_worker};
+pub(crate) use widget::add_widget;
 
 use crate::scanner;
 use open_deveco_core::{

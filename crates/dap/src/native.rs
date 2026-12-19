@@ -136,7 +136,14 @@ fn discover(root: &Path, depth: u8, in_output: bool, dirs: &mut Vec<PathBuf>) {
 pub(super) fn attach(config: &DebugSessionConfig) -> CoreResult<Value> {
     let mut commands = Vec::new();
     let mut args = json!({"request":"attach","displayGlobals":config.show_globals,"bundleName":config.bundle_name});
-    if let Some(port) = config.local_debug_port {
+    if let Some(dump) = &config.core_dump {
+        let path = dump.canonicalize().map_err(|e| invalid(e.to_string()))?;
+        if !path.is_file() || config.native_symbol_dirs.iter().any(|p| !p.is_dir()) {
+            return Err(invalid("Select a core file and existing symbol folders"));
+        }
+        args["attachCommands"] = json!([format!("target create --core {}", quote(&path)?)]);
+        args["stopOnEntry"] = json!(true);
+    } else if let Some(port) = config.local_debug_port {
         if port == 0 {
             return Err(invalid("Invalid LLDB host port"));
         }
@@ -218,6 +225,27 @@ pub(super) fn attach(config: &DebugSessionConfig) -> CoreResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_core_has_no_target_pid_or_remote_attach() {
+        let executable = std::env::current_exe().unwrap();
+        let config = DebugSessionConfig {
+            enable_native_lldb: true,
+            core_dump: Some(executable.clone()),
+            native_symbol_dirs: vec![executable.parent().unwrap().to_path_buf()],
+            ..Default::default()
+        };
+        let args = attach(&config).unwrap();
+        assert_eq!(
+            args["attachCommands"],
+            json!([format!(
+                "target create --core {}",
+                quote(&executable.canonicalize().unwrap()).unwrap()
+            )])
+        );
+        assert!(args.get("pid").is_none());
+        assert_eq!(args["stopOnEntry"], true);
+    }
+
     #[test]
     fn commands_are_remote_only_and_quote_all_symbol_directories() {
         let mut c = DebugSessionConfig {

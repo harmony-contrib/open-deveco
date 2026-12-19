@@ -58,6 +58,13 @@ pub fn set_app_services(services: AppServices) {
 
 /// 获取当前注入的服务集合；独立运行 UI 测试且未显式注入时回退到内部默认桩。
 pub fn app_services() -> AppServices {
+    if let Some(services) = crate::projects::services() {
+        return services;
+    }
+    default_services()
+}
+
+pub(crate) fn default_services() -> AppServices {
     APP_SERVICES
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -135,6 +142,10 @@ impl ProjectService for FallbackStub {
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(ToolchainSettings::default())
     }
+    fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        // The fallback host keeps settings for the lifetime of its IdeState.
+        Ok(())
+    }
     fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
         Ok(())
     }
@@ -155,6 +166,12 @@ impl ProjectService for FallbackStub {
     }
     fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
         Ok(())
+    }
+    #[cfg(test)]
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        folders
+            .iter()
+            .try_for_each(|path| self.watch_workspace(path))
     }
     fn take_workspace_changed(&self) -> bool {
         false
@@ -302,10 +319,10 @@ impl LogService for FallbackStub {
     }
     fn set_level(&self, _: LogRecordLevel) {}
     fn log_dir(&self) -> PathBuf {
-        PathBuf::from("logs")
+        open_deveco_core::AppPaths::discover().log_dir
     }
     fn current_log_file(&self) -> PathBuf {
-        PathBuf::from("logs/open-deveco.log")
+        self.log_dir().join("open-deveco.log")
     }
     fn write(&self, _: LogRecordLevel, _: &str, _: &str) -> CoreResult<bool> {
         Ok(false)
@@ -360,6 +377,11 @@ impl open_deveco_core::TestService for FallbackStub {
     ) -> CoreResult<open_deveco_core::TestRunReport> {
         Err(CoreError::NotImplemented("Hypium"))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_services() -> AppServices {
+    fallback_services()
 }
 
 fn fallback_services() -> AppServices {
