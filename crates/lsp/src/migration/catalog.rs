@@ -9,12 +9,21 @@ use std::{
 };
 
 #[derive(Default, Clone, Debug)]
-pub(super) struct Api {
+pub(crate) struct Api {
     pub since: u32,
+    pub deprecated: Option<u32>,
+    pub replace: Option<String>,
     pub cap: Option<String>,
     pub permissions: Vec<String>,
+    pub atomic: bool,
+    pub cross: bool,
 }
 static SINCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)@since\s+(\d+)").unwrap());
+static DEPRECATED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)@deprecated(?:\s+(?:since\s+)?(\d+))?").unwrap());
+static REPLACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:@useinstead\s+|use\s+)([@\w.:#]+)(?:\(|\s+instead|\s|$)").unwrap()
+});
 static CAP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"@syscap\s+(SystemCapability\.[\w.]+)").unwrap());
 static PERMISSION: LazyLock<Regex> =
@@ -33,6 +42,7 @@ fn number(s: &str) -> Option<u32> {
 }
 impl Api {
     pub fn parse(doc: &str) -> Self {
+        let deprecated = DEPRECATED.captures(doc);
         let mut permissions = Vec::new();
         for line in doc.lines().filter(|l| l.contains("@permission")) {
             permissions.extend(
@@ -47,10 +57,21 @@ impl Api {
                 .filter_map(|c| number(&c[1]))
                 .min()
                 .unwrap_or(0),
+            deprecated: deprecated.map(|c| c.get(1).and_then(|v| number(v.as_str())).unwrap_or(0)),
+            replace: doc
+                .lines()
+                .filter(|l| l.to_ascii_lowercase().contains("instead"))
+                .find_map(|line| {
+                    REPLACE
+                        .captures(line)
+                        .map(|c| c[1].trim_end_matches('.').to_owned())
+                }),
             cap: CAP
                 .captures(doc)
                 .map(|c| c[1].trim_end_matches('.').to_owned()),
             permissions,
+            atomic: doc.contains("@atomicservice"),
+            cross: doc.contains("@crossplatform"),
         }
     }
 }
@@ -140,7 +161,7 @@ impl Catalog {
         }
         None
     }
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         &self,
         dirs: &[PathBuf],
         module: &str,
@@ -166,5 +187,8 @@ impl Catalog {
             .get(name)
             .or_else(|| lib.symbols.get(&binding))
             .cloned()
+    }
+    pub(super) fn native(&self, header: &Path, name: &str) -> Option<Api> {
+        self.read(header)?.symbols.get(name).cloned()
     }
 }

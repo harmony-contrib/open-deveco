@@ -24,13 +24,14 @@ const IDS: &[&str] = &[
     "go",
     "java",
     "html",
+    "hml",
     "css",
     "bash",
     "yaml",
 ];
 const EXTENSIONS: &[&str] = &[
     "ets", "ts", "tsx", "js", "jsx", "c", "cpp", "rs", "json", "json5", "py", "go", "java", "html",
-    "css", "sh", "yaml", "demo",
+    "hml", "css", "sh", "yaml", "demo",
 ];
 
 struct Syntax;
@@ -62,6 +63,7 @@ impl PluginService for Host {
 fn SyntaxEditor() -> impl IntoElement {
     register_language(&ARKTS_LANGUAGE);
     register_language(&JSON5_LANGUAGE);
+    register_language(&HML_LANGUAGE);
     super::Overlay::initialize();
     let theme = Theme {
         id: "test".into(),

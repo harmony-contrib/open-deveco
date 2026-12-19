@@ -1,8 +1,7 @@
 //! Parse the active ArkTS buffer and build UTF-16 edits without mutating it.
-mod catalog;
 use super::actions::import_edit;
+use crate::migration::catalog::Catalog;
 use KitApplicability::*;
-use catalog::Catalog;
 use open_deveco_core::{
     CoreError, CoreResult, FileEdit, TextEdit, TextPosition, TextRange, kit::*,
 };

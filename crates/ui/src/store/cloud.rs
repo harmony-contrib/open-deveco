@@ -1,0 +1,655 @@
+//! Workspace-scoped cloud operations. Only local inventory is read on opening
+//! a tool window. Every remote action starts in a user interaction.
+#[cfg(test)]
+mod tests;
+use super::*;
+use open_deveco_core::{
+    AppServices, CoreError, CoreResult, DebugSessionConfig, SymbolicatedFaultLog,
+    cloud::{Resource, *},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+
+#[derive(Clone)]
+pub(crate) enum Action {
+    Deploy(Resource),
+    Sync,
+    Mapping(PathBuf),
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct State {
+    pub files: Inventory,
+    pub selected: Option<Resource>,
+    pub draft: Option<Kind>,
+    pub name: String,
+    pub definition: String,
+    pub function: String,
+    pub body: String,
+    pub response: String,
+    pub account: Option<String>,
+    pub apps: Vec<App>,
+    pub app: Option<App>,
+    pub category: usize,
+    pub filters: [String; 5],
+    pub range: usize,
+    pub search: String,
+    pub faults: Vec<Fault>,
+    pub metrics: Vec<Metric>,
+    pub selected_fault: Option<usize>,
+    pub trace: Option<SymbolicatedFaultLog>,
+    pub mapping: Option<PathBuf>,
+    pub auto_upload: bool,
+    release: Option<ReleaseTarget>,
+    pub pending: Option<Action>,
+    pub status: String,
+    loaded: bool,
+    session_id: Option<String>,
+    operation: Option<Operation>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Other,
+    Debug,
+    AutomaticMapping,
+}
+#[derive(Clone)]
+struct Operation {
+    kind: Job,
+    receiver: Arc<Mutex<mpsc::Receiver<Event>>>,
+    cancel: Arc<AtomicBool>,
+}
+enum Event {
+    Interrupted,
+    MissingArchive,
+    Debug(Box<DebugSessionSnapshot>),
+    Connected(String, Vec<App>),
+    SignedOut,
+    Files(Inventory, Vec<PathBuf>),
+    Published(Inventory),
+    Response(String),
+    Faults(Vec<Fault>),
+    Metrics(Vec<Metric>),
+    Trace(usize, SymbolicatedFaultLog),
+    Note(String),
+    Done,
+    Failed(String),
+}
+pub(crate) fn get<T>(read: impl FnOnce(&State) -> T) -> T {
+    state().with(|s| read(&s.cloud))
+}
+pub(crate) fn edit(write: impl FnOnce(&mut State)) {
+    state().update(|s| write(&mut s.cloud));
+}
+pub(crate) fn busy() -> bool {
+    get(|s| s.operation.is_some())
+}
+pub(crate) fn configured() -> bool {
+    app_services()
+        .build
+        .cloud_runtime()
+        .and_then(|r| r.provider())
+        .is_some()
+}
+pub(crate) fn cancel() {
+    get(|s| {
+        if let Some(op) = &s.operation {
+            op.cancel.store(true, Ordering::Release)
+        }
+    })
+}
+pub(super) fn cancel_debug() {
+    get(|s| s.cancel_job(Job::Debug));
+}
+pub(super) fn reset() {
+    cancel();
+    edit(|s| *s = State::default());
+}
+fn start(
+    kind: Job,
+    work: impl FnOnce(AppServices, Arc<AtomicBool>, &mpsc::Sender<Event>) -> CoreResult<Event>
+    + Send
+    + 'static,
+) {
+    if busy() {
+        return;
+    }
+    let services = app_services();
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    edit(|s| {
+        s.status.clear();
+        s.operation = Some(Operation {
+            kind,
+            receiver: Arc::new(Mutex::new(rx)),
+            cancel: cancel.clone(),
+        });
+    });
+    std::thread::spawn(move || {
+        let result = work(services, cancel, &tx);
+        let _ = tx.send(result.unwrap_or_else(|e| Event::Failed(e.to_string())));
+    });
+}
+impl State {
+    fn cancel_job(&self, kind: Job) {
+        if let Some(op) = &self.operation
+            && op.kind == kind
+        {
+            op.cancel.store(true, Ordering::Release);
+        }
+    }
+    fn allow_upload(&mut self, value: bool) {
+        self.auto_upload = value;
+        if !value {
+            self.release = None;
+            self.cancel_job(Job::AutomaticMapping);
+        }
+    }
+    fn missing_archive(&mut self) {
+        self.status = nsh_core::t!("cloud.missing");
+        notices::post(notices::Level::Warning, self.status.clone(), None);
+    }
+    fn update_inventory(&mut self, files: Inventory, first: Option<&PathBuf>) {
+        self.selected = files
+            .resources
+            .iter()
+            .find(|r| first.is_some_and(|p| p == &r.path || p.parent() == Some(&r.path)))
+            .cloned()
+            .or_else(|| self.selected.take().filter(|r| files.resources.contains(r)));
+        if self
+            .mapping
+            .as_ref()
+            .is_none_or(|p| !files.archives.contains(p))
+        {
+            self.mapping = files.archives.first().cloned();
+        }
+        if first.is_some() {
+            self.draft = None;
+        }
+        if let Some(r) = self.selected.as_ref().filter(|r| r.kind == Kind::Function) {
+            self.function.clone_from(&r.name);
+        } else if !files
+            .resources
+            .iter()
+            .any(|r| r.kind == Kind::Function && r.name == self.function)
+        {
+            self.function = files
+                .resources
+                .iter()
+                .find(|r| r.kind == Kind::Function)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+        }
+        if self.body.is_empty() {
+            self.body = "{}".into()
+        }
+        self.files = files;
+    }
+    pub fn select_app(&mut self, app: Option<App>) {
+        self.app = app;
+        self.faults.clear();
+        self.metrics.clear();
+        self.filters = Default::default();
+        self.selected_fault = None;
+        self.trace = None;
+        self.allow_upload(false);
+        self.pending = None;
+        self.status.clear();
+    }
+    pub fn clear_detail(&mut self) {
+        self.selected_fault = None;
+        self.trace = None;
+    }
+    pub fn matches(&self, f: &Fault) -> bool {
+        let category = match f.kind.to_ascii_lowercase().as_str() {
+            "oom" => 1,
+            "anr" | "freeze" | "app freeze" | "appfreeze" => 2,
+            "leak" | "resource leak" => 3,
+            _ => 0,
+        };
+        self.category == category
+            && f.fingerprint
+                .to_lowercase()
+                .contains(&self.search.to_lowercase())
+            && self
+                .filters
+                .iter()
+                .zip(properties(f))
+                .all(|(expected, actual)| expected.is_empty() || expected == actual)
+    }
+}
+pub(crate) fn properties(f: &Fault) -> [&str; 5] {
+    [
+        &f.app_version,
+        &f.system_version,
+        &f.model,
+        &f.phone_version,
+        &f.release_type,
+    ]
+}
+
+pub(super) fn poll() {
+    if state().with_untracked(|s| {
+        s.screen == AppScreen::Workspace
+            && !s.cloud.loaded
+            && ((s.show_left_sidebar && s.active_left_tab == LeftToolTab::Cloud)
+                || (s.show_bottom_panel
+                    && matches!(
+                        s.active_bottom_tab,
+                        BottomTab::Operation | BottomTab::Requestor
+                    )))
+    }) && !busy()
+    {
+        refresh();
+    }
+    let Some(op) = get(|s| s.operation.clone()) else {
+        return;
+    };
+    let event = match op
+        .receiver
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .try_recv()
+    {
+        Ok(event) => event,
+        Err(mpsc::TryRecvError::Empty) => return,
+        Err(mpsc::TryRecvError::Disconnected) => Event::Failed(nsh_core::t!("cloud.interrupted")),
+    };
+    if let Event::Debug(snapshot) = event {
+        if op.cancel.load(Ordering::Acquire) || debug_active() || build_busy() {
+            cancel();
+            return;
+        }
+        state().update(|s| {
+            s.cloud.session_id = Some(snapshot.session_id.clone());
+            s.record_session(*snapshot);
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Debug;
+        });
+        return;
+    }
+    let mut open = None;
+    let bundle = state().with(configurations::active_bundle);
+    state().update(|s| {
+        let c = &mut s.cloud;
+        if let Some(sid) = c.session_id.take()
+            && s.debug_snapshot
+                .as_ref()
+                .is_some_and(|d| d.session_id == sid)
+        {
+            s.debug_snapshot = None;
+            s.last_paused_location = None;
+            if s.active_bottom_tab == BottomTab::Debug {
+                s.active_bottom_tab = BottomTab::Requestor;
+            }
+        }
+        c.operation = None;
+        match event {
+            Event::Interrupted => c.status = nsh_core::t!("cloud.interrupted"),
+            Event::MissingArchive => c.missing_archive(),
+            Event::Connected(account, apps) => {
+                c.account = Some(account);
+                c.select_app(apps.iter().find(|app| app.bundle == bundle).cloned());
+                c.apps = apps;
+            }
+            Event::SignedOut => {
+                c.account = None;
+                c.apps.clear();
+                c.select_app(None);
+            }
+            Event::Published(files) => {
+                c.update_inventory(files, None);
+                c.status = nsh_core::t!("cloud.done");
+            }
+            Event::Files(files, created) => {
+                open = created.into_iter().next();
+                c.update_inventory(files, open.as_ref());
+            }
+            Event::Response(value) => c.response = value,
+            Event::Faults(faults) => {
+                c.faults = faults;
+                c.clear_detail();
+            }
+            Event::Metrics(metrics) => c.metrics = metrics,
+            Event::Trace(i, trace) if c.selected_fault == Some(i) => c.trace = Some(trace),
+            Event::Trace(_, _) => {}
+            Event::Note(note) | Event::Failed(note) => c.status = note,
+            Event::Done => c.status = nsh_core::t!("cloud.done"),
+            Event::Debug(_) => unreachable!(),
+        }
+    });
+    if let Some(file) = open {
+        refresh_workspace_tree();
+        open_diagnostic_location(file, 1, 1);
+    }
+}
+
+pub(crate) fn refresh() {
+    scan(None)
+}
+pub(crate) fn create() {
+    let request = state().with(|s| {
+        s.cloud.draft.map(|kind| Scaffold {
+            kind,
+            name: s.cloud.name.trim().to_owned(),
+            definition: s.cloud.definition.clone(),
+            module: configurations::active(s).module_name.clone(),
+        })
+    });
+    if request.is_some() {
+        scan(request)
+    }
+}
+fn scan(request: Option<Scaffold>) {
+    if busy() {
+        return;
+    }
+    let root = current_project_root();
+    edit(|s| {
+        if !s.loaded {
+            s.range = 1
+        }
+        s.loaded = true
+    });
+    start(Job::Other, move |svc, _, _| {
+        let project = svc
+            .project
+            .cloud_project()
+            .ok_or(CoreError::NotImplemented("CloudProgram"))?;
+        let created = if let Some(req) = request {
+            project.create(&root, &req)?
+        } else {
+            vec![]
+        };
+        Ok(Event::Files(project.inventory(&root)?, created))
+    });
+}
+pub(crate) fn request(function: String) {
+    state().update(|s| {
+        s.cloud.function = function;
+        s.cloud.response.clear();
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Requestor;
+        s.maximized_bottom_tab = None;
+    })
+}
+pub(crate) fn invoke(debug: bool) {
+    if busy() || (debug && (build_busy() || debug_active())) {
+        return;
+    }
+    let function = get(|s| s.function.clone());
+    let folder = current_project_root()
+        .join("CloudProgram/cloudfunctions")
+        .join(function);
+    if has_dirty_path(|p| p.starts_with(&folder)) {
+        edit(|s| s.status = nsh_core::t!("cloud.save"));
+        return;
+    }
+    let (inv, config) = state().with(|s| {
+        (
+            Invocation {
+                root: s.project.root.clone(),
+                function: s.cloud.function.clone(),
+                body: s.cloud.body.clone(),
+                toolchain: s.toolchain.clone(),
+                debug,
+            },
+            DebugSessionConfig {
+                workspace_root: Some(s.project.root.clone()),
+                toolchain: Some(s.toolchain.clone()),
+                initial_breakpoints: s.breakpoints.clone(),
+                watches: s.watches.clone(),
+                exceptions: s.exceptions,
+                ..Default::default()
+            },
+        )
+    });
+    edit(|s| s.response.clear());
+    let kind = if debug { Job::Debug } else { Job::Other };
+    start(kind, move |svc, cancel, tx| {
+        let runtime = svc
+            .build
+            .cloud_runtime()
+            .ok_or(CoreError::NotImplemented("Node.js"))?;
+        let mut handle = None;
+        let output = runtime.invoke(&inv, cancel, &mut |info| {
+            let h = svc.dap.attach_node(&info, config.clone())?;
+            let snap = svc.dap.snapshot(&h.session_id);
+            handle = Some(h);
+            let snap =
+                snap.ok_or_else(|| CoreError::ProcessFailed("Missing debug snapshot".into()))?;
+            tx.send(Event::Debug(Box::new(snap)))
+                .map_err(|_| CoreError::ProcessFailed("Workspace closed".into()))
+        });
+        if let Some(handle) = handle
+            && let Err(err) = svc.dap.stop_session(&handle)
+        {
+            log::warn!("Cloud debug session ended: {err}")
+        }
+        output.map(Event::Response)
+    })
+}
+
+fn remote(work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send + 'static) {
+    if !configured() {
+        edit(|s| s.status = nsh_core::t!("cloud.setup"));
+        return;
+    }
+    let account = get(|s| s.account.clone());
+    start(Job::Other, move |svc, cancel, _| {
+        let provider = svc
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .ok_or(CoreError::NotImplemented("AGC"))?;
+        // A different workspace can sign out or switch the adapter account.
+        if account.is_some() && provider.account(&cancel)? != account {
+            return Ok(Event::SignedOut);
+        }
+        work(provider, &cancel)
+    })
+}
+pub(crate) fn connect() {
+    remote(|provider, cancel| {
+        let account = match provider.account(cancel)? {
+            Some(name) => name,
+            None => provider.sign_in(cancel)?,
+        };
+        Ok(Event::Connected(account, provider.projects(cancel)?))
+    })
+}
+pub(crate) fn disconnect() {
+    remote(|provider, cancel| provider.sign_out(cancel).map(|()| Event::SignedOut))
+}
+pub(crate) fn reports() {
+    let (Some(app), days, metrics) = get(|s| (s.app.clone(), [1, 7, 30][s.range], s.category == 4))
+    else {
+        return;
+    };
+    remote(move |provider, cancel| {
+        if metrics {
+            provider.metrics(&app, days, cancel).map(Event::Metrics)
+        } else {
+            provider.faults(&app, days, cancel).map(Event::Faults)
+        }
+    })
+}
+pub(crate) fn inspect(index: usize) {
+    if busy() {
+        return;
+    }
+    let (Some(fault), archive, tools) = state().with(|s| {
+        (
+            s.cloud.faults.get(index).cloned(),
+            s.cloud.mapping.clone(),
+            s.toolchain.clone(),
+        )
+    }) else {
+        return;
+    };
+    edit(|s| {
+        s.selected_fault = Some(index);
+        s.trace = None;
+    });
+    let root = current_project_root();
+    start(Job::Other, move |svc, cancel, _| {
+        svc.profiler
+            .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, cancel)
+            .map(|r| Event::Trace(index, r))
+    });
+}
+pub(crate) fn review() {
+    let Some(app) = get(|s| s.app.clone()) else {
+        return;
+    };
+    remote(move |p, c| p.review_status(&app, c).map(Event::Note))
+}
+pub(crate) fn confirm() {
+    if busy() {
+        return;
+    }
+    let (Some(action), Some(app)) = get(|s| (s.pending.clone(), s.app.clone())) else {
+        return;
+    };
+    let root = current_project_root();
+    if has_dirty_path(|p| p.starts_with(root.join("CloudProgram"))) {
+        edit(|s| s.status = nsh_core::t!("cloud.save"));
+        return;
+    }
+    edit(|s| s.pending = None);
+    remote(move |p, c| {
+        match action {
+            Action::Deploy(resource) => p.deploy(&app, &root, &resource, c)?,
+            Action::Sync => p.sync_schema(&app, &root, c)?,
+            Action::Mapping(path) => p.upload_mapping(&app, &path, c)?,
+        }
+        Ok(Event::Done)
+    })
+}
+
+/// Capture the exact workspace, account and application before building.
+/// Switching apps or revoking the opt-in also invalidates in-flight grants.
+#[derive(Clone, PartialEq, Eq)]
+struct ReleaseTarget {
+    root: PathBuf,
+    account: String,
+    app: App,
+    product: String,
+}
+pub(crate) fn allow_upload(value: bool) {
+    edit(|s| s.allow_upload(value));
+}
+fn release_target() -> Option<ReleaseTarget> {
+    state().with(|s| {
+        let app = s.cloud.app.as_ref()?;
+        if !s.cloud.auto_upload
+            || app.bundle.is_empty()
+            || app.bundle != configurations::active_bundle(s)
+        {
+            return None;
+        }
+        Some(ReleaseTarget {
+            root: s.project.root.clone(),
+            account: s.cloud.account.clone()?,
+            app: app.clone(),
+            product: configurations::active(s).product_name.clone(),
+        })
+    })
+}
+pub(super) fn begin_release() {
+    let target = release_target();
+    edit(|s| s.release = target)
+}
+pub(super) fn package_built(package: Option<&open_deveco_core::BuildArtifact>) {
+    let mut release = None;
+    edit(|s| release = s.release.take());
+    let (Some(target), Some(artifact)) = (release, package) else {
+        return;
+    };
+    if let Some(dir) = artifact.output_path.parent() {
+        upload_release(target, dir.to_owned());
+    }
+}
+pub(super) fn archives_built(archives: &[open_deveco_core::ReleaseArchive]) {
+    let mut release = None;
+    edit(|s| release = s.release.take());
+    let Some(target) = release else { return };
+    if let Some(archive) = archives
+        .iter()
+        .find(|r| r.product == target.product && r.bundle == target.app.bundle)
+    {
+        upload_release(target, archive.directory.clone());
+    }
+}
+fn upload_release(target: ReleaseTarget, dir: PathBuf) {
+    if release_target().as_ref() != Some(&target) {
+        return;
+    }
+    if !target.matches(&dir) {
+        // An ordinary APP build writes to build/outputs. Never substitute
+        // a mapping from a different release or a previous archive.
+        edit(State::missing_archive);
+        return;
+    }
+    if busy() {
+        edit(|s| s.status = nsh_core::t!("cloud.waiting"));
+        return;
+    }
+    start(Job::AutomaticMapping, move |svc, cancel, _| {
+        let files = svc
+            .project
+            .cloud_project()
+            .ok_or(CoreError::NotImplemented("CloudProgram"))?
+            .inventory(&target.root)?;
+        let provider = svc
+            .build
+            .cloud_runtime()
+            .and_then(|r| r.provider())
+            .ok_or(CoreError::NotImplemented("AGC"))?;
+        send_mappings(provider, &target, &dir, files, &cancel)
+    });
+}
+
+fn send_mappings(
+    provider: &dyn Agc,
+    target: &ReleaseTarget,
+    dir: &std::path::Path,
+    files: Inventory,
+    cancel: &AtomicBool,
+) -> CoreResult<Event> {
+    if cancel.load(Ordering::Acquire) {
+        return Ok(Event::Interrupted);
+    }
+    if provider.account(cancel)?.as_ref() != Some(&target.account) {
+        return Ok(Event::SignedOut);
+    }
+    let mut uploaded = false;
+    for module in files.archives.iter().filter(|p| p.parent() == Some(dir)) {
+        // Account and upload calls may block. A provider can finish a request
+        // already in flight, but a revoked grant must not start another one.
+        if cancel.load(Ordering::Acquire) {
+            return Ok(Event::Interrupted);
+        }
+        provider.upload_mapping(&target.app, module, cancel)?;
+        uploaded = true;
+    }
+    if !uploaded {
+        return Ok(Event::MissingArchive);
+    }
+    Ok(Event::Published(files))
+}
+impl ReleaseTarget {
+    fn matches(&self, dir: &std::path::Path) -> bool {
+        dir.file_name().is_some_and(|n| n == self.product.as_str())
+            && dir
+                .parent()
+                .and_then(|batch| batch.parent())
+                .is_some_and(|base| {
+                    open_deveco_core::path::to_posix_rel_path(&self.root, base).as_deref()
+                        == Some("build/releases")
+                })
+    }
+}

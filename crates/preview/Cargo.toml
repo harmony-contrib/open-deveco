@@ -7,6 +7,10 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
+regex.workspace = true
+walkdir.workspace = true
+base64.workspace = true
+open-deveco-json5-edit.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 image.workspace = true

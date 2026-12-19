@@ -70,7 +70,8 @@ fn Screen() -> impl IntoElement {
         .child(primary_button("Insert", apply))
         .child(crate::panels::kit::undo_button())
         .child(primary_button("Inspect resource", || {
-            state().update(|s| s.active_file_index = Some(2))
+            state().update(|s| s.active_file_index = Some(2));
+            assert!(store::editor_history_available(false));
         }))
         .child(primary_button("Edit resource", || {
             state().update(|s| s.files[2].content = Some("changed".into()))
@@ -111,6 +112,7 @@ fn changing_one_preview_buffer_rejects_the_whole_edit() -> Result<(), String> {
 
 #[component]
 fn ProjectActions() -> impl IntoElement {
+    crate::projects::test_scope();
     crate::theme::apply_ide_theme();
     crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
     crate::plugins::initialize();

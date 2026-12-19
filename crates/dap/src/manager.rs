@@ -84,7 +84,7 @@ impl DapManager {
         if backend != DebugBackendKind::LldbDap {
             client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
         }
-        let (buffered, initial_bps) = crate::adapter::Startup::attach().configure(
+        let (mut buffered, initial_bps) = crate::adapter::Startup::attach().configure(
             &client,
             &ev_rx,
             "attach",
@@ -92,6 +92,13 @@ impl DapManager {
             caps["supportsConfigurationDoneRequest"] == true,
             config,
         )?;
+        if config.core_dump.is_some() && !buffered.iter().any(|event| event["event"] == "stopped") {
+            let list = client.threads_named()?;
+            let first = list
+                .first()
+                .ok_or_else(|| CoreError::ProcessFailed("No threads found in core dump".into()))?;
+            buffered.push(json!({"event":"stopped","body":{"threadId":first.id,"reason":"core"}}));
+        }
         self.publish_dap(
             client,
             ev_rx,
@@ -99,6 +106,7 @@ impl DapManager {
             DebugSessionSnapshot {
                 session_id,
                 backend,
+                offline: config.core_dump.is_some(),
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),
                 breakpoints: initial_bps,
@@ -181,9 +189,14 @@ impl DapManager {
         session_id: String,
         port: u16,
         config: &DebugSessionConfig,
+        target: Option<&str>,
     ) -> CoreResult<DebugSessionHandle> {
-        let (client, ev_rx) = CdpClient::connect(port)?;
-        client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
+        let (client, ev_rx) = CdpClient::connect_target(port, target)?;
+        client.prepare(
+            config.workspace_root.as_deref(),
+            config.product.as_deref(),
+            config.local_test,
+        )?;
 
         let mut initial_bps = Vec::new();
         for (file, lines) in group_breakpoints(&config.initial_breakpoints) {

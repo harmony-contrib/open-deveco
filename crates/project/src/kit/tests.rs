@@ -31,6 +31,7 @@ fn fixture(root: &Path) -> (KitTarget, KitSnippet) {
         name: "Demo".into(),
         root: root.to_owned(),
         bundle_name: None,
+        arkui_x: None,
         build_modes: vec![],
         products: vec![ProductInfo {
             name: "default".into(),

@@ -45,7 +45,25 @@ impl Repository<'_> {
     ) -> CoreResult<Response> {
         let offset = skip.to_string();
         let count = (PAGE + 1).to_string();
-        let reference = if let Some(name) = branch {
+        let search = &filter.search;
+        let text = search.text.trim();
+        if text.len() > 1024 || text.chars().any(char::is_control) {
+            return Err(invalid("Invalid Git log search"));
+        }
+        let hash = (4..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit());
+        let resolved =
+            if !text.is_empty() && (search.jump || (hash && !search.changes && !search.regex)) {
+                match self.resolve(text) {
+                    Ok(id) => Some(id),
+                    Err(error) if search.jump => return Err(error),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+        let reference = if let Some(id) = &resolved {
+            id.clone()
+        } else if let Some(name) = branch {
             let namespace = match name.kind {
                 RefKind::Local => "heads",
                 RefKind::Remote => "remotes",
@@ -96,8 +114,43 @@ impl Repository<'_> {
             if author.is_empty() || author.len() > 512 || author.chars().any(char::is_control) {
                 return Err(invalid("Invalid author filter"));
             }
+            let author = if search.regex {
+                let mut escaped = String::new();
+                for c in author.chars() {
+                    if r"\.*+?^$()[]{}|".contains(c) {
+                        escaped.push('\\');
+                    }
+                    escaped.push(c);
+                }
+                escaped
+            } else {
+                author
+            };
             author_arg = format!("--author={author}");
-            args.extend(["--fixed-strings", "--regexp-ignore-case", &author_arg]);
+            args.push(&author_arg);
+        }
+        let pattern;
+        if resolved.is_some() {
+            args.push("--no-walk");
+        } else if !text.is_empty() {
+            if search.changes {
+                pattern = format!("-S{text}");
+                args.extend(["--no-ext-diff", "--no-textconv"]);
+                if search.regex {
+                    args.push("--pickaxe-regex");
+                }
+            } else {
+                pattern = format!("--grep={text}");
+            }
+            args.push(&pattern);
+        }
+        args.push(if search.regex {
+            "--extended-regexp"
+        } else {
+            "--fixed-strings"
+        });
+        if !search.match_case {
+            args.push("--regexp-ignore-case");
         }
         let since;
         if let Some(days) = filter.days {

@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use nsh_base::theme;
 use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{
-    AbilityKind, ModuleKind, ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig,
-    PageKind, ProjectInfo,
+    AbilityKind, ExtensionAbilityTemplateKind as Extension, InsightIntentMode as Mode, ModuleKind,
+    ModuleTemplate, NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig,
+    NewStartupTaskConfig, NewWorkerConfig, PageKind, ProjectInfo,
 };
 
 use crate::controls::{context_menu_action, primary_button, secondary_button};
@@ -29,6 +30,10 @@ pub(crate) enum Kind {
     Component,
     Ability,
     Form,
+    Worker,
+    Intent,
+    Extension,
+    Startup,
     StaticWidget,
     DynamicWidget,
 }
@@ -38,12 +43,16 @@ impl Kind {
     fn is_widget(self) -> bool {
         Self::WIDGETS.contains(&self)
     }
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Module,
         Self::Page,
         Self::Component,
         Self::Ability,
         Self::Form,
+        Self::Worker,
+        Self::Intent,
+        Self::Extension,
+        Self::Startup,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -55,6 +64,10 @@ impl Kind {
             Self::Form => "scaffold.form",
             Self::StaticWidget => "widget.static",
             Self::DynamicWidget => "widget.dynamic",
+            Self::Worker => "scaffold.worker",
+            Self::Intent => "scaffold.intent",
+            Self::Extension => "scaffold.extension",
+            Self::Startup => "scaffold.startup",
         }
     }
 
@@ -66,6 +79,10 @@ impl Kind {
             Self::Ability => "scaffold.ability_title",
             Self::Form => "scaffold.form_title",
             Self::StaticWidget | Self::DynamicWidget => "widget.title",
+            Self::Worker => "scaffold.worker_title",
+            Self::Intent => "scaffold.intent_title",
+            Self::Extension => "scaffold.extension_title",
+            Self::Startup => "scaffold.startup_title",
         }
     }
 
@@ -76,13 +93,29 @@ impl Kind {
             Self::Component => Lucide::Blocks,
             Self::Ability => Lucide::AppWindow,
             Self::StaticWidget | Self::DynamicWidget | Self::Form => Lucide::LayoutGrid,
+            Self::Worker | Self::Startup => Lucide::FileCode,
+            Self::Intent => Lucide::Blocks,
+            Self::Extension => Lucide::AppWindow,
         }
+    }
+
+    fn stage(self) -> bool {
+        matches!(
+            self,
+            Self::Worker | Self::Intent | Self::Extension | Self::Startup
+        )
     }
 
     fn can_use(self, kind: ModuleKind) -> bool {
         !matches!(
             self,
-            Self::Ability | Self::Form | Self::StaticWidget | Self::DynamicWidget
+            Self::Ability
+                | Self::Form
+                | Self::StaticWidget
+                | Self::DynamicWidget
+                | Self::Intent
+                | Self::Startup
+                | Self::Extension
         ) || matches!(kind, ModuleKind::Entry | ModuleKind::Feature)
     }
 
@@ -149,6 +182,14 @@ struct Draft {
     name: String,
     ability_name: String,
     directory: String,
+    extension: Extension,
+    mode: Mode,
+    domain: String,
+    version: String,
+    inputs: String,
+    outputs: String,
+    wait: bool,
+    exclude: bool,
     exported: bool,
     target: String,
     products: Vec<String>,
@@ -178,7 +219,7 @@ impl Draft {
             devices: ["phone", "tablet", "2in1"].map(String::from).into(),
             products: project.products.iter().map(|p| p.name.clone()).collect(),
             entry: !project.modules.iter().any(|m| m.kind == ModuleKind::Entry),
-            exported: kind != Kind::Form,
+            exported: !matches!(kind, Kind::Form | Kind::Extension),
             ..Default::default()
         };
         let modules: Vec<_> = project
@@ -227,11 +268,62 @@ impl Draft {
         if kind.is_widget() {
             d.init_widget(tr_string("widget.summary")());
         }
+        match kind {
+            Kind::Worker => {
+                d.name = "worker".into();
+                d.directory = "workers".into();
+            }
+            Kind::Startup => {
+                d.name = "AppStartupTask".into();
+                d.directory = "startup".into();
+                d.wait = true;
+            }
+            Kind::Intent => {
+                d.name = "OpenPage".into();
+                d.directory = "insightintent".into();
+                d.domain = "app".into();
+                d.version = "1.0.0".into();
+                d.ability_name = selected
+                    .and_then(|m| m.abilities.first())
+                    .cloned()
+                    .unwrap_or_default();
+                d.inputs = "[]".into();
+                d.outputs = "[]".into();
+            }
+            Kind::Extension => d.select_extension(Extension::EmbeddedUi),
+            _ => (),
+        }
         d.project = Some(project);
         if kind == Kind::Module {
             d.choose(gallery::Tile::Empty);
         }
         d
+    }
+
+    fn select_extension(&mut self, kind: Extension) {
+        if self.name.is_empty() || self.name == format!("My{}", self.extension.class_name()) {
+            self.name = format!("My{}", kind.class_name());
+        }
+        if self.directory.is_empty()
+            || self.directory == self.extension.class_name().to_ascii_lowercase()
+        {
+            self.directory = kind.class_name().to_ascii_lowercase();
+        }
+        self.extension = kind;
+    }
+
+    fn select_module(&mut self, name: &str) {
+        self.module = name.to_owned();
+        if self.kind == Kind::Intent {
+            self.ability_name = self
+                .project
+                .iter()
+                .flat_map(|p| &p.modules)
+                .find(|m| m.name == name)
+                .and_then(|m| m.abilities.first())
+                .cloned()
+                .unwrap_or_default();
+        }
     }
 
     fn choose(&mut self, tile: gallery::Tile) {
@@ -283,8 +375,31 @@ impl Draft {
         };
         if !name.starts_with(|c: char| c.is_ascii_alphabetic())
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || self.kind == Kind::Worker && name.len() > 31
         {
-            return Some("scaffold.invalid_name");
+            return Some(if self.kind == Kind::Worker {
+                "scaffold.invalid_worker"
+            } else {
+                "scaffold.invalid_name"
+            });
+        }
+        if self.kind == Kind::Intent {
+            if !name.starts_with(|c: char| c.is_ascii_uppercase())
+                || name.len() < 2
+                || name.contains('_')
+                || self.domain.trim().is_empty()
+                || self.ability_name.trim().is_empty()
+                || self.version.split('.').count() != 3
+                || self
+                    .version
+                    .split('.')
+                    .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Some("scaffold.invalid_intent");
+            }
+            if params(&self.inputs).is_none() || params(&self.outputs).is_none() {
+                return Some("scaffold.invalid_params");
+            }
         }
         if self.kind == Kind::Module && self.duplicate() {
             return Some("scaffold.duplicate");
@@ -363,13 +478,32 @@ impl Draft {
                     ..self.widget.clone()
                 })
             }
-            Kind::Ability | Kind::Form => Request::Ability(NewAbilityConfig {
+            Kind::Worker => Request::Worker(NewWorkerConfig { module, name }),
+            Kind::Startup => Request::Startup(NewStartupTaskConfig {
+                module,
+                name,
+                wait_on_main_thread: self.wait,
+                exclude_from_auto_start: self.exclude,
+            }),
+            Kind::Intent => Request::Intent(NewInsightIntentConfig {
+                module,
+                name,
+                domain: self.domain.trim().into(),
+                version: self.version.clone(),
+                ability: self.ability_name.trim().into(),
+                mode: self.mode,
+                input_params: params(&self.inputs).expect("validated input schema"),
+                output_params: params(&self.outputs).expect("validated output schema"),
+            }),
+            Kind::Ability | Kind::Form | Kind::Extension => Request::Ability(NewAbilityConfig {
                 module,
                 name,
                 directory,
                 exported: self.exported,
                 kind: if self.kind == Kind::Form {
                     AbilityKind::Form
+                } else if self.kind == Kind::Extension {
+                    AbilityKind::Extension(self.extension)
                 } else {
                     AbilityKind::Ui
                 },
@@ -378,8 +512,14 @@ impl Draft {
     }
 }
 
+fn params(source: &str) -> Option<Vec<serde_json::Value>> {
+    serde_json::from_str::<Vec<serde_json::Value>>(source)
+        .ok()
+        .filter(|v| v.iter().all(serde_json::Value::is_object))
+}
+
 fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 
 fn change(f: impl FnOnce(&mut Draft)) {
@@ -429,7 +569,12 @@ pub(crate) fn module_window() -> impl IntoElement {
         WindowKind::Dialog,
         (996., 664.),
         || draft().with(|d| tr_string(d.kind.title())()),
-        || draft().with(|d| d.project.is_some() && (d.kind == Kind::Module || d.kind.is_widget())),
+        || {
+            draft().with(|d| {
+                d.project.is_some()
+                    && (d.kind == Kind::Module || d.kind.is_widget() || d.kind.stage())
+            })
+        },
         |open| {
             if !open {
                 close()
@@ -445,7 +590,14 @@ pub(crate) fn source_window() -> impl IntoElement {
         WindowKind::Dialog,
         (590., 380.),
         || draft().with(|d| tr_string(d.kind.title())()),
-        || draft().with(|d| d.project.is_some() && d.kind != Kind::Module && !d.kind.is_widget()),
+        || {
+            draft().with(|d| {
+                d.project.is_some()
+                    && d.kind != Kind::Module
+                    && !d.kind.is_widget()
+                    && !d.kind.stage()
+            })
+        },
         |open| {
             if !open {
                 close()
@@ -463,7 +615,11 @@ fn content(kind: Kind) -> impl IntoElement {
             if !d.error.is_empty() {
                 return d.error.clone();
             }
-            if d.step == Step::Source && d.name.is_empty() && !d.module.is_empty() {
+            if d.step == Step::Source
+                && !d.kind.stage()
+                && d.name.is_empty()
+                && !d.module.is_empty()
+            {
                 return String::new();
             }
             d.error_key()
@@ -497,6 +653,16 @@ fn content(kind: Kind) -> impl IntoElement {
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(17.))
                 }))
+                .child(kind.stage().then(|| {
+                    text(tr(match kind {
+                        Kind::Worker => "scaffold.configure_worker",
+                        Kind::Startup => "scaffold.configure_startup",
+                        Kind::Extension => "scaffold.configure_extension",
+                        _ => "scaffold.configure_intent",
+                    }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(17.))
+                }))
                 .child(dynamic(move || match step.get() {
                     Step::Template if kind.is_widget() => widget::gallery().into_element(),
                     Step::Source if kind.is_widget() => widget::form().into_element(),
@@ -506,9 +672,18 @@ fn content(kind: Kind) -> impl IntoElement {
                 .child(when(
                     move || !error.get().is_empty(),
                     move || {
-                        text(move || error.get())
-                            .text_size(px(12.))
-                            .text_color(|| theme().destructive)
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(crate::controls::lucide_icon(Lucide::CircleX, 16., || {
+                                color(theme().destructive)
+                            }))
+                            .child(
+                                text(move || error.get())
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().destructive),
+                            )
                     },
                 )),
         )

@@ -6,6 +6,8 @@
 pub mod cpuprofile;
 pub mod faultlog;
 mod heap;
+mod network;
+mod quality;
 mod timeline;
 
 mod capture;
@@ -30,6 +32,7 @@ struct ProfilerRuntimeState {
 pub struct ArkProfilerService {
     state: Mutex<ProfilerRuntimeState>,
     sources: Option<capture::Sources>,
+    analyzing: std::sync::atomic::AtomicBool,
 }
 impl std::fmt::Debug for ArkProfilerService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,13 +108,77 @@ impl ArkProfilerService {
 }
 
 impl ProfilerService for ArkProfilerService {
+    fn analyze_quality(
+        &self,
+        request: &open_deveco_core::AppQualityRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::AppQualityReport> {
+        if self
+            .analyzing
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(CoreError::InvalidInput("AppAnalyzer already active".into()));
+        }
+        let result = if self.is_capturing() {
+            Err(CoreError::InvalidInput(
+                "A recording is already active".into(),
+            ))
+        } else {
+            quality::analyze(
+                self.sources.as_ref().map(|s| s.device.as_ref()),
+                request,
+                cancel,
+            )
+        };
+        self.analyzing
+            .store(false, std::sync::atomic::Ordering::Release);
+        result
+    }
+    fn capture_graphics(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<open_deveco_core::GraphicsFrameCapture> {
+        let sources = self
+            .sources
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("device"))?;
+        quality::graphics::capture(sources.device.as_ref(), id, bundle)
+    }
+    fn overdraw(
+        &self,
+        frame: &open_deveco_core::GraphicsFrameCapture,
+        count: usize,
+    ) -> Vec<open_deveco_core::OverdrawRegion> {
+        quality::graphics::overdraw(frame, count)
+    }
+    fn render_quality_report(
+        &self,
+        report: &open_deveco_core::AppQualityReport,
+        format: open_deveco_core::QualityFormat,
+    ) -> CoreResult<String> {
+        quality::report::render(report, format)
+    }
+    fn inspect_network(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<Arc<dyn open_deveco_core::NetworkCapture>> {
+        let sources = self
+            .sources
+            .as_ref()
+            .ok_or(CoreError::NotImplemented("network source"))?;
+        Ok(Arc::new(network::Capture(
+            sources.device.network_log(id, bundle)?,
+        )))
+    }
     fn name(&self) -> &'static str {
         "profiler-service(cpuprofile+faultlog)"
     }
 
     fn start_target(&self, target: ProfileTarget) -> CoreResult<()> {
         let mut state = self.state.lock().unwrap();
-        if state.active.is_some() {
+        if state.active.is_some() || self.analyzing.load(std::sync::atomic::Ordering::Acquire) {
             return Err(CoreError::InvalidInput(
                 "A recording is already active".into(),
             ));
@@ -197,6 +264,17 @@ impl ProfilerService for ArkProfilerService {
     fn parse_cpuprofile(&self, raw_json: &str) -> CoreResult<ProfileReport> {
         parse_cpuprofile_json(raw_json)
     }
+    fn symbolicate_cloud_fault(
+        &self,
+        fault: &open_deveco_core::cloud::Fault,
+        root: &Path,
+        archive: Option<&Path>,
+        tools: &open_deveco_core::ToolchainSettings,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<open_deveco_core::SymbolicatedFaultLog> {
+        faultlog::cloud(fault, root, archive, tools, cancel)
+    }
+
     fn symbolicate_faultlog_with_options(
         &self,
         raw: &str,

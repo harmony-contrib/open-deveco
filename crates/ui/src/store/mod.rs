@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
-use std::sync::{Mutex, OnceLock};
 
 use nsh_core::prelude::*;
 use open_deveco_core::{
@@ -21,6 +21,7 @@ use crate::services::app_services;
 pub(crate) mod ai;
 pub(crate) mod analysis;
 mod build;
+pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod kit;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
@@ -32,10 +33,14 @@ mod execution;
 pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
+pub(crate) mod hvigor;
 pub(crate) mod inspection;
 mod lsp;
+pub(crate) mod mcp;
+pub(crate) mod migration;
 pub(crate) mod native;
 pub(crate) mod navigation;
+pub(crate) mod notices;
 mod ohpm;
 mod plugin;
 mod project;
@@ -44,10 +49,12 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+pub(crate) mod source;
 #[cfg(feature = "terminal")]
 pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
+pub(crate) mod transfer;
 
 pub use build::*;
 pub use debug::*;
@@ -61,7 +68,9 @@ pub(crate) use plugin::{plugin_file, split_file_index};
 #[cfg(test)]
 pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
 pub use project::*;
+mod resources;
 pub(crate) use requests::{cancel_annotations, request_annotations};
+pub use resources::*;
 pub use sdk::*;
 pub use settings::*;
 pub(crate) use tools::{
@@ -108,6 +117,7 @@ pub struct RecentProject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftToolTab {
+    Cloud,
     Project,
     Resource,
     Structure,
@@ -119,6 +129,7 @@ impl LeftToolTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Project => "tabs.project",
+            Self::Cloud => "cloud.title",
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
@@ -133,9 +144,13 @@ impl LeftToolTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
+    Operation,
+    Requestor,
     BuildOutput,
     Problems,
+    CodeLinter,
     ScreenMirroring,
+    Inspector,
     HiLog,
     Profiler,
     Debug,
@@ -143,15 +158,20 @@ pub enum BottomTab {
     References,
     Git,
     Reports,
+    ApiChange,
     Tests,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 16] = [
+        Self::Operation,
+        Self::Requestor,
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
+        Self::CodeLinter,
         Self::ScreenMirroring,
+        Self::Inspector,
         Self::HiLog,
         Self::Profiler,
         Self::Debug,
@@ -159,19 +179,25 @@ impl BottomTab {
         Self::References,
         Self::Git,
         Self::Reports,
+        Self::ApiChange,
     ];
 
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::BuildOutput => "tabs.build",
+            Self::Operation => "cloud.analyzer",
+            Self::Requestor => "cloud.requestor",
             Self::Problems => "tabs.problems",
+            Self::CodeLinter => "inspection.linter",
             Self::ScreenMirroring => "device_tools.mirror",
+            Self::Inspector => "tabs.inspector",
             Self::HiLog => "tabs.hilog",
             Self::Profiler => "tabs.profiler",
             Self::Debug => "tabs.debug",
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
             Self::Git => "vcs.git",
+            Self::ApiChange => "migration.title",
             Self::Reports => "plugin_tools.results",
             Self::Tests => "testing.title",
         }
@@ -185,9 +211,17 @@ impl BottomTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     Kits,
+    Notifications,
     Assistant,
+    Database,
+    Hvigor,
     DeviceFiles,
+    Obfuscation,
+    Hierarchy,
+    ApiReference,
     Previewer,
+    AppAnalyzer,
+    /// Legacy session and host command. Redirected to the bottom tool window.
     Inspector,
 }
 
@@ -195,10 +229,17 @@ impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Kits => "kit.title",
+            Self::Notifications => "interaction.notices",
             Self::Assistant => "ai.title",
+            Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
+            Self::Hierarchy => "source.hierarchy",
+            Self::ApiReference => "source.api",
+            Self::Hvigor => "hvigor.title",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
+            Self::Obfuscation => "release.helper",
+            Self::AppAnalyzer => "quality.title",
         }
     }
 
@@ -314,9 +355,10 @@ pub(super) struct IdeState {
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
     settings_page: SettingsPage,
+    mcp: mcp::ServerState,
     show_ohpm_window: bool,
     show_device_window: bool,
-    show_new_entry_modal: bool,
+    creating_entry: bool,
     new_entry_parent_dir: String,
     new_entry_is_dir: bool,
     new_entry_draft: String,
@@ -325,6 +367,7 @@ pub(super) struct IdeState {
     active_left_tab: LeftToolTab,
     active_bottom_tab: BottomTab,
     active_right_tab: RightPanelTab,
+    compact_pane: Option<editor::CompactPane>,
     show_left_sidebar: bool,
     show_right_panel: bool,
     show_bottom_panel: bool,
@@ -335,6 +378,7 @@ pub(super) struct IdeState {
     devices: Vec<DeviceInfo>,
     devices_refreshing: bool,
     selected_device_id: Option<String>,
+    run_devices: Option<Vec<String>>,
     pending_emulator: Option<String>,
     emulator_revision: u64,
     hilog_entries: Vec<HiLogEntry>,
@@ -351,11 +395,14 @@ pub(super) struct IdeState {
     diagnostics: Vec<Diagnostic>,
     navigation: navigation::Navigation,
     formats: format::Formats,
+    binding_revision: u64,
     pending_jump: Option<(u32, u32)>,
+    hvigor: Option<hvigor::Listing>,
     reload: Option<build::ReloadTarget>,
     watches: Vec<String>,
     exceptions: open_deveco_core::ExceptionBreakpoints,
     breakpoints: Vec<SourceBreakpoint>,
+    cloud: cloud::State,
     debug_snapshot: Option<DebugSessionSnapshot>,
     debug_eval_input: String,
     debug_console_logs: Vec<SharedString>,
@@ -379,14 +426,16 @@ pub(super) struct IdeState {
     folding_ranges: Vec<FoldingRange>,
     reference_results: Vec<LocationLink>,
     reference_symbol: SharedString,
-    show_rename_symbol_modal: bool,
+    editing_symbol: bool,
     rename_symbol_old_name: String,
     rename_symbol_new_name: String,
     rename_symbol_file: Option<PathBuf>,
     rename_symbol_position: Option<(u32, u32)>,
+    rename_ranges: Vec<open_deveco_core::TextRange>,
     rename_symbol_error: Option<SharedString>,
+    binding_edit: Option<open_deveco_core::BindingEdit>,
     code_actions: Vec<CodeAction>,
-    show_code_actions_modal: bool,
+    showing_actions: bool,
     signature_help: Option<SignatureHelp>,
     show_workspace_symbol_modal: bool,
     workspace_symbol_query: String,
@@ -422,12 +471,16 @@ pub(super) enum BuildJobKind {
     Build,
     Run {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
     },
     Debug {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
@@ -442,10 +495,9 @@ pub(super) struct BuildJobOutcome {
     debug_session: Option<Result<DebugSessionSnapshot, String>>,
 }
 
-static PENDING_BUILD_RX: OnceLock<Mutex<Option<Receiver<BuildJobOutcome>>>> = OnceLock::new();
-
-pub(super) fn build_rx_slot() -> &'static Mutex<Option<Receiver<BuildJobOutcome>>> {
-    PENDING_BUILD_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn build_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<BuildJobOutcome>>>>>()
+        .get_untracked()
 }
 
 pub(super) struct OhpmSearchOutcome {
@@ -460,16 +512,13 @@ pub(super) struct OhpmOpOutcome {
     report: Result<BuildReport, String>,
 }
 
-static PENDING_OHPM_SEARCH_RX: OnceLock<Mutex<Option<Receiver<OhpmSearchOutcome>>>> =
-    OnceLock::new();
-static PENDING_OHPM_OP_RX: OnceLock<Mutex<Option<Receiver<OhpmOpOutcome>>>> = OnceLock::new();
-
-pub(super) fn ohpm_search_rx_slot() -> &'static Mutex<Option<Receiver<OhpmSearchOutcome>>> {
-    PENDING_OHPM_SEARCH_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn ohpm_search_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmSearchOutcome>>>>>()
+        .get_untracked()
 }
 
-pub(super) fn ohpm_op_rx_slot() -> &'static Mutex<Option<Receiver<OhpmOpOutcome>>> {
-    PENDING_OHPM_OP_RX.get_or_init(|| Mutex::new(None))
+pub(super) fn ohpm_op_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>> {
+    crate::projects::local::<std::rc::Rc<Mutex<Option<Receiver<OhpmOpOutcome>>>>>().get_untracked()
 }
 
 impl Default for IdeState {
@@ -477,6 +526,7 @@ impl Default for IdeState {
         let services = app_services();
         let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let project = ProjectInfo {
+            arkui_x: None,
             name: "open-deveco".into(),
             root: workspace_root,
             bundle_name: None,
@@ -609,9 +659,10 @@ impl Default for IdeState {
             toolchain,
             show_settings_modal: false,
             settings_page: SettingsPage::Appearance,
+            mcp: Default::default(),
             show_ohpm_window: false,
             show_device_window: false,
-            show_new_entry_modal: false,
+            creating_entry: false,
             new_entry_parent_dir: String::new(),
             new_entry_is_dir: false,
             new_entry_draft: String::new(),
@@ -620,6 +671,7 @@ impl Default for IdeState {
             active_left_tab: LeftToolTab::Project,
             active_bottom_tab: BottomTab::BuildOutput,
             active_right_tab: RightPanelTab::Previewer,
+            compact_pane: None,
             show_left_sidebar: true,
             show_right_panel: false,
             show_bottom_panel: false,
@@ -630,6 +682,7 @@ impl Default for IdeState {
             devices: Vec::new(),
             devices_refreshing: false,
             selected_device_id: None,
+            run_devices: None,
             pending_emulator: None,
             emulator_revision: 0,
             hilog_entries: Vec::new(),
@@ -646,11 +699,14 @@ impl Default for IdeState {
             diagnostics: Vec::new(),
             navigation: Default::default(),
             formats: Default::default(),
+            binding_revision: 0,
             pending_jump: None,
+            hvigor: None,
             reload: None,
             watches: Vec::new(),
             exceptions: Default::default(),
             breakpoints: Vec::new(),
+            cloud: cloud::State::default(),
             debug_snapshot: None,
             debug_eval_input: String::new(),
             debug_console_logs: Vec::new(),
@@ -674,14 +730,16 @@ impl Default for IdeState {
             folding_ranges: Vec::new(),
             reference_results: Vec::new(),
             reference_symbol: SharedString::default(),
-            show_rename_symbol_modal: false,
+            editing_symbol: false,
             rename_symbol_old_name: String::new(),
             rename_symbol_new_name: String::new(),
             rename_symbol_file: None,
             rename_symbol_position: None,
+            rename_ranges: vec![],
             rename_symbol_error: None,
+            binding_edit: None,
             code_actions: Vec::new(),
-            show_code_actions_modal: false,
+            showing_actions: false,
             signature_help: None,
             show_workspace_symbol_modal: false,
             workspace_symbol_query: String::new(),
@@ -727,11 +785,11 @@ pub(crate) fn dialog_open() -> bool {
             || s.profile_editor.is_some()
             || s.show_new_project_modal
             || s.show_clone_repo_modal
-            || s.show_new_entry_modal
+            || s.creating_entry
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()
-            || s.show_rename_symbol_modal
-            || s.show_code_actions_modal
+            || s.editing_symbol
+            || s.showing_actions
             || s.show_workspace_symbol_modal
             || s.local_history_modal.is_some()
             || s.refactoring.is_some()
@@ -739,7 +797,7 @@ pub(crate) fn dialog_open() -> bool {
 }
 
 pub(super) fn state() -> Signal<IdeState> {
-    global::<IdeState>()
+    crate::projects::local::<IdeState>()
 }
 
 pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
@@ -748,4 +806,33 @@ pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
         let overflow = s.output_logs.len() - 200;
         s.output_logs.drain(0..overflow);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64))) {
+    let mut slots = Vec::new();
+    visit(&mut |id| {
+        slots.push(build_rx_slot());
+        state().update(|s| {
+            s.project.root = PathBuf::from(format!("project-{id}"));
+            s.open_tabs = vec![id as usize];
+            if id == 1 {
+                s.job = Some(execution::Job::new(Activity::Sync));
+            }
+        });
+    });
+    assert_eq!(slots.len(), 2);
+    assert!(!std::rc::Rc::ptr_eq(&slots[0], &slots[1]));
+    visit(&mut |id| {
+        assert_eq!(
+            current_project_root(),
+            PathBuf::from(format!("project-{id}"))
+        );
+        assert_eq!(open_tabs(), vec![id as usize]);
+        assert_eq!(build_busy(), id == 1);
+        state().update(|s| {
+            s.open_tabs.clear();
+            s.job = None;
+        });
+    });
 }

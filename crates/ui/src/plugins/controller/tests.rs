@@ -8,6 +8,7 @@ use nsh_base::{
 use nsh_core::platform::Os;
 use nsh_engine::{EngineConfig, Root, Size};
 use nsh_testing::Headless;
+use open_deveco_core::plugin::marketplace::*;
 use open_deveco_core::plugin::{Command, PluginInfo, Request, Response, Theme};
 
 use crate::{
@@ -81,6 +82,36 @@ impl PluginService for FakeHost {
             .collect();
         catalog.generation += 1;
         Ok(())
+    }
+
+    fn marketplace(&self, query: &MarketplaceQuery) -> MarketplaceCatalog {
+        let entry = MarketplaceEntry {
+            source: "studio".into(),
+            release: MarketplaceRelease {
+                name: "Aqua".into(),
+                id: "demo.aqua".into(),
+                publisher: "Design".into(),
+                category: "Themes".into(),
+                version: "1.0.0".into(),
+                license: "MIT".into(),
+                permissions: vec!["storage.private".into()],
+                ..Default::default()
+            },
+            compatible: true,
+            installable: true,
+            conflict: true,
+            ..Default::default()
+        };
+        MarketplaceCatalog {
+            entries: "aqua"
+                .contains(&query.text.to_lowercase())
+                .then_some(entry)
+                .into_iter()
+                .collect(),
+            categories: vec!["Themes".into()],
+            available: true,
+            ..Default::default()
+        }
     }
 
     fn available_updates(&self) -> Result<Vec<open_deveco_core::plugin::Release>, String> {
@@ -636,6 +667,28 @@ fn signed_releases_share_search_and_install_into_the_active_catalog() -> Result<
     ui.wait_for_gone("Available plugins and updates", Duration::from_secs(1))?;
     ui.wait_for("Signed Demo")?;
     ui.wait_for("Verified publisher signature")
+}
+
+#[test]
+fn marketplace_search_keeps_repository_conflicts_and_permissions_visible() -> Result<(), String> {
+    let mut ui = Headless::start(EngineConfig {
+        viewport: Size::new(px(980.), px(760.)),
+        ..EngineConfig::new(nsh_testing::windowed_root::<PluginManager>())
+    })
+    .expect("plugin manager");
+    ui.wait_for("Marketplace")?;
+    ui.press("Marketplace")?;
+    ui.wait_for("Select a plugin to preview details")?;
+    ui.type_text("id:market-search", "missing")?;
+    ui.wait_for("No matching plugins")?;
+    ui.clear("id:market-search")?;
+    ui.type_text("id:market-search", "AQUA")?;
+    ui.press("Aqua · studio")?;
+    ui.wait_for("Other repositories use this ID. Verify the repository before installing.")?;
+    ui.wait_for("Version history")?;
+    ui.wait_for("Save private plugin data on this device")?;
+    ui.press("Installed")?;
+    ui.wait_for("Tools Demo")
 }
 
 #[component]

@@ -156,6 +156,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         LeftToolTab::Project,
         LeftToolTab::Resource,
         LeftToolTab::Structure,
+        LeftToolTab::Cloud,
         LeftToolTab::Search,
         LeftToolTab::Git,
     ]
@@ -165,9 +166,15 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     s.active_right_tab = [
         RightPanelTab::Kits,
         RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
+        RightPanelTab::AppAnalyzer,
+        RightPanelTab::Notifications,
         RightPanelTab::Assistant,
+        RightPanelTab::Database,
+        RightPanelTab::Obfuscation,
+        RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
+        RightPanelTab::Hierarchy,
+        RightPanelTab::ApiReference,
     ]
     .into_iter()
     .find(|t| t.i18n_key() == saved.right.tab)
@@ -176,6 +183,13 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         .into_iter()
         .find(|t| t.i18n_key() == saved.bottom.tab)
         .unwrap_or(BottomTab::BuildOutput);
+    if saved.right.visible && saved.right.tab == BottomTab::Inspector.i18n_key() {
+        s.show_right_panel = false;
+        if !saved.bottom.visible {
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Inspector;
+        }
+    }
     let valid = |v: &f32| v.is_finite() && *v > 0.;
     s.sizes = Sizes {
         left: saved.left.size.filter(valid),

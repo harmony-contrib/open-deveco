@@ -59,7 +59,7 @@ impl Repository<'_> {
         })
     }
 
-    fn transfer(&self, args: &[&str]) -> CoreResult<String> {
+    pub(super) fn transfer(&self, args: &[&str]) -> CoreResult<String> {
         let options = [
             "-c",
             "protocol.allow=never",
@@ -145,11 +145,20 @@ impl Repository<'_> {
             reference,
             endpoint,
         } = self.upstream(matches!(op, Operation::Push))?;
-        let strategy = if matches!(op, Operation::Pull) {
-            Some(self.pull_strategy()?)
-        } else {
-            None
-        };
+        let strategy =
+            if let Operation::Workflow(open_deveco_core::plugin::vcs::Workflow::Update {
+                strategy,
+            }) = op
+            {
+                if !matches!(strategy, PullStrategy::Merge | PullStrategy::Rebase) {
+                    return Err(invalid("Choose merge or rebase"));
+                }
+                Some(*strategy)
+            } else if matches!(op, Operation::Pull) {
+                Some(self.pull_strategy()?)
+            } else {
+                None
+            };
         if let Some(mode) = strategy {
             revision.push_str(&format!("{mode:?}\n"));
         }
@@ -164,7 +173,7 @@ impl Repository<'_> {
             return Ok(format!("{head} → {remote} · {reference}"));
         }
         self.idle_checkout()?;
-        if dirty {
+        if dirty && !matches!(op, Operation::Workflow(_)) {
             return Err(invalid("Pull requires a clean working tree"));
         }
         let refs = self.transfer(&["ls-remote", "--refs", "--", &remote, &reference])?;
@@ -210,7 +219,7 @@ impl Repository<'_> {
                     &format!("{head}:{reference}"),
                 ])?;
             }
-            Operation::Pull => {
+            Operation::Pull | Operation::Workflow(_) => {
                 self.transfer(&[
                     "fetch",
                     "--no-recurse-submodules",
@@ -221,29 +230,54 @@ impl Repository<'_> {
                     &reference,
                 ])?;
                 let oid = self.git(&["rev-parse", "--verify", "FETCH_HEAD"])?;
+                // Check again after the network request, before Git creates an autostash.
+                let strategy =
+                    if let Operation::Workflow(open_deveco_core::plugin::vcs::Workflow::Update {
+                        strategy,
+                    }) = &plan.operation
+                    {
+                        Some(*strategy)
+                    } else {
+                        None
+                    };
+                if strategy.is_some()
+                    && !plan
+                        .revision
+                        .contains(&format!("\nautostash={}\n", self.worktree_snapshot()?))
+                {
+                    return Err(invalid("Local edits changed while fetching. Review again."));
+                }
                 if Some(oid.trim()) != plan.target_revision.as_deref()
                     || self.head()? != head
-                    || !self.status()?.is_empty()
+                    || (strategy.is_none() && !self.status()?.is_empty())
                 {
                     return Err(invalid("Pull target or checkout changed. Review again."));
                 }
-                let mode = self.pull_strategy()?;
+                let mode = match strategy {
+                    Some(s) => s,
+                    None => self.pull_strategy()?,
+                };
+                let stash = if strategy.is_some() {
+                    "--autostash"
+                } else {
+                    "--no-autostash"
+                };
                 if !plan.revision.ends_with(&format!("{mode:?}\n{endpoint}")) {
                     return Err(invalid("Pull strategy changed. Review again."));
                 }
                 let target = oid.trim();
                 return match mode {
-                    PullStrategy::Merge => self.git(&[
+                    PullStrategy::Merge => self.run_history(&[
                         "merge",
                         "--ff",
                         "--no-squash",
                         "--no-edit",
-                        "--no-autostash",
+                        stash,
                         "--no-overwrite-ignore",
                         target,
                     ]),
                     PullStrategy::Rebase => {
-                        self.git(&["rebase", "--no-autostash", "--no-update-refs", target])
+                        self.run_history(&["rebase", stash, "--no-update-refs", target])
                     }
                     PullStrategy::FastForward => self.fast_forward(target),
                     PullStrategy::Configured => Err(invalid("Unresolved Git configuration")),
