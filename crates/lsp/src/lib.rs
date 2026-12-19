@@ -17,6 +17,7 @@ mod migration;
 mod oxk;
 mod plugin;
 mod registry;
+mod reports;
 mod service;
 mod source;
 

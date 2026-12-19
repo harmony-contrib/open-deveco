@@ -48,6 +48,22 @@ pub struct PluginHighlight {
     pub scope: String,
 }
 
+/// A saved Git worktree snapshot, with zero-based, half-open changed line ranges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintChange {
+    pub relative_path: PathBuf,
+    pub source: String,
+    pub lines: Vec<std::ops::Range<u32>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LintFormat {
+    Sarif,
+    Checkstyle,
+    Html,
+    Junit,
+}
+
 /// 诊断严重级别。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {

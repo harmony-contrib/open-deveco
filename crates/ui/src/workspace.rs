@@ -226,6 +226,29 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.code",
             vec![
+                crate::controls::context_submenu(
+                    None,
+                    tr("inspection.linter"),
+                    [
+                        menu_action(tr("inspection.full"), store::inspection::linter::full)
+                            .into_element(),
+                        menu_action(
+                            tr("inspection.incremental"),
+                            store::inspection::linter::incremental,
+                        )
+                        .disabled(|| !store::inspection::linter::git_available())
+                        .into_element(),
+                        menu_action(
+                            tr("inspection.generate"),
+                            store::inspection::linter::generate,
+                        )
+                        .into_element(),
+                        menu_divider().into_element(),
+                        menu_action(tr("inspection.import"), store::inspection::linter::import)
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
                 menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
                 menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
                 menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
@@ -1481,6 +1504,9 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .child(dock_button(dock, BottomTab::ScreenMirroring))
         .child(dock_button(dock, BottomTab::HiLog))
         .child(dock_button(dock, BottomTab::Terminal))
+        .child(when(store::inspection::linter::visible, move || {
+            dock_button(dock, BottomTab::CodeLinter)
+        }))
         .child(dock_button(dock, BottomTab::Problems))
         .child(stripe_button(
             dock,
@@ -1526,6 +1552,10 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Problems,
             problems_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::CodeLinter,
+            crate::panels::problems::linter::panel,
         ))
         .child(when(
             crate::windows::device::mirror_visible,

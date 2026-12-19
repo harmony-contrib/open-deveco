@@ -215,6 +215,7 @@ impl BottomTab {
         match self {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
+            Self::CodeLinter => Lucide::CodeXml,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
             Self::Profiler => Lucide::Gauge,

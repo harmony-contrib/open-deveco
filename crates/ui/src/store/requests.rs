@@ -27,6 +27,7 @@ pub(super) enum Query {
     Migration,
     MigrationVersions,
     MigrationProfile,
+    CodeLinter,
     FixDocument,
     Format,
     Completion,

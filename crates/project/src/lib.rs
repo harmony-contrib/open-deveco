@@ -809,6 +809,10 @@ impl ProjectService for ProjectManager {
         self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
+    fn git_lint_changes(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintChange>> {
+        self.with_git(|| git::vcs::lint_changes(root))
+    }
+
     fn git_line_changes(
         &self,
         workspace_root: &Path,

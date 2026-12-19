@@ -7,6 +7,24 @@ use crate::{
     oxc_engine::{lint::inspect, policy::Policy},
 };
 
+fn inspection_kind(path: &Path) -> Option<LanguageId> {
+    match LanguageId::builtin(path)? {
+        kind @ (LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp) => Some(kind),
+        LanguageId::Json5 if path.file_name()? == "module.json5" => Some(LanguageId::Json5),
+        _ => None,
+    }
+}
+
+pub(crate) fn generate(root: &Path) -> CoreResult<std::path::PathBuf> {
+    use std::io::Write;
+    let path = root.join("code-linter.json5");
+    let mut file = fs::File::create_new(&path)
+        .map_err(|e| CoreError::InvalidInput(format!("{}: {e}", path.display())))?;
+    file.write_all(crate::oxc_engine::policy::DEFAULT_CONFIG.as_bytes())
+        .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+    Ok(path)
+}
+
 impl LspManager {
     pub(super) fn policy_for(&self, path: &Path) -> CoreResult<Arc<Policy>> {
         if let Some(root) = self.workspace_root_snapshot()
@@ -23,6 +41,56 @@ impl LspManager {
             return self.lint_policy.load(root);
         }
         Ok(Arc::new(Policy::default()))
+    }
+
+    pub(super) fn incremental(
+        &self,
+        root: &Path,
+        changes: &[open_deveco_core::LintChange],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        let policy = self.lint_policy.load(root)?;
+        let mut diagnostics = Vec::new();
+        for change in changes {
+            if !change
+                .relative_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(CoreError::InvalidInput(
+                    "Expected a project-relative inspection path".into(),
+                ));
+            }
+            let path = root.join(&change.relative_path);
+            if !policy.accepts(&path) {
+                continue;
+            }
+            let Some(kind) = inspection_kind(&path) else {
+                continue;
+            };
+            let rows = self.inspect_source(&path, kind, &change.source, &policy);
+            diagnostics.extend(rows.into_iter().filter(|d| {
+                change
+                    .lines
+                    .iter()
+                    .any(|r| r.contains(&d.line.saturating_sub(1)))
+            }));
+        }
+        Ok(diagnostics)
+    }
+    fn inspect_source(
+        &self,
+        path: &Path,
+        kind: LanguageId,
+        source: &str,
+        policy: &Policy,
+    ) -> Vec<Diagnostic> {
+        let mut rows = self.compatibility(path, source, None).0;
+        if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
+            || self.dispatch(path, source).script()
+        {
+            rows.extend(inspect(path, kind, source, policy, true).diagnostics);
+        }
+        rows
     }
 
     pub(super) fn inspect_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
@@ -45,7 +113,10 @@ impl LspManager {
                 path.starts_with(root)
                     && matches!(
                         doc.language,
-                        LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Json5
+                        LanguageId::ArkTs
+                            | LanguageId::TypeScript
+                            | LanguageId::Cpp
+                            | LanguageId::Json5
                     )
             })
             .map(|(path, doc)| (path.clone(), doc.content.clone()))
@@ -68,7 +139,11 @@ impl LspManager {
                 Some(LanguageId::Json5) if crate::json5_validator::workspace_config(path) => {
                     LanguageId::Json5
                 }
-                Some(k @ (LanguageId::ArkTs | LanguageId::TypeScript)) if policy.accepts(path) => k,
+                Some(k @ (LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp))
+                    if policy.accepts(path) =>
+                {
+                    k
+                }
                 _ => continue,
             };
             let text = match open.remove(path) {
@@ -84,11 +159,9 @@ impl LspManager {
                     Some(root),
                     sdk.as_deref(),
                 ));
-                continue;
             }
-            diagnostics.extend(self.compatibility(path, &text, None).0);
-            if self.dispatch(path, &text).script() {
-                diagnostics.extend(inspect(path, kind, &text, &policy, true).diagnostics);
+            if inspection_kind(path).is_some() && policy.accepts(path) {
+                diagnostics.extend(self.inspect_source(path, kind, &text, &policy));
             }
         }
         Ok(diagnostics)

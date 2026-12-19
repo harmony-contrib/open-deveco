@@ -49,9 +49,9 @@ pub use event::{
 pub use lsp::{
     ApiMigrationReport, ApiMigrationRequest, BindingEdit, CodeAction, CompletionItem,
     CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit, FoldingRange, HoverInfo, InlayHint,
-    LanguageId, LocationLink, ParameterInfo, PluginHighlight, SignatureHelp, SignatureInfo,
-    SysCapDiagnostic, TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot,
-    WorkspaceSymbol,
+    LanguageId, LintChange, LintFormat, LocationLink, ParameterInfo, PluginHighlight,
+    SignatureHelp, SignatureInfo, SysCapDiagnostic, TextEdit, TextPosition, TextRange,
+    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,

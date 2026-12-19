@@ -139,6 +139,7 @@ impl LeftToolTab {
 pub enum BottomTab {
     BuildOutput,
     Problems,
+    CodeLinter,
     ScreenMirroring,
     HiLog,
     Profiler,
@@ -152,10 +153,11 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
+        Self::CodeLinter,
         Self::ScreenMirroring,
         Self::HiLog,
         Self::Profiler,
@@ -171,6 +173,7 @@ impl BottomTab {
         match self {
             Self::BuildOutput => "tabs.build",
             Self::Problems => "tabs.problems",
+            Self::CodeLinter => "inspection.linter",
             Self::ScreenMirroring => "device_tools.mirror",
             Self::HiLog => "tabs.hilog",
             Self::Profiler => "tabs.profiler",

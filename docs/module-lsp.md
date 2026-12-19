@@ -112,21 +112,31 @@
 }
 ```
 
-- `files` 和 `ignore` 使用相对工程根目录的 glob 路径，分隔符为 `/`。省略 `files` 或设置空数组会包含所有支持的脚本。`ignore` 可排除目录或文件。扫描跳过符号链接、`oh_modules`、`node_modules`、`build`、`target`、`.git` 等目录。编辑器保留被排除文件的语法和类型诊断。
-- 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。`plugin:@performance/*`、`plugin:@security/*` 支持 `recommended` 和 `all`。
+- `files` 和 `ignore` 使用相对工程根目录的 glob 路径，分隔符为 `/`。省略 `files` 或设置空数组会包含所有支持的脚本、C/C++ 源码和 `module.json5`。`ignore` 可排除目录或文件。扫描跳过符号链接、`oh_modules`、`node_modules`、`build`、`target`、`.git` 等目录。编辑器保留被排除文件的语法和类型诊断。
+- 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。其他规则组使用 `plugin:@组名/预设名`，如 `plugin:@correctness/recommended`。`compatibility`、`previewer` 和 `private` 可与外部工具共用配置，目前没有对应的本地检查。工程中完全没有配置文件时，默认使用推荐组和下表新增的 ArkUI、Web、权限及 NAPI 检查。
 - `rules` 按规则名或别名覆盖预设。`off`、`warn`、`error` 也可写为 `0`、`1`、`2`，数组只读取首项。`eqeqeq` 对应 `arkts-no-loose-eq`。显式指定 `arkts-no-any-unknown` 会同时覆盖 `any` 和 `unknown`，更具体的单项设置优先。使用别名覆盖后，报告显示配置中的名称。未知规则名会跳过，不支持的预设、无效级别、非法 glob 或格式化参数会返回配置错误。
 - `formatter` 是 Open-DevEco 的可选配置。设置后由本地 OHOS OXC 处理 ArkUI 尾随闭包、注释和修饰符链。`quoteStyle` 支持 `single`、`double`，`trailingComma` 支持 `all`、`es5`、`none`。省略该节时沿用原有格式化服务选择。
 
 #### 内置规则
 
-下表列出 26 条本地规则。预设别名仅映射到表中规则，外部工具可能实现更多检查。
+下表列出本地规则。预设别名仅映射到表中规则，外部工具可能实现更多检查。
 
 | 规则集 | 本组新增规则 |
 | --- | --- |
 | `recommended` | `arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`、`no-debugger` |
 | `strict` | `@arkts/no-unknown`、`@typescript-eslint/no-non-null-assertion`、`@typescript-eslint/no-unused-vars`、`prefer-const`、`@arkts/no-delete`、`@arkts/no-with`、`@arkts/no-for-in`、`@arkts/no-intersection-types`、`@arkts/no-mapped-types`、`@arkts/no-obj-literals-as-types`、`@arkts/no-symbol` |
-| `performance` | `@performance/no-sync-in-build`、`@performance/no-new-in-build`、`@performance/prefer-lazy-foreach`、`@arkui/foreach-key` |
-| `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval` |
+| `performance` | `@performance/no-sync-in-build`、`@performance/no-new-in-build`、`@performance/prefer-lazy-foreach`、`@arkui/foreach-key`、`@performance/reuse-list-item`、`@performance/avoid-deep-layout` |
+| `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval`、`@security/restrict-web-file-access`、`@security/no-insecure-random`、`@security/check-exported-ability` |
+| `correctness` | `@correctness/no-state-write-in-build`、`@correctness/observe-nested-state`、`@correctness/reusable-lifecycle` |
+| `cross-device-app-dev` | `@cross-device-app-dev/no-fixed-screen-size` |
+| `hw-stylistic` | `@hw-stylistic/component-name` |
+| `cppaudit` | `@cppaudit/close-handle-scope`、`@cppaudit/no-shared-env`、`@cppaudit/check-napi-status` |
+
+[ArkUI 规则](../crates/lsp/src/oxc_engine/lint/arkui.rs)按所在组件区分 `build()` 直接写入与延后执行的回调。布局从第六层容器开始提示，固定尺寸规则检查缺少响应式栅格的容器上至少 320 的数值、px 或 vp 字面量。列表复用检查关注同文件中的自定义组件。Web 的文件访问和跨域设置必须出现在同一个组件上。模块清单的权限提示仅提示复核，运行时鉴权仍需开发者确认。
+
+[Node-API 检查](../crates/lsp/src/oxc_engine/lint/native.rs)按源码中的直接调用、句柄名称和词法块检查常见误用。它不执行预处理器，不能推断宏封装、跨函数资源所有权或所有控制流路径。
+
+[报告模块](../crates/lsp/src/reports.rs)按项目相对路径导出 SARIF 2.1.0，位置从 1 开始，列以 Unicode 码点计数。回读支持直接 URI 和运行记录内的 artifact 索引，拒绝联网地址、越界路径和不存在的源文件。外部消息按纯文本处理。
 
 工程扫描与编辑器快速修复共用分析结果的生成逻辑。批量修复会检查 `var` 声明所在作用域、重声明和声明前引用，并可处理未重新赋值的 `let`、`debugger` 和宽松相等运算。与 `null` 或 `undefined` 的宽松比较、`any` 类型替换以及移除 `@ts-ignore` 留给单项操作。存在语法错误时停用修复，批量修改后重新解析以校验语法。严格相等和块级声明可能改变运行时行为，保存前应检查改动。
 

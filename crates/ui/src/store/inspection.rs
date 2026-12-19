@@ -1,4 +1,5 @@
 //! Workspace reports stay separate from active editor and build diagnostics.
+pub(crate) mod linter;
 use super::{
     BottomTab, active_file_snapshot, app_services, requests::Query, set_status_custom, state,
 };
@@ -26,6 +27,7 @@ pub(crate) fn report() -> Signal<Report> {
 }
 
 pub(super) fn reset() {
+    linter::reset();
     Query::Inspection.cancel();
     Query::FixDocument.cancel();
     report().set(Report::default());
@@ -359,20 +361,38 @@ pub(crate) fn rows() -> Arc<Vec<Diagnostic>> {
 }
 
 pub(crate) fn export() {
-    let rows = rows();
+    export_rows(rows(), None)
+}
+
+fn export_rows(rows: Arc<Vec<Diagnostic>>, format: Option<open_deveco_core::LintFormat>) {
+    use open_deveco_core::LintFormat;
+    let name = match format {
+        Some(LintFormat::Html) => "inspection-report.html",
+        Some(LintFormat::Checkstyle) => "checkstyle.xml",
+        Some(LintFormat::Sarif) => "inspection-report.sarif",
+        Some(LintFormat::Junit) => "junit.xml",
+        None => "inspection-report.json",
+    };
     let root = super::current_project_root();
-    let project = app_services().project;
+    let services = app_services();
+    let project = services.project;
     spawn(async move {
         let dialog = SaveDialog::new()
-            .file_name("inspection-report.json")
+            .file_name(name)
             .directory(root.clone())
             .title(nsh_core::t!("inspection.export"));
         match pick_save_path(dialog).await {
             Ok(Some(file)) => crate::plugins::background_task(
                 move |_| {
-                    let json = serialize(&root, &rows)?;
+                    let text = match format {
+                        Some(format) => services
+                            .lsp
+                            .export_lint(&root, &rows, format)
+                            .map_err(|e| e.to_string())?,
+                        None => serialize(&root, &rows)?,
+                    };
                     project
-                        .write_project_file(&file, &json)
+                        .write_project_file(&file, &text)
                         .map_err(|e| e.to_string())?;
                     Ok(file)
                 },
@@ -517,7 +537,14 @@ mod tests {
             .child(text(|| {
                 state().with(|s| format!("Active {}", s.active_file_index.unwrap()))
             }))
-            .child(crate::panels::problems_panel())
+            .child(when(
+                || store::active_bottom_tab() != BottomTab::CodeLinter,
+                crate::panels::problems_panel,
+            ))
+            .child(when(
+                || store::active_bottom_tab() == BottomTab::CodeLinter,
+                crate::panels::problems::linter::panel,
+            ))
     }
 
     #[test]
@@ -547,6 +574,7 @@ mod tests {
         ui.wait_for("Avoid var")?;
         ui.press("id:inspection.fix_project")?;
         ui.wait_for("Buffers xyz xyz")?;
+        ui.wait_for("id:inspection.undo")?;
         ui.press("id:inspection.undo")?;
         ui.wait_for("Buffers abc abc")
     }
@@ -597,6 +625,36 @@ mod tests {
         ui.press("id:inspection.cancel_cleanup")?;
         ui.press("id:inspection.clear")?;
         ui.wait_for("Unused resource · string.old_label")
+    }
+
+    #[test]
+    fn code_linter_search_description_and_jump_are_read_only() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Inspector),
+            ..original
+        });
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            Screen,
+        >()))
+        .unwrap();
+        ui.wait_for("Buffers abc abc")?;
+        ui.press("id:inspection.linter")?;
+        ui.wait_for("Defect Description")?;
+        ui.wait_for("Avoid var")?;
+        ui.type_text("id:linter.search", "use a key")?;
+        ui.wait_for_gone("Avoid var", Duration::from_secs(2))?;
+        ui.press("id:inspection.case")?;
+        ui.wait_for("No problems match the filters")?;
+        ui.press("id:linter.clear")?;
+        ui.wait_for("Avoid var")?;
+        ui.wait_for("@arkui/foreach-key")?;
+        ui.press("@arkui/foreach-key")?;
+        ui.wait_for("Active 1")?;
+        ui.wait_for("Use a key")?;
+        ui.wait_for("next.ets:1:1")?;
+        ui.wait_for("Buffers abc abc")
     }
 
     #[test]

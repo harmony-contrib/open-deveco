@@ -630,7 +630,7 @@ fn code_linter_schema() -> &'static Value {
         "properties": {
             "files": {"type": "array", "items": {"type": "string"}, "description": "File glob patterns to lint."},
             "ignore": {"type": "array", "items": {"type": "string"}, "description": "File glob patterns to ignore."},
-            "ruleSet": {"type": "array", "items": {"type": "string", "enum": ["recommended","strict","performance","security","plugin:@arkts/recommended","plugin:@arkts/all","plugin:@arkts/strict","plugin:@typescript-eslint/strict","plugin:@typescript-eslint/recommended", "plugin:@performance/recommended", "plugin:@security/recommended", "plugin:@typescript-eslint/all", "plugin:@performance/all", "plugin:@security/all"]}, "description": "Preset rule sets."},
+            "ruleSet": {"type": "array", "items": {"type": "string", "pattern": "^(recommended|strict|performance|security|correctness|cross-device-app-dev|hw-stylistic|cppaudit|plugin:@(arkts|typescript-eslint|correctness|performance|security|cross-device-app-dev|hw-stylistic|cppaudit|compatibility|previewer|private)/[a-zA-Z0-9_.-]+)$"}, "description": "Preset rule sets."},
             "formatter": {"type":"object","properties":{"indentWidth":{"type":"integer","minimum":1},"quoteStyle":{"enum":["single","double"]},"trailingComma":{"enum":["all","es5","none"]},"semi":{"type":"boolean"},"lineWidth":{"type":"integer","minimum":1}}},
             "rules": {"type": "object", "additionalProperties": {"type": ["string", "array", "integer", "boolean"]}, "description": "Per-rule severity overrides."}
         }

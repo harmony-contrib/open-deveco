@@ -1,4 +1,5 @@
 //! File and project diagnostics use the same filter and navigation controls.
+pub(crate) mod linter;
 use crate::{
     controls::{
         icon_button, lucide_icon, primary_button, secondary_button, semantic_icon, text_field,
@@ -122,6 +123,16 @@ fn toolbar(filter: Signal<Filter>) -> View {
                 .child(scope(false, "inspection.current"))
                 .child(scope(true, "inspection.project"))
                 .child(
+                    icon_button(
+                        Lucide::CodeXml,
+                        tr("inspection.linter"),
+                        || false,
+                        inspection::linter::full,
+                    )
+                    .tooltip(nsh_base::tooltip().child(text(tr("inspection.linter"))))
+                    .test_id("inspection.linter"),
+                )
+                .child(
                     crate::controls::command_button(
                         Lucide::Play,
                         "inspection.inspect",
@@ -241,7 +252,7 @@ fn toolbar(filter: Signal<Filter>) -> View {
         )
 }
 
-fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
+fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl IntoElement {
     let (icon, sev) = diagnostic_icon(d.severity);
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
@@ -249,7 +260,7 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
     let message = d.message.clone();
     let code = d.code.clone().unwrap_or_default();
     let mut line_view = row().w_full();
-    if let Some(entry) = inspection::unused_entry(d) {
+    if !inspect && let Some(entry) = inspection::unused_entry(d) {
         line_view = line_view.child(
             icon_button(
                 Lucide::Trash,
@@ -260,10 +271,12 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
             .disabled(|| report().with(|s| s.busy || s.cleaning))
             .test_id("inspection.remove_unused"),
         );
-    } else if matches!(
-        code.as_str(),
-        "ohos-permission-reason" | "ohos-permission-scene"
-    ) && let Some(range) = d.range
+    } else if !inspect
+        && matches!(
+            code.as_str(),
+            "ohos-permission-reason" | "ohos-permission-scene"
+        )
+        && let Some(range) = d.range
     {
         let path = file.clone();
         line_view = line_view.child(
@@ -295,7 +308,15 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
                 .gap_2()
                 .test_id("inspection.problem")
                 .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || store::open_diagnostic_location(file.clone(), line, col))
+                .on_press({
+                    let selected = inspect.then(|| diagnostic.clone());
+                    move || {
+                        if let Some(d) = &selected {
+                            inspection::linter::results().update(|s| s.selected = Some(d.clone()));
+                        }
+                        store::open_diagnostic_location(file.clone(), line, col)
+                    }
+                })
                 .child(
                     view()
                         .accessible(true)
@@ -324,7 +345,7 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
                 )
                 .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}")))),
         )
-        .child(
+        .child((!inspect).then(|| {
             icon_button(
                 Lucide::Sparkles,
                 tr("ai.fix"),
@@ -338,8 +359,8 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
                     store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(diagnostic.clone()));
                 },
             )
-            .test_id("assistant-fix-problem"),
-        )
+            .test_id("assistant-fix-problem")
+        }))
 }
 
 fn file_header(
@@ -349,6 +370,7 @@ fn file_header(
     filter: Signal<Filter>,
     rows: crate::controls::rows::Rows,
     rank: usize,
+    editable: bool,
 ) -> View {
     let root = store::current_project_root();
     let name = path
@@ -410,7 +432,7 @@ fn file_header(
                 .text_color(|| theme().muted_foreground),
         ),
     );
-    if inspection::fixable(&path) {
+    if editable && inspection::fixable(&path) {
         header = header.child(
             icon_button(
                 Lucide::Wrench,
@@ -476,13 +498,14 @@ fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
             filter,
             rows,
             rank,
+            true,
         ));
         rank += 1;
         if !closed {
             for item in items {
                 let at = rank;
                 rank += 1;
-                content = content.child(issue(item, rows.leaf(move || at, 1)));
+                content = content.child(issue(item, rows.leaf(move || at, 1), false));
             }
         }
     }

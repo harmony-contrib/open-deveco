@@ -143,6 +143,30 @@ pub trait LspService: Send + Sync {
     fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
         Err(crate::CoreError::NotImplemented("workspace inspection"))
     }
+    /// Inspect only the specified Git worktree snapshots, never unrelated files.
+    fn lint_changes(
+        &self,
+        _root: &Path,
+        _changes: &[crate::LintChange],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("incremental inspection"))
+    }
+    fn generate_lint_config(&self, _root: &Path) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented(
+            "generate code-linter.json5",
+        ))
+    }
+    fn export_lint(
+        &self,
+        _root: &Path,
+        _rows: &[Diagnostic],
+        _format: crate::LintFormat,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("export inspection"))
+    }
+    fn import_sarif(&self, _root: &Path, _text: &str) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("read SARIF"))
+    }
     /// Non-overlapping fixes against exactly this buffer, in UTF-16 source order.
     fn fix_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::TextEdit>> {
         Err(crate::CoreError::NotImplemented("document fixes"))
@@ -733,6 +757,10 @@ pub trait ProjectService: Send + Sync {
         _request: &crate::plugin::vcs::Request,
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
+    }
+    /// Net worktree changes relative to HEAD, including new untracked source files.
+    fn git_lint_changes(&self, _root: &Path) -> CoreResult<Vec<crate::LintChange>> {
+        Err(crate::CoreError::NotImplemented("Git inspection scope"))
     }
     /// Compare an editor snapshot (including unsaved edits) to HEAD.
     fn git_line_changes(
