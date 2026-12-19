@@ -36,13 +36,8 @@ fn source(project: &Project, req: &PreviewRequest) -> io::Result<(String, Inputs
         .ok_or_else(|| invalid("not a Stage page"))?;
     let entry = req.entry_file.canonicalize()?;
     let relative = entry.strip_prefix(&project.root).map_err(invalid)?;
-    let cache = project
-        .module
-        .join(".preview")
-        .join(&stage.product)
-        .join("cache")
-        .join(&stage.target)
-        .join(format!("{}@PreviewArkTS/esmodule/debug", stage.target))
+    let cache = stage
+        .cache(&project.module)
         .join(relative)
         .with_extension("ts");
     if !cache.canonicalize()?.starts_with(&project.module) || cache.metadata()?.len() > 1024 * 1024
@@ -90,6 +85,14 @@ fn source(project: &Project, req: &PreviewRequest) -> io::Result<(String, Inputs
     Ok((fs::read_to_string(cache)?, inputs))
 }
 
+pub(super) fn switches_fold(before: &PreviewDeviceProfile, after: &PreviewDeviceProfile) -> bool {
+    use open_deveco_core::PreviewDevice::{Folded, Unfolded};
+    matches!(
+        (before.device, after.device),
+        (Folded, Unfolded) | (Unfolded, Folded)
+    )
+}
+
 pub(super) fn settings(before: &PreviewDeviceProfile, after: &PreviewDeviceProfile) -> Vec<u8> {
     let mut out = vec![];
     if before.dark != after.dark {
@@ -104,6 +107,16 @@ pub(super) fn settings(before: &PreviewDeviceProfile, after: &PreviewDeviceProfi
             "Orientation",
             "set",
             json!({"Orientation":if after.landscape{"landscape"}else{"portrait"}}),
+        ));
+    }
+    if switches_fold(before, after) {
+        out.extend(command(
+            "FoldStatus", "set",
+            json!({
+                "FoldStatus": if after.device == open_deveco_core::PreviewDevice::Folded { "fold" } else { "unfold" },
+                "width": after.width,
+                "height": after.height
+            }),
         ));
     }
     if before.locale != after.locale {
@@ -261,6 +274,25 @@ pub(super) async fn patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fold_command_carries_the_new_physical_viewport() {
+        use open_deveco_core::PreviewDevice::{Folded, Unfolded};
+        let folded = PreviewDeviceProfile::new(Folded);
+        let unfolded = PreviewDeviceProfile::new(Unfolded);
+        for (before, after, state) in [(&folded, &unfolded, "unfold"), (&unfolded, &folded, "fold")]
+        {
+            let message = settings(before, after);
+            let payload: Value =
+                serde_json::from_slice(message.strip_suffix(&[0]).unwrap()).unwrap();
+            assert_eq!(payload["command"], "FoldStatus");
+            assert_eq!(
+                payload["args"],
+                json!({"FoldStatus":state,"width":after.width,"height":after.height})
+            );
+        }
+        assert!(!switches_fold(&PreviewDeviceProfile::default(), &folded));
+    }
+
     #[test]
     fn dynamic_properties_never_change_screen_density() {
         let from = PreviewDeviceProfile::default();

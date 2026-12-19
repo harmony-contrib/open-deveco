@@ -4,6 +4,7 @@ use crate::{project::Project, protocol::invalid};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -34,12 +35,13 @@ fn config(module: &Path) -> io::Result<(PathBuf, String, Value)> {
     }
     Ok((path, text, data))
 }
-pub(super) fn check(p: &Project) -> io::Result<Vec<String>> {
+type Mocks = BTreeMap<String, String>;
+pub(super) fn check(p: &Project) -> io::Result<Mocks> {
     if p.lite() {
-        return Ok(vec![]);
+        return Ok(Mocks::new());
     }
     let (_, _, data) = config(&p.module)?;
-    let mut result = vec![];
+    let mut result = Mocks::new();
     for (name, entry) in data.as_object().unwrap() {
         let path = entry["source"]
             .as_str()
@@ -49,26 +51,138 @@ pub(super) fn check(p: &Project) -> io::Result<Vec<String>> {
         if !file.is_file() {
             return Err(invalid(format!("missing mock: {}", file.display())));
         }
-        result.push(name.clone());
+        result.insert(name.clone(), path.into());
     }
     Ok(result)
 }
-pub(super) fn verify(project: &Project, mocks: &[String]) -> io::Result<()> {
+pub(super) fn verify(project: &Project, mocks: &Mocks) -> io::Result<()> {
     let Some(stage) = &project.stage else {
         return Ok(());
     };
     let path = stage.res.join("mock-config.json");
-    let map: Value = serde_json::from_slice(
+    inside(&project.module, &path)?;
+    let mut map: Value = serde_json::from_slice(
         &fs::read(&path).map_err(|e| invalid(format!("{}: {e}", path.display())))?,
     )
     .map_err(invalid)?;
+    if mocks.keys().any(|k| k.starts_with("@kit.")) {
+        let original = map.clone();
+        let bindings = map
+            .as_object_mut()
+            .ok_or_else(|| invalid("invalid SDK mock map"))?;
+        let compiled = stage.cache(&project.module).join(
+            project
+                .module
+                .strip_prefix(&project.root)
+                .map_err(invalid)?,
+        );
+        inside(&project.module, &compiled)?;
+        for (name, source) in kit_bindings(&project.module, &compiled, mocks)? {
+            let resource = format!("@bundle:{}/{}/{}", stage.bundle, project.name, source);
+            bindings
+                .entry(name)
+                .or_insert_with(|| json!({"source":resource}));
+        }
+        if map != original {
+            // Only replace the generated runtime copy. Keep the source map
+            // and compiler's incremental cache intact.
+            replace_file(&path, &serde_json::to_string(&map).map_err(invalid)?)?;
+        }
+    }
     if map.as_object().is_none_or(|o| o.is_empty()) {
         return Err(invalid(format!(
             "no mock bindings emitted for {}",
-            mocks.join(", ")
+            mocks.keys().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
     Ok(())
+}
+
+fn import_pattern() -> Regex {
+    // Consume comments and template literals first, so example imports
+    // inside them never create files. A library can have several imports.
+    Regex::new(
+        r#"(?ms)//[^\n]*|/\*.*?\*/|\x60(?:\\.|[^\x60\\])*\x60|^[ \t]*import\s+([\w\s{},*]+?)\s+from\s+['"]([@\w:./-]+)['"]"#,
+    ).unwrap()
+}
+
+fn imports<'a>(re: &Regex, text: &'a str) -> BTreeMap<&'a str, &'a str> {
+    let mut bindings = BTreeMap::new();
+    for m in re.captures_iter(text) {
+        if let (Some(clause), Some(name)) = (m.get(1), m.get(2)) {
+            for item in clause.as_str().split(',') {
+                let binding = item.trim().trim_matches(['{', '}']).trim();
+                if !binding.starts_with("type ")
+                    && let Some(local) = binding.split_whitespace().last()
+                {
+                    bindings.insert(local, name.as_str());
+                }
+            }
+        }
+    }
+    bindings
+}
+
+// The SDK expands a Kit facade into the actual runtime modules. Match
+// imported local names before/after that lowering, including aliases, so
+// no API catalog or platform-specific package list is needed in the IDE.
+fn kit_bindings(module: &Path, compiled: &Path, mocks: &Mocks) -> io::Result<Mocks> {
+    let mut bindings = Mocks::new();
+    let re = import_pattern();
+    let pages = compiled.join("src/main/ets");
+    inside(module, &pages)?;
+    if !pages.try_exists()? {
+        return Ok(bindings);
+    }
+    for file in walkdir::WalkDir::new(pages) {
+        let file = file.map_err(invalid)?;
+        if !file.file_type().is_file() || file.path().extension().is_none_or(|ext| ext != "ts") {
+            continue;
+        }
+        let source = module.join(file.path().strip_prefix(compiled).map_err(invalid)?);
+        let ark = source.with_extension("ets");
+        let source = if ark.try_exists()? { ark } else { source };
+        inside(module, &source)?;
+        if !source.is_file() {
+            continue;
+        }
+        let page = fs::read_to_string(source)?;
+        if !page.contains("@kit.") {
+            continue;
+        }
+        let generated = fs::read_to_string(file.path())?;
+        let runtime = imports(&re, &generated);
+        for (local, kit) in imports(&re, &page) {
+            if !kit.starts_with("@kit.") {
+                continue;
+            }
+            let (Some(mock), Some(&key)) = (mocks.get(kit), runtime.get(local)) else {
+                continue;
+            };
+            if !key.starts_with("@ohos:")
+                && !key.starts_with("@hms:")
+                && !key.starts_with("@native:")
+            {
+                continue;
+            }
+            let target = Path::new(mock).with_extension("");
+            let target = target
+                .components()
+                .filter_map(|item| match item {
+                    Component::Normal(value) => value.to_str(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            if bindings
+                .insert(key.into(), target.clone())
+                .is_some_and(|old| old != target)
+            {
+                return Err(invalid(format!("ambiguous Kit mock for {key}")));
+            }
+        }
+    }
+    Ok(bindings)
 }
 
 fn stub(module: &Path, library: &str, clauses: &[&str], source: &str) -> String {
@@ -139,6 +253,18 @@ fn write_new(file: &Path, content: &str) -> io::Result<()> {
     }
     Ok(())
 }
+fn replace_file(path: &Path, data: &str) -> io::Result<()> {
+    let temp = path.with_file_name(format!(".ode-{:x}.tmp", getrandom::u64().map_err(invalid)?));
+    write_new(&temp, data)?;
+    if let Err(err) = fs::rename(&temp, path) {
+        if let Err(cleanup) = fs::remove_file(temp) {
+            log::warn!("Mock cleanup: {cleanup}");
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
     let root = root.canonicalize()?;
     let entry = entry.canonicalize()?;
@@ -149,14 +275,14 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
         .ok_or_else(|| invalid("no Stage module for preview"))?;
     let (path, text, current) = config(module)?;
     let source = fs::read_to_string(&entry)?;
-    // Consume comments and template literals first, so example imports
-    // inside them never create files. A library can have several imports.
-    let imports = Regex::new(
-        r#"(?ms)//[^\n]*|/\*.*?\*/|\x60(?:\\.|[^\x60\\])*\x60|^[ \t]*import\s+([\w\s{},*]+?)\s+from\s+['"](lib[\w.-]+\.so)['"]"#,
-    ).unwrap();
+    let imports = import_pattern();
+    let native = Regex::new(r"^lib[\w.-]+\.so$").unwrap();
     let mut libraries = std::collections::BTreeMap::new();
     for m in imports.captures_iter(&source) {
         if let (Some(clause), Some(name)) = (m.get(1), m.get(2)) {
+            if !native.is_match(name.as_str()) {
+                continue;
+            }
             libraries
                 .entry(name.as_str())
                 .or_insert_with(Vec::new)
@@ -197,11 +323,7 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
         if fs::read_to_string(&path)? != text {
             return Err(invalid("mock configuration changed"));
         }
-        let temp =
-            path.with_file_name(format!(".ode-{:x}.tmp", getrandom::u64().map_err(invalid)?));
-        write_new(&temp, &data)?;
-        created.push(temp.clone());
-        fs::rename(temp, &path)
+        replace_file(&path, &data)
     })();
     if let Err(e) = result {
         for file in created {
@@ -217,6 +339,26 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kit_aliases_bind_only_modules_imported_by_the_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path();
+        let compiled = module.join(".preview/compiled/entry");
+        for dir in [module.to_owned(), compiled.clone()] {
+            fs::create_dir_all(dir.join("src/main/ets")).unwrap();
+        }
+        fs::write(module.join("src/main/ets/Page.ets"), "import { deviceInfo as info,\n battery } from '@kit.BasicServicesKit'\nimport other from '@ohos.other'").unwrap();
+        fs::write(compiled.join("src/main/ets/Page.ts"), "import info from '@ohos:deviceInfo';\nimport battery from '@ohos:battery';\nimport other from '@ohos:other';").unwrap();
+        let mocks = Mocks::from([(
+            "@kit.BasicServicesKit".into(),
+            "./src/mock/kit.mock.ets".into(),
+        )]);
+        let result = kit_bindings(module, &compiled, &mocks).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result["@ohos:deviceInfo"], "src/mock/kit.mock");
+        assert_eq!(result["@ohos:battery"], "src/mock/kit.mock");
+    }
+
     #[test]
     fn native_stubs_preserve_existing_user_mocks_and_comments() {
         let tmp = tempfile::tempdir().unwrap();

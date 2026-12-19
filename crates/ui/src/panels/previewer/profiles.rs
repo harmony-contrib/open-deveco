@@ -14,8 +14,8 @@ pub(super) fn grid(panel: Panel, width: Signal<f32>, height: Signal<f32>) -> imp
             move || (width.get() / cols as f32).max(if count == 1 { 1. } else { 168. });
         effect(move || {
             cell.set((height.get() / rows as f32).max(if count == 1 { 1. } else { 200. }));
-            for i in 0..count {
-                panel.views[i].available.set(cell_width());
+            for viewport in panel.views.iter().take(count) {
+                viewport.available.set(cell_width());
             }
         });
         let mut list = view().flex_col().w(move || px(cell_width() * cols as f32));
@@ -216,7 +216,26 @@ fn select(panel: Panel, item: &PreviewPreset) {
     if index >= panel.views.len() {
         return;
     }
-    assign(panel.slot(index), item);
+    let mut selected = item.clone();
+    if index == 0 && item.id.is_empty() {
+        let old = current(panel);
+        use PreviewDevice::{Folded, Unfolded};
+        if old.id.is_empty()
+            && matches!(
+                (old.profile.device, item.profile.device),
+                (Folded, Unfolded) | (Unfolded, Folded)
+            )
+        {
+            selected.profile.font_scale = old.profile.font_scale;
+            selected.profile.dark = old.profile.dark;
+            selected.profile.locale = old.profile.locale;
+            if old.profile.landscape {
+                std::mem::swap(&mut selected.profile.width, &mut selected.profile.height);
+                selected.profile.landscape = true;
+            }
+        }
+    }
+    assign(panel.slot(index), &selected);
     if index > 0 {
         panel.slot(index).clear();
     }

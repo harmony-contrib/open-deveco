@@ -13,7 +13,7 @@ pub(super) struct Project {
     pub root: PathBuf,
     pub engine: PathBuf,
     pub(super) module: PathBuf,
-    name: String,
+    pub(super) name: String,
     route: String,
     js: PathBuf,
     pub(super) stage: Option<Stage>,
@@ -22,12 +22,23 @@ pub(super) struct Project {
 #[derive(Debug)]
 pub(super) struct Stage {
     pub(super) card: bool,
-    bundle: String,
+    pub(super) bundle: String,
     pub(super) res: PathBuf,
     loader: PathBuf,
     pages: String,
     pub(super) target: String,
     pub(super) product: String,
+}
+
+impl Stage {
+    pub(super) fn cache(&self, module: &Path) -> PathBuf {
+        module
+            .join(".preview")
+            .join(&self.product)
+            .join("cache")
+            .join(&self.target)
+            .join(format!("{}@PreviewArkTS/esmodule/debug", self.target))
+    }
 }
 
 fn read_config(path: &Path) -> io::Result<Value> {

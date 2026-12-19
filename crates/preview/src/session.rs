@@ -187,7 +187,10 @@ impl Session {
         } else {
             (before.width, before.height) == (after.height, after.width)
         };
-        if !same_size || before.dpi != after.dpi || before.device != after.device {
+        if before.dpi != after.dpi
+            || ((!same_size || before.device != after.device)
+                && !quick::switches_fold(before, after))
+        {
             return false;
         }
         drop(old);
@@ -769,7 +772,7 @@ async fn communicate(
                     }
                 } else if reply["result"] == false || reply["result"] == "Unsupported command" {
                     let desc = format!("Previewer rejected {}", reply["command"]);
-                    if matches!(reply["command"].as_str(), Some("ColorMode" | "Orientation" | "Language")) && !lite {
+                    if matches!(reply["command"].as_str(), Some("ColorMode" | "Orientation" | "Language" | "FoldStatus")) && !lite {
                         job.output.log(desc);
                         return Ok(());
                     }
