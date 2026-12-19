@@ -11,7 +11,8 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、处理 `--headless` 检测并启动 `platform::run_app` |
+| [../crates/desktop/src/main.rs](../crates/desktop/src/main.rs) | 装配 `AppServices`、初始化文件日志、安装 panic hook、处理 `--headless` 检测并启动 `platform::run_app` |
+| [../crates/desktop/src/maintenance.rs](../crates/desktop/src/maintenance.rs) | `AppMaintenanceService` 实现：GitHub Releases 更新检查（Stable/Preview）、诊断包导出、崩溃报告、插件诊断与内存占用 |
 | [../crates/desktop/nsh.json](../crates/desktop/nsh.json) | NSH 应用打包清单（`id: "com.opendeveco.desktop"`、`appearance: "system"` 跟随系统明暗偏好，按平台声明 `icon` 资源映射） |
 
 ---
@@ -23,7 +24,7 @@
    - 创建 `DeviceManager` 并立即注入 SQLite 中已保存的 `ToolchainSettings`。通过 `DapManager::with_device` 将同一设备服务交给调试模块，用于附加进程和管理端口转发。桌面窗口退出时，先通过 `shutdown_device_sessions` 释放设备调试会话，再关闭托管的模拟器。
    - 实例化其余模块（包括 `ArkPreviewService`、`ArkProfilerService`、`LspManager`、`BuildRunner`、`DapManager`、`PtyTerminalManager` 及 `CangjieManager` / `RustOhosManager` / `CppNdkManager`）并打包为 `AppServices`。
    - [HypiumRunner](module-test.md) 与工作区共享构建、设备和调试服务，负责调度本地与设备测试。
-2. `--headless` 模式：输出插件启用与安装数量、13 个服务后端名称（`lsp`, `project`, `tests`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）后直接退出，供无图形环境冒烟检查。
+2. `--headless` 模式：输出插件启用与安装数量、13 个服务后端名称（`lsp`, `project`, `tests`, `build`, `device`, `dap`, `preview`, `profiler`, `terminal`, `log`, `cj`, `rs`, `cpp`）以及维护服务名称后直接退出，供无图形环境冒烟检查。
 3. **NSH 应用图标机制**：
    - 应用安装/桌面启动/任务栏与 Dock 图标统一在 [../crates/desktop/nsh.json](../crates/desktop/nsh.json) 的 `"icon"` 字段声明（覆盖 `macos`、`windows`、`linux`、`ios`、`web` 以及 `android` / `harmonyos` 分层图标，全部指向 `assets/app-icon*.png` 1024×1024 资源），由 `nsh run` / `nsh package` 按目标平台自动生成 `.icns`、Win32 `.ico` / 嵌入资源、Linux `.desktop` 与各移动端图标资产，不再手工维护 PowerShell 脚本、`crates/desktop/build.rs` 或手写 `.desktop` 安装逻辑。
    - 欢迎页（36 px）与工作区顶栏（18 px）共用 [`controls::app_icon`](../crates/ui/src/controls.rs)，通过 `APP_ICON_SVG` 渲染与桌面图标同款的双色圆环和代码括号。[应用内 SVG](../assets/icon.svg) 省略阴影与 `<filter>`，保留小尺寸下的笔画清晰度。
@@ -86,3 +87,15 @@ python3 scripts/release/package.py
 ## 云开发适配器
 
 桌面宿主从 `OPEN_DEVECO_AGC_CLI` 读取用户配置的绝对可执行文件路径。仅使用可信的外部程序，配置后重新启动 IDE。未配置时仍可生成端云工程并在本机运行 Node.js。远程操作及凭据保管约定见[构建服务](module-build.md#agc-云服务适配器)。
+
+## 自身运维与更新
+
+`maintenance.rs` 实现 `core::AppMaintenanceService`，由 `crates/desktop` 注入并在 `AppServices.maintenance` 中提供：
+
+- **更新检查**：UI 启动时在 `auto_check` 开启的情况下经 `AppMaintenanceService` 发起一次异步检查（`--headless` 不启动窗口，因此不发起）；读取 `OPEN_DEVECO_UPDATE_URL`（默认 `harmony-contrib/open-deveco` 的 GitHub Releases），按 Stable/Preview 通道与语义化版本选择较新的正式或预发布版本，支持忽略某个版本。只提示并打开下载页，不替换二进制。离线错误静默记录日志。HTTP 代理取自 `IdePreferences.http_proxy`。
+- **诊断包导出**：通过 `open-deveco-log` 的 `export_bundle` 生成 ZIP，仅含 `manifest.json`（应用版本、操作系统、已启用插件清单）与经脱敏的日志文件；脱敏替换用户主目录与常见令牌字段，排除工程源码。导出文件经临时文件原子写入。
+- **崩溃报告**：启动时安装 panic hook，将脱敏后的崩溃信息写入日志目录 `crash-report.json`；下次启动读取该文件，由 UI 顶部提示异常退出，用户可跳转报告问题或关闭。
+- **插件诊断**：`PluginService::diagnostics()` 返回各插件的加载耗时、最近错误、超时与陷阱计数（计数随本次运行重置），宿主合并为 `PluginDiagnosticEntry`。
+- **内存提示**：Linux 读取 `/proc/self/status` 的 `VmRSS` 与 `/proc/meminfo`，其他平台返回 `None`；状态栏开关仅影响显示。
+
+维护设置保存在用户配置目录的 `maintenance.json`（自动检查、通道、忽略版本、内存显示）。

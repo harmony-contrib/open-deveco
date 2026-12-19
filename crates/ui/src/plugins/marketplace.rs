@@ -99,6 +99,7 @@ pub(super) fn start() {
 enum Page {
     Market,
     Installed,
+    Diagnostics,
     Repositories,
 }
 
@@ -169,6 +170,111 @@ fn options(page: Signal<Page>) -> impl IntoElement {
         .child(menu_action(tr("marketplace.disk"), settings::install))
 }
 
+fn diagnostics() -> impl IntoElement {
+    store::maintenance::refresh_diagnostics();
+    let entries = store::maintenance::plugin_diagnostics();
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .child(note(tr("maintenance.plugin_diagnostics_desc")))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(secondary_button(
+                    tr("maintenance.plugin_diagnostics_refresh"),
+                    || {
+                        store::maintenance::refresh_diagnostics();
+                    },
+                ))
+                .child(
+                    text(SharedString::from(format!(
+                        "{} {}",
+                        nsh_core::t!("maintenance.plugin_diagnostics_count"),
+                        entries.len()
+                    )))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(dynamic(move || {
+            let list = store::maintenance::plugin_diagnostics();
+            if list.is_empty() {
+                return vec![note(tr("maintenance.plugin_diagnostics_empty")).into_element()];
+            }
+            list.into_iter()
+                .map(|entry| {
+                    let latency = entry
+                        .load_ms
+                        .map(|ms| format!("{ms} ms"))
+                        .unwrap_or_else(|| "—".to_owned());
+                    let mut card = view()
+                        .w_full()
+                        .min_w(px(0.))
+                        .p_3()
+                        .rounded(|| theme().radius)
+                        .bg(|| theme().card)
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(heading(SharedString::from(entry.name.clone())))
+                                .child(note(SharedString::from(entry.version.clone())))
+                                .child(note(SharedString::from(entry.id.clone())))
+                                .child(view().flex_1())
+                                .child(note(SharedString::from(if entry.enabled {
+                                    nsh_core::t!("plugins.enabled")
+                                } else {
+                                    nsh_core::t!("plugins.disabled")
+                                }))),
+                        )
+                        .child(note(SharedString::from(format!(
+                            "{} {latency} · {} {} · {} {}",
+                            nsh_core::t!("maintenance.plugin_load"),
+                            nsh_core::t!("maintenance.plugin_timeouts"),
+                            entry.timeouts,
+                            nsh_core::t!("maintenance.plugin_traps"),
+                            entry.traps
+                        ))));
+                    if let Some(error) = &entry.last_error {
+                        card = card.child(
+                            text(SharedString::from(error.clone()))
+                                .text_size(px(12.))
+                                .text_color(|| theme().destructive),
+                        );
+                    }
+                    let id = entry.id.clone();
+                    let enabled = entry.enabled;
+                    card = card.child(
+                        view().flex_row().gap_2().child(
+                            secondary_button(
+                                tr(if enabled {
+                                    "maintenance.plugin_disable"
+                                } else {
+                                    "maintenance.plugin_enable"
+                                }),
+                                move || {
+                                    let id = id.clone();
+                                    mutate(move |host| host.set_enabled(&id, !enabled));
+                                },
+                            )
+                            .disabled(busy),
+                        ),
+                    );
+                    card.into_element()
+                })
+                .collect::<Vec<_>>()
+        }))
+}
+
 pub(super) fn tabs() -> impl IntoElement {
     let initial = service().marketplace_settings();
     let use_market = !initial.offline && !initial.sources.is_empty();
@@ -199,6 +305,11 @@ pub(super) fn tabs() -> impl IntoElement {
                 .child(view().flex_1().child(heading(tr("plugins.title"))))
                 .child(tab(page, Page::Market, "marketplace.title"))
                 .child(tab(page, Page::Installed, "marketplace.installed"))
+                .child(tab(
+                    page,
+                    Page::Diagnostics,
+                    "maintenance.plugin_diagnostics",
+                ))
                 .child(view().flex_1().justify_end().child(options(page))),
         )
         .child(settings::operation_status())
@@ -235,6 +346,16 @@ pub(super) fn tabs() -> impl IntoElement {
                         }))
                         .child(settings::installed()),
                 )
+            },
+        ))
+        .child(when(
+            move || page.get() == Page::Diagnostics,
+            || {
+                scroll()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(diagnostics())
             },
         ))
         .child(when(

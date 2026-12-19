@@ -33,6 +33,9 @@ open-deveco-plugin.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+tempfile.workspace = true
+semver.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

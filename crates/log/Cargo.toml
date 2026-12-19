@@ -8,3 +8,6 @@ license.workspace = true
 open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+tempfile.workspace = true

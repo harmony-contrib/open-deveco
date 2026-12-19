@@ -514,6 +514,7 @@ mod tests {
             cj: stub.cj.clone(),
             rs: stub.rs.clone(),
             cpp: stub.cpp.clone(),
+            maintenance: Arc::new(open_deveco_core::NoMaintenance),
         });
         restore
     }
@@ -630,6 +631,7 @@ mod tests {
             cj: stub.cj.clone(),
             rs: stub.rs.clone(),
             cpp: stub.cpp.clone(),
+            maintenance: Arc::new(open_deveco_core::NoMaintenance),
         });
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<SaveHarness>());
         config.viewport = Size::new(Points(900.0), Points(560.0));

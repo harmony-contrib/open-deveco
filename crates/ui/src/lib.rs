@@ -121,6 +121,15 @@ pub fn embedded_app(
 fn root_content() -> impl IntoElement {
     store::discover_devices(services::app_services().device, false);
     store::emulator::refresh(false);
+    store::maintenance::load();
+    store::maintenance::auto_check_once();
+    if let Some(crash) = store::maintenance::crash_report() {
+        log::warn!(
+            "Previous run ended unexpectedly at {}: {}",
+            crash.timestamp,
+            crash.message
+        );
+    }
     let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
     app_menu::install();
     shell()
@@ -152,6 +161,7 @@ fn shell() -> impl IntoElement {
                 move || store::current_screen() == AppScreen::Workspace,
                 workspace::workspace_shell,
             ))
+            .child(crash_banner())
             .child(projects::open_prompt())
             .child(welcome::recent::dialog())
             .child(welcome::samples::window())
@@ -181,6 +191,64 @@ fn shell() -> impl IntoElement {
             .child(plugins::vcs::merge::window())
             .child(plugins::plugin_window())
             .child(notices::stack()),
+    )
+}
+
+fn crash_banner() -> impl IntoElement {
+    when(
+        || store::maintenance::crash_report().is_some(),
+        || {
+            let report = store::maintenance::crash_report().expect("crash report present");
+            view()
+                .test_id("crash-banner")
+                .absolute()
+                .top(px(40.))
+                .left(px(12.))
+                .right(px(12.))
+                .z_index(260)
+                .p_3()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .rounded(|| theme().radius)
+                .bg(|| theme().card)
+                .border_1()
+                .border_color(|| crate::theme::WARNING)
+                .child(
+                    text(crate::i18n::tr("maintenance.crash_title"))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text(move || {
+                        SharedString::from(format!(
+                            "{} ({} · {})",
+                            report.message, report.os, report.app_version
+                        ))
+                    })
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+                )
+                .child(crate::controls::secondary_button(
+                    crate::i18n::tr("maintenance.report_issue"),
+                    || {
+                        let crash = store::maintenance::crash_report();
+                        let url = store::maintenance::report_issue_url(crash.as_ref());
+                        drop(nsh_core::element::open_url(url));
+                    },
+                ))
+                .child(crate::controls::secondary_button(
+                    crate::i18n::tr("maintenance.open_logs"),
+                    store::maintenance::open_log_dir,
+                ))
+                .child(crate::controls::secondary_button(
+                    crate::i18n::tr("maintenance.crash_dismiss"),
+                    store::maintenance::dismiss_crash,
+                ))
+        },
     )
 }
 

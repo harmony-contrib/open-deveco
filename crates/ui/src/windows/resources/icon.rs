@@ -602,6 +602,7 @@ mod headless_tests {
             cj: stub.cj.clone(),
             rs: stub.rs.clone(),
             cpp: stub.cpp.clone(),
+            maintenance: Arc::new(open_deveco_core::NoMaintenance),
         });
 
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());

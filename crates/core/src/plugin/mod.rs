@@ -37,3 +37,14 @@ pub use protocol::{
     SCHEMA_VERSION, Setting, Theme,
 };
 pub use service::{NoPlugins, PluginService};
+
+/// Runtime health of one plugin for diagnostics UI. Counters reset with the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PluginDiagnostic {
+    pub id: String,
+    pub load_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub timeouts: u64,
+    pub traps: u64,
+}

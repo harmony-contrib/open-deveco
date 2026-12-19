@@ -6,12 +6,17 @@
 //! - 支持按天分文件与单文件大小上限自动轮转；
 //! - 提供与标准 `log` crate 对接的全局 Logger 适配器，便于后续接入各独立业务模块。
 
+mod bundle;
 mod config;
 mod file_logger;
 mod global;
 mod level;
 mod time;
 
+pub use bundle::{
+    crash_report_path, export_bundle, read_crash_report, recent_error_lines, sanitize_line,
+    write_crash_report,
+};
 pub use config::{LogConfig, default_log_dir};
 pub use file_logger::FileLogger;
 pub use global::{global_level, global_logger, init_global_logger, set_global_level};

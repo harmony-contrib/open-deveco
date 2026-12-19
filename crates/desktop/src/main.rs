@@ -5,6 +5,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod maintenance;
 mod plugins;
 mod tools;
 mod vcs;
@@ -58,6 +59,7 @@ fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapMana
             ..LogConfig::default()
         })
     })?;
+    maintenance::install_panic_hook(logger.log_dir().to_path_buf());
 
     Ok(assemble_workspace(project, logger))
 }
@@ -85,6 +87,13 @@ fn assemble_workspace(
         project.clone(),
         [cj.clone(), rs.clone(), cpp.clone()],
     );
+    let maintenance: Arc<dyn open_deveco_core::AppMaintenanceService> =
+        Arc::new(maintenance::MaintenanceService::new(
+            &open_deveco_core::AppPaths::discover().config_dir,
+            logger.log_dir(),
+            plugins.clone(),
+            project.clone(),
+        ));
     let sdk: Arc<dyn SdkService> = project.clone();
     let mut build = BuildRunner::new();
     if let Some(path) = std::env::var_os("OPEN_DEVECO_AGC_CLI").filter(|p| !p.is_empty()) {
@@ -127,6 +136,7 @@ fn assemble_workspace(
         cj,
         rs,
         cpp,
+        maintenance,
     };
     (services, dap)
 }
@@ -208,6 +218,7 @@ fn main() -> ExitCode {
                 println!("  cj       : {}", state.cj_backend);
                 println!("  rs       : {}", state.rs_backend);
                 println!("  cpp      : {}", state.cpp_backend);
+                println!("  maintenance: {}", services.maintenance.name());
                 ExitCode::SUCCESS
             }
             Err(err) => {

@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
 use api::{Catalog, Context, PluginService, Release, Request, Response};
 pub use lifecycle::{Lifecycle, LifecycleKind};
@@ -53,6 +54,15 @@ pub struct PluginHost {
     engine: OnceLock<Result<Runtime, String>>,
     lifecycle: OnceLock<lifecycle::Observer>,
     on_change: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    metrics: Mutex<BTreeMap<String, PluginMetrics>>,
+}
+
+#[derive(Default, Clone)]
+struct PluginMetrics {
+    load_ms: Option<u64>,
+    last_error: Option<String>,
+    timeouts: u64,
+    traps: u64,
 }
 
 impl PluginHost {
@@ -140,6 +150,7 @@ impl PluginHost {
             engine: OnceLock::new(),
             lifecycle: OnceLock::new(),
             on_change: OnceLock::new(),
+            metrics: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -359,7 +370,9 @@ impl PluginHost {
         snapshot: &'a Registry,
         id: &str,
     ) -> Result<&'a runtime::Compiled, String> {
-        snapshot.entries[id]
+        let fresh = snapshot.entries[id].compiled.get().is_none();
+        let started = Instant::now();
+        let result = snapshot.entries[id]
             .compiled
             .get_or_init(|| {
                 let digest = &snapshot.index.records[id].digest;
@@ -371,7 +384,46 @@ impl PluginHost {
                     .compile(package.component().ok_or("Missing plugin component")?)
             })
             .as_ref()
-            .map_err(Clone::clone)
+            .map_err(Clone::clone);
+        if fresh {
+            let elapsed = started.elapsed().as_millis() as u64;
+            let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = metrics.entry(id.to_owned()).or_default();
+            entry.load_ms = Some(elapsed);
+            if let Err(error) = &result {
+                entry.last_error = Some(error.clone());
+            }
+        }
+        result
+    }
+
+    fn record_failure(&self, id: &str, error: &str) {
+        let mut metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = metrics.entry(id.to_owned()).or_default();
+        let lower = error.to_ascii_lowercase();
+        if lower.contains("timed out") || lower.contains("timeout") {
+            entry.timeouts += 1;
+        }
+        if lower.contains("execution failed")
+            || lower.contains("trap")
+            || lower.contains("unreachable")
+        {
+            entry.traps += 1;
+        }
+        entry.last_error = Some(error.to_owned());
+    }
+
+    pub fn diagnostic_metrics(&self) -> BTreeMap<String, (Option<u64>, Option<String>, u64, u64)> {
+        let metrics = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        metrics
+            .iter()
+            .map(|(id, m)| {
+                (
+                    id.clone(),
+                    (m.load_ms, m.last_error.clone(), m.timeouts, m.traps),
+                )
+            })
+            .collect()
     }
 
     fn dispatch_from(
@@ -543,7 +595,13 @@ impl PluginHost {
         let api::storage::Reply {
             response: reply,
             storage,
-        } = self.invoke_component(&snapshot, &id, call)?;
+        } = match self.invoke_component(&snapshot, &id, call) {
+            Ok(value) => value,
+            Err(error) => {
+                self.record_failure(&id, &error);
+                return Err(error);
+            }
+        };
         if let Some(text) = source {
             annotations::check_reply(manifest, &text, &reply)?;
         }
@@ -825,5 +883,27 @@ impl PluginService for PluginHost {
 
     fn invoke(&self, request: Request) -> Result<Response, String> {
         self.dispatch_from(request, None)
+    }
+
+    fn diagnostics(&self) -> Vec<api::PluginDiagnostic> {
+        let catalog = self.snapshot().catalog.clone();
+        let metrics = self.diagnostic_metrics();
+        catalog
+            .plugins
+            .iter()
+            .map(|plugin| {
+                let (load_ms, last_error, timeouts, traps) = metrics
+                    .get(&plugin.id)
+                    .cloned()
+                    .unwrap_or((None, None, 0, 0));
+                api::PluginDiagnostic {
+                    id: plugin.id.clone(),
+                    load_ms,
+                    last_error: last_error.or_else(|| plugin.error.clone()),
+                    timeouts,
+                    traps,
+                }
+            })
+            .collect()
     }
 }

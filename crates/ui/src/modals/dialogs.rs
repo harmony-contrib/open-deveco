@@ -1508,6 +1508,7 @@ mod tests {
             cj: Arc::new(MockLang(LanguageId::Cangjie, "mock-cj")),
             rs: Arc::new(MockLang(LanguageId::Rust, "mock-rs")),
             cpp: Arc::new(MockLang(LanguageId::Cpp, "mock-cpp")),
+            maintenance: Arc::new(open_deveco_core::NoMaintenance),
         });
         RestoreServices(prev)
     }

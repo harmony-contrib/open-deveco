@@ -67,6 +67,7 @@ pub enum SettingsPage {
     Terminal,
     Network,
     Build,
+    Maintenance,
 }
 
 pub fn settings_page() -> SettingsPage {
@@ -76,6 +77,9 @@ pub fn settings_page() -> SettingsPage {
 pub fn select_settings_page(page: SettingsPage) {
     if !show_settings_modal() {
         pending().set(Pending::default());
+    }
+    if page == SettingsPage::Maintenance {
+        super::maintenance::load();
     }
     state().update(|s| {
         if !s.show_settings_modal {

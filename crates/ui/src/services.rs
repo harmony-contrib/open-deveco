@@ -405,5 +405,6 @@ fn fallback_services() -> AppServices {
         cj: Arc::new(FallbackLangStub(LanguageId::Cangjie, "fallback-cj")),
         rs: Arc::new(FallbackLangStub(LanguageId::Rust, "fallback-rs")),
         cpp: Arc::new(FallbackLangStub(LanguageId::Cpp, "fallback-cpp")),
+        maintenance: Arc::new(open_deveco_core::NoMaintenance),
     }
 }

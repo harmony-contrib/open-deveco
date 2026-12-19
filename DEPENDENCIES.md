@@ -37,6 +37,7 @@
 
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
+| **IDE 自身运维与诊断包** | 复用工作区 `zip` 9.9（MIT）、`ureq` 3（MIT 或 Apache-2.0）、`semver` 1（MIT OR Apache-2.0）、`tempfile` 3（MIT 或 Apache-2.0）与 `serde_json` 1 | crates.io | 更新检查按通道比较语义化版本；诊断包仅打包脱敏日志与 manifest（排除工程源码）；panic hook 写入崩溃报告 | 已集成（`crates/log`、`crates/desktop`、`crates/ui`、`crates/core`） |
 | **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单，解包已验证摘要的插件市场 ZIP | 关闭默认功能，构建和插件模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |

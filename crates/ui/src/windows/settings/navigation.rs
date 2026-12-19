@@ -7,9 +7,25 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 17] = [
-    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant, Git, Build,
-    Toolchains, Languages, Terminal, Tools, Mcp, Exposed,
+const PAGES: [SettingsPage; 18] = [
+    Appearance,
+    Network,
+    Logging,
+    Sdk,
+    Keymap,
+    Editor,
+    Font,
+    Plugins,
+    Assistant,
+    Git,
+    Build,
+    Toolchains,
+    Languages,
+    Terminal,
+    Tools,
+    Mcp,
+    Exposed,
+    Maintenance,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
@@ -31,6 +47,7 @@ fn label(page: SettingsPage) -> &'static str {
         Toolchains => "welcome.toolchain_title",
         Languages => "prefs.languages",
         Terminal => "prefs.terminal",
+        Maintenance => "maintenance.title",
     }
 }
 
@@ -70,6 +87,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
         Languages => "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++",
         Terminal => "terminal shell environment variables",
+        Maintenance => "maintenance update diagnostics crash bundle memory log",
     };
     tags.contains(q)
         || super::options::labels(page)

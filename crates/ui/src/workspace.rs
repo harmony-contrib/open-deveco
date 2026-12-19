@@ -557,10 +557,39 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             vec![
                 menu_action(tr("welcome.learn"), crate::welcome::show_learn).into_element(),
                 menu_action(tr("health.title"), crate::welcome::show_diagnostics).into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("maintenance.check_now"), || {
+                    store::maintenance::check_update(false)
+                })
+                .into_element(),
+                menu_action(
+                    tr("maintenance.open_logs"),
+                    store::maintenance::open_log_dir,
+                )
+                .into_element(),
+                menu_action(tr("maintenance.export_bundle"), export_diagnostic_bundle)
+                    .into_element(),
+                menu_action(tr("maintenance.report_issue"), || {
+                    let crash = store::maintenance::crash_report();
+                    let url = store::maintenance::report_issue_url(crash.as_ref());
+                    drop(nsh_core::element::open_url(url));
+                })
+                .into_element(),
                 crate::plugins::main_menu("menu.help"),
             ],
         ),
     ]
+}
+
+fn export_diagnostic_bundle() {
+    spawn(async move {
+        let dialog = nsh_core::file_dialog::SaveDialog::new()
+            .file_name("open-deveco-diagnostics.zip")
+            .title(crate::i18n::tr_string("maintenance.export_bundle")());
+        if let Ok(Some(path)) = pick_save_path(dialog).await {
+            store::maintenance::export_bundle(path);
+        }
+    });
 }
 
 fn main_menu(icon: Lucide) -> impl IntoElement {
@@ -2021,6 +2050,37 @@ fn status_items() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
+                .child(when(
+                    || store::maintenance::settings().show_memory,
+                    || {
+                        store::maintenance::poll_memory();
+                        view()
+                            .test_id("status-memory")
+                            .px_1()
+                            .h(px(22.))
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(nsh_base::tooltip().child(text(tr("maintenance.memory_desc"))))
+                            .child(
+                                text(|| {
+                                    store::maintenance::memory()
+                                        .map(|m| store::maintenance::format_bytes(m.rss_bytes))
+                                        .unwrap_or_default()
+                                })
+                                .text_size(px(11.5))
+                                .text_color(|| {
+                                    let high = store::maintenance::memory()
+                                        .is_some_and(|m| store::maintenance::memory_high(&m));
+                                    if high {
+                                        crate::theme::WARNING
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                            )
+                    },
+                ))
                 .child(
                     crate::controls::popup_menu()
                         .placement(Placement::Top)

@@ -1839,4 +1839,5 @@ pub struct AppServices {
     pub cj: Arc<dyn LanguageToolchainService>,
     pub rs: Arc<dyn LanguageToolchainService>,
     pub cpp: Arc<dyn LanguageToolchainService>,
+    pub maintenance: Arc<dyn crate::AppMaintenanceService>,
 }

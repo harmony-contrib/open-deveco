@@ -29,7 +29,15 @@ pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
 mod health;
 #[cfg(feature = "ide")]
+pub mod maintenance;
+#[cfg(feature = "ide")]
 pub mod model;
+#[cfg(feature = "ide")]
+pub use maintenance::{
+    AppMaintenanceService, AppUpdateInfo, BundlePlugin, CrashReport, DiagnosticBundle,
+    DiagnosticBundleRequest, MaintenanceSettings, MemoryUsage, NoMaintenance,
+    PluginDiagnosticEntry, UpdateChannel,
+};
 #[cfg(feature = "ide")]
 pub mod transfer;
 #[cfg(feature = "ide")]

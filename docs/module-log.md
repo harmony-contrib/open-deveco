@@ -10,12 +10,13 @@
 
 | 文件 | 职责 |
 | :--- | :--- |
-| [../crates/log/src/lib.rs](../crates/log/src/lib.rs) | 模块声明与公开项重导出（`FileLogger`、`LogConfig`、`LogLevel`、`parse_level`、`default_log_dir`、`init_global_logger`、`global_logger`、`set_global_level`、`global_level`）及原有集成测试 |
+| [../crates/log/src/lib.rs](../crates/log/src/lib.rs) | 模块声明与公开项重导出（`FileLogger`、`LogConfig`、`LogLevel`、`parse_level`、`default_log_dir`、`init_global_logger`、`global_logger`、`set_global_level`、`global_level`，以及诊断包 `export_bundle` / `sanitize_line` / `recent_error_lines` / 崩溃报告读写）及原有集成测试 |
 | [../crates/log/src/level.rs](../crates/log/src/level.rs) | `LogLevel` 枚举（`impl` / `Display` / `FromStr`）与 `parse_level` |
 | [../crates/log/src/config.rs](../crates/log/src/config.rs) | 日志配置 `LogConfig`（含 `Default`）与默认日志目录 `default_log_dir` |
 | [../crates/log/src/file_logger.rs](../crates/log/src/file_logger.rs) | `FileLogger`（`Debug` 与固有实现）、`LogService` 实现、`ActiveWriter` / `LoggerInner` 与按天/按体积轮转写入（`open_append_writer` / `rotate_log_files` / `write_line_to_file`） |
 | [../crates/log/src/global.rs](../crates/log/src/global.rs) | 全局日志器 `GLOBAL_LOGGER`、`GlobalLogAdapter` 标准 `log` 桥接与 `init_global_logger` / `global_logger` / `set_global_level` / `global_level` |
 | [../crates/log/src/time.rs](../crates/log/src/time.rs) | 零外部依赖 UTC 日期与毫秒级时间戳格式化（`UtcTimestamp`） |
+| [../crates/log/src/bundle.rs](../crates/log/src/bundle.rs) | 诊断包脱敏与 ZIP 导出（`export_bundle`）、最近错误提取、崩溃报告读写与脱敏函数 `sanitize_line` |
 
 ---
 
@@ -33,4 +34,5 @@
 3. **协同使用方式**：
    - 各业务 Crate 只需依赖 `log.workspace = true` 并调用 `log::info!` / `log::warn!` / `log::error!`；
    - 宿主启动时调用 `init_global_logger` 统一接管（自动屏蔽第三方库 `Debug`/`Trace` 噪声）。
-4. **测试命令**：`cargo test -p open-deveco-log -- --test-threads=1`
+4. **诊断包与崩溃报告**：`export_bundle` 仅打包 manifest 与脱敏日志（替换主目录与常见令牌，跳过超出体积预算的文件），不读取工程源码；`crash_report_path` 位于日志目录，供宿主 panic hook 写入、下次启动读取。
+5. **测试命令**：`cargo test -p open-deveco-log -- --test-threads=1`

@@ -42,6 +42,11 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
         ],
         Network => &["prefs.proxy"],
         Build => &["run_config.jobs"],
+        Maintenance => &[
+            "maintenance.auto_check",
+            "maintenance.channel",
+            "maintenance.show_memory",
+        ],
         _ => &[],
     }
 }

@@ -1,4 +1,5 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+pub(super) mod maintenance;
 pub(crate) mod mcp;
 mod navigation;
 mod options;
@@ -238,6 +239,10 @@ fn settings_window_content() -> impl IntoElement {
                                 || page(logging()),
                             ))
                             .child(when(
+                                || store::settings_page() == SettingsPage::Maintenance,
+                                || page(maintenance()),
+                            ))
+                            .child(when(
                                 || store::settings_page() == SettingsPage::Editor,
                                 move || page(options::controls(SettingsPage::Editor, query)),
                             ))
@@ -311,6 +316,10 @@ fn appearance() -> impl IntoElement {
         .child(group("welcome.language_title", language_choices()))
         .child(view().w_full().h(px(1.0)).bg(|| theme().border))
         .child(crate::plugins::settings_themes())
+}
+
+fn maintenance() -> impl IntoElement {
+    maintenance::maintenance_page()
 }
 
 fn logging() -> impl IntoElement {

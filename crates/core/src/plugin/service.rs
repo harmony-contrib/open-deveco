@@ -95,6 +95,10 @@ pub trait PluginService: Send + Sync {
     fn invoke(&self, _request: Request) -> Result<Response, String> {
         unavailable()
     }
+    /// Host-side runtime diagnostics. Default empty for pluginless hosts.
+    fn diagnostics(&self) -> Vec<super::PluginDiagnostic> {
+        Vec::new()
+    }
 }
 
 fn unavailable<T>() -> Result<T, String> {

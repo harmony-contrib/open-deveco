@@ -36,6 +36,7 @@ pub(crate) mod hilog;
 pub(crate) mod hvigor;
 pub(crate) mod inspection;
 mod lsp;
+pub(crate) mod maintenance;
 pub(crate) mod mcp;
 pub(crate) mod migration;
 pub(crate) mod native;

@@ -714,6 +714,26 @@ pub(crate) fn install() {
                     [
                         action("welcome.learn", crate::welcome::show_learn),
                         action("health.title", crate::welcome::show_diagnostics),
+                        Item::separator(),
+                        action("maintenance.check_now", || {
+                            store::maintenance::check_update(false)
+                        }),
+                        action("maintenance.open_logs", store::maintenance::open_log_dir),
+                        action("maintenance.export_bundle", || {
+                            spawn(async move {
+                                let dialog = nsh_core::file_dialog::SaveDialog::new()
+                                    .file_name("open-deveco-diagnostics.zip")
+                                    .title(nsh_core::t!("maintenance.export_bundle"));
+                                if let Ok(Some(path)) = pick_save_path(dialog).await {
+                                    store::maintenance::export_bundle(path);
+                                }
+                            });
+                        }),
+                        action("maintenance.report_issue", || {
+                            let crash = store::maintenance::crash_report();
+                            let url = store::maintenance::report_issue_url(crash.as_ref());
+                            drop(nsh_core::element::open_url(url));
+                        }),
                     ],
                 )
                 .disabled(blocked),

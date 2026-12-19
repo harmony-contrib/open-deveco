@@ -61,6 +61,7 @@ pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
         cj: Arc::new(Toolchain(LanguageId::Cangjie, "cj")),
         rs: Arc::new(Toolchain(LanguageId::Rust, "rs")),
         cpp: Arc::new(Toolchain(LanguageId::Cpp, "cpp")),
+        maintenance: Arc::new(open_deveco_core::NoMaintenance),
     })
 }
 

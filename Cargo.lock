@@ -8080,10 +8080,12 @@ dependencies = [
  "open-deveco-syntax",
  "open-deveco-test",
  "open-deveco-ui",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "ureq",
 ]
 
 [[package]]
@@ -8152,6 +8154,9 @@ dependencies = [
  "log",
  "open-deveco-core",
  "serde",
+ "serde_json",
+ "tempfile",
+ "zip 9.9.0",
 ]
 
 [[package]]
