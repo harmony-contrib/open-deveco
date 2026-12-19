@@ -46,12 +46,17 @@ pub fn workspace_shell() -> impl IntoElement {
     store::watch_inlay_hints(false);
     store::watch_inlay_hints(true);
     crate::plugins::bind_shortcuts();
-    let shift = signal(crate::workbench::DoubleShift::default());
+    let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
     view()
-        .on_key_down(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            if e.key.as_ref() == "Escape" && !e.is_composing {
+                store::ai::dismiss_inline();
+            }
+            crate::workbench::key(shift, e)
+        })
         .on_key_up(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
         .on_mouse_move(move |e: &nsh_core::MouseEvent| {
             crate::workbench::modifiers(shift, e.modifiers, e.pressed_button.is_some())
@@ -68,6 +73,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(menu_bar_row())
         .child(work_area())
         .child(status_bar())
+        .child(crate::editor::navigation::dialog())
         .child(when(move || store::rename_target().is_some(), rename_modal))
         .child(when(store::show_new_entry_modal, new_entry_modal))
         .child(when(
@@ -163,6 +169,11 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.edit",
             vec![
+                menu_action(
+                    tr("navigation.next_match"),
+                    crate::editor::navigation::select_next,
+                )
+                .into_element(),
                 menu_action(tr("lookup.find"), || crate::editor::find::open(false)).into_element(),
                 menu_action(tr("lookup.replace"), || crate::editor::find::open(true))
                     .into_element(),
@@ -180,6 +191,23 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("menu.toggle_bottom_panel"), store::toggle_bottom_panel)
                     .into_element(),
                 crate::plugins::main_menu("menu.view"),
+            ],
+        ),
+        (
+            "menu.navigate",
+            vec![
+                menu_action(tr("navigation.back"), store::navigation::back)
+                    .disabled(|| !store::navigation::can_back())
+                    .into_element(),
+                menu_action(tr("navigation.forward"), store::navigation::forward)
+                    .disabled(|| !store::navigation::can_forward())
+                    .into_element(),
+                menu_action(tr("navigation.goto"), crate::editor::navigation::open).into_element(),
+                menu_action(tr("navigation.mark"), store::navigation::toggle_bookmark)
+                    .into_element(),
+                menu_action(tr("navigation.next"), store::navigation::next_bookmark)
+                    .disabled(|| !store::navigation::has_marks())
+                    .into_element(),
             ],
         ),
         (
@@ -271,6 +299,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("run_config.rebuild"), store::rebuild)
                     .disabled(store::build_busy)
                     .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("analysis.build"), store::analysis::show).into_element(),
+                menu_action(tr("analysis.package"), store::analysis::choose_package).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("run_config.debug"), || {
                     profiles::set_mode(BuildMode::Debug)
@@ -426,8 +457,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.help",
             vec![
                 menu_action(tr("welcome.learn"), crate::welcome::show_learn).into_element(),
-                menu_action(tr("welcome.diagnose"), crate::welcome::show_diagnostics)
-                    .into_element(),
+                menu_action(tr("health.title"), crate::welcome::show_diagnostics).into_element(),
                 crate::plugins::main_menu("menu.help"),
             ],
         ),
@@ -745,55 +775,37 @@ fn breadcrumbs() -> impl IntoElement {
         .items_center()
         .gap_1()
         .child(dynamic(move || {
-            let mut parts = path.get();
+            let parts = path.get();
             let hidden = parts.len().saturating_sub(capacity.get());
-            if hidden > 0 {
-                parts.drain(2..2 + hidden);
-            }
-            let mut row = view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_1();
+            let mut row = view().flex_1().min_w(px(0.)).flex_row().items_center();
+            let mut directory = String::new();
             for (i, (name, is_file)) in parts.into_iter().enumerate() {
-                if i > 0 {
-                    row = row.child(lucide_icon(Lucide::ChevronRight, 12.0, || {
-                        color(theme().muted_foreground)
-                    }));
+                if i > 0 && !is_file {
+                    if !directory.is_empty() {
+                        directory.push('/');
+                    }
+                    directory.push_str(&name);
                 }
-                if i == 1 && hidden > 0 {
-                    row = row.child(lucide_icon(Lucide::Ellipsis, 14.0, || {
-                        color(theme().muted_foreground)
-                    }));
+                if i > 0 && i <= hidden {
+                    if i == 1 {
+                        row = row.child(lucide_icon(Lucide::Ellipsis, 14., || {
+                            color(theme().muted_foreground)
+                        }));
+                    }
                     continue;
                 }
-                if i == 0 {
-                    row = row.child(lucide_icon(Lucide::FolderRoot, 14., || color(theme().ring)));
+                if i > 0 {
+                    row = row.child(lucide_icon(Lucide::ChevronRight, 12., || {
+                        color(theme().muted_foreground)
+                    }));
                 }
-                if is_file {
-                    row = row.child(crate::controls::semantic_icon(
-                        crate::icons::file_icon_for_path(&name, None),
-                        14.,
-                    ));
-                }
-                let label = text(name)
-                    .min_w(px(0.0))
-                    .number_of_lines(1u32)
-                    .text_overflow(EllipsizeMode::Middle)
-                    .text_size(px(12.5))
-                    .line_height(LineHeight::Normal);
-                row = row.child(if is_file {
-                    label
-                        .flex_shrink_0()
-                        .max_w(relative(0.55))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().foreground)
-                } else {
-                    label
-                        .flex_shrink(1.0)
-                        .text_color(|| theme().muted_foreground)
-                });
+                let parent = (!directory.is_empty()).then(|| directory.clone().into());
+                row = row.child(crate::editor::status::segment(
+                    name,
+                    parent,
+                    is_file,
+                    i == 0,
+                ));
             }
             row
         }))
@@ -1243,8 +1255,13 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                     store::session::resized(|s| s.right = Some(v.0))
                                 })
                                 .size(move || {
-                                    if let Some(width) = store::session::sizes().right {
+                                    if store::active_right_tab() == RightPanelTab::Database {
+                                        px(store::session::sizes().right.unwrap_or(510.))
+                                    } else if let Some(width) = store::session::sizes().right {
                                         px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Assistant
+                                    {
+                                        px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
                                         RightPanelTab::Previewer | RightPanelTab::DeviceFiles
@@ -1255,7 +1272,17 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                     }
                                 })
                                 .min_size(px(220.0))
-                                .max_size(move || Some(px(if compact() { 268.0 } else { 560.0 })))
+                                .max_size(move || {
+                                    Some(px(
+                                        if store::active_right_tab() == RightPanelTab::Database {
+                                            900.
+                                        } else if compact() {
+                                            268.0
+                                        } else {
+                                            560.0
+                                        },
+                                    ))
+                                })
                                 .child(right_auxiliary_panel().element_ref(&right)),
                         ),
                 ),
@@ -1402,7 +1429,19 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Database,
+                    || when(store::show_right_panel, crate::panels::sandbox::panel),
+                )
+                .otherwise(|| {
+                    when(
+                        || store::active_right_tab() == RightPanelTab::Assistant,
+                        crate::panels::assistant::panel,
+                    )
+                    .otherwise(auxiliary_tools)
+                })
+            })
         }),
     )
 }
@@ -1475,7 +1514,9 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::Assistant))
         .child(right(RightPanelTab::DeviceFiles))
+        .child(right(RightPanelTab::Database))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
         .child(right(RightPanelTab::Obfuscation))
@@ -1659,18 +1700,6 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(when(
-                    move || store::active_file_index().is_some(),
-                    || {
-                        text(move || {
-                            let (line, col) = store::editor_cursor_pos();
-                            format!("{line}:{col}")
-                        })
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground)
-                    },
-                ))
                 .child(top_menu(
                     move || SharedString::from(store::ui_language().short_code()),
                     LanguageOption::ALL
@@ -1689,18 +1718,7 @@ fn status_bar() -> impl IntoElement {
                         .line_height(LineHeight::Normal)
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    text("LF")
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text("UTF-8")
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                ),
+                .child(crate::editor::status::controls()),
         )
 }
 

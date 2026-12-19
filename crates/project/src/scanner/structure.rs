@@ -78,6 +78,17 @@ impl Workspace {
         Ok(data)
     }
 
+    fn descriptor(&mut self, source: &str) -> CoreResult<(PathBuf, Value)> {
+        let dir = Path::new(source).join("src/main");
+        let mut path = dir.join("module.json5");
+        let mut data = self.load(&path, true)?;
+        if data.is_null() {
+            path = dir.join("config.json");
+            data = self.load(&path, true)?;
+        }
+        Ok((path, data))
+    }
+
     fn revision(&self) -> String {
         let mut digest = Sha256::new();
         for (path, doc) in &self.docs {
@@ -219,8 +230,10 @@ fn load(root: &Path) -> CoreResult<(Workspace, Snapshot)> {
     };
     let modules = draft.modules.clone();
     for m in &mut draft.modules {
-        let descriptor = w.load(Path::new(&m.source).join("src/main/module.json5"), true)?;
-        m.kind = string(&descriptor["module"]["type"]).unwrap_or_default();
+        let (_, descriptor) = w.descriptor(&m.source)?;
+        m.kind = string(&descriptor["module"]["type"])
+            .or_else(|| string(&descriptor["module"]["distro"]["moduleType"]))
+            .unwrap_or_default();
         let profile = w.load(Path::new(&m.source).join(PROFILE), true)?;
         m.api_type = string(&profile["apiType"]).unwrap_or_default();
         let dir = w.path(&Path::new(&m.source).join("src/main"))?;
@@ -471,6 +484,42 @@ fn project_packages(
     w.plan(Path::new(PACKAGE), &pkg, changes)
 }
 
+// Keep generated identifiers in sync without rewriting custom descriptor values.
+fn plan_descriptors(
+    w: &mut Workspace,
+    base: &Snapshot,
+    d: &Snapshot,
+    changes: &mut Vec<Change>,
+) -> CoreResult<()> {
+    for module in &d.modules {
+        let Some(old) = base.modules.iter().find(|v| v.source == module.source) else {
+            continue;
+        };
+        if module.name == old.name && d.bundle_name == base.bundle_name {
+            continue;
+        }
+        let (path, mut data) = w.descriptor(&module.source)?;
+        if data.is_null() {
+            continue;
+        }
+        if path.ends_with("config.json") {
+            if data["app"]["bundleName"] == base.bundle_name {
+                data["app"]["bundleName"] = json!(d.bundle_name);
+            }
+            if data["module"]["distro"]["moduleName"] == old.name {
+                data["module"]["distro"]["moduleName"] = json!(module.name);
+            }
+            if data["module"]["package"] == format!("{}.{}", base.bundle_name, old.name) {
+                data["module"]["package"] = json!(format!("{}.{}", d.bundle_name, module.name));
+            }
+        } else if data["module"]["name"] == old.name {
+            data["module"]["name"] = json!(module.name);
+        }
+        w.plan(path, &data, changes)?;
+    }
+    Ok(())
+}
+
 fn plan_packages(
     w: &mut Workspace,
     base: &Snapshot,
@@ -527,10 +576,7 @@ fn plan_packages(
                 .iter()
                 .find(|other| other.name == *n)
                 .ok_or_else(|| invalid("Unknown dependency"))?;
-            let descriptor = w.load(
-                Path::new(&module.source).join("src/main/module.json5"),
-                true,
-            )?;
+            let (_, descriptor) = w.descriptor(&module.source)?;
             let key = if matches!(
                 descriptor["module"]["type"].as_str(),
                 Some("shared" | "hsp")
@@ -584,6 +630,7 @@ pub(crate) fn save(
         scope["app"]["bundleName"] = json!(d.bundle_name);
         w.plan(SCOPE, &scope, &mut changes)?;
     }
+    plan_descriptors(&mut w, &base, d, &mut changes)?;
     project_packages(&mut w, &base, d, &mut changes)?;
     if d.modules != base.modules {
         plan_packages(&mut w, &base, d, &mut changes)?;
@@ -618,6 +665,61 @@ mod tests {
             ProjectManager::with_db_path(db).load_preferences().unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn structure_updates_generated_stage_and_fa_identifiers_only() {
+        use open_deveco_core::{
+            NewProjectConfig, ProjectModel, ProjectOptions, ProjectTemplateKind,
+        };
+        for model in [ProjectModel::Stage, ProjectModel::Fa] {
+            let tmp = tempfile::tempdir().unwrap();
+            let pm = ProjectManager::with_db_path(tmp.path().join("prefs.db"));
+            let root = crate::scanner::create_project(&NewProjectConfig {
+                parent_dir: tmp.path().into(),
+                project_name: "Atlas".into(),
+                bundle_name: "org.example.atlas".into(),
+                template: ProjectTemplateKind::EmptyAbility,
+                options: ProjectOptions {
+                    model,
+                    module_name: "studio".into(),
+                    compile_sdk: "9".into(),
+                    compatible_sdk: "9".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .root;
+            let fa = model == ProjectModel::Fa;
+            let path =
+                root.join("studio/src/main")
+                    .join(if fa { "config.json" } else { "module.json5" });
+            let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+            let mut draft = pm.project_structure(&root).unwrap();
+            assert_eq!(draft.modules[0].kind, "entry");
+            draft.modules[0].name = "renamed".into();
+            draft.bundle_name = "org.example.renamed".into();
+            let saved = pm.save_project_structure(&root, &draft).unwrap();
+            let mut custom = read();
+            if fa {
+                assert_eq!(custom["app"]["bundleName"], draft.bundle_name);
+                assert_eq!(custom["module"]["distro"]["moduleName"], "renamed");
+                assert_eq!(custom["module"]["package"], "org.example.renamed.renamed");
+                custom["app"]["bundleName"] = json!("org.custom.app");
+                custom["module"]["package"] = json!("org.custom.component");
+                custom["module"]["distro"]["moduleName"] = json!("custom");
+            } else {
+                assert_eq!(custom["module"]["name"], "renamed");
+                custom["module"]["name"] = json!("custom");
+            }
+            fs::write(&path, custom.to_string()).unwrap();
+            assert!(pm.save_project_structure(&root, &saved).is_err());
+            let mut next = pm.project_structure(&root).unwrap();
+            next.modules[0].name = "finalname".into();
+            next.bundle_name = "org.example.finalname".into();
+            pm.save_project_structure(&root, &next).unwrap();
+            assert_eq!(read(), custom);
+        }
     }
 
     #[test]

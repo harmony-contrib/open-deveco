@@ -255,13 +255,21 @@ pub(crate) fn edit_settings(change: impl FnOnce(&mut WelcomeSettings)) -> bool {
 }
 
 pub(crate) fn request(folders: Vec<PathBuf>) {
-    let Some(first) = folders.first() else { return };
+    let Some((first, rest)) = folders.split_first() else {
+        return;
+    };
     let mut existing = false;
     visit(|_, window| {
-        if store::current_screen() == AppScreen::Workspace
+        if !existing
+            && store::current_screen() == AppScreen::Workspace
             && store::current_project_root() == *first
         {
             existing = true;
+            // The picker may also contain roots that are not in this window.
+            // Attach them under its owner without reopening the primary project.
+            if !rest.is_empty() {
+                store::attach_paths(rest.to_vec());
+            }
             window.focus();
         }
     });
@@ -402,6 +410,50 @@ mod tests {
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[component]
+    fn MultipleFolders() -> impl IntoElement {
+        new_window(vec!["primary".into()]);
+        let done = signal(false);
+        effect(move || {
+            if global::<Mounted>().with(|m| m.0.len()) == 2 && !done.get_untracked() {
+                done.set(true);
+                untracked(|| {
+                    visit(|id, _| {
+                        if id.0 == 0 {
+                            let original = store::workspace_folders();
+                            request(vec![
+                                "primary".into(),
+                                "extra".into(),
+                                "extra/child".into(),
+                                "extra".into(),
+                            ]);
+                            assert_eq!(store::workspace_folders(), original);
+                        }
+                    });
+                    visit(|id, _| {
+                        if id.0 == 1 {
+                            assert_eq!(
+                                store::workspace_folders(),
+                                [PathBuf::from("primary"), PathBuf::from("extra")]
+                            );
+                        }
+                    });
+                });
+            }
+        });
+        desktop()
+    }
+
+    #[test]
+    fn reopening_a_project_attaches_additional_roots_to_its_own_window() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<MultipleFolders>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:project-node:1")?;
+        assert_eq!(app.window_ids()?.len(), 2);
+        Ok(())
+    }
 
     #[component]
     fn TwoWindows() -> impl IntoElement {

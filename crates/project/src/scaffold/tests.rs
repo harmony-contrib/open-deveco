@@ -295,3 +295,97 @@ fn stale_manifest_rolls_back_new_sources_and_earlier_edits() {
         "{}"
     );
 }
+
+fn widget(name: &str) -> open_deveco_core::NewWidgetConfig {
+    open_deveco_core::NewWidgetConfig {
+        module: "entry".into(),
+        name: name.into(),
+        display_name: "Today".into(),
+        description: "A small card".into(),
+        ability: "EntryFormAbility".into(),
+        dimensions: open_deveco_core::NewWidgetConfig::DIMENSIONS
+            .map(String::from)
+            .into(),
+        default_dimension: "2*4".into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn widgets_share_one_extension_and_keep_existing_form_settings() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    manager
+        .add_module(root, &config("entry", ModuleTemplate::EmptyAbility))
+        .unwrap();
+    let main = root.join("modules/entry/src/main");
+    let module = main.join("module.json5");
+    fs::write(
+        &module,
+        format!("// Keep me\n{}", fs::read_to_string(&module).unwrap()),
+    )
+    .unwrap();
+    let profile = main.join("resources/base/profile/form_config.json");
+    manager.add_widget(root, &widget("demo")).unwrap();
+    let mut other = widget("playlist");
+    other.dynamic = true;
+    other.template = open_deveco_core::WidgetTemplate::List;
+    manager.add_widget(root, &other).unwrap();
+    assert!(
+        fs::read_to_string(&module)
+            .unwrap()
+            .starts_with("// Keep me")
+    );
+    let manifest = read(module);
+    let entries = manifest["module"]["extensionAbilities"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["metadata"][0]["resource"],
+        "$profile:form_config"
+    );
+    assert!(main.join(entries[0]["srcEntry"].as_str().unwrap()).exists());
+    let data = read(profile.clone());
+    assert_eq!(data["forms"][0]["defaultDimension"], "2*4");
+    assert_eq!(
+        data["forms"][0]["supportDimensions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(data["forms"][0]["isDynamic"], false);
+    assert_eq!(data["forms"][1]["isDynamic"], true);
+    assert_eq!(data["forms"][1]["isDefault"], false);
+    let src = main.join(data["forms"][1]["src"].as_str().unwrap());
+    assert!(fs::read_to_string(src).unwrap().contains("Tomorrow"));
+    assert!(manager.add_widget(root, &other).is_err());
+    other.name = "bad".into();
+    other.default_dimension = "1*1".into();
+    assert!(manager.add_widget(root, &other).is_err());
+    assert!(!main.join("ets/bad").exists());
+    assert_eq!(read(profile), data);
+}
+#[test]
+fn hml_widgets_require_dynamic_mode_and_create_assets() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let manager = ProjectManager::with_db_path(root.join("app.db"));
+    manager
+        .add_module(root, &config("entry", ModuleTemplate::EmptyAbility))
+        .unwrap();
+    let mut c = widget("photos");
+    c.javascript = true;
+    c.template = open_deveco_core::WidgetTemplate::Image;
+    assert!(manager.add_widget(root, &c).is_err());
+    c.dynamic = true;
+    manager.add_widget(root, &c).unwrap();
+    let folder = root.join("modules/entry/src/main/js/photos");
+    for path in [
+        "pages/index/index.hml",
+        "pages/index/index.json",
+        "pages/index/index.css",
+        "common/picture.svg",
+    ] {
+        assert!(folder.join(path).is_file());
+    }
+}

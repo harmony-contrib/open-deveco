@@ -565,34 +565,6 @@ fn option_row(which: Pick, key: &'static str) -> impl IntoElement {
         ))
 }
 
-fn tab(
-    key: &'static str,
-    selected: impl Fn() -> bool + Copy + 'static,
-    action: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    button()
-        .selected(selected)
-        .on_press(action)
-        .h(px(32.))
-        .px_2p5()
-        .items_center()
-        .justify_center()
-        .border_b(px(2.))
-        .border_color(move || {
-            if selected() {
-                theme().ring
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
-        .child(
-            text(tr(key))
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
-        )
-}
-
 fn paste_mode() -> bool {
     state().with(|s| s.paste)
 }
@@ -691,12 +663,12 @@ fn panes() -> impl IntoElement {
                     row()
                         .border_b_1()
                         .border_color(|| theme().border)
-                        .child(tab(
+                        .child(super::tool_tab(
                             "fault.info",
                             || state().with(|s| s.active.original),
                             || state().update(|s| s.active.original = true),
                         ))
-                        .child(tab(
+                        .child(super::tool_tab(
                             "fault.analysis",
                             || state().with(|s| !s.active.original),
                             || state().update(|s| s.active.original = false),
@@ -799,7 +771,7 @@ fn tabs(log: bool) -> impl IntoElement {
                                     .text_size(px(13.))
                                     .mr_2(),
                             )
-                            .child(tab(
+                            .child(super::tool_tab(
                                 "tabs.hilog",
                                 move || hilog.get(),
                                 move || hilog.set(true),
@@ -807,7 +779,7 @@ fn tabs(log: bool) -> impl IntoElement {
                     },
                 ))
                 .child(
-                    tab(
+                    super::tool_tab(
                         "fault.title",
                         move || !hilog.get() && !paste_mode(),
                         move || {
@@ -818,7 +790,7 @@ fn tabs(log: bool) -> impl IntoElement {
                     .test_id("fault.records"),
                 )
                 .child(
-                    tab(
+                    super::tool_tab(
                         "fault.analyze",
                         move || !hilog.get() && paste_mode(),
                         move || {

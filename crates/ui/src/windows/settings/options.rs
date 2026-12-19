@@ -21,6 +21,15 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.height",
             "prefs.ligatures",
         ],
+        Assistant => &[
+            "ai.enable",
+            "ai.inline",
+            "ai.endpoint",
+            "ai.model",
+            "ai.key",
+            "ai.mcp_url",
+            "ai.rules",
+        ],
         Terminal => &["prefs.shell", "prefs.env"],
         Git => &["prefs.git_path", "prefs.pull"],
         Languages => &[

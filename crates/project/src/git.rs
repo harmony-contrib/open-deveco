@@ -775,6 +775,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_git_settings_follow_the_shared_profile() {
+        use crate::ProjectManager;
+        use open_deveco_core::{IdePreferences, ProjectService, PullStrategy};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = |name: &str| ProjectManager::with_db_path(tmp.path().join(name));
+        let first = manager("shared.db");
+        let second = manager("shared.db");
+        let independent = manager("other.db");
+        let read = |pm: &ProjectManager| {
+            pm.with_git(|| Ok(OPTIONS.with_borrow(Clone::clone)))
+                .unwrap()
+        };
+        assert!(read(&second).binary.is_empty());
+        assert!(read(&independent).binary.is_empty());
+        let prefs = IdePreferences {
+            git: tmp.path().join("custom-git").to_string_lossy().into_owned(),
+            http_proxy: "http://localhost:8080".into(),
+            pull: PullStrategy::Rebase,
+            ..Default::default()
+        };
+        first.save_preferences(&prefs).unwrap();
+        let current = read(&second);
+        assert_eq!(current.binary, prefs.git);
+        assert_eq!(current.proxy, prefs.http_proxy);
+        assert_eq!(current.pull, prefs.pull);
+        assert!(read(&independent).binary.is_empty());
+        assert_eq!(read(&first).binary, prefs.git);
+        second.save_preferences(&IdePreferences::default()).unwrap();
+        assert!(read(&first).binary.is_empty());
+    }
+
+    #[test]
     fn validates_clone_urls_and_commit_refs() {
         assert!(validate_clone_url("https://gitee.com/openharmony/docs.git").is_ok());
         assert!(validate_clone_url("http://git.internal.local/team/app.git").is_ok());

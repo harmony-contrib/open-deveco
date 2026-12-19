@@ -73,7 +73,7 @@ impl EditorTarget {
         });
     }
 
-    fn index(self) -> Option<usize> {
+    pub(crate) fn index(self) -> Option<usize> {
         match self {
             Self::Primary => store::active_file_index(),
             Self::Split => store::split_file_index(),
@@ -136,7 +136,7 @@ fn advance(position: &mut EditorPosition, text: &str) {
     }
 }
 
-fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
+pub(crate) fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
     let mut cursor = EditorPosition::default();
     for (index, ch) in text.char_indices() {
         if cursor == position {
@@ -275,7 +275,7 @@ impl Target {
 }
 
 pub(crate) fn source_open() -> bool {
-    !super::custom_editor::is_open()
+    crate::store::analysis::active_package().is_none() && !super::custom_editor::is_open()
 }
 
 pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {
@@ -301,6 +301,19 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     };
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
+    }
+    if source_open() && target.context().has_selection {
+        use open_deveco_core::ai::Task;
+        for (key, task) in [
+            ("ai.explain", Task::Explain),
+            ("ai.fix", Task::Fix),
+            ("ai.tests", Task::Tests),
+        ] {
+            items.push(MenuItem::new(nsh_core::t!(key)).on_select(move || {
+                editor.focused();
+                store::ai::prepare(task, None);
+            }));
+        }
     }
     if items.is_empty() && actions.is_empty() {
         return;

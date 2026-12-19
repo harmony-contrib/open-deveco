@@ -1,3 +1,5 @@
+mod manifest;
+pub use manifest::*;
 mod search;
 pub use search::*;
 mod testing;
