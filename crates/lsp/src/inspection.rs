@@ -84,16 +84,16 @@ impl LspManager {
         source: &str,
         policy: &Policy,
     ) -> Vec<Diagnostic> {
+        let mut rows = self.compatibility(path, source, None).0;
         if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
             || self.dispatch(path, source).script()
         {
-            inspect(path, kind, source, policy, true).diagnostics
-        } else {
-            Vec::new()
+            rows.extend(inspect(path, kind, source, policy, true).diagnostics);
         }
+        rows
     }
 
-    pub(super) fn inspect_scripts(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
+    pub(super) fn inspect_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
         if !root.is_dir() {
             return Err(CoreError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -102,9 +102,24 @@ impl LspManager {
         }
         let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
+        let sdk = self.sdk_root_snapshot();
+        let resources = self.resources_snapshot();
         let mut open = self
-            .open_docs_snapshot()
-            .into_iter()
+            .docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(path, doc)| {
+                path.starts_with(root)
+                    && matches!(
+                        doc.language,
+                        LanguageId::ArkTs
+                            | LanguageId::TypeScript
+                            | LanguageId::Cpp
+                            | LanguageId::Json5
+                    )
+            })
+            .map(|(path, doc)| (path.clone(), doc.content.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
         let walk = WalkDir::new(root)
             .sort_by_file_name()
@@ -117,18 +132,37 @@ impl LspManager {
         for entry in walk {
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
             let path = entry.path();
-            if !entry.file_type().is_file() || !policy.accepts(path) {
+            if !entry.file_type().is_file() {
                 continue;
             }
-            let Some(kind) = inspection_kind(path) else {
-                continue;
+            let kind = match LanguageId::builtin(path) {
+                Some(LanguageId::Json5) if crate::json5_validator::workspace_config(path) => {
+                    LanguageId::Json5
+                }
+                Some(k @ (LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp))
+                    if policy.accepts(path) =>
+                {
+                    k
+                }
+                _ => continue,
             };
             let text = match open.remove(path) {
                 Some(text) => text,
                 None => fs::read_to_string(path)
                     .map_err(|e| CoreError::ProcessFailed(format!("{}: {e}", path.display())))?,
             };
-            diagnostics.extend(self.inspect_source(path, kind, &text, &policy));
+            if kind == LanguageId::Json5 {
+                diagnostics.extend(crate::json5_validator::lint_json5_with(
+                    path,
+                    &text,
+                    &resources,
+                    Some(root),
+                    sdk.as_deref(),
+                ));
+            }
+            if inspection_kind(path).is_some() && policy.accepts(path) {
+                diagnostics.extend(self.inspect_source(path, kind, &text, &policy));
+            }
         }
         Ok(diagnostics)
     }

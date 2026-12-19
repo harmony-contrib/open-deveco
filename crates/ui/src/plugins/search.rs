@@ -411,6 +411,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .flex_col()
         .gap_2();
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     // The editor can still own native focus when a child window is built.
     // Transfer it after the query field is mounted, just as on tab changes.
     nsh_core::element::after_render(move || field.focus());

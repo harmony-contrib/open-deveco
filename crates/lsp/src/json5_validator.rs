@@ -2,7 +2,11 @@
 
 pub(crate) mod locate;
 mod permissions;
+mod profiles;
 mod schema;
+pub(crate) mod sdk;
+mod semantics;
+pub(crate) use semantics::permission_actions;
 
 use std::path::Path;
 
@@ -15,6 +19,24 @@ use serde_json::Value;
 use locate::{ContextKind, CursorContext, Segment, ValueLocation};
 use schema::{SchemaKind, schema_kind_for_path};
 
+pub(crate) fn workspace_config(path: &Path) -> bool {
+    path.parent().is_some_and(|p| p.ends_with("profile"))
+        || matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(
+                "module.json5"
+                    | "app.json5"
+                    | "oh-package.json5"
+                    | "build-profile.json5"
+                    | "syscap.json"
+                    | "layered_image.json"
+                    | "layered_icon.json"
+                    | "pac.json"
+            )
+        )
+        || path.ends_with("src/main/config.json")
+}
+
 /// 校验 JSON5 语法及 HarmonyOS 工程配置文件 Schema，并输出精确行列号诊断。
 pub fn lint_json5(path: &Path, content: &str) -> Vec<Diagnostic> {
     lint_json5_with(path, content, &[], None, None)
@@ -26,6 +48,16 @@ pub fn lint_json5_with(
     resources: &[ResourceEntry],
     workspace_root: Option<&Path>,
     sdk_root: Option<&Path>,
+) -> Vec<Diagnostic> {
+    lint_with_plugins(path, content, resources, workspace_root, sdk_root, &[])
+}
+pub(crate) fn lint_with_plugins(
+    path: &Path,
+    content: &str,
+    resources: &[ResourceEntry],
+    workspace_root: Option<&Path>,
+    sdk_root: Option<&Path>,
+    extensions: &[open_deveco_core::plugin::Extension],
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let parsed: Value = match json5::from_str(content) {
@@ -44,20 +76,47 @@ pub fn lint_json5_with(
             return diags;
         }
     };
+    let locations = std::cell::LazyCell::new(|| locate::scan_objects(content));
+    for ext in extensions.iter().filter(|e| {
+        e.point == "json5.schema"
+            && e.config["filename"]
+                .as_str()
+                .is_some_and(|name| path.file_name() == Some(name.as_ref()))
+    }) {
+        let Some(declaration) = ext.json5_schema() else {
+            continue;
+        };
+        let Ok(validator) = jsonschema::validator_for(&declaration.schema) else {
+            log::warn!("Invalid plugin schema {}", ext.id);
+            continue;
+        };
+        for error in validator.iter_errors(&parsed).take(100) {
+            let pointer = locate::parse_pointer(&error.instance_path().to_string());
+            let span = span_for_path(&locations, &pointer, &error);
+            let (line, column) = span
+                .as_ref()
+                .map(|r| locate::line_col_1based(content, r.start))
+                .unwrap_or((1, 1));
+            diags.push(Diagnostic {
+                file: path.to_owned(),
+                line,
+                column,
+                severity: schema_severity(error.kind()),
+                code: Some(ext.id.clone()),
+                message: error.to_string(),
+                range: span.map(|r| locate::range_of(content, &r)),
+            });
+        }
+    }
     let Some(kind) = schema_kind_for_path(path, content) else {
         return diags;
     };
-    let schema = schema::schema_for_with_sdk(kind, sdk_root);
-    let schema = schema.as_ref();
-    let locations = locate::scan_objects(content);
-
-    let Some(validator) = build_validator(schema) else {
-        return diags;
-    };
-    for error in validator.iter_errors(&parsed) {
+    let resolved = schema::schema_for_with_sdk(kind, path, sdk_root);
+    let locations = std::cell::LazyCell::force(&locations);
+    for error in resolved.validator.iter_errors(&parsed) {
         let pointer = error.instance_path().to_string();
         let segment_path = locate::parse_pointer(&pointer);
-        let span = span_for_path(&locations, &segment_path, &error);
+        let span = span_for_path(locations, &segment_path, &error);
         let (line, column) = span
             .as_ref()
             .map(|r| locate::line_col_1based(content, r.start))
@@ -83,11 +142,20 @@ pub fn lint_json5_with(
         });
     }
 
+    semantics::inspect(
+        path,
+        content,
+        &parsed,
+        locations,
+        workspace_root,
+        sdk_root,
+        &mut diags,
+    );
     cross_checks(
         path,
         content,
         &parsed,
-        &locations,
+        locations,
         resources,
         workspace_root,
         &mut diags,
@@ -119,8 +187,8 @@ pub fn complete_json5_with(
     let Some(kind) = schema_kind_for_path(path, content) else {
         return Vec::new();
     };
-    let schema = schema::schema_for_with_sdk(kind, sdk_root);
-    let schema = schema.as_ref();
+    let resolved = schema::schema_for_with_sdk(kind, path, sdk_root);
+    let schema = &resolved.value;
     let offset = offset_at(content, pos);
     let Some(context) = locate::cursor_context(content, offset) else {
         return Vec::new();
@@ -177,7 +245,16 @@ pub fn complete_json5_with(
                 && matches!(&context.path[context.path.len() - 3], Segment::Key(k) if k == "requestPermissions")
                 && matches!(last_key(&context.path), Some("name"));
             if permission_context {
-                for permission in schema::common_permissions() {
+                let sdk_permissions = sdk::permissions(sdk_root, path);
+                let mut names = sdk_permissions
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(|p| p.keys().map(String::as_str))
+                    .chain(schema::common_permissions().iter().copied())
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                names.dedup();
+                for permission in names {
                     if !matches(permission) {
                         continue;
                     }
@@ -189,7 +266,19 @@ pub fn complete_json5_with(
                     items.push(CompletionItem {
                         label: (*permission).to_owned(),
                         kind: CompletionKind::Property,
-                        detail: Some("ohos.permission".to_owned()),
+                        detail: Some(
+                            sdk_permissions
+                                .as_ref()
+                                .and_then(|p| p.get(permission))
+                                .map(|p| {
+                                    format!(
+                                        "{} · {}",
+                                        p["grantMode"].as_str().unwrap_or_default(),
+                                        p["availableLevel"].as_str().unwrap_or_default()
+                                    )
+                                })
+                                .unwrap_or_else(|| "ohos.permission".to_owned()),
+                        ),
                         documentation: Some(format!(
                             "Common HarmonyOS system permission `{permission}`."
                         )),
@@ -301,8 +390,8 @@ pub fn hover_json5(
     sdk_root: Option<&Path>,
 ) -> Option<HoverInfo> {
     let kind = schema_kind_for_path(path, content)?;
-    let schema = schema::schema_for_with_sdk(kind, sdk_root);
-    let schema = schema.as_ref();
+    let resolved = schema::schema_for_with_sdk(kind, path, sdk_root);
+    let schema = &resolved.value;
     let offset = offset_at(content, pos);
     let locations = locate::scan_objects(content);
     let key_location = locate::path_at(&locations, offset, true);
@@ -379,10 +468,6 @@ pub fn hover_json5(
         contents: lines.join("\n\n"),
         range: Some(locate::range_of(content, &raw_value)),
     })
-}
-
-fn build_validator(schema: &Value) -> Option<jsonschema::Validator> {
-    jsonschema::validator_for(schema).ok()
 }
 
 fn schema_severity(kind_err: &jsonschema::error::ValidationErrorKind) -> DiagnosticSeverity {
@@ -507,6 +592,9 @@ fn span_for_path(
 fn schema_at_pointer<'a>(schema: &'a Value, path: &[Segment]) -> Option<&'a Value> {
     let mut current = schema;
     for segment in path {
+        if let Some(r) = current["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
+            current = schema.pointer(r)?
+        }
         match segment {
             Segment::Key(key) => {
                 if let Some(next) = current.get("properties").and_then(|p| p.get(key)) {
@@ -530,6 +618,9 @@ fn schema_at_pointer<'a>(schema: &'a Value, path: &[Segment]) -> Option<&'a Valu
             }
         }
     }
+    if let Some(r) = current["$ref"].as_str().and_then(|s| s.strip_prefix('#')) {
+        current = schema.pointer(r)?
+    }
     Some(current)
 }
 
@@ -544,21 +635,22 @@ fn is_resource_value_path(path: &[Segment]) -> bool {
     let Some(key) = last_key(path) else {
         return false;
     };
-    matches!(
-        key,
-        "icon"
-            | "label"
-            | "description"
-            | "pages"
-            | "routerMap"
-            | "startWindowIcon"
-            | "startWindowBackground"
-            | "configuration"
-            | "resource"
-            | "reason"
-            | "mainElement"
-            | "startWindow"
-    )
+    profiles::field(key).is_some()
+        || matches!(
+            key,
+            "icon"
+                | "label"
+                | "description"
+                | "pages"
+                | "routerMap"
+                | "startWindowIcon"
+                | "startWindowBackground"
+                | "configuration"
+                | "resource"
+                | "reason"
+                | "mainElement"
+                | "startWindow"
+        )
 }
 
 fn resource_choices(
@@ -570,8 +662,9 @@ fn resource_choices(
     let wanted_kind = match key {
         "icon" | "startWindowIcon" => Some("media"),
         "startWindowBackground" | "color" => Some("color"),
-        "pages" | "routerMap" | "resource" => Some("profile"),
-        "label" | "description" | "reason" | "startWindow" => Some("string"),
+        "resource" => Some("profile"),
+        k if profiles::field(k).is_some() => Some("profile"),
+        "label" | "description" | "reason" => Some("string"),
         _ => None,
     };
     let mut seen = std::collections::HashSet::new();
@@ -711,64 +804,12 @@ fn cross_checks(
     workspace_root: Option<&Path>,
     out: &mut Vec<Diagnostic>,
 ) {
-    // `abilities[*].srcEntry` / `extensionAbilities[*].srcEntry` existence.
-    if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("module.json5"))
-        && let Some(module) = parsed.get("module")
-    {
-        for section in ["abilities", "extensionAbilities"] {
-            if let Some(items) = module.get(section).and_then(Value::as_array) {
-                for (index, item) in items.iter().enumerate() {
-                    let Some(src) = item.get("srcEntry").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let exists = workspace_root.is_some_and(|root| {
-                        let relative = src.trim_start_matches("./");
-                        path.parent()
-                            .map(|module_dir| module_dir.join(relative))
-                            .into_iter()
-                            .chain(std::iter::once(root.join(relative)))
-                            .any(|candidate| candidate.is_file())
-                    });
-                    if workspace_root.is_some() && !exists {
-                        let segments = vec![
-                            Segment::Key("module".into()),
-                            Segment::Key(section.into()),
-                            Segment::Index(index),
-                            Segment::Key("srcEntry".into()),
-                        ];
-                        let span = locations
-                            .iter()
-                            .find(|loc| loc.path == segments)
-                            .map(|loc| loc.value.clone());
-                        let (line, column) = span
-                            .as_ref()
-                            .map(|r| locate::line_col_1based(content, r.start))
-                            .unwrap_or_else(|| locate::line_col_1based(content, 0));
-                        out.push(Diagnostic {
-                            file: path.to_path_buf(),
-                            line,
-                            column,
-                            severity: DiagnosticSeverity::Warning,
-                            code: Some("ohos-src-entry-missing".to_owned()),
-                            message: format!(
-                                "Ability source entry '{src}' does not exist relative to {}.",
-                                path.display()
-                            ),
-                            range: span.as_ref().map(|r| locate::range_of(content, r)),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
     // `$string:` / `$color:` / `$media:` references only are checked when a
     // workspace root is configured (otherwise files opened standalone in tests
     // would be flagged against an empty index).
-    if !resources.is_empty() && workspace_root.is_some() {
+    if workspace_root
+        .is_some_and(|root| !resources.is_empty() || root.join("AppScope/app.json5").is_file())
+    {
         collect_resource_refs(
             parsed,
             &mut Vec::new(),
@@ -778,59 +819,6 @@ fn cross_checks(
             resources,
             out,
         );
-    }
-
-    // main_pages.json page files existence.
-    if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("main_pages.json"))
-        && let Some(pages) = parsed.get("src").and_then(Value::as_array)
-    {
-        let Some(root) = workspace_root else {
-            return;
-        };
-        let page_base = path
-            .parent()
-            .and_then(|profile_dir| profile_dir.parent())
-            .and_then(|resources| resources.parent())
-            .map(|main| main.join("ets"))
-            .filter(|dir| dir.is_dir());
-        for (index, page) in pages.iter().enumerate() {
-            let Some(page_path) = page.as_str() else {
-                continue;
-            };
-            let exists = page_base.as_ref().is_some_and(|base| {
-                base.join(format!("{page_path}.ets")).is_file()
-                    || base.join(format!("{page_path}.ts")).is_file()
-            }) || root.join(format!("{page_path}.ets")).is_file()
-                || root
-                    .join("entry/src/main/ets")
-                    .join(format!("{page_path}.ets"))
-                    .is_file();
-            if !exists {
-                let segments = vec![Segment::Key("src".into()), Segment::Index(index)];
-                let span = locations
-                    .iter()
-                    .find(|loc| loc.path == segments)
-                    .map(|loc| loc.value.clone());
-                let (line, column) = span
-                    .as_ref()
-                    .map(|r| locate::line_col_1based(content, r.start))
-                    .unwrap_or_else(|| locate::line_col_1based(content, 0));
-                out.push(Diagnostic {
-                    file: path.to_path_buf(),
-                    line,
-                    column,
-                    severity: DiagnosticSeverity::Warning,
-                    code: Some("ohos-page-not-found".to_owned()),
-                    message: format!(
-                        "Page '{page_path}' was not found under the module ets directory."
-                    ),
-                    range: span.as_ref().map(|r| locate::range_of(content, r)),
-                });
-            }
-        }
     }
 }
 
@@ -891,4 +879,34 @@ fn collect_resource_refs(
         }
         _ => {}
     }
+}
+
+#[test]
+fn plugin_schemas_are_scoped_and_locate_the_invalid_property() {
+    let extension = open_deveco_core::plugin::Extension {
+        point: "json5.schema".into(),
+        id: "sample.rules".into(),
+        version: 1,
+        config: serde_json::json!({"filename":"custom.json5","schema":{"type":"object","properties":{"port":{"type":"integer"}},"required":["port"]}}),
+        ..Default::default()
+    };
+    let lint = |name: &str, content: &str| {
+        lint_with_plugins(
+            Path::new(name),
+            content,
+            &[],
+            None,
+            None,
+            std::slice::from_ref(&extension),
+        )
+    };
+    let errors = lint("custom.json5", "{\n port:'invalid',\n}");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        (errors[0].line, errors[0].code.as_deref()),
+        (2, Some("sample.rules"))
+    );
+    assert!(lint("other.json5", "{}").is_empty());
+    assert!(lint("custom.json5", "{port: 3}").is_empty());
+    assert_eq!(lint("custom.json5", "{}").len(), 1);
 }

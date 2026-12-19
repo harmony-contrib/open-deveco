@@ -21,7 +21,7 @@ pub(crate) struct Results {
 }
 
 pub(crate) fn results() -> Signal<Results> {
-    global::<Results>()
+    crate::projects::local::<Results>()
 }
 pub(super) fn reset() {
     Query::CodeLinter.cancel();

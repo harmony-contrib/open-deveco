@@ -241,7 +241,11 @@ fn toggle(
         )
 }
 
-fn findings(filter: Signal<Filter>, options: Signal<Options>) -> View {
+fn findings(
+    filter: Signal<Filter>,
+    options: Signal<Options>,
+    rows: crate::controls::rows::Rows,
+) -> View {
     let r = results().get();
     let opts = options.get();
     let f = filter.get();
@@ -268,6 +272,7 @@ fn findings(filter: Signal<Filter>, options: Signal<Options>) -> View {
                 .text_color(|| theme().muted_foreground),
         );
     }
+    let mut rank = 0;
     for (file, group) in groups {
         let closed = f.collapsed.contains(file);
         body = body.child(file_header(
@@ -275,11 +280,16 @@ fn findings(filter: Signal<Filter>, options: Signal<Options>) -> View {
             group.len(),
             closed,
             filter,
+            rows,
+            rank,
             false,
         ));
+        rank += 1;
         if !closed {
             for d in group {
-                body = body.child(issue(d, true));
+                let at = rank;
+                rank += 1;
+                body = body.child(issue(d, rows.leaf(move || at, 1), true));
             }
         }
     }
@@ -318,6 +328,7 @@ fn description() -> View {
 }
 
 pub(crate) fn panel() -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     let filter = signal(Filter::default());
     let opts = signal(Options::default());
     let busy = || results().with(|s| s.busy);
@@ -431,7 +442,7 @@ pub(crate) fn panel() -> impl IntoElement {
                         .flex_1()
                         .min_w(px(0.))
                         .h_full()
-                        .child(dynamic(move || findings(filter, opts))),
+                        .child(dynamic(move || findings(filter, opts, rows))),
                 )
                 .child(
                     view()

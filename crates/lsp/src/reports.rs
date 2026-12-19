@@ -1,6 +1,7 @@
 //! Portable, inert inspection reports. Imported locations may navigate only to
 //! existing files below the chosen root. No URI or external resource is fetched.
-use crate::jsonrpc::{path_to_uri, uri_to_path};
+use crate::jsonrpc::path_to_uri;
+use open_deveco_core::path::{canonicalize_clean, file_uri_to_path};
 use open_deveco_core::{
     CoreError, CoreResult, Diagnostic, DiagnosticSeverity as Level, LintFormat,
 };
@@ -156,42 +157,40 @@ fn location(root: &Path, canonical: &Path, uri: &str) -> CoreResult<PathBuf> {
     {
         return Err(invalid("expected a local project URI"));
     }
-    // The shared URI decoder is deliberately tolerant for editor symbols.
-    // Reports only accept well-formed percent escapes for file names.
-    if uri.match_indices('%').any(|(offset, _)| {
-        uri.as_bytes()
-            .get(offset + 1..offset + 3)
-            .is_none_or(|pair| !pair.iter().all(u8::is_ascii_hexdigit))
-    }) {
-        return Err(invalid("malformed artifact URI"));
-    }
+    let absolute = uri.starts_with("file:///") || uri.starts_with('/');
     let path = if uri.starts_with("file:///") {
-        uri_to_path(uri)
+        file_uri_to_path(uri)
+    } else if uri.contains(':') {
+        return Err(invalid("unsupported URI scheme"));
+    } else if absolute {
+        file_uri_to_path(&format!("file://{uri}"))
     } else {
-        if uri.contains(':') {
-            return Err(invalid("unsupported URI scheme"));
-        }
-        uri_to_path(&format!("file://{uri}"))
-    };
+        // Decode beneath a local root. With only two slashes the first
+        // directory would be interpreted as a UNC host.
+        file_uri_to_path(&format!("file:///{uri}"))
+    }
+    .ok_or_else(|| invalid("malformed artifact URI"))?;
     if path.to_string_lossy().chars().any(char::is_control) {
         return Err(invalid("invalid artifact path"));
     }
-    let relative = if path.is_absolute() {
+    let relative = if absolute {
         path.strip_prefix(root)
             .or_else(|_| path.strip_prefix(canonical))
-            .map_err(|_| invalid("location outside project"))?
     } else {
-        &path
-    };
-    if relative.to_string_lossy().contains(['\\', ':'])
-        || !relative
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-    {
+        path.strip_prefix("/")
+    }
+    .map_err(|_| invalid("location outside project"))?;
+    if !relative.components().all(
+        |c| matches!(c, Component::Normal(name) if !name.to_string_lossy().contains(['\\', ':'])),
+    ) {
         return Err(invalid("expected project-relative source path"));
     }
     let file = root.join(relative);
-    if !file.canonicalize().map_err(invalid)?.starts_with(canonical) || !file.is_file() {
+    if !canonicalize_clean(&file)
+        .map_err(invalid)?
+        .starts_with(canonical)
+        || !file.is_file()
+    {
         return Err(invalid("location is not a project file"));
     }
     Ok(file)
@@ -213,7 +212,7 @@ pub(super) fn import(root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>> {
     if doc["version"] != "2.1.0" {
         return Err(invalid("expected version 2.1.0"));
     }
-    let canonical = root.canonicalize().map_err(invalid)?;
+    let canonical = canonicalize_clean(root).map_err(invalid)?;
     let mut rows = Vec::new();
     let mut utf16 = BTreeMap::new();
     for run in doc["runs"]

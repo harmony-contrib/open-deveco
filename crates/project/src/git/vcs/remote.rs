@@ -1,7 +1,8 @@
 //! Only synchronize the configured upstream (or the same branch on origin).
 //! Never display URLs or send them across the extension boundary.
-use super::super::GIT_CLONE_TIMEOUT;
+use super::super::{GIT_CLONE_TIMEOUT, OPTIONS};
 use super::*;
+use open_deveco_core::PullStrategy;
 use open_deveco_core::plugin::vcs::Preview;
 
 struct Upstream {
@@ -102,6 +103,35 @@ impl Repository<'_> {
         Err(CoreError::ProcessFailed(reason.into()))
     }
 
+    fn pull_strategy(&self) -> CoreResult<PullStrategy> {
+        let selected = OPTIONS.with_borrow(|o| o.pull);
+        if selected != PullStrategy::Configured {
+            return Ok(selected);
+        }
+        let config = |key: &str| -> CoreResult<String> {
+            let out = self.run(&["config", "--get", key])?;
+            match out.exit_code {
+                Some(0) => Ok(out.stdout.trim().to_lowercase()),
+                Some(1) => Ok(String::new()),
+                _ => Err(invalid("Invalid Git pull configuration")),
+            }
+        };
+        if config("pull.ff")? == "only" {
+            return Ok(PullStrategy::FastForward);
+        }
+        let branch = self.git(&["branch", "--show-current"])?;
+        let mut rebase = config(&format!("branch.{}.rebase", branch.trim()))?;
+        if rebase.is_empty() {
+            rebase = config("pull.rebase")?;
+        }
+        match rebase.as_str() {
+            "true" | "yes" | "1" | "on" => Ok(PullStrategy::Rebase),
+            "false" | "no" | "0" | "off" => Ok(PullStrategy::Merge),
+            "" => Ok(PullStrategy::FastForward),
+            _ => Err(invalid("Select a supported pull strategy in Settings")),
+        }
+    }
+
     pub(super) fn review_remote(
         &self,
         op: &Operation,
@@ -115,6 +145,14 @@ impl Repository<'_> {
             reference,
             endpoint,
         } = self.upstream(matches!(op, Operation::Push))?;
+        let strategy = if matches!(op, Operation::Pull) {
+            Some(self.pull_strategy()?)
+        } else {
+            None
+        };
+        if let Some(mode) = strategy {
+            revision.push_str(&format!("{mode:?}\n"));
+        }
         revision.push_str(&endpoint);
         if matches!(op, Operation::Fetch) {
             return Ok(remote);
@@ -137,7 +175,8 @@ impl Repository<'_> {
             .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| invalid("Upstream branch not found"))?;
         *target = Some(id.to_owned());
-        Ok(format!("{remote} · {reference}\n{head} → {id}"))
+        let mode = strategy.ok_or_else(|| invalid("Expected pull operation"))?;
+        Ok(format!("{remote} · {reference} · {mode:?}\n{head} → {id}"))
     }
 
     pub(super) fn synchronize(&self, plan: &Preview, head: &str) -> CoreResult<String> {
@@ -188,7 +227,27 @@ impl Repository<'_> {
                 {
                     return Err(invalid("Pull target or checkout changed. Review again."));
                 }
-                return self.fast_forward(oid.trim());
+                let mode = self.pull_strategy()?;
+                if !plan.revision.ends_with(&format!("{mode:?}\n{endpoint}")) {
+                    return Err(invalid("Pull strategy changed. Review again."));
+                }
+                let target = oid.trim();
+                return match mode {
+                    PullStrategy::Merge => self.git(&[
+                        "merge",
+                        "--ff",
+                        "--no-squash",
+                        "--no-edit",
+                        "--no-autostash",
+                        "--no-overwrite-ignore",
+                        target,
+                    ]),
+                    PullStrategy::Rebase => {
+                        self.git(&["rebase", "--no-autostash", "--no-update-refs", target])
+                    }
+                    PullStrategy::FastForward => self.fast_forward(target),
+                    PullStrategy::Configured => Err(invalid("Unresolved Git configuration")),
+                };
             }
             _ => return Err(invalid("Unknown sync operation")),
         }

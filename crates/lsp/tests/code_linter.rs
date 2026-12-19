@@ -247,6 +247,37 @@ struct ListPage {
 }
 
 #[test]
+fn nested_sarif_paths_round_trip_without_treating_the_first_directory_as_a_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let lsp = LspManager::new();
+    let file = root.join("entry/src main/页面 %.ets");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "Text('Hello')").unwrap();
+    let row = Diagnostic {
+        file: file.clone(),
+        line: 1,
+        column: 1,
+        severity: DiagnosticSeverity::Warning,
+        code: Some("example".into()),
+        message: "Example".into(),
+        range: None,
+    };
+    let rows = std::slice::from_ref(&row);
+    let report = lsp.export_lint(root, rows, LintFormat::Sarif).unwrap();
+    let relative = "entry/src%20main/%E9%A1%B5%E9%9D%A2%20%25.ets";
+    assert!(report.contains(relative));
+    assert_eq!(lsp.import_sarif(root, &report).unwrap(), rows);
+    let absolute = open_deveco_core::path::path_to_file_uri(&file);
+    let local = report.replace(relative, &absolute);
+    assert_eq!(lsp.import_sarif(root, &local).unwrap(), rows);
+    for bad in ["entry%2Fsrc", "entry%5Csrc", "entry/../entry/src"] {
+        let invalid = report.replace("entry/src", bad);
+        assert!(lsp.import_sarif(root, &invalid).is_err());
+    }
+}
+
+#[test]
 fn indexed_sarif_artifacts_stay_within_the_open_project() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("main");

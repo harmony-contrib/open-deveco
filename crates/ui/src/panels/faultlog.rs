@@ -64,7 +64,7 @@ fn switch_tab(paste: bool) {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 pub(super) fn busy() -> bool {
     state().with(|s| s.job.is_some())
@@ -565,34 +565,6 @@ fn option_row(which: Pick, key: &'static str) -> impl IntoElement {
         ))
 }
 
-fn tab(
-    key: &'static str,
-    selected: impl Fn() -> bool + Copy + 'static,
-    action: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    button()
-        .selected(selected)
-        .on_press(action)
-        .h(px(32.))
-        .px_2p5()
-        .items_center()
-        .justify_center()
-        .border_b(px(2.))
-        .border_color(move || {
-            if selected() {
-                theme().ring
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
-        .child(
-            text(tr(key))
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
-        )
-}
-
 fn paste_mode() -> bool {
     state().with(|s| s.paste)
 }
@@ -691,12 +663,12 @@ fn panes() -> impl IntoElement {
                     row()
                         .border_b_1()
                         .border_color(|| theme().border)
-                        .child(tab(
+                        .child(super::tool_tab(
                             "fault.info",
                             || state().with(|s| s.active.original),
                             || state().update(|s| s.active.original = true),
                         ))
-                        .child(tab(
+                        .child(super::tool_tab(
                             "fault.analysis",
                             || state().with(|s| !s.active.original),
                             || state().update(|s| s.active.original = false),
@@ -728,6 +700,34 @@ fn panes() -> impl IntoElement {
         )
 }
 
+pub(crate) fn use_release(directory: PathBuf) {
+    cancel();
+    let root = store::current_project_root();
+    let id = device();
+    if state().with_untracked(|s| s.root != root || s.device != id) {
+        state().set(State {
+            root,
+            device: id,
+            ..Default::default()
+        });
+    }
+    switch_tab(true);
+    state().update(|s| {
+        s.map = Some(directory.join("sourceMaps.map"));
+        s.cache = Some(directory.join("nameCache.json"));
+        s.error.clear();
+        s.active = Report::default();
+        s.revision = s.revision.wrapping_add(1);
+    });
+    if !store::show_bottom_panel() || store::active_bottom_tab() != store::BottomTab::HiLog {
+        store::select_bottom_stripe_tab(store::BottomTab::HiLog);
+    }
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+}
+
+#[derive(Default, Clone)]
+struct OpenArchive(bool);
+
 fn tabs(log: bool) -> impl IntoElement {
     effect(|| {
         let root = store::current_project_root();
@@ -742,6 +742,15 @@ fn tabs(log: bool) -> impl IntoElement {
         }
     });
     let hilog = signal(log);
+    if log {
+        effect(move || {
+            let pending = crate::projects::local::<OpenArchive>();
+            if pending.with(|s| s.0) {
+                pending.set(OpenArchive(false));
+                hilog.set(false);
+            }
+        });
+    }
     column()
         .flex_1()
         .min_h(px(0.))
@@ -762,7 +771,7 @@ fn tabs(log: bool) -> impl IntoElement {
                                     .text_size(px(13.))
                                     .mr_2(),
                             )
-                            .child(tab(
+                            .child(super::tool_tab(
                                 "tabs.hilog",
                                 move || hilog.get(),
                                 move || hilog.set(true),
@@ -770,7 +779,7 @@ fn tabs(log: bool) -> impl IntoElement {
                     },
                 ))
                 .child(
-                    tab(
+                    super::tool_tab(
                         "fault.title",
                         move || !hilog.get() && !paste_mode(),
                         move || {
@@ -781,7 +790,7 @@ fn tabs(log: bool) -> impl IntoElement {
                     .test_id("fault.records"),
                 )
                 .child(
-                    tab(
+                    super::tool_tab(
                         "fault.analyze",
                         move || !hilog.get() && paste_mode(),
                         move || {

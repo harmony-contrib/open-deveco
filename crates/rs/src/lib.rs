@@ -26,8 +26,12 @@ impl RustOhosManager {
         Self
     }
 
-    fn resolve_bin(names: &[&str]) -> Option<PathBuf> {
-        if let Some(cargo_home) = env::var_os("CARGO_HOME")
+    fn resolve_bin(settings: &ToolchainSettings, names: &[&str]) -> Option<PathBuf> {
+        if let Some(cargo_home) = settings
+            .cargo_home
+            .as_ref()
+            .map(std::ffi::OsString::from)
+            .or_else(|| env::var_os("CARGO_HOME"))
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
         {
@@ -78,11 +82,14 @@ impl LanguageToolchainService for RustOhosManager {
         toolchain: &ToolchainSettings,
     ) -> LanguageToolchainReport {
         let cli = builder(toolchain).ok();
-        let ra = Self::resolve_bin(if cfg!(target_os = "windows") {
-            &["rust-analyzer.exe", "rust-analyzer"]
-        } else {
-            &["rust-analyzer"]
-        });
+        let ra = Self::resolve_bin(
+            toolchain,
+            if cfg!(target_os = "windows") {
+                &["rust-analyzer.exe", "rust-analyzer"]
+            } else {
+                &["rust-analyzer"]
+            },
+        );
         let sdk_root = toolchain
             .sdk_path
             .as_deref()
@@ -104,11 +111,14 @@ impl LanguageToolchainService for RustOhosManager {
             backend_name: self.name().to_owned(),
             available,
             sdk_or_root: sdk_root,
-            compiler_path: Self::resolve_bin(if cfg!(target_os = "windows") {
-                &["rustc.exe", "rustc"]
-            } else {
-                &["rustc"]
-            }),
+            compiler_path: Self::resolve_bin(
+                toolchain,
+                if cfg!(target_os = "windows") {
+                    &["rustc.exe", "rustc"]
+                } else {
+                    &["rustc"]
+                },
+            ),
             package_manager_path: cli,
             lsp_server_path: ra,
             project_files,
@@ -140,10 +150,11 @@ impl LanguageToolchainService for RustOhosManager {
             )));
         }
         let mut cmd = match action {
+            LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
             LanguageBuildAction::Build => build_command(builder(job.toolchain)?, job.toolchain),
             LanguageBuildAction::Clean => {
                 let mut cmd = Command::new(
-                    Self::resolve_bin(&["cargo", "cargo.exe"])
+                    Self::resolve_bin(job.toolchain, &["cargo", "cargo.exe"])
                         .ok_or_else(|| tools::failure("cargo not found"))?,
                 );
                 cmd.arg("clean");
@@ -151,6 +162,7 @@ impl LanguageToolchainService for RustOhosManager {
             }
             LanguageBuildAction::Test => return Err(CoreError::NotImplemented("OHOS test runner")),
         };
+        cargo_env(&mut cmd, job.toolchain);
         let root = job.root;
         let mut messages = tools::CompilerMessages::default();
         let mut report = LanguageBuildReport::default();
@@ -186,15 +198,32 @@ impl LanguageToolchainService for RustOhosManager {
         self.run_build(job)
     }
 
-    fn format_file(&self, path: &Path, content: &str, _: &ToolchainSettings) -> CoreResult<String> {
-        let bin = Self::resolve_bin(&["rustfmt", "rustfmt.exe"])
+    fn format_file(
+        &self,
+        path: &Path,
+        content: &str,
+        settings: &ToolchainSettings,
+    ) -> CoreResult<String> {
+        let bin = Self::resolve_bin(settings, &["rustfmt", "rustfmt.exe"])
             .ok_or(CoreError::NotImplemented("rustfmt"))?;
         let mut cmd = Command::new(bin);
+        cargo_env(&mut cmd, settings);
         if let Some(dir) = path.parent() {
             cmd.current_dir(dir);
         }
         cmd.args(["--emit", "stdout", "--edition", &edition(path)]);
         tools::format(&mut cmd, content)
+    }
+}
+
+fn cargo_env(cmd: &mut Command, settings: &ToolchainSettings) {
+    if let Some(home) = &settings.cargo_home {
+        cmd.env("CARGO_HOME", home);
+        let path = env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(Path::new(home).join("bin")).chain(env::split_paths(&path));
+        if let Ok(value) = env::join_paths(paths) {
+            cmd.env("PATH", value);
+        }
     }
 }
 
@@ -238,8 +267,11 @@ fn builder(settings: &ToolchainSettings) -> CoreResult<PathBuf> {
         }
         return Ok(path.to_owned());
     }
-    RustOhosManager::resolve_bin(&["ohpm-rs", "ohpm-rs.exe", "ohpmrs", "ohpmrs.exe"])
-        .ok_or_else(|| tools::failure("ohpm-rs >= 0.7.0 required for native builds"))
+    RustOhosManager::resolve_bin(
+        settings,
+        &["ohpm-rs", "ohpm-rs.exe", "ohpmrs", "ohpmrs.exe"],
+    )
+    .ok_or_else(|| tools::failure("ohpm-rs >= 0.7.0 required for native builds"))
 }
 
 fn build_command(bin: PathBuf, settings: &ToolchainSettings) -> Command {
@@ -248,8 +280,6 @@ fn build_command(bin: PathBuf, settings: &ToolchainSettings) -> Command {
     if let Some(dir) = tools::ndk(settings) {
         cmd.arg("--sdk-native").arg(dir);
     }
-    // ohpm-rs owns Cargo's message format and emits rendered diagnostics.
-    cmd.args(["--", "-j", "1"]);
     cmd
 }
 
@@ -356,7 +386,7 @@ mod tests {
         assert_eq!(args[0], cli.display().to_string());
         assert_eq!(args[1..5], ["build", "--arch", "arm64", "--sdk-native"]);
         assert_eq!(args[5], root.join("native").display().to_string());
-        assert_eq!(args[6..], ["--", "-j", "1"]);
+        assert_eq!(args.len(), 6);
         for name in [
             "dist/arm64-v8a/libdemo.so",
             "dist/index.d.ts",
