@@ -90,7 +90,7 @@ docs: Align README, AGENTS.md, and PR format with NSH
 
 ### 5.1 本地必跑检查
 
-[GitHub Actions](./.github/workflows/ci.yml) 在每个 PR 和推送到 `main` 时检查全仓格式，并在 Linux、macOS 和 Windows 上运行 Clippy。任何格式差异或 Clippy 警告都会使对应检查失败。若本地工具链与 CI 不同，可在 `cargo` 后加上工作流中的工具链版本（如 `cargo +1.100.0 fmt --all -- --check`）复现检查。
+[GitHub Actions](./.github/workflows/ci.yml) 在每个 PR 和推送到 `main` 时检查全仓格式，并在 Linux、两种 macOS 架构和 Windows 上检查测试目标、运行 Clippy 与全量单测、构建桌面宿主并执行无头自检。任何格式差异或 Clippy 警告都会使对应检查失败。若本地工具链与 CI 不同，可在 `cargo` 后加上工作流中的工具链版本（如 `cargo +1.100.0 fmt --all -- --check`）复现检查。
 
 全工作区编译内存开销较大，本地编译、测试及 Clippy 默认使用 `-j 1`。
 
