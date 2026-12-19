@@ -198,6 +198,34 @@ fn workspace_includes_stage_paths_atomic_service_and_package_checks() {
 }
 
 #[test]
+fn project_diagnostics_follow_unsaved_manifest_until_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("entry/src/main/module.json5");
+    write(
+        &file,
+        "{module:{name:'entry',type:'entry',requestPermissions:[{name:'ohos.permission.CAMERA'}]}}",
+    );
+    let lsp = manager(root, &root.join("sdk"));
+    let reports_camera = || {
+        lsp.lint_workspace(root)
+            .unwrap()
+            .iter()
+            .any(|d| d.code.as_deref() == Some("ohos-permission-reason"))
+    };
+    assert!(reports_camera());
+    lsp.open_document(
+        &file,
+        open_deveco_core::LanguageId::Json5,
+        "{module:{name:'entry',type:'entry'}}",
+    )
+    .unwrap();
+    assert!(!reports_camera());
+    lsp.close_document(&file).unwrap();
+    assert!(reports_camera());
+}
+
+#[test]
 fn harmony_product_uses_platform_extensions_without_changing_openharmony() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();

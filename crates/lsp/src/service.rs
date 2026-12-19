@@ -83,7 +83,7 @@ impl LspService for LspManager {
     }
 
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_scripts(root)
+        self.inspect_workspace(root)
     }
 
     fn fix_document(
