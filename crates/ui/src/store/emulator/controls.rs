@@ -41,7 +41,7 @@ impl Default for Form {
     }
 }
 pub(crate) fn form() -> Signal<Form> {
-    global::<Form>()
+    crate::projects::local::<Form>()
 }
 pub(crate) fn busy() -> bool {
     form().with(|s| s.busy)
@@ -133,7 +133,7 @@ pub(crate) fn pick() {
 #[derive(Clone, Default)]
 struct Screen(Option<(String, Option<u32>, u32, u32)>);
 pub(crate) fn screen() -> Option<(u32, u32)> {
-    let (target, pid, w, h) = global::<Screen>().get().0?;
+    let (target, pid, w, h) = crate::projects::local::<Screen>().get().0?;
     let selected = super::super::selected_device_id()?;
     state()
         .with(|s| {
@@ -243,7 +243,7 @@ pub(crate) fn send(command: Option<EmulatorControl>) {
                         s.success = applied;
                     });
                     if resize {
-                        global::<Screen>().set(Screen(size));
+                        crate::projects::local::<Screen>().set(Screen(size));
                     }
                     poll()
                 }

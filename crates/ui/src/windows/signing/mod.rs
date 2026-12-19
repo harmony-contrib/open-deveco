@@ -1,5 +1,9 @@
 //! Project Structure, Generate Key and CSR, and Upload Product.
 mod configs;
+mod release;
+mod rules;
+pub(crate) use release::{open_release, release_window};
+pub(crate) use rules::{open_rules, rules_panel};
 mod keys;
 mod package;
 mod structure;
@@ -34,6 +38,7 @@ enum Page {
     Closed,
     Structure,
     Wizard,
+    Release,
     Upload,
 }
 
@@ -42,6 +47,7 @@ struct Session {
     page: Page,
     root: PathBuf,
     structure: structure::Editor,
+    release: release::Editor,
     draft: SigningSettings,
     original: SigningSettings,
     config: usize,
@@ -54,6 +60,7 @@ struct Session {
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
     busy: bool,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     message: String,
     failed: bool,
     id: u64,
@@ -109,7 +116,7 @@ impl Session {
 }
 
 fn state() -> Signal<Session> {
-    global::<Session>()
+    crate::projects::local::<Session>()
 }
 pub(crate) fn is_open() -> bool {
     state().with(|s| s.page != Page::Closed)
@@ -118,7 +125,14 @@ fn busy() -> bool {
     state().with(|s| s.busy)
 }
 pub(crate) fn close() {
-    let id = state().with_untracked(|s| s.id + 1);
+    if state().with_untracked(|s| s.page == Page::Release && s.release.running) {
+        store::cancel_active_build()
+    }
+    let id = state().with_untracked(|s| {
+        s.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        s.id + 1
+    });
     state().set(Session {
         id,
         ..Default::default()
@@ -246,6 +260,7 @@ fn error(message: String) {
     });
 }
 fn note(key: &'static str) {
+    store::notices::post(store::notices::Level::Success, nsh_core::t!(key), None);
     state().update(|s| {
         s.message = nsh_core::t!(key);
         s.failed = false;
@@ -283,7 +298,10 @@ fn run<T: Send + 'static>(
             state().update(|s| s.busy = false);
             match result {
                 Ok(value) => finish(value),
-                Err(e) => error(e),
+                Err(e) => {
+                    store::notices::post(store::notices::Level::Error, e.clone(), None);
+                    error(e)
+                }
             }
         });
     });
@@ -537,8 +555,30 @@ mod tests {
                 });
                 state().update(|s| s.original = s.draft.clone());
             }))
+            .child(primary_button(tr("release.title"), || {
+                state().set(Session {
+                    page: Page::Release,
+                    release: release::Editor::fixture(),
+                    ..Default::default()
+                })
+            }))
+            .child(release_window())
             .child(wizard())
             .child(structure())
+    }
+    #[test]
+    fn failed_release_restores_the_actions_in_the_same_window() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = Size::new(px(1100.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("构建发布应用")?;
+        app.press("构建发布应用")?;
+        app.wait_for("待构建产品")?;
+        app.press("构建")?;
+        app.wait_for("id:release.error")?;
+        app.press("取消")?;
+        app.wait_for("项目结构")?;
+        Ok(())
     }
     #[test]
     fn project_pages_keep_edits_and_guard_the_shared_signing_file() -> Result<(), String> {

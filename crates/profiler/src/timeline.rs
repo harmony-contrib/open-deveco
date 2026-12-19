@@ -118,6 +118,16 @@ fn rendering(name: &str) -> bool {
 /// Parse synchronous ftrace B/E markers per thread and asynchronous S/F spans
 /// by process, name and cookie. The timestamp of the first event is the origin.
 pub(super) fn trace(raw: &str, kind: Kind, pid: Option<u32>) -> CoreResult<ProfileReport> {
+    trace_spans(raw, kind, pid, |_, _, _, _| {})
+}
+
+/// Expose only synchronous, matching process spans to the local quality sampler.
+pub(super) fn trace_spans(
+    raw: &str,
+    kind: Kind,
+    pid: Option<u32>,
+    mut visit: impl FnMut(&str, &str, f64, f64),
+) -> CoreResult<ProfileReport> {
     type Marker<'a> = (f64, &'a str, Option<u32>);
     let mut begin: HashMap<&str, Vec<Marker<'_>>> = HashMap::new();
     let mut asynchronous = HashMap::new();
@@ -201,6 +211,9 @@ pub(super) fn trace(raw: &str, kind: Kind, pid: Option<u32>) -> CoreResult<Profi
         };
         if time < start || source_mismatch(pid, source) {
             continue;
+        }
+        if tag == "E" && source.is_some() && pid == source {
+            visit(tid, name, start, time);
         }
         let lower = name.to_ascii_lowercase();
         if rendering(&lower) {

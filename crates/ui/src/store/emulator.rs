@@ -54,7 +54,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) fn state() -> Signal<Session> {
-    global::<Session>()
+    crate::projects::local::<Session>()
 }
 pub(crate) fn instances() -> Vec<EmulatorInstance> {
     state().with(|s| s.inventory.instances.clone())

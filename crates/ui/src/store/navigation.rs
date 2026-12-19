@@ -16,10 +16,24 @@ pub(super) struct Navigation {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
     marks: BTreeSet<(PathBuf, u32)>,
+    recent: VecDeque<PathBuf>,
+    cycling: Vec<PathBuf>,
     pub(super) arriving: bool,
 }
 impl Navigation {
+    pub(super) fn visit_tab(&mut self, path: &Path) {
+        self.cycling.clear();
+        self.recent.retain(|item| item != path);
+        self.recent.push_front(path.to_path_buf());
+        self.recent.truncate(128);
+    }
+
     pub(super) fn rename(&mut self, old: &Path, new: &Path) {
+        for path in self.recent.iter_mut().chain(&mut self.cycling) {
+            if path == old {
+                *path = new.to_path_buf();
+            }
+        }
         for p in self.back.iter_mut().chain(self.forward.iter_mut()) {
             if p.path == old {
                 p.path = new.to_path_buf();
@@ -36,6 +50,60 @@ impl Navigation {
             })
             .collect();
     }
+}
+
+fn ordered_tabs(s: &IdeState) -> Vec<usize> {
+    let mut order = s.open_tabs.clone();
+    order.sort_by_key(|&idx| {
+        if s.active_file_index == Some(idx) {
+            0
+        } else {
+            s.files
+                .get(idx)
+                .and_then(|f| s.navigation.recent.iter().position(|p| *p == f.full_path))
+                .map_or(usize::MAX, |rank| rank + 1)
+        }
+    });
+    order
+}
+
+pub(crate) fn recent_tabs() -> Vec<usize> {
+    state().with(ordered_tabs)
+}
+
+pub(crate) fn end_cycle() {
+    if state().with_untracked(|s| !s.navigation.cycling.is_empty()) {
+        state().update(|s| s.navigation.cycling.clear());
+    }
+}
+
+/// Freeze the MRU order for a held modifier. File paths survive tree refreshes.
+pub(crate) fn cycle_tabs(backwards: bool) {
+    let Some((target, order)) = state().with_untracked(|s| {
+        let mut order = s.navigation.cycling.clone();
+        let path = |i: usize| s.files.get(i).map(|f| &f.full_path);
+        if order.is_empty() {
+            order = ordered_tabs(s)
+                .into_iter()
+                .filter_map(path)
+                .cloned()
+                .collect();
+        }
+        let active = path(s.active_file_index?)?;
+        let at = order.iter().position(|p| p == active)?;
+        for step in 1..order.len() {
+            let offset = if backwards { order.len() - step } else { step };
+            let next = &order[(at + offset) % order.len()];
+            if let Some(&idx) = s.open_tabs.iter().find(|&&i| path(i) == Some(next)) {
+                return Some((idx, order));
+            }
+        }
+        None
+    }) else {
+        return;
+    };
+    crate::editor::activate_file(target);
+    state().update(|s| s.navigation.cycling = order);
 }
 
 fn current(s: &IdeState) -> Option<Location> {

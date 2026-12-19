@@ -51,21 +51,39 @@ impl Log {
     }
 }
 
-#[derive(Clone, Default)]
-struct Filter(String, bool, bool);
+fn edit_search(change: impl FnOnce(&mut vcs::LogSearch), immediate: bool) {
+    let state = crate::projects::local::<Log>();
+    state.update(|s| {
+        change(&mut s.filter.search);
+        s.serial += 1;
+        s.filter_by(s.branch.clone());
+        s.busy = true;
+    });
+    if immediate {
+        load(false);
+        return;
+    }
+    let serial = state.with_untracked(|s| s.serial);
+    crate::plugins::app_owner().run(move || {
+        set_timeout(std::time::Duration::from_millis(180), move || {
+            if state.with_untracked(|s| s.serial == serial) && visible() {
+                load(false);
+            }
+        })
+    });
+}
 
 pub(super) fn reset() {
-    global::<Log>().update(|s| {
+    crate::projects::local::<Log>().update(|s| {
         *s = Log {
             serial: s.serial + 1,
             request: s.request + 1,
             ..Log::default()
         }
     });
-    global::<Filter>().set(Filter::default());
     filters::close();
-    global::<references::Folders>().set(Default::default());
-    global::<references::Search>().set(Default::default());
+    crate::projects::local::<references::Folders>().set(Default::default());
+    crate::projects::local::<references::Search>().set(Default::default());
 }
 
 pub(crate) fn visible() -> bool {
@@ -85,11 +103,11 @@ pub(crate) fn open(path: Option<String>) {
     if store::git::selected().is_none() {
         return;
     }
-    let state = global::<Log>();
+    let state = crate::projects::local::<Log>();
     let old = state.get_untracked();
     if old.root != store::git::root() {
-        global::<references::Folders>().set(Default::default());
-        global::<references::Search>().set(Default::default());
+        crate::projects::local::<references::Folders>().set(Default::default());
+        crate::projects::local::<references::Search>().set(Default::default());
     }
     state.set(Log {
         root: store::git::root(),
@@ -107,21 +125,20 @@ pub(crate) fn open(path: Option<String>) {
         path,
         ..Default::default()
     });
-    global::<Filter>().set(Filter::default());
     filters::close();
     load(false);
 }
 
 pub(crate) fn refresh_if_open() {
     if visible() && store::git::selected().is_some() {
-        if global::<Log>().with_untracked(|s| s.root != store::git::root()) {
+        if crate::projects::local::<Log>().with_untracked(|s| s.root != store::git::root()) {
             open(None);
         } else {
             let refs = store::git::references();
-            if global::<Log>()
+            if crate::projects::local::<Log>()
                 .with_untracked(|s| s.branch.as_ref().is_some_and(|r| !refs.contains(r)))
             {
-                global::<Log>().update(|s| s.filter_by(None));
+                crate::projects::local::<Log>().update(|s| s.filter_by(None));
             }
             load(false);
         }
@@ -155,7 +172,7 @@ fn read(root: PathBuf, op: Operation, complete: impl FnOnce(Result<Response, Str
 }
 
 fn load(append: bool) {
-    let signal = global::<Log>();
+    let signal = crate::projects::local::<Log>();
     let state = signal.get_untracked();
     let serial = state.serial + 1;
     signal.update(|s| {
@@ -195,7 +212,7 @@ fn load(append: bool) {
 }
 
 fn select(root: PathBuf, id: String) {
-    let signal = global::<Log>();
+    let signal = crate::projects::local::<Log>();
     let state = signal.get_untracked();
     let request = state.request + 1;
     let same = state.selected_root == root;
@@ -318,18 +335,8 @@ impl Lanes {
 }
 
 fn commits() -> AnyElement {
-    let state = global::<Log>().get();
-    let Filter(search, regex, case) = global::<Filter>().get();
-    let search = search.trim();
-    let pattern = if regex {
-        search.to_owned()
-    } else {
-        regex::escape(search)
-    };
-    let matcher = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(!case)
-        .size_limit(2 << 20)
-        .build();
+    let state = crate::projects::local::<Log>().get();
+    let search = state.filter.search.text.trim();
     let multi = store::git::roots().repos.len() > 1;
     let mut list = view().w_full().min_w(px(0.)).flex_col();
     let failed = state.error.is_some() || !state.root_errors.is_empty();
@@ -340,9 +347,6 @@ fn commits() -> AnyElement {
                 .text_size(px(12.)),
         );
     }
-    let Ok(matcher) = matcher else {
-        return super::super::manager::note(tr("vcs.invalid_filter")).into_element();
-    };
     let mut lanes = Lanes::default();
     let mut shown = 0;
     for row in state.rows.iter() {
@@ -356,9 +360,6 @@ fn commits() -> AnyElement {
         } else {
             caption
         };
-        if !search.is_empty() && !matcher.is_match(&caption) {
-            continue;
-        }
         shown += 1;
         // Text search omits arbitrary rows, so adjacent hits may be unrelated.
         let marker = if search.is_empty() {
@@ -456,7 +457,10 @@ fn commits() -> AnyElement {
                     .text_size(px(11.5))
                     .text_color(|| theme().ring),
             );
-        list = list.child(line);
+        list = list.child(crate::controls::with_context_menu(
+            line,
+            workflows::log_menu(&row.root, &row.commit.id),
+        ));
     }
     if shown == 0 && !state.busy && !failed {
         list = list.child(super::super::manager::note(tr("vcs.no_history")));
@@ -468,7 +472,7 @@ fn commits() -> AnyElement {
 }
 
 fn files() -> AnyElement {
-    let s = global::<Log>().get();
+    let s = crate::projects::local::<Log>().get();
     let Some(id) = s.selected else {
         return view().into_element();
     };
@@ -508,11 +512,14 @@ fn files() -> AnyElement {
                 tr("vcs.compare_base"),
                 move || current,
                 move || {
-                    global::<Log>()
+                    crate::projects::local::<Log>()
                         .update(|s| s.compare = if current { None } else { s.selected.clone() });
-                    if let Some(id) = global::<Log>().with_untracked(|s| s.selected.clone()) {
+                    if let Some(id) =
+                        crate::projects::local::<Log>().with_untracked(|s| s.selected.clone())
+                    {
                         select(
-                            global::<Log>().with_untracked(|s| s.selected_root.clone()),
+                            crate::projects::local::<Log>()
+                                .with_untracked(|s| s.selected_root.clone()),
                             id,
                         );
                     }
@@ -625,7 +632,7 @@ pub(crate) fn panel() -> AnyElement {
 }
 
 fn workbench() -> AnyElement {
-    let filter = global::<Filter>();
+    let filter = crate::projects::local::<Log>();
     let creating = signal(false);
     let bar = crate::panels::tool_header()
         .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
@@ -656,20 +663,57 @@ fn workbench() -> AnyElement {
                 .min_w(px(0.))
                 .h(px(26.))
                 .placeholder(tr_string("vcs.search"))
-                .value(move || filter.with(|f| f.0.clone()))
-                .on_change(move |s: &str| filter.update(|f| f.0 = s.into())),
+                .value(move || filter.with(|f| f.filter.search.text.clone()))
+                .on_change(|s: &str| {
+                    edit_search(
+                        |f| {
+                            f.text = s.into();
+                            f.jump = false;
+                        },
+                        false,
+                    )
+                })
+                .on_submit(|_: &str| load(false)),
         )
         .child(icon_button(
             Lucide::Regex,
             tr("vcs.regex"),
-            move || filter.with(|f| f.1),
-            move || filter.update(|f| f.1 = !f.1),
+            move || filter.with(|f| f.filter.search.regex),
+            || {
+                edit_search(
+                    |f| {
+                        f.regex = !f.regex;
+                        f.jump = false;
+                    },
+                    true,
+                )
+            },
         ))
         .child(icon_button(
             Lucide::CaseSensitive,
             tr("vcs.match_case"),
-            move || filter.with(|f| f.2),
-            move || filter.update(|f| f.2 = !f.2),
+            move || filter.with(|f| f.filter.search.match_case),
+            || edit_search(|f| f.match_case = !f.match_case, true),
+        ))
+        .child(icon_button(
+            Lucide::SearchCode,
+            tr("vcs.pickaxe"),
+            move || filter.with(|f| f.filter.search.changes),
+            || {
+                edit_search(
+                    |f| {
+                        f.changes = !f.changes;
+                        f.jump = false;
+                    },
+                    true,
+                )
+            },
+        ))
+        .child(icon_button(
+            Lucide::Search,
+            tr("vcs.jump"),
+            move || filter.with(|f| f.filter.search.jump),
+            || edit_search(|f| f.jump = !f.jump, true),
         ))
         .child(dynamic(filters::controls))
         .child(branch_action(
@@ -687,9 +731,9 @@ fn workbench() -> AnyElement {
             "vcs.push",
             Operation::Push,
         ))
-        .child(icon_button(
+        .child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();

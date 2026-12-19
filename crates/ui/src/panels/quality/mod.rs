@@ -1,0 +1,569 @@
+//! AppAnalyzer shares the workspace's active product, build mode and device.
+mod results;
+mod settings;
+
+use crate::{
+    controls::{
+        config_menu, icon_button, lucide_icon, menu_action, primary_icon_button, scope_chip,
+        secondary_button, secondary_icon_button, text_field,
+    },
+    i18n::tr,
+    icons::Lucide,
+    services::app_services,
+    store::{self, RightPanelTab, configurations as config},
+};
+use nsh_base::{button, theme};
+use nsh_core::{
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
+    prelude::*,
+};
+use open_deveco_core::{
+    AppAnalyzerCategory as Category, AppQualityReport, BuildMode, DeviceState,
+    GraphicsFrameCapture, QualityFormat, QualityMode, QualityRule as Rule, QualitySettings,
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Home,
+    Settings,
+    Report,
+    Graphics,
+    History,
+}
+
+#[derive(Clone, Default)]
+struct State {
+    page: Page,
+    settings: QualitySettings,
+    draft: Vec<String>,
+    package: Option<PathBuf>,
+    task: Option<Arc<AtomicBool>>,
+    error: Option<SharedString>,
+    reports: Vec<Arc<AppQualityReport>>,
+    selected: usize,
+    violation: Option<usize>,
+    frame: Option<Arc<GraphicsFrameCapture>>,
+    step: usize,
+    heat: bool,
+}
+
+fn state() -> Signal<State> {
+    global::<State>()
+}
+fn busy() -> bool {
+    state().with(|s| s.task.is_some())
+}
+fn cancel() {
+    state().update(|s| {
+        if let Some(token) = &s.task {
+            token.store(true, Ordering::Release)
+        }
+    });
+}
+pub(crate) fn reset() {
+    cancel();
+    state().set(State::default())
+}
+fn go(page: Page) {
+    if busy() {
+        return;
+    }
+    state().update(|s| {
+        s.page = page;
+        s.error = None;
+        if page == Page::Settings {
+            s.draft = settings::fields(&s.settings);
+        }
+    });
+}
+pub(crate) fn open() {
+    if !store::show_right_panel() || store::active_right_tab() != RightPanelTab::AppAnalyzer {
+        store::select_right_stripe_tab(RightPanelTab::AppAnalyzer);
+    }
+}
+pub(crate) fn graphics() {
+    open();
+    go(Page::Graphics)
+}
+pub(super) fn graphics_button() -> impl IntoElement {
+    secondary_icon_button(Lucide::Layers, tr("quality.graphics"), graphics)
+}
+fn error(message: impl Into<SharedString>) {
+    state().update(|s| s.error = Some(message.into()))
+}
+
+enum Analysis {
+    Report(Arc<AppQualityReport>),
+    Frame(Arc<GraphicsFrameCapture>),
+}
+
+fn run(mode: Option<QualityMode>) {
+    if busy() {
+        return;
+    }
+    let mut request = config::quality_target();
+    state().with_untracked(|s| {
+        request.settings = s.settings.clone();
+        request.package = s.package.clone();
+    });
+    if let Some(mode) = mode {
+        request.settings.mode = mode
+    }
+    let device_required = mode.is_none()
+        || request
+            .settings
+            .categories
+            .iter()
+            .any(|c| *c != Category::Compliance);
+    if request.settings.categories.is_empty() && mode.is_some() {
+        error(nsh_core::t!("quality.select"));
+        return;
+    }
+    if request.launch.bundle_name.is_empty()
+        || request.module_root.as_os_str().is_empty()
+        || (device_required
+            && !store::devices()
+                .iter()
+                .any(|d| d.id == request.launch.device_id && d.state == DeviceState::Online))
+    {
+        error(nsh_core::t!("quality.target"));
+        return;
+    }
+    let token = Arc::new(AtomicBool::new(false));
+    state().update(|s| {
+        s.task = Some(token.clone());
+        s.error = None
+    });
+    let task = token.clone();
+    let services = app_services();
+    let tools = store::current_toolchain();
+    crate::plugins::background_task(
+        move |_| {
+            services.device.configure_toolchain(&tools);
+            if mode.is_some() {
+                services
+                    .profiler
+                    .analyze_quality(&request, &task)
+                    .map(|r| Analysis::Report(Arc::new(r)))
+            } else {
+                services
+                    .profiler
+                    .capture_graphics(&request.launch.device_id, &request.launch.bundle_name)
+                    .map(|f| Analysis::Frame(Arc::new(f)))
+            }
+            .map_err(|e| e.to_string())
+        },
+        move |result| {
+            state().update(|s| {
+                if !s
+                    .task
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &token))
+                {
+                    return;
+                }
+                s.task = None;
+                if token.load(Ordering::Acquire) {
+                    return;
+                }
+                match result {
+                    Ok(Analysis::Report(report)) => {
+                        s.reports.insert(0, report);
+                        s.reports.truncate(5);
+                        s.selected = 0;
+                        s.violation = None;
+                        s.page = Page::Report;
+                    }
+                    Ok(Analysis::Frame(frame)) => {
+                        s.step = frame.steps.len();
+                        s.heat = true;
+                        s.frame = Some(frame);
+                        s.page = Page::Graphics;
+                    }
+                    Err(e) => s.error = Some(e.into()),
+                }
+            })
+        },
+    );
+}
+
+fn pick_hap() {
+    let root = store::current_project_root();
+    spawn(async move {
+        let dialog = OpenDialog::files()
+            .directory(root.clone())
+            .title(nsh_core::t!("quality.hap"))
+            .filter(FileFilter::new("HAP", ["hap"]));
+        match pick_paths(dialog).await {
+            Ok(Some(paths)) if !busy() && root == store::current_project_root() => {
+                state().update(|s| s.package = paths.into_iter().next())
+            }
+            Err(e) => error(e),
+            _ => {}
+        }
+    });
+}
+
+fn export(format: QualityFormat, ext: &'static str) {
+    let Some(report) = state().with_untracked(|s| s.reports.get(s.selected).cloned()) else {
+        return;
+    };
+    let services = app_services();
+    let root = store::current_project_root();
+    spawn(async move {
+        let dialog = SaveDialog::new()
+            .directory(root)
+            .file_name(format!("app-analyzer.{ext}"))
+            .title(nsh_core::t!("quality.export"));
+        match pick_save_path(dialog).await {
+            Ok(Some(path)) => crate::plugins::background_task(
+                move |_| {
+                    let text = services
+                        .profiler
+                        .render_quality_report(&report, format)
+                        .map_err(|e| e.to_string())?;
+                    services
+                        .project
+                        .write_project_file(&path, &text)
+                        .map_err(|e| e.to_string())?;
+                    Ok(path)
+                },
+                |result| match result {
+                    Ok(path) => store::set_status_custom(format!(
+                        "{} · {}",
+                        nsh_core::t!("inspection.exported"),
+                        path.display()
+                    )),
+                    Err(e) => store::set_status_custom(e),
+                },
+            ),
+            Err(e) => error(e),
+            _ => {}
+        }
+    });
+}
+
+fn row() -> View {
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_wrap()
+}
+fn column() -> View {
+    view().w_full().min_w(px(0.)).flex_col().gap_2()
+}
+fn hint(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .w_full()
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+fn heading(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(|| theme().foreground)
+}
+
+fn selectors() -> impl IntoElement {
+    dynamic(|| {
+        let mut devices: Vec<_> = store::devices()
+            .into_iter()
+            .filter(|d| d.state == DeviceState::Online)
+            .map(|d| {
+                let label = store::device_label(&d.name, &d.id);
+                menu_action(label, move || store::select_device(d.id.clone())).into_element()
+            })
+            .collect();
+        devices
+            .push(menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element());
+        let variants = config::variants()
+            .into_iter()
+            .map(|(product, target)| {
+                menu_action(format!("{product} / {target}"), move || {
+                    config::switch_variant(&product, &target)
+                })
+                .into_element()
+            })
+            .collect();
+        let modes = [BuildMode::Debug, BuildMode::Release]
+            .into_iter()
+            .map(|m| {
+                menu_action(m.as_str().to_owned(), move || config::set_mode(m.clone()))
+                    .into_element()
+            })
+            .collect();
+        column()
+            .child(
+                row()
+                    .child(config_menu(
+                        Lucide::Smartphone,
+                        || {
+                            store::selected_device_id()
+                                .unwrap_or_else(|| nsh_core::t!("quality.device"))
+                                .into()
+                        },
+                        || px(248.),
+                        devices,
+                    ))
+                    .child(icon_button(
+                        Lucide::RefreshCw,
+                        tr("menu.refresh_devices"),
+                        store::devices_refreshing,
+                        store::refresh_devices,
+                    )),
+            )
+            .child(
+                row()
+                    .child(config_menu(
+                        Lucide::Layers,
+                        || {
+                            format!(
+                                "{} · {}",
+                                nsh_core::t!("quality.product"),
+                                config::active_product()
+                            )
+                            .into()
+                        },
+                        || px(175.),
+                        variants,
+                    ))
+                    .child(config_menu(
+                        Lucide::Settings,
+                        || {
+                            format!(
+                                "{} · {}",
+                                nsh_core::t!("quality.mode"),
+                                config::quality_target().build_mode
+                            )
+                            .into()
+                        },
+                        || px(178.),
+                        modes,
+                    )),
+            )
+            .child(
+                text(|| config::quality_target().launch.bundle_name)
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .into_element()
+    })
+}
+
+fn home() -> impl IntoElement {
+    let mut categories = row();
+    for (category, key) in [
+        (Category::Ux, "quality.ux"),
+        (Category::Performance, "quality.performance"),
+        (Category::Stability, "quality.stability"),
+        (Category::Compliance, "quality.compliance"),
+    ] {
+        categories = categories.child(scope_chip(
+            tr(key),
+            move || state().with(|s| s.settings.categories.contains(&category)),
+            move || {
+                state().update(|s| {
+                    if s.settings.categories.contains(&category) {
+                        s.settings.categories.retain(|c| *c != category)
+                    } else {
+                        s.settings.categories.push(category)
+                    }
+                })
+            },
+        ));
+    }
+    column()
+        .child(
+            view()
+                .w_full()
+                .flex_col()
+                .items_center()
+                .py_3()
+                .gap_2()
+                .child(lucide_icon(Lucide::Activity, 44., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("quality.title"))
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().foreground),
+                ),
+        )
+        .child(hint("quality.description"))
+        .child(selectors())
+        .child(heading("quality.categories"))
+        .child(categories)
+        .child(when(
+            || state().with(|s| s.settings.categories.contains(&Category::Compliance)),
+            || {
+                row()
+                    .child(secondary_button(tr("quality.hap"), pick_hap))
+                    .child(when(
+                        || state().with(|s| s.package.is_some()),
+                        || {
+                            row()
+                                .child(
+                                    text(|| {
+                                        state().with(|s| {
+                                            s.package
+                                                .as_ref()
+                                                .and_then(|p| p.file_name())
+                                                .map(|n| n.to_string_lossy().into_owned())
+                                                .unwrap_or_default()
+                                        })
+                                    })
+                                    .truncate()
+                                    .text_size(px(12.)),
+                                )
+                                .child(icon_button(
+                                    Lucide::X,
+                                    tr("quality.clear"),
+                                    || false,
+                                    || state().update(|s| s.package = None),
+                                ))
+                        },
+                    ))
+            },
+        ))
+        .child(
+            when(
+                || state().with(|s| s.settings.categories == [Category::Compliance]),
+                || {
+                    primary_icon_button(Lucide::Scan, tr("quality.local"), || {
+                        run(Some(QualityMode::Manual))
+                    })
+                },
+            )
+            .otherwise(|| {
+                column().child(hint("quality.automatic_hint")).child(
+                    row()
+                        .justify_center()
+                        .child(primary_icon_button(
+                            Lucide::Scan,
+                            tr("quality.auto"),
+                            || run(Some(QualityMode::Automatic)),
+                        ))
+                        .child(secondary_icon_button(
+                            Lucide::Activity,
+                            tr("quality.manual"),
+                            || run(Some(QualityMode::Manual)),
+                        )),
+                )
+            }),
+        )
+        .child(
+            row()
+                .justify_center()
+                .child(secondary_button(tr("quality.history"), || {
+                    go(Page::History)
+                }))
+                .child(secondary_button(tr("quality.settings"), || {
+                    go(Page::Settings)
+                })),
+        )
+        .child(graphics_button())
+}
+
+pub(crate) fn body() -> impl IntoElement {
+    column()
+        .child(when(
+            || state().with(|s| s.error.is_some()),
+            || super::error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
+        ))
+        .child(
+            when(busy, || {
+                column()
+                    .child(hint("quality.collecting"))
+                    .child(secondary_icon_button(
+                        Lucide::Square,
+                        tr("quality.stop"),
+                        cancel,
+                    ))
+            })
+            .otherwise(|| {
+                column()
+                    .child(when(
+                        || state().with(|s| s.page != Page::Home),
+                        || {
+                            row().child(secondary_icon_button(
+                                Lucide::ChevronLeft,
+                                tr("quality.home"),
+                                || go(Page::Home),
+                            ))
+                        },
+                    ))
+                    .child(when(|| state().with(|s| s.page == Page::Home), home))
+                    .child(when(
+                        || state().with(|s| s.page == Page::Settings),
+                        settings::body,
+                    ))
+                    .child(when(
+                        || state().with(|s| s.page == Page::Report),
+                        results::report,
+                    ))
+                    .child(when(
+                        || state().with(|s| s.page == Page::Graphics),
+                        results::graphics,
+                    ))
+                    .child(when(
+                        || state().with(|s| s.page == Page::History),
+                        results::history,
+                    ))
+            }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::LanguageOption;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn QualityHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        scroll().w(px(440.)).h_full().child(body())
+    }
+
+    #[test]
+    fn quality_wizard_keeps_categories_and_handles_missing_devices() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(460.), Points(980.)),
+            ..EngineConfig::new(Root::of::<QualityHarness>())
+        })
+        .expect("quality panel starts");
+        app.wait_for("自动全面体检")?;
+        app.press("自动全面体检")?;
+        app.wait_for("请选择可运行的模块，设备体检还需选择在线设备。")?;
+        for label in ["体验与无障碍", "性能", "稳定性"] {
+            app.press(label)?;
+        }
+        app.wait_for("本地包体检")?;
+        app.press("体检设置")?;
+        app.wait_for("冷启动首帧（ms）")?;
+        app.press("应用")?;
+        app.wait_for("本地包体检")?;
+        app.press("体检历史")?;
+        app.wait_for("本次工程会话暂无报告。")?;
+        app.press("返回 AppAnalyzer")?;
+        app.press("图形分析器")?;
+        app.wait_for("捕获单帧")?;
+        Ok(())
+    }
+}
