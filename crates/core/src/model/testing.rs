@@ -73,10 +73,16 @@ pub struct TestRunRequest {
     pub group: Option<(String, TestKind)>,
     /// Empty runs all discovered suites in scope.
     pub targets: Vec<TestId>,
-    /// Run local suites with instrumentation. Device suites cannot produce this report.
+    /// Run selected local or device suites with instrumentation.
     pub coverage: bool,
-    /// Initial breakpoint, watch and exception settings for a single instrument target.
+    /// Initial breakpoint, watch and exception settings for a single suite or case.
     pub debug: Option<super::DebugSessionConfig>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestReportFormat {
+    JunitXml,
+    Html,
 }
 
 #[derive(Clone, Debug)]

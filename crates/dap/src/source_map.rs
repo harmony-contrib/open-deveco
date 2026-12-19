@@ -92,6 +92,10 @@ impl Script {
 
 impl Maps {
     pub fn load(root: Option<&Path>, product: Option<&str>) -> Self {
+        Self::load_from(root, product, "build")
+    }
+
+    pub(super) fn load_from(root: Option<&Path>, product: Option<&str>, output: &str) -> Self {
         let Some(root) = root else {
             return Self::default();
         };
@@ -116,7 +120,7 @@ impl Maps {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let path = entry.path();
-                if kind.is_dir() && name == "build" {
+                if kind.is_dir() && name == output {
                     for variant in fs::read_dir(path).into_iter().flatten().flatten() {
                         if !variant.file_type().is_ok_and(|t| t.is_dir())
                             || product.is_some_and(|p| variant.file_name() != p)
@@ -128,6 +132,7 @@ impl Maps {
                             "outputs",
                             "intermediates/source_map",
                             "intermediates/loader_out",
+                            "intermediates/assets",
                         ] {
                             for target in fs::read_dir(base.join(output))
                                 .into_iter()

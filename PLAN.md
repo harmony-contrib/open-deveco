@@ -102,7 +102,7 @@
 
 ### Phase 7：深度对标 DevEco Studio 与跨端发布（进行中）
 
-- [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、设备断点调试、失败重跑及行和分支覆盖率。
+- [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、本地及设备断点调试、失败重跑、行和分支覆盖率、测试生成及报告导出。
 - [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
 - [x] 文件菜单和欢迎页共用独立设置窗口，支持搜索分类和切换外观、插件、SDK 与工具链、日志四个标签。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
@@ -134,6 +134,7 @@
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
+   - [x] [#80](https://github.com/harmony-contrib/open-deveco/issues/80) 支持同线程混合帧、异步调用链、智能步入、数据断点、内存与转储查看、多设备运行和 [Hypium 测试扩展](docs/module-test.md)。
    - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
 

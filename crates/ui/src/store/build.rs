@@ -17,6 +17,11 @@ pub fn clear_output_logs() {
 
 pub fn device_summary() -> SharedString {
     state().with(|s| {
+        if let Some(targets) = &s.run_devices
+            && targets.len() > 1
+        {
+            return format!("{} ({})", nsh_core::t!("debugger.devices"), targets.len()).into();
+        }
         s.devices
             .iter()
             .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())

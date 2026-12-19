@@ -2,6 +2,9 @@
 mod coverage;
 mod debug;
 mod discover;
+mod export;
+mod generate;
+mod instrument;
 mod output;
 mod process;
 mod reports;
@@ -87,21 +90,25 @@ struct Plan<'a> {
 
 fn plan<'a>(req: &'a TestRunRequest, suites: &[TestSuite]) -> CoreResult<Vec<Plan<'a>>> {
     identifier(&req.product)?;
-    if req.debug.is_some()
-        && (req.targets.len() != 1
-            || req.targets[0].kind != TestKind::OhosInstrumentTest
-            || req.coverage)
-    {
-        return Err(invalid("Select one instrument suite or case to debug"));
+    if req.debug.is_some() && (req.targets.len() != 1 || req.coverage) {
+        return Err(invalid("Select one suite or case to debug"));
     }
     let mut plans = vec![];
     let mut seen = BTreeSet::new();
     for suite in suites {
-        if (req.coverage && suite.kind != TestKind::LocalTest)
-            || req
-                .group
-                .as_ref()
-                .is_some_and(|(module, kind)| *module != suite.module || *kind != suite.kind)
+        // Toolbar coverage has always run local tests. Installing a test HAP
+        // requires a deliberate device group, suite, or case selection.
+        if req.coverage
+            && req.group.is_none()
+            && req.targets.is_empty()
+            && suite.kind != TestKind::LocalTest
+        {
+            continue;
+        }
+        if req
+            .group
+            .as_ref()
+            .is_some_and(|(module, kind)| *module != suite.module || *kind != suite.kind)
         {
             continue;
         }
@@ -211,41 +218,60 @@ impl Run<'_> {
             }
             run.publish(item);
         };
-        let result = process::stream(self.req, program, args, self.cancel, |event| {
-            match event {
-                process::Event::Spawned => {
-                    if let (Some(session), Some(config)) = (&mut session, &self.req.debug) {
-                        let handle = session.attach(self.req, config, self.cancel)?;
-                        (self.emit)(TestEvent::DebugStarted(handle));
-                    }
+        let result = process::stream(
+            self.req,
+            program,
+            args,
+            self.cancel,
+            session.as_ref().and_then(|s| s.port),
+            |event| {
+                if let (Some(s), Some(config)) = (&mut session, &self.req.debug)
+                    && s.ready(self.req, plan.module, started, &event)?
+                {
+                    let handle = s.attach(self.req, config, self.cancel)?;
+                    (self.emit)(TestEvent::DebugStarted(handle));
                 }
-                process::Event::Idle => {
-                    if plan.kind == TestKind::LocalTest {
-                        for row in log.read(self.req, plan.module, started, &mut parser)? {
-                            accept(self, row);
+                match event {
+                    process::Event::Spawned => {}
+                    process::Event::Idle => {
+                        if plan.kind == TestKind::LocalTest {
+                            for row in log.read(self.req, plan.module, started, &mut parser)? {
+                                accept(self, row);
+                            }
                         }
                     }
-                }
-                process::Event::Line(line) => {
-                    if let Some(row) = parser.line(&line) {
-                        accept(self, row);
+                    process::Event::Line(line) => {
+                        if let Some(row) = parser.line(&line) {
+                            accept(self, row);
+                        }
+                        self.log(line);
                     }
-                    self.log(line);
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        );
+        let missing_debug = session.as_ref().is_some_and(|s| !s.attached());
         if let Some(session) = session
             && let Err(e) = session.close()
         {
             self.report.errors.push(e.to_string());
         }
         let status = result?;
+        if missing_debug {
+            return Err(failure("The SDK test runner did not start the debugger"));
+        }
         if plan.kind == TestKind::LocalTest {
             for row in log.read(self.req, plan.module, started, &mut parser)? {
                 accept(self, row);
             }
-            let reports = reports::read(self.req, plan.module, started, &mut parser)?;
+            let mut reports = reports::read(self.req, plan.module, started, &mut parser)?;
+            if self.req.coverage {
+                instrument::Filter::read(&root, plan.module)?.apply(
+                    self.req,
+                    plan.module,
+                    &mut reports.coverage,
+                );
+            }
             for item in reports.results {
                 accept(self, item);
             }
@@ -273,7 +299,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn local(&mut self, plan: &Plan<'_>) -> CoreResult<()> {
+    fn local(&mut self, plan: &Plan<'_>, runner: &HypiumRunner) -> CoreResult<()> {
         let mut args = build_args(self.req, plan)?;
         args.extend([
             "test".into(),
@@ -283,7 +309,13 @@ impl Run<'_> {
         if let Some(scope) = &plan.filter {
             args.extend(["-p".into(), format!("scope={scope}")]);
         }
-        self.execute(plan, &process::hvigor(self.req), &args, None)
+        let session = self
+            .req
+            .debug
+            .as_ref()
+            .map(|_| debug::Session::local(runner))
+            .transpose()?;
+        self.execute(plan, &process::hvigor(self.req), &args, session)
     }
 }
 
@@ -366,6 +398,20 @@ impl HypiumRunner {
         let dir = plan.module.root.join("build").join(&req.product);
         let mut args = build_args(req, plan)?;
         args.extend(["assembleHap".into(), "--no-incremental".into()]);
+        if req.coverage {
+            args.extend([
+                "-p".into(),
+                "ohos-test-coverage=true".into(),
+                "-p".into(),
+                "coverage=true".into(),
+            ]);
+            if let Some(path) = instrument::Filter::read(&root, plan.module)?.path {
+                args.extend([
+                    "-p".into(),
+                    format!("coverage-path-filter={}", path.display()),
+                ]);
+            }
+        }
         let started = SystemTime::now();
         let mut local_sign = false;
         let status = process::run(req, &process::hvigor(req), &args, run.cancel, |line| {
@@ -445,6 +491,24 @@ impl HypiumRunner {
 }
 
 impl TestService for HypiumRunner {
+    fn create_test(
+        &self,
+        project: &ProjectInfo,
+        source: &Path,
+        line: u32,
+        kind: TestKind,
+        mock: bool,
+    ) -> CoreResult<std::path::PathBuf> {
+        generate::create(project, source, line, kind, mock)
+    }
+    fn export_report(
+        &self,
+        project: &ProjectInfo,
+        results: &[TestResult],
+        format: open_deveco_core::TestReportFormat,
+    ) -> CoreResult<std::path::PathBuf> {
+        export::write(project, results, format)
+    }
     fn name(&self) -> &'static str {
         "hypium(hvigor+hdc)"
     }
@@ -471,7 +535,7 @@ impl TestService for HypiumRunner {
                 break;
             }
             let result = match plan.kind {
-                TestKind::LocalTest => run.local(&plan),
+                TestKind::LocalTest => run.local(&plan, self),
                 TestKind::OhosInstrumentTest => {
                     let target = installed
                         .entry(plan.module.name.clone())
@@ -485,7 +549,15 @@ impl TestService for HypiumRunner {
                                 args.push("-D".into());
                                 debug::Session::new(self, app)
                             });
-                            run.execute(&plan, &hdc, &args, session)
+                            if req.coverage {
+                                args.extend(["-s".into(), "coverage".into(), "true".into()]);
+                            }
+                            run.execute(&plan, &hdc, &args, session).and_then(|()| {
+                                if req.coverage {
+                                    instrument::collect(&mut run, &plan, app, &hdc)?;
+                                }
+                                Ok(())
+                            })
                         }
                     }
                 }
@@ -510,8 +582,7 @@ impl TestService for HypiumRunner {
                 .errors
                 .push("No coverage report was produced for the current run".into());
         }
-        run.report.coverage.sort_by(|a, b| a.path.cmp(&b.path));
-        run.report.coverage.dedup_by(|a, b| a.path == b.path);
+        coverage::merge(&mut run.report.coverage);
         Ok(run.report)
     }
 }

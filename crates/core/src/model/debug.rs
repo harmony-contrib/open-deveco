@@ -53,9 +53,73 @@ pub struct DebugThread {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameOrigin {
+    ArkTs,
+    Async,
+    Native,
+    Adapter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchAccess {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataBreakpoint {
+    pub name: String,
+    pub data_id: String,
+    pub access: WatchAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTarget {
+    pub id: i64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugCommand {
+    StepTargets,
+    StepInto(i64),
+    Watch {
+        parent: i64,
+        name: String,
+        access: WatchAccess,
+    },
+    RemoveWatch(String),
+    ReadMemory {
+        address: String,
+        offset: i64,
+        count: u32,
+    },
+    Disassemble {
+        address: String,
+        offset: i64,
+        count: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugResponse {
+    Done,
+    StepTargets(Vec<StepTarget>),
+    Memory {
+        address: String,
+        bytes: Vec<u8>,
+        unreadable: u32,
+    },
+    Instructions(Vec<(String, String)>),
+}
+
 /// 调试调用栈帧。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugStackFrame {
+    pub origin: FrameOrigin,
+    pub instruction_pointer: Option<String>,
     pub id: i64,
     pub name: String,
     pub file: Option<PathBuf>,
@@ -97,6 +161,8 @@ pub enum DebugSessionStatus {
 /// 调试会话实时快照（供 UI 调试控制台/栈/变量窗格读取）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DebugSessionSnapshot {
+    pub data_breakpoints: Vec<DataBreakpoint>,
+    pub offline: bool,
     pub session_id: String,
     pub backend: DebugBackendKind,
     /// In Dual mode this is the state of the other engine.
@@ -120,6 +186,10 @@ pub struct DebugSessionSnapshot {
 /// 调试会话启动配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DebugSessionConfig {
+    /// Open an offline LLDB core, without launching or attaching to a process.
+    pub core_dump: Option<PathBuf>,
+    /// Use the SDK Local Test previewer and its dedicated source maps.
+    pub local_test: bool,
     pub device_id: String,
     pub bundle_name: String,
     pub ability_name: Option<String>,

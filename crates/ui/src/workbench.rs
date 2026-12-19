@@ -123,6 +123,9 @@ actions! {
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
         "panels.debug_step_into", "f7", "f11", store::can_resume, store::debug_step_into;
         "panels.debug_step_out", "shift+f8", "shift+f11", store::can_resume, store::debug_step_out;
+        "debugger.smart", "shift+f7", "shift+f7", store::can_resume, store::smart_step;
+        "debugger.dump", "", "", || idle() && !store::debug_active(), crate::windows::debug_targets::core;
+        "debugger.multiple", "", "", always, crate::windows::debug_targets::devices;
         "debugger.resume", "f9", "", store::can_resume, store::debug_continue;
         "panels.debug_pause", "", "f6", store::can_pause, store::debug_pause;
         "debugger.line", "mod+f8", "f9", document, crate::windows::breakpoints::toggle;

@@ -230,6 +230,24 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     store::open_workspace_symbol_modal,
                 )
                 .into_element(),
+                menu_action(tr("testing.create_local"), || {
+                    store::testing::generate_current(open_deveco_core::TestKind::LocalTest, false)
+                })
+                .disabled(|| !store::testing::can_generate())
+                .into_element(),
+                menu_action(tr("testing.create_instrument"), || {
+                    store::testing::generate_current(
+                        open_deveco_core::TestKind::OhosInstrumentTest,
+                        false,
+                    )
+                })
+                .disabled(|| !store::testing::can_generate())
+                .into_element(),
+                menu_action(tr("testing.create_mock"), || {
+                    store::testing::generate_current(open_deveco_core::TestKind::LocalTest, true)
+                })
+                .disabled(|| !store::testing::can_generate())
+                .into_element(),
                 crate::plugins::main_menu("menu.code"),
             ],
         ),
@@ -314,6 +332,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                         menu_action(tr("panels.debug_step_into"), store::debug_step_into)
                             .disabled(|| !store::can_resume())
                             .into_element(),
+                        menu_action(tr("debugger.smart"), store::smart_step)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
                         menu_action(tr("panels.debug_step_out"), store::debug_step_out)
                             .disabled(|| !store::can_resume())
                             .into_element(),
@@ -354,6 +375,14 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("attach.menu"), crate::windows::attach::open)
                     .disabled(|| store::build_busy() || store::debug_active())
                     .into_element(),
+                menu_action(tr("debugger.dump"), crate::windows::debug_targets::core)
+                    .disabled(|| store::build_busy() || store::debug_active())
+                    .into_element(),
+                menu_action(
+                    tr("debugger.multiple"),
+                    crate::windows::debug_targets::devices,
+                )
+                .into_element(),
                 menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
                 menu_action(tr("debugger.apply"), store::apply_changes)
                     .disabled(|| !store::can_reload())
@@ -945,7 +974,7 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                             .gap_2()
                             .hover(|s| s.bg(|| theme().accent))
                             .child(view().w(px(16.)).child(when(
-                                move || store::selected_device_id().as_ref() == Some(&selected),
+                                move || store::run_targets().contains(&selected),
                                 || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
                             )))
                             .child(
@@ -958,6 +987,13 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                             .into_element(),
                     );
                 }
+                items.push(
+                    menu_action(
+                        tr("debugger.multiple"),
+                        crate::windows::debug_targets::devices,
+                    )
+                    .into_element(),
+                );
                 for emulator in store::emulator::instances() {
                     use open_deveco_core::EmulatorStatus;
                     if emulator.status == EmulatorStatus::Running {
