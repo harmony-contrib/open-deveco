@@ -37,7 +37,7 @@
 
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
-| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单 | 关闭默认功能，构建模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
+| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单，解包已验证摘要的插件市场 ZIP | 关闭默认功能，构建和插件模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
@@ -65,7 +65,7 @@
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
 | **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
 | **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
-| **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以用户指定的 Ed25519 公钥验证离线发布包 |
+| **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以固定的 Ed25519 公钥验证离线发布包、插件市场索引与发布包 |
 | **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 18 种 Tree-sitter 模式（HML 与 HTML 共用语法）和 2 种 TextMate 词法模式，`crates/lsp` 复用 HTML 与 CSS 语法定位 Lite 组件的类和 ID，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
 | **TextMate 规则** | `onig` 6.5.3（MIT）、`onig_sys` 69.9.3 与 Oniguruma（BSD-2-Clause） | [rust-onig](https://github.com/rust-onig/rust-onig) | 仅用于插件显式声明的 JSON 规则和内联正则，支持环视与反向引用 |
 | **插件 SDK 与协议测试** | `wit-bindgen` 0.57、`wat` 1（两者均可选 MIT） | [WIT](https://github.com/bytecodealliance/wit-bindgen)、[wasm-tools](https://github.com/bytecodealliance/wasm-tools) | 仅 Wasm 客体使用绑定生成，WAT 仅用于测试 |
