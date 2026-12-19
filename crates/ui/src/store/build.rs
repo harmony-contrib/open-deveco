@@ -246,6 +246,7 @@ pub fn poll_runtime_streams() {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     *guard = None;
                     Some(OhpmSearchOutcome {
+                        source: None,
                         append: false,
                         result: Err(nsh_core::t!("status.task_lost")),
                     })
@@ -382,7 +383,9 @@ pub fn poll_runtime_streams() {
                     s.ohpm_page = res.page;
                     s.ohpm_pages = res.pages;
                     s.ohpm_total = res.total;
-                    if search_out.append {
+                    let append = search_out.append && search_out.source == s.ohpm_result_source;
+                    s.ohpm_result_source = search_out.source;
+                    if append {
                         for row in res.rows {
                             if !s.ohpm_results.iter().any(|r| r.name == row.name) {
                                 s.ohpm_results.push(row);

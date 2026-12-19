@@ -69,6 +69,15 @@ fn can_replay(batch: &PluginUndo, s: &IdeState, generation: u64) -> bool {
         })
 }
 
+pub(crate) fn can_undo_kit() -> bool {
+    state().with(|s| {
+        s.plugin_undo
+            .as_ref()
+            .and_then(|h| h.past.back())
+            .is_some_and(|b| b.kit_insert && b.available(s))
+    })
+}
+
 pub fn can_undo_plugin_workspace_edit() -> bool {
     state().with(|s| {
         s.plugin_undo
@@ -161,6 +170,7 @@ mod tests {
     fn saving_any_step_rebases_both_history_stacks() {
         let path = PathBuf::from("price.ts");
         let batch = |before: &'static str, after: &'static str| PluginUndo {
+            kit_insert: false,
             root: PathBuf::new(),
             generation: 1,
             inventory: None,
@@ -192,6 +202,7 @@ mod tests {
         let mut history = History::default();
         for n in 0..24 {
             history.record(PluginUndo {
+                kit_insert: false,
                 root: PathBuf::new(),
                 changes: Vec::new(),
                 generation: n,

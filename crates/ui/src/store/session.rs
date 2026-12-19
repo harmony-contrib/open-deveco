@@ -163,6 +163,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     .find(|t| t.i18n_key() == saved.left.tab)
     .unwrap_or(LeftToolTab::Project);
     s.active_right_tab = [
+        RightPanelTab::Kits,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
         RightPanelTab::Assistant,

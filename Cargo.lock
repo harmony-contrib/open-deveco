@@ -8098,6 +8098,7 @@ dependencies = [
  "oxc_parser 0.159.0",
  "oxc_semantic 0.159.0",
  "oxc_span 0.159.0",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -8191,6 +8192,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "toml 1.2.3+spec-1.1.0",
  "ureq",
  "zip 2.6.1",
 ]

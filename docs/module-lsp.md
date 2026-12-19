@@ -203,3 +203,9 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 ## 插件 API 1.6
 
 `LspService::refactor` 解析提供方，校验工作区和文档版本，以临时 URI 组织同语言快照。`Scope::resolve` 对照原文解析节点计划或文本替换，检查范围、重叠、无效更改和语法错误。每文件最多 256 项文本编辑，全计划最多 1024 项。编辑结果携带预览快照，提交前由 `validate_workspace_edit` 重新验证。插件调用只依赖语法服务，无需启动语言服务器。
+
+## Kit 助手的 SDK 信息和代码编辑
+
+从 `@kit` 导出跟踪到 SDK 成员声明，读取 `@since`、`@syscap` 和 `@permission`。模板的最低版本与 SDK 声明取较高值。文档中的备选权限仅供展示，避免把多个可选权限一并申请。
+
+插入时使用 ArkTS 语法树定位包含 `build()` 的组件。成员放在 `build()` 前，界面子节点放进构建器。复用已有导入或生成命名导入，遇到绑定冲突会停止并报告原因。编辑坐标采用 UTF-16。语言插件可在现有 `snippets` 中用 `@kit.ArkUI/示例名称` 作为标签，将代码作为界面片段添加到已存在的分类。插件片段不会自动改写权限清单。

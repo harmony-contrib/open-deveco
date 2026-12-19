@@ -192,3 +192,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+## Kit 与依赖来源
+
+`kit` 模块中的 `KitCatalog` 描述可用分类、片段和合作伙伴 SDK。`ProjectService::kit_catalog` 读取配置的 SDK，`LspService::kit_metadata` 补充声明约束。`KitTarget` 保留活动产品、目标文件、光标和打开的缓冲区。`ProjectService::kit_plan` 生成适用性原因和资源编辑，`LspService::kit_code` 生成 ArkTS 编辑。两步都只修改 `KitPlan`，调用方负责确认和应用其中的 `WorkspaceEdit`。
+
+`ProjectService::ohpm_repository` 检查当前工程是否已配置指定来源。只检查时返回 `false` 表示需用户确认。只有针对已确认地址的调用才允许更新配置。

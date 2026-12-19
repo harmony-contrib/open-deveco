@@ -1252,6 +1252,8 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
                                         px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Kits {
+                                        px(464.)
                                     } else if store::active_right_tab() == RightPanelTab::Assistant
                                     {
                                         px(440.)
@@ -1417,7 +1419,13 @@ fn right_auxiliary_panel() -> View {
                     || store::active_right_tab() == RightPanelTab::Assistant,
                     crate::panels::assistant::panel,
                 )
-                .otherwise(auxiliary_tools)
+                .otherwise(|| {
+                    when(
+                        || store::active_right_tab() == RightPanelTab::Kits,
+                        crate::panels::kit::panel,
+                    )
+                    .otherwise(auxiliary_tools)
+                })
             })
         }),
     )
@@ -1485,6 +1493,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .border_l_1()
         .border_color(move || theme().sidebar_border)
         .child(right(RightPanelTab::Assistant))
+        .child(right(RightPanelTab::Kits))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))

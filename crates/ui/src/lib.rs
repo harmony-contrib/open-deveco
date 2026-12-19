@@ -157,6 +157,7 @@ fn shell() -> impl IntoElement {
         .child(windows::signing::wizard())
         .child(windows::signing::upload())
         .child(windows::ohpm_window())
+        .child(panels::kit::partners_window())
         .child(windows::device_window())
         .child(windows::settings_window())
         .child(windows::configurations::window())

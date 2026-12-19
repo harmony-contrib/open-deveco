@@ -97,6 +97,9 @@ actions! {
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "kit.title", "alt+k", "", always, || store::select_right_stripe_tab(RightPanelTab::Kits);
+        "kit.partner", "", "", always, store::kit::open_partners;
+        "kit.ohpm", "", "", always, store::open_ohpm_window;
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;

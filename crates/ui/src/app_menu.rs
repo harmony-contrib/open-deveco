@@ -180,6 +180,7 @@ fn view_menu() -> Item {
     items.push(Item::separator());
     for tab in [
         RightPanelTab::Assistant,
+        RightPanelTab::Kits,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
@@ -188,6 +189,8 @@ fn view_menu() -> Item {
             store::select_right_stripe_tab(tab)
         }));
     }
+    items.push(action("kit.partner", store::kit::open_partners));
+    items.push(action("kit.ohpm", store::open_ohpm_window));
     menu(
         "menu.view",
         [

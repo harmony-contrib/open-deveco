@@ -1178,6 +1178,7 @@ pub(super) struct PluginBuffer {
 
 #[derive(Clone)]
 pub(super) struct PluginUndo {
+    kit_insert: bool,
     generation: u64,
     inventory: Option<i64>,
     root: PathBuf,
@@ -1272,12 +1273,20 @@ impl PluginUndo {
             root: s.project.root.clone(),
             generation: snapshot.generation,
             inventory: snapshot.inventory_revision,
+            kit_insert: false,
             changes,
         })
     }
 
     /// No fallible work or external side effects between buffer assignments.
     fn commit(&self, s: &mut IdeState, undo: bool) {
+        if self.kit_insert {
+            s.status_message = StatusText::Key(if undo {
+                "inspection.undone"
+            } else {
+                "kit.applied"
+            });
+        }
         for change in &self.changes {
             let file = &mut s.files[change.index];
             if undo {
@@ -1365,6 +1374,14 @@ impl PluginUndo {
 /// Publish local fixes as a single undo step. Leave unopened files in
 /// editor buffers for review without ever writing to disk.
 pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
+    apply_buffers(changes, false)
+}
+
+pub(super) fn apply_kit(changes: Vec<PluginBuffer>) -> bool {
+    apply_buffers(changes, true)
+}
+
+fn apply_buffers(changes: Vec<PluginBuffer>, kit_insert: bool) -> bool {
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let mut applied = false;
@@ -1385,6 +1402,7 @@ pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
             return;
         }
         let batch = PluginUndo {
+            kit_insert,
             generation,
             root: s.project.root.clone(),
             inventory: None,
@@ -1403,6 +1421,7 @@ pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
     applied
 }
 
+pub(crate) use history::can_undo_kit;
 pub use history::{
     can_redo_plugin_workspace_edit, can_undo_plugin_workspace_edit, redo_plugin_workspace_edit,
     undo_plugin_workspace_edit,

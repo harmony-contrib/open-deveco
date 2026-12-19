@@ -178,6 +178,13 @@ pub fn code_actions_local(
     )
 }
 
+pub(super) fn import_edit(word: &str, spec: &str) -> TextEdit {
+    TextEdit {
+        range: TextRange::default(),
+        new_text: format!("import {{ {word} }} from '{spec}';\n"),
+    }
+}
+
 pub(crate) fn configured_actions(
     current_path: &Path,
     language: LanguageId,
@@ -231,10 +238,7 @@ pub(crate) fn configured_actions(
                         snapshot: None,
                         file_edits: vec![FileEdit {
                             file: current_path.to_path_buf(),
-                            edits: vec![TextEdit {
-                                range: TextRange::default(),
-                                new_text: format!("import {{ {word} }} from '{spec}';\n"),
-                            }],
+                            edits: vec![import_edit(&word, &spec)],
                         }],
                     }),
                     is_preferred: false,

@@ -7,6 +7,7 @@ pub mod debug;
 mod faultlog;
 pub mod hilog;
 pub mod inspector;
+pub(crate) mod kit;
 pub mod previewer;
 pub mod problems;
 pub mod profiler;

@@ -3,6 +3,7 @@
 mod catalog;
 mod db;
 mod git;
+mod kit;
 mod manifest;
 mod ohpm;
 mod scaffold;
@@ -381,6 +382,24 @@ impl ProjectService for ProjectManager {
         scanner::resolve_resource(workspace_root, resource_expr)
     }
 
+    fn kit_catalog(&self, sdk: &Path) -> CoreResult<open_deveco_core::kit::KitCatalog> {
+        kit::catalog(
+            sdk,
+            dirs::config_dir()
+                .map(|p| p.join("open-deveco/partner-sdks.toml"))
+                .as_deref(),
+        )
+    }
+    fn kit_plan(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+    ) -> CoreResult<open_deveco_core::kit::KitPlan> {
+        kit::plan(target, snippet)
+    }
+    fn ohpm_repository(&self, root: &Path, registry: &str, confirm: bool) -> CoreResult<bool> {
+        kit::repository(root, registry, confirm)
+    }
     fn list_ohpm_modules(&self, workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
         ohpm::list_ohpm_modules(workspace_root)
     }

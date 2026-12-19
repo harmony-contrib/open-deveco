@@ -33,6 +33,16 @@ pub trait LspService: Send + Sync {
     fn close_document(&self, _path: &Path) -> CoreResult<()> {
         Ok(())
     }
+    /// Refine scenario requirements using declarations from the selected SDK.
+    fn kit_metadata(&self, _items: &mut crate::kit::KitCatalog) {}
+    fn kit_code(
+        &self,
+        _target: &crate::kit::KitTarget,
+        _snippet: &crate::kit::KitSnippet,
+        _plan: &mut crate::kit::KitPlan,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Kit code"))
+    }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
     /// Inspect scripts under this root, including open editor snapshots.
@@ -273,6 +283,20 @@ pub trait ProjectService: Send + Sync {
         workspace_root: &Path,
         resource_expr: &str,
     ) -> CoreResult<Option<String>>;
+    fn kit_catalog(&self, _sdk: &Path) -> CoreResult<crate::kit::KitCatalog> {
+        Err(crate::CoreError::NotImplemented("Kit catalog"))
+    }
+    fn kit_plan(
+        &self,
+        _target: &crate::kit::KitTarget,
+        _snippet: &crate::kit::KitSnippet,
+    ) -> CoreResult<crate::kit::KitPlan> {
+        Err(crate::CoreError::NotImplemented("Kit applicability"))
+    }
+    /// Writes only after the user explicitly confirms the named registry.
+    fn ohpm_repository(&self, _root: &Path, _registry: &str, _confirm: bool) -> CoreResult<bool> {
+        Err(crate::CoreError::NotImplemented("OHPM registry"))
+    }
     fn list_ohpm_modules(&self, _workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
         Ok(Vec::new())
     }

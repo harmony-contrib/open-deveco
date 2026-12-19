@@ -6,6 +6,8 @@
 pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
+#[cfg(feature = "ide")]
+pub mod kit;
 pub mod plugin;
 #[cfg(feature = "ide")]
 pub use analysis::*;

@@ -12,6 +12,19 @@ use crate::oxc_engine;
 use crate::registry::{Adapter, Method, Source};
 
 impl LspService for LspManager {
+    fn kit_metadata(&self, items: &mut open_deveco_core::kit::KitCatalog) {
+        oxc_engine::kit::enrich(items, &Default::default());
+    }
+
+    fn kit_code(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+        plan: &mut open_deveco_core::kit::KitPlan,
+    ) -> CoreResult<()> {
+        oxc_engine::kit::append(target, snippet, plan)
+    }
+
     fn name(&self) -> &'static str {
         "lsp-manager(oxc+json5+sidecar)"
     }
