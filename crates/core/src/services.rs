@@ -308,6 +308,13 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add ability"))
     }
+    fn create_project_with_entry(
+        &self,
+        _config: &NewProjectConfig,
+        _source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        Err(crate::CoreError::NotImplemented("custom project template"))
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }
@@ -1099,6 +1106,7 @@ pub trait TestService: Send + Sync {
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
+    pub ai: Option<Arc<dyn crate::ai::AiService>>,
     pub tests: Arc<dyn TestService>,
     pub plugins: Arc<dyn crate::plugin::PluginService>,
     pub plugin_tools: Arc<dyn crate::plugin::ToolService>,

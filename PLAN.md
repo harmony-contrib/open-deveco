@@ -1,6 +1,6 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 20 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 21 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
 
@@ -115,7 +115,8 @@
 - [x] 测试用例发现、保存后自动刷新、单项运行、用户配置的单项调试绑定。
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
-- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。市场和 MCP 另行跟踪，AI 助手仍由 #23 单独跟踪。
+- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。扩展能力由插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) 和 IDE MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84) 跟踪。
+- [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。
 
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
    - [x] 支持 SDK 预览进程、页面与组件、卡片、设备形态切换、输入回传、源码双向定位和保存增量重载。无匹配引擎时保留结构化预览。

@@ -1,6 +1,7 @@
 //! 主工作区停靠功能面板（一面板一文件）。
 
 mod analyzer;
+pub(crate) mod assistant;
 pub mod build_logs;
 pub mod debug;
 mod faultlog;

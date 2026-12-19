@@ -8,7 +8,7 @@
 
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
-| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 20 个产品模块）、依赖边界与约束 | 已完成 |
+| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 21 个产品模块）、依赖边界与约束 | 已完成 |
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm-core` / `arkdown` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog`、本地模拟器运行目标 | 已完成 |
@@ -23,7 +23,7 @@
 
 [ArkTS 原生服务构建、安装与 macOS 打包](arkts-server.md)
 
-## 二、模块协作文档（按 Workspace Crate 划分，共 20 个产品模块）
+## 二、模块协作文档（按 Workspace Crate 划分，共 21 个产品模块）
 
 > **模块隔离红线**（详见 [../AGENTS.md](../AGENTS.md)）：
 > - `crates/core` 不得依赖任何业务模块；
@@ -34,6 +34,7 @@
 | :--- | :--- | :--- | :--- |
 | [module-syntax.md](./module-syntax.md) | `open-deveco-syntax` | Tree-sitter 高亮、语法树、结构查询与插件语法隔离 | 内置与插件可用 |
 | [module-plugin-sdk.md](./module-plugin-sdk.md) | `open-deveco-plugin-sdk` | Rust SDK、WIT 宿主调用、节点重构、覆盖率与 Git 示例 | v1.6 |
+| [module-ai.md](./module-ai.md) | `open-deveco-ai` | 模型配置、流式对话、代码建议与 MCP 工具 |
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |

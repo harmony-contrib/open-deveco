@@ -18,6 +18,7 @@ use open_deveco_core::{
 use crate::i18n::LanguageOption;
 use crate::services::app_services;
 
+pub(crate) mod ai;
 pub(crate) mod analysis;
 mod build;
 pub(crate) mod configurations;
@@ -179,6 +180,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Assistant,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -187,6 +189,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Assistant => "ai.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",

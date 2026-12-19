@@ -190,6 +190,7 @@ pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
     super::testing::poll();
     native::poll();
+    super::ai::poll();
     let services = app_services();
     let mut streamed = services.build.drain_output();
     streamed.extend(services.device.drain_launch_messages());

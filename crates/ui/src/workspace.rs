@@ -49,7 +49,12 @@ pub fn workspace_shell() -> impl IntoElement {
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
     view()
-        .on_key_down(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            if e.key.as_ref() == "Escape" && !e.is_composing {
+                store::ai::dismiss_inline();
+            }
+            crate::workbench::key(shift, e)
+        })
         .on_key_up(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
         .on_mouse_move(move |e: &nsh_core::MouseEvent| {
             crate::workbench::modifiers(shift, e.modifiers, e.pressed_button.is_some())
@@ -1240,6 +1245,9 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
                                         px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Assistant
+                                    {
+                                        px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
                                         RightPanelTab::Previewer | RightPanelTab::DeviceFiles
@@ -1397,7 +1405,13 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Assistant,
+                    crate::panels::assistant::panel,
+                )
+                .otherwise(auxiliary_tools)
+            })
         }),
     )
 }
@@ -1463,6 +1477,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::Assistant))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))

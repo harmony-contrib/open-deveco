@@ -487,6 +487,8 @@ fn primary_editor_view() -> impl IntoElement {
                     )
                 })
                 .completion(true)
+                .inline_completion_delay(750.)
+                .on_inline_completion_request(store::ai::inline)
                 .completion_trigger_characters(vec![
                     ".".into(),
                     "@".into(),

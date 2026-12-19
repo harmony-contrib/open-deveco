@@ -336,6 +336,10 @@ fn settings_window_content() -> impl IntoElement {
                             || page(crate::plugins::settings_plugins()),
                         ))
                         .child(when(
+                            || store::settings_page() == SettingsPage::Assistant,
+                            || page(crate::panels::assistant::settings()),
+                        ))
+                        .child(when(
                             || store::settings_page() == SettingsPage::Toolchains,
                             || page(toolchains()),
                         ))
