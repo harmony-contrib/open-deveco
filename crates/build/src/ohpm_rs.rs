@@ -55,10 +55,18 @@ pub(super) fn run(
     })?;
     let summary = format!("[ohpm-core] {action} completed, installed {installed}");
     push_stream_line(&runner.stream_output, summary.clone());
+    let elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(BuildReport {
         success: true,
         logs: vec![header, summary],
-        elapsed_ms: start.elapsed().as_millis() as u64,
+        task_timings: vec![open_deveco_core::BuildTaskTiming {
+            task: format!("ohpm-core {action}"),
+            elapsed_ms,
+            start_ms: Some(0),
+            thread: "Main Thread".into(),
+            ..Default::default()
+        }],
+        elapsed_ms,
         ..Default::default()
     })
 }

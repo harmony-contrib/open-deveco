@@ -13,7 +13,7 @@ use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, TextPosition, TextRange};
+use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
 use crate::controls::{icon_button, lucide_icon, with_context_menu};
 use crate::i18n::tr;
@@ -34,6 +34,7 @@ fn unsaved_indicator() -> impl IntoElement {
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
+    let package = computed(store::analysis::active_package);
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -201,7 +202,16 @@ pub fn editor_pane() -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || store::active_file_index().is_some(),
+            move || package.get().is_some(),
+            move || {
+                dynamic(move || match package.get() {
+                    Some(path) => super::package::inspector(path).into_element(),
+                    None => view().into_element(),
+                })
+            },
+        ))
+        .child(when(
+            move || store::active_file_index().is_some() && package.get().is_none(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -245,7 +255,33 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(plugins::editor_workspace(primary_editor_view())),
+                                    .child(
+                                        when(
+                                            || {
+                                                store::active_file_path().is_some_and(|p| {
+                                                    MediaKind::from_path(&p).is_some()
+                                                })
+                                            },
+                                            || {
+                                                dynamic(move || {
+                                                    let Some(path) = store::active_file_path()
+                                                    else {
+                                                        return view().into_element();
+                                                    };
+                                                    if MediaKind::from_path(&path).is_none() {
+                                                        return view().into_element();
+                                                    }
+                                                    super::media::media_preview_view(&path)
+                                                        .into_element()
+                                                })
+                                            },
+                                        )
+                                        .otherwise(|| {
+                                            plugins::editor_workspace(super::manifest::workspace(
+                                                primary_editor_view(),
+                                            ))
+                                        }),
+                                    ),
                             )
                             .child(
                                 resizable_panel()
@@ -527,6 +563,8 @@ fn primary_editor_view() -> impl IntoElement {
                     )
                 })
                 .completion(true)
+                .inline_completion_delay(750.)
+                .on_inline_completion_request(store::ai::inline)
                 .completion_trigger_characters(vec![
                     ".".into(),
                     "@".into(),

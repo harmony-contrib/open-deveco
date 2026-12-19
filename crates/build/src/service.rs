@@ -20,8 +20,21 @@ impl BuildRunner {
         commands: Vec<(PathBuf, Vec<String>)>,
         environment: &[(String, String)],
     ) -> CoreResult<BuildReport> {
+        self.execute_with_outputs(root, tools, commands, environment)
+            .map(|(report, _)| report)
+    }
+
+    fn execute_with_outputs(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        commands: Vec<(PathBuf, Vec<String>)>,
+        environment: &[(String, String)],
+    ) -> CoreResult<(BuildReport, Vec<String>)> {
+        let mut outputs = Vec::new();
         let started = Instant::now();
         let mut logs = Vec::new();
+        let mut task_timings = Vec::new();
         let mut success = false;
         for (program, args) in commands {
             if self.cancel_flag.load(Ordering::SeqCst) {
@@ -49,6 +62,13 @@ impl BuildRunner {
             } else {
                 300
             });
+            let step = args.first().cloned().unwrap_or_default();
+            let module = args
+                .windows(2)
+                .find(|pair| pair[0] == "--module")
+                .map(|p| p[1].clone())
+                .unwrap_or_default();
+            let offset = started.elapsed().as_millis() as u64;
             let result = run_streaming_command(
                 &CommandSpec {
                     program,
@@ -68,23 +88,58 @@ impl BuildRunner {
                 result.exit_code,
                 result.elapsed_ms
             );
+            let parsed = parser::task_timings(&result.lines, &module);
+            if parsed.is_empty() {
+                task_timings.push(open_deveco_core::BuildTaskTiming {
+                    task: step,
+                    module,
+                    elapsed_ms: result.elapsed_ms,
+                    start_ms: Some(offset),
+                    thread: "Main Thread".into(),
+                    ..Default::default()
+                });
+            } else {
+                task_timings.extend(parsed);
+            }
             logs.extend(result.lines);
+            outputs = result.outputs;
             if !success {
                 break;
             }
         }
-        Ok(BuildReport {
+        let report = BuildReport {
             reload_ready: false,
+            task_timings,
             success,
             diagnostics: parser::parse_diagnostics(root, &logs),
             logs,
             elapsed_ms: started.elapsed().as_millis() as u64,
             artifact: None,
-        })
+        };
+        Ok((report, outputs))
     }
 }
 
 impl BuildService for BuildRunner {
+    fn analyze_package(&self, path: &Path) -> CoreResult<open_deveco_core::PackageAnalysisReport> {
+        crate::analyzer::analyze(path)
+    }
+    fn analyze_trace(&self, path: &Path) -> CoreResult<open_deveco_core::BuildAnalysis> {
+        parser::trace(path)
+    }
+    fn build_history(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::BuildAnalysis>> {
+        parser::history(root)
+    }
+
+    fn release(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        plans: &[open_deveco_core::ReleasePlan],
+    ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
+        self.publish_local(root, tools, plans)
+    }
+
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         Some(self)
     }
@@ -152,8 +207,8 @@ impl BuildService for BuildRunner {
         )?;
         report.success = check.success;
         report.logs.extend(check.logs);
+        report.append_timings(check.task_timings, check.elapsed_ms);
         report.diagnostics.extend(check.diagnostics);
-        report.elapsed_ms += check.elapsed_ms;
         Ok(report)
     }
 
@@ -224,8 +279,38 @@ impl BuildService for BuildRunner {
             steps.push((program, args));
         }
         let started = SystemTime::now();
-        let mut report =
-            self.execute(&req.workspace_root, &req.toolchain, steps, &req.environment)?;
+        let (mut report, outputs) = self.execute_with_outputs(
+            &req.workspace_root,
+            &req.toolchain,
+            steps,
+            &req.environment,
+        )?;
+        let sign_local = |report: &mut BuildReport, cfg, path: &Path| {
+            let start = Instant::now();
+            let artifact = self.sign_artifact(cfg, path, target)?;
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            report.append_timings(
+                vec![open_deveco_core::BuildTaskTiming {
+                    module: req.module_name.clone(),
+                    task: format!(
+                        "Sign{}",
+                        match target {
+                            BuildTarget::Hap => "Hap",
+                            BuildTarget::App => "App",
+                            BuildTarget::Hsp => "Hsp",
+                            BuildTarget::Har => "Har",
+                        }
+                    ),
+                    category: "Sign".into(),
+                    elapsed_ms,
+                    start_ms: Some(0),
+                    thread: "Main Thread".into(),
+                    ..Default::default()
+                }],
+                elapsed_ms,
+            );
+            Ok::<_, CoreError>(artifact)
+        };
         // Arkdown can package a valid HAP but fail to read a locally stored
         // signing password. Only recover this specific final-stage failure.
         if !report.success
@@ -247,7 +332,7 @@ impl BuildService for BuildRunner {
                 && !parser::signed(&path)
             {
                 let cfg = cfg.clone();
-                report.artifact = Some(self.sign_artifact(cfg, &path, target)?);
+                report.artifact = Some(sign_local(&mut report, cfg, &path)?);
                 report.success = true;
                 crate::runner::push_stream_line(
                     &self.stream_output,
@@ -259,7 +344,7 @@ impl BuildService for BuildRunner {
         if !report.success || matches!(req.task, BuildTask::Clean | BuildTask::HotReload) {
             return Ok(report);
         }
-        let path = parser::discover_artifact(&req, &report.logs, started).ok_or_else(|| {
+        let path = parser::discover_artifact(&req, &outputs, started).ok_or_else(|| {
             CoreError::ProcessFailed(format!(
                 "Arkdown did not report a .{} artifact in {}",
                 target.as_str(),
@@ -268,7 +353,7 @@ impl BuildService for BuildRunner {
         })?;
         let signed = parser::signed(&path);
         report.artifact = Some(match config {
-            Some(cfg) if !signed => self.sign_artifact(cfg, &path, target)?,
+            Some(cfg) if !signed => sign_local(&mut report, cfg, &path)?,
             Some(cfg) => {
                 let expected = self.certificate(
                     cfg.certpath

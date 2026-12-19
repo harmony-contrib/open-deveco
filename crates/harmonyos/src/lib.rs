@@ -42,6 +42,7 @@ pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
     })?;
     let sandbox = Arc::new(Sandbox);
     Ok(AppServices {
+        ai: None,
         plugins: Arc::new(NoPlugins),
         plugin_tools: Arc::new(NoTools),
         syntax: Arc::new(SyntaxManager::default()),

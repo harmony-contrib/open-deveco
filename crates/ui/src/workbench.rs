@@ -95,7 +95,10 @@ actions! {
         "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
+        "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
+        "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
@@ -114,6 +117,8 @@ actions! {
     "menu.build" {
         "menu.sync_project", "mod+alt+y", "mod+shift+y", idle, store::trigger_sync;
         "menu.build_target", "ctrl+f9", "mod+shift+b", idle, store::trigger_build;
+        "analysis.build", "", "", always, store::analysis::show;
+        "analysis.package", "", "", always, store::analysis::choose_package;
         "run_config.clean", "", "", idle, store::clean;
         "run_config.rebuild", "", "", idle, store::rebuild;
         "panels.build_cancel", "", "", store::can_cancel, store::cancel_active_build;
@@ -322,6 +327,13 @@ impl DoubleShift {
             self.first = Some(now);
         }
         false
+    }
+}
+
+pub(crate) fn cancel_shift_tap() {
+    let state = crate::projects::local::<DoubleShift>();
+    if state.get_untracked().first.is_some() {
+        state.update(|s| s.first = None);
     }
 }
 

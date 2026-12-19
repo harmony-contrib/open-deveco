@@ -22,7 +22,7 @@ pub(crate) struct Filters {
 }
 
 pub(crate) fn filters() -> Signal<Filters> {
-    global::<Filters>()
+    crate::projects::local::<Filters>()
 }
 
 pub(crate) fn active_bundle() -> String {

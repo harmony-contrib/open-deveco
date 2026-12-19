@@ -147,7 +147,7 @@ pub struct ToolchainSettings {
     pub arkdown_path: Option<String>,
     /// Optional ohpm-rs executable for standalone Rust native builds only.
     pub ohpm_path: Option<String>,
-    /// Optional Hvigor wrapper for Stage previews and Hypium tests.
+    /// Optional Hvigor wrapper for Stage previews, releases and Hypium tests.
     pub hvigorw_path: Option<String>,
     pub disable_build_cache: bool,
     pub build_jobs: Option<std::num::NonZeroU16>,
@@ -511,4 +511,14 @@ pub struct LanguageBuildReport {
     pub success: bool,
     pub diagnostics: Vec<super::Diagnostic>,
     pub artifacts: Vec<PathBuf>,
+}
+
+/// An indexed project inside an upstream repository. Opening never runs a project script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleProject {
+    pub name: String,
+    pub category: String,
+    pub repository: String,
+    pub path: String,
+    pub tags: Vec<String>,
 }

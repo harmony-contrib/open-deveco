@@ -190,6 +190,7 @@ pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
     super::testing::poll();
     native::poll();
+    super::ai::poll();
     let services = app_services();
     let mut streamed = services.build.drain_output();
     streamed.extend(services.device.drain_launch_messages());
@@ -201,7 +202,8 @@ pub fn poll_runtime_streams() {
 
     let mut disconnected = false;
     let finished = {
-        let mut guard = build_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = build_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(outcome) => {
@@ -233,9 +235,8 @@ pub fn poll_runtime_streams() {
         }
     }
     let ohpm_search_done = {
-        let mut guard = ohpm_search_rx_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let inbox = ohpm_search_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -257,7 +258,8 @@ pub fn poll_runtime_streams() {
     };
 
     let ohpm_op_done = {
-        let mut guard = ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = ohpm_op_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -448,6 +450,9 @@ pub fn poll_runtime_streams() {
             }
             match outcome.report {
                 Ok(rep) => {
+                    if !matches!(outcome.kind, BuildJobKind::Sync) {
+                        s.analysis.record(&rep);
+                    }
                     s.diagnostics = rep.diagnostics;
                     match outcome.kind {
                         BuildJobKind::Sync => {
@@ -791,6 +796,59 @@ pub(crate) fn apply_changes() {
                     }
                 };
             });
+        });
+    });
+}
+
+pub(crate) fn release_modules() -> Vec<ModuleInfo> {
+    state().with(|s| s.project.modules.clone())
+}
+
+/// Share Build output, activity tracking and cancellation with normal tasks.
+pub(crate) fn release_products(
+    products: Vec<String>,
+    done: impl FnOnce(Result<Vec<ReleaseArchive>, String>) + 'static,
+) {
+    if build_busy() || has_dirty_path(|_| true) {
+        done(Err(nsh_core::t!("release.save_first")));
+        return;
+    }
+    let root = current_project_root();
+    let tools = current_toolchain();
+    let services = app_services();
+    let job = execution::Job::new(Activity::Build(BuildTask::Build));
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Key("release.running");
+        push_log(s, format!("[release] {}", products.join(", ")));
+    });
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                let plans = products
+                    .iter()
+                    .map(|p| services.project.release_plan(&root, p))
+                    .collect::<CoreResult<Vec<_>>>()?;
+                cancel.check()?;
+                services.build.release(&root, &tools, &plans)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|v| v.map_err(|e| e.to_string()));
+            state().update(|s| {
+                s.job = None;
+                s.status_message = match &result {
+                    Ok(_) => StatusText::Key("release.success"),
+                    Err(e) => {
+                        push_log(s, e.clone());
+                        StatusText::DebugNotice(e.clone().into())
+                    }
+                }
+            });
+            done(result);
         });
     });
 }

@@ -1,7 +1,10 @@
 //! 模态弹窗模块：原地文件操作与 LSP 交互与核心向导/对比弹窗。
 
 pub(crate) fn is_open() -> bool {
-    crate::store::dialog_open()
+    crate::projects::asking()
+        || crate::welcome::samples::visible()
+        || crate::welcome::recent::editing()
+        || crate::store::dialog_open()
         || crate::editor::navigation::is_open()
         || folders::is_open()
         || crate::windows::attach::is_open()

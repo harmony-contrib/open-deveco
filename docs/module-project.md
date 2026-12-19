@@ -23,7 +23,7 @@
 | [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 7 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
-| [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
+| [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑、多限定符对照表与删除、媒体预览（栅格/SVG）及分层图标生成 |
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
@@ -45,6 +45,7 @@
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
 - `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
+- `resource_table` 汇总指定目录下 string/color/float 在各限定符 `element/{kind}.json(.json5)` 的值（base 列优先，缺失值留空），`delete_resource` 在核对原值后删除单个限定符条目并写入本地历史。`read_media_preview` 仅读取工作区内文件（单文件上限 64 MiB）：PNG/JPEG/WebP/GIF 解码为 RGBA，SVG 返回原文并按 `width`/`height` 或 `viewBox` 推断尺寸。`create_layered_icon` 校验 `media_dir` 位于资源目录的限定符 `media` 下，将前景与可选背景（或纯色背景）栅格化为 512 × 512 的 `{name}_foreground.png` / `{name}_background.png` 并写入 `layered_image.json`，二进制与配置均经统一写入校验与历史记录。
 - **SDK Manager（`sdk_manager.rs`）**：
   - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；
   - `fetch_packages` 默认访问 `https://repo.huaweicloud.com/openharmony/os` 目录索引，并行探测 `-Release`/`-LTS` 版本目录下的 `ohos-sdk-windows_linux-public.tar.gz`（macOS 为 `ohos-sdk-mac-public.tar.gz`）与 `.sha256` 生成整包条目（`SdkComponentKind::Bundle`）；传入以 `.json` 结尾的地址时仍兼容 JSON 清单（`packages` / `items` 数组）并解析相对 URL；
@@ -53,7 +54,7 @@
   - `detect_toolchain_settings` 递归扫描 SDK 根目录下的 `API*` 版本（优先最新版本），自动回填 `hdc`、`ndk_path`、`previewer_path` 以及 `toolchains` 搜索路径；`ToolchainSettings` 持久化新增 `ndk_path` / `previewer_path`；
   - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消、版本化 SDK 工具链探测。
 
-- **测试命令**：`cargo test -p open-deveco-project -j 1`
+- **测试命令**：`cargo test -p open-deveco-project`
 
 ## 插件 API 1.6
 
@@ -61,7 +62,7 @@
 
 ## 偏好与项目结构
 
-`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。Git 可执行文件与拉取策略按工程服务实例缓存，环境变量只传递给子进程。
+`ProjectService` 通过 `load_preferences` 和 `save_preferences` 管理 SQLite 中的 `ide.preferences`。原有工具链、语言、日志和键盘映射继续沿用各自的配置键。每个工程服务按需缓存 Git 可执行文件、代理与拉取策略。保存偏好后，各窗口的下一次 Git 操作会从各自的配置库重新读取这些设置。环境变量只传递给子进程。
 
 [工程结构服务](../crates/project/src/scanner/structure.rs) 读取根目录及各模块的 JSON5 清单，返回带版本摘要的 `ProjectStructureSnapshot`。保存前校验版本、相对路径、签名引用、构建目标和依赖环，通过 [JSON5 编辑器](module-json5-edit.md) 修改对应字段。工程级依赖按 `dependencies`、`devDependencies` 和 `dynamicDependencies` 分组。模块新增关联以 `@module:` 表示，HSP 写入动态依赖，已有文件引用保持原写法。
 
@@ -81,7 +82,7 @@
 
 支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
 
-运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
+运行 `cargo test -p open-deveco-project -- --test-threads=1` 和 `cargo test -p open-deveco-ui -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 
 ## 增量创建
 
@@ -91,7 +92,13 @@
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
-执行 `cargo test -p open-deveco-project -j 1 scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+
+## 服务卡片与 Stage 清单
+
+[服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。
+
+[清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
 
 ## 工程变体和运行配置
 
@@ -135,3 +142,27 @@
 ```
 
 `id` 在清单内唯一，仅含 ASCII 字母、数字、连字符和下划线。`template` 可选 `empty_ability`、`atomic_service`、`native_cpp`、`rust_native`、`cangjie_interop`、`web_ability` 或 `service_widget`。`devices` 至少包含 `phone`、`tablet`、`2in1`、`car`、`wearable`、`tv` 之一。仅空白模板可设置可选的 `greeting`。生成器对该字符串转义。清单不能提供文件路径、脚本或命令。
+
+### 开发环境诊断
+
+[环境检查器](../crates/project/src/diagnostics.rs)在临时目录中探测工具版本，不运行工程内的构建脚本。检查 Git、Rust、ohpm-rs 和仓颉时优先使用已配置的工具路径。网络探测优先使用 SDK 代理，留空时沿用 IDE 的 HTTP 代理。它检查操作系统与内存、工具链版本、SDK 中的 ArkTS API、NDK、预览器和设备工具，探测 OHPM 仓库 HTTP 响应及本机常用端口。已占用的端口也可能属于正在运行的 HDC 服务或调试器。
+
+导出的 ZIP 包含结构化检查结果 `environment.json` 和 `diagnostic.log`。环境快照只记录检查项、状态和版本或测量结果，不收集完整环境变量、工具路径、仓库和代理地址。日志保留检查状态及可识别日志的时间与级别，移除消息正文。
+
+### OHPM 锁文件分析
+
+[依赖解析器](../crates/project/src/ohpm/analysis.rs)读取根目录和模块的 `oh-package-lock.json5`，通过 `specifiers` 和 `packages` 将声明映射到实际解析版本。树保留传递依赖、循环边和未解析节点，重复子树只展开一次。多个声明范围指向同一个版本时不会产生版本冲突。
+
+选择已解析版本后，工程服务重新核对冲突状态，以增量 JSON5 编辑方式更新根目录 `oh-package.json5` 的 `overrides`。锁文件由 OHPM 安装流程重新生成。涉及本地依赖、Git 源或复杂覆盖规则时应手动检查依赖来源。
+
+### 欢迎页与示例库
+
+[示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
+
+克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。
+
+## ArkGuard 规则
+
+[混淆配置](../crates/project/src/scanner/obfuscation.rs)按模块读取 `build-profile.json5` 的 Release 变体，缺省时读取公共 `buildOption.arkOptions.obfuscation.ruleOptions`。保存只更新 `buildOptionSet` 中名为 `release` 的规则开关和文件列表，以及当前选中的规则文件。未指定规则路径时默认使用 `./obfuscation-rules.txt`。
+
+编辑器保留多个自定义规则文件，允许引用工程内的共享文本文件。保存使用清单和规则的版本摘要校验并记录本地历史。发布计划根据产品筛选模块目标，逐个校验规则，拒绝关闭混淆的指令或含糊的目标映射。

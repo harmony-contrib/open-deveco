@@ -415,6 +415,28 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 .into_element(),
                             );
                         }
+                        if is_dir && snapshot.name == "media" {
+                            let tree_dir = snapshot.id.to_string();
+                            menu_items.push(menu_divider().into_element());
+                            menu_items.push(
+                                context_menu_action(
+                                    Some(Lucide::Layers),
+                                    tr("media.icon_title"),
+                                    None,
+                                    || false,
+                                    move || {
+                                        if let Some((root, relative)) =
+                                            store::tree_target(&tree_dir)
+                                        {
+                                            crate::store::open_layered_icon(Some(
+                                                root.join(relative),
+                                            ));
+                                        }
+                                    },
+                                )
+                                .into_element(),
+                            );
+                        }
                         menu_items.push(crate::plugins::menu_items(
                             "projectTree.context",
                             crate::plugins::Target::Tree {

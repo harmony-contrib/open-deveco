@@ -343,6 +343,10 @@ fn settings_window_content() -> impl IntoElement {
                                 || page(crate::plugins::settings_plugins()),
                             ))
                             .child(when(
+                                || store::settings_page() == SettingsPage::Assistant,
+                                || page(crate::panels::assistant::settings()),
+                            ))
+                            .child(when(
                                 || store::settings_page() == SettingsPage::Toolchains,
                                 || page(toolchains()),
                             ))
@@ -1231,6 +1235,9 @@ mod tests {
         app.wait_for("Open-DevEco")?;
         app.press_key("mod+,")?;
         app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "ollama")?;
+        app.wait_for("id:ai.endpoint")?;
+        app.clear("id:settings-search")?;
         app.type_text("id:settings-search", "字号")?;
         app.wait_for("id:prefs.family")?;
         app.type_text("id:prefs.family", "CancelFont")?;

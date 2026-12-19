@@ -278,21 +278,44 @@ pub(super) fn registry(s: &IdeState) -> Option<String> {
 }
 
 fn package_operation(op: OhpmOperation) {
+    run_package(op, None)
+}
+
+pub(crate) fn pin_ohpm_version(conflict: open_deveco_core::OhpmVersionConflict, version: String) {
+    run_package(OhpmOperation::InstallAll, Some((conflict, version)))
+}
+
+fn run_package(op: OhpmOperation, pin: Option<(open_deveco_core::OhpmVersionConflict, String)>) {
     if ohpm_busy() || build_busy() {
         return;
     }
-    let Some(module) = ohpm_active_module() else {
+    let (dir, manifest, label) = if let Some((conflict, _)) = &pin {
+        let dir = current_project_root();
+        (
+            dir.clone(),
+            dir.join("oh-package.json5"),
+            conflict.name.clone(),
+        )
+    } else if let Some(m) = ohpm_active_module() {
+        (m.package_dir, m.oh_package_path, m.module_name)
+    } else {
         state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_no_modules").into()));
         return;
     };
-    let manifest = module.oh_package_path;
-    if state().with(|s| s.files.iter().any(|f| f.full_path == manifest && f.dirty)) {
+    if has_dirty_path(|path| {
+        path == manifest
+            || (pin.is_some()
+                && path.starts_with(&dir)
+                && path
+                    .file_name()
+                    .is_some_and(|n| n == "oh-package.json5" || n == "oh-package-lock.json5"))
+    }) {
         state().update(|s| s.ohpm_notice = Some(nsh_core::t!("panels.ohpm_dirty").into()));
         return;
     }
     let pkg_name = match &op {
         OhpmOperation::Add { name, .. } | OhpmOperation::Remove { name } => name.clone(),
-        _ => module.module_name,
+        _ => label,
     };
     if pkg_name.is_empty() {
         return;
@@ -309,9 +332,11 @@ fn package_operation(op: OhpmOperation) {
     let (tx, rx) = mpsc::channel();
     *ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let report = services
-            .build
-            .run_ohpm_rs(&module.package_dir, &op, host.as_deref())
+        let report = pin
+            .map_or(Ok(()), |(conflict, version)| {
+                services.project.pin_ohpm_version(&dir, &conflict, &version)
+            })
+            .and_then(|()| services.build.run_ohpm_rs(&dir, &op, host.as_deref()))
             .map_err(|e| e.to_string());
         let _ = tx.send(OhpmOpOutcome {
             pkg_name,

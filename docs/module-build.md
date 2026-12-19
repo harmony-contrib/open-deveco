@@ -4,7 +4,7 @@
 
 ## 工具链
 
-在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。应用打包使用 Arkdown，依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Stage 预览路径仅用于 SDK 的 `PreviewBuild`。
+在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。常规应用打包使用 Arkdown，带 ArkGuard 的发布向导使用 SDK Hvigor。依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Hvigor 路径用于 Stage 预览、测试和发布构建。
 
 ## 同步与依赖事务
 
@@ -19,13 +19,29 @@
 
 ```sh
 arkdown check --project . --module entry --target hap
-arkdown build --project . --target hap --product pro --build-target-name lite --mode release --clearScreen false --module entry
+arkdown build --project . --target hap --product pro --build-target-name lite --mode release --module entry
 arkdown clean --project .
 ```
 
 HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 clean，成功后继续构建原目标。关闭缓存对应 `--no-cache`。并行度通过 `RAYON_NUM_THREADS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给读取这些变量的工具。额外参数使用 shell-words 分词，不通过 shell 启动。环境变量仅传给当前 Arkdown 子进程。
 
 [runner.rs](../crates/build/src/runner.rs) 负责流式日志、超时及取消。[parser.rs](../crates/build/src/parser.rs) 解析编译诊断与本轮产物，结合模块实际 srcPath、product 和 target 定位输出。构建器按产品签名策略和当前运行配置处理产物签名。
+
+### 构建分析器
+
+从构建菜单或底部构建面板打开分析器。左边列出当前工程的构建记录，右边可以切换概览与任务。概览按类别汇总耗时，任务视图按耗时降序排列，支持按模块或类别分组、搜索、选择任务和按级别筛选日志。点击已选任务可取消日志过滤。
+
+[耗时解析](../crates/build/src/parser/timings.rs)读取 Arkdown 的阶段计时以及 Hvigor 的任务结束与缓存命中记录。工具只报告整条命令时显示实测步骤耗时。工作台还会读取工程下最近的 20 份 `.hvigor/report/report-*.json`，可手动导入 Hvigor 事件报告或带有完整时长事件的 Chrome Trace JSON。单份报告上限为 32 MiB。
+
+时间轴只使用包含开始时间的跨度。Hvigor 的工作线程子跨度用于展示并行活动，不重复计入主任务。各项占比使用任务累计耗时作分母，并行任务的累计耗时可能超过构建总时长。
+
+### 包体分析
+
+在工程树打开 HAP、HSP、HAR 或 APP，或使用构建菜单中的「分析 HAP/APP…」选择外部包。构建成功后可以从构建面板打开产物。文件树显示原始大小、压缩后大小和原始大小占比，点击列名可排序。下方提供只读文本预览、按类别汇总的概览、模块清单以及签名信息。
+
+[归档分析器](../crates/build/src/analyzer.rs)在内存中检查 ZIP 和 TAR/GZIP 格式的 HAR，不解压到磁盘。对 APP 中的 HAP 和 HSP，外层条目显示模块包自身的大小，分类统计只累加模块内部文件。整体压缩的 HAR 无法提供逐文件压缩大小。压缩率表示压缩后字节数与原始字节数之比。
+
+单个归档和内嵌模块累计读取上限分别为 512 MiB，最多处理十万个文件。单份模块清单上限为 2 MiB。签名页通过 `ApplicationVerifier` 检查包内容完整性并列出证书信息。该结果不代表签发机构受到设备信任。
 
 ### Hot Reload
 
@@ -39,7 +55,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 原子保存产生的临时文件可能被监听器判为缺失的源文件，见 [Arkdown #36](https://github.com/richerfu/arkdown/issues/36)。
 
-本地回归执行 `cargo test --locked -p open-deveco-build -j 1 -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
+本地回归执行 `cargo test --locked -p open-deveco-build -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
 
 ## 产品与签名材料
 
@@ -49,7 +65,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 对于要求签名的 HAP、HSP 和 APP，构建器核对 Arkdown 已签名产物的签名者指纹，或使用 [hapsigner](../crates/build/src/signing.rs) 为未签名产物签名。写入正式文件前，`ApplicationVerifier` 检查签名块与内容摘要，构建器检查证书与 Profile 的有效期及签名者指纹。验签结果表示内容完整和证书匹配，设备信任策略与商店审核仍由对应平台决定。
 
-[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/build/src/signing/edit.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
+[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/json5-edit/src/lib.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
 
 [本地凭据](../crates/build/src/signing/vault.rs) 存放在用户数据目录下的 `open-deveco/signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
 
@@ -70,3 +86,13 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 ## 工程配置协作
 
 项目结构保存签名配置时通过 [JSON5 编辑器](module-json5-edit.md) 更新指定产品和签名项。工程向导使用同一编辑器追加模块。两个调用方分别校验写回前的原始内容，避免用过期文档覆盖新字段。
+
+## 多产品 Release 归档
+
+[发布任务](../crates/build/src/release/mod.rs)接收工程服务生成的产品和模块目标清单。先在工程结构中为每个产品绑定签名配置，提供发行证书及其签发链、对应密钥与包名匹配的已签名 release profile。密钥库口令由本地签名服务读取。已用 DevEco 专用格式加密的口令需要在签名配置中重新设置。验签检查签发关系、有效期、证书指纹、profile 和内容摘要，不提供应用市场信任或吊销状态判定。
+
+任务在各自的临时目录中准备源码与依赖，剥离根清单的签名配置，跳过旧输出和密钥库。请先完成依赖安装，确保依赖、构建脚本和资源可以在工程目录内独立解析。指向工程外的符号链接不受支持。通过 Hvigor 针对每个产品以 release 模式非增量执行 `assembleApp`。原工程的配置保持不变。独立 Rust 原生构建继续使用 `ohpm-rs`。
+
+[产物检查](../crates/build/src/release/package.rs)交叉核对 `pack.info`、内嵌模块清单、版本和包名，拒绝路径异常、缺包、重复权限和调试产物。存在 SDK 的 `PermissionDefinitions.json` 时，还按权限级别和 profile 中的 ACL 检查受限权限。签名服务分别签署 APP 与从中提取的独立 HAP/HSP 并验签。
+
+所有产品通过后，整批归档出现在 `build/releases/<批次>/<产品>/`。每个产品包含已签名的包，模块子目录保存本轮目标的 `nameCache.json` 和 `sourceMaps.map`。取消任务、缺少映射或校验失败均不会发布本批次。映射含有源码信息，应与分发用的安装包分开保管。

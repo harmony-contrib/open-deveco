@@ -1,5 +1,9 @@
 //! Stable plugin protocol. Depends only on serde, independent of the IDE and Wasm runtime.
 mod condition;
+mod manifest;
+pub mod point;
+pub use manifest::{Json5Schema, PluginManifest, ProjectTemplate};
+pub use point::ExtensionPoint;
 mod coverage;
 pub mod host;
 pub mod psi;

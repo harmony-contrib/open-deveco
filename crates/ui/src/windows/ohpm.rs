@@ -6,6 +6,7 @@
 //! - 左侧：在线仓库关键词检索、快捷热门包标签、自定义私服地址、富信息包卡片与上下分页；
 //! - 右侧：手动添加依赖表单、已安装依赖实时过滤与按 `OhpmDepScope` 分组管理。
 
+mod graph;
 use std::path::Path;
 
 use nsh_base::{button, h_resizable, resizable_panel, theme};
@@ -30,6 +31,7 @@ const QUICK_SEARCH_PACKAGES: [&str; 4] =
 
 #[derive(Clone, Default)]
 struct OhpmWindowLocalState {
+    graph: bool,
     selected_scope: OhpmDepScope,
     manual_pkg: String,
     manual_ver: String,
@@ -37,7 +39,7 @@ struct OhpmWindowLocalState {
 }
 
 fn local_state() -> Signal<OhpmWindowLocalState> {
-    global::<OhpmWindowLocalState>()
+    crate::projects::local::<OhpmWindowLocalState>()
 }
 
 fn selected_scope() -> OhpmDepScope {
@@ -227,10 +229,37 @@ fn ohpm_window_content() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
-        .child(ohpm_top_toolbar())
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .child(scope_chip(
+                    tr("ohgraph.packages"),
+                    || !graph::visible(),
+                    || graph::show(false),
+                ))
+                .child(scope_chip(tr("ohgraph.title"), graph::visible, || {
+                    graph::show(true)
+                })),
+        )
+        .child(when(|| !graph::visible(), ohpm_top_toolbar))
         .child(status_notice_banner())
         .child(crate::controls::viewport::horizontal(
             660.,
+            when(graph::visible, graph::body).otherwise(package_columns),
+        ))
+}
+
+fn package_columns() -> impl IntoElement {
+    view()
+        .flex_1()
+        .w_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .child(
             h_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
@@ -245,7 +274,7 @@ fn ohpm_window_content() -> impl IntoElement {
                         .size_range(px(280.0)..px(560.0))
                         .child(ohpm_installed_column()),
                 ),
-        ))
+        )
 }
 
 fn compact_toolbar_button(
@@ -1738,6 +1767,10 @@ mod tests {
         app.press("dependencies")?;
         app.wait_for("scope=Dependencies")?;
 
+        app.press("依赖树与冲突")?;
+        app.wait_for("仅看冲突")?;
+        app.press("软件包")?;
+        app.wait_for("在线仓库")?;
         app.press("使用自定义私有仓库地址")?;
         app.press("@ohos/axios")?;
         app.wait_for("@ohos/axios")?;

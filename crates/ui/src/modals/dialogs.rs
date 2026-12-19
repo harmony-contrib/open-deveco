@@ -268,10 +268,13 @@ struct CloneOutcome {
     result: Result<(), String>,
 }
 
-static PENDING_CLONE_RX: Mutex<Option<(u64, Receiver<CloneOutcome>)>> = Mutex::new(None);
+type CloneInbox = std::rc::Rc<Mutex<Option<(u64, Receiver<CloneOutcome>)>>>;
+fn clone_inbox() -> CloneInbox {
+    crate::projects::local::<CloneInbox>().get_untracked()
+}
 
 fn clone_state() -> Signal<CloneRepoModalState> {
-    global::<CloneRepoModalState>()
+    crate::projects::local::<CloneRepoModalState>()
 }
 
 fn set_clone_parent_dir(dir: String) {
@@ -332,7 +335,7 @@ fn resolve_clone_target(
 }
 
 fn close_clone_repo() {
-    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *clone_inbox().lock().unwrap_or_else(|e| e.into_inner()) = None;
     clone_state().update(|s| {
         s.job_id = s.job_id.wrapping_add(1);
         s.busy = false;
@@ -377,7 +380,7 @@ fn start_clone_repo() {
 
     let services = app_services();
     let (tx, rx) = mpsc::channel();
-    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
+    *clone_inbox().lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
     std::thread::spawn(move || {
         let result = services
             .project
@@ -393,7 +396,8 @@ fn start_clone_repo() {
 
 fn poll_clone_repo_result() {
     let outcome = {
-        let mut guard = PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = clone_inbox();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         let Some((rx_job, rx)) = guard.as_ref() else {
             return;
         };
@@ -613,7 +617,7 @@ impl Default for LocalHistoryModalState {
 }
 
 fn local_history_state() -> Signal<LocalHistoryModalState> {
-    global::<LocalHistoryModalState>()
+    crate::projects::local::<LocalHistoryModalState>()
 }
 
 fn load_local_history_for(idx: usize, action: String) {
@@ -757,7 +761,7 @@ pub fn local_history_modal() -> impl IntoElement {
             });
 
             cleanup(|| {
-                if let Some(sig) = try_global::<LocalHistoryModalState>() {
+                if let Some(sig) = crate::projects::try_local::<LocalHistoryModalState>() {
                     sig.update(|s| s.loaded_key = None);
                 }
             });
@@ -1506,6 +1510,7 @@ mod tests {
         let prev = app_services();
         let mock = Arc::new(MockServices(state));
         set_app_services(AppServices {
+            ai: None,
             tests: app_services().tests,
             plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
             plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),

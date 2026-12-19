@@ -188,7 +188,7 @@ patterns = { "constant.numeric" = '[0-9]+' }
 ## 3. 独立测试验证
 
 ```bash
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
+cargo test -p open-deveco-lsp -- --test-threads=1
 ```
 
 
@@ -197,9 +197,9 @@ cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 [协议回归测试](../crates/lsp/tests/builtin_sidecar.rs) 通过测试程序本身模拟两个真实子进程，覆盖语言标识、服务端配置回调、进程复用、切换工程与文本同步，无需 SDK。真实服务测试需要先准备对应的可执行文件，然后分别执行以下命令。
 
 ```bash
-ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -j 1 -- --ignored --test-threads=1
-OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
+ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -- --ignored --test-threads=1
+OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignored --test-threads=1
 ```
 
 ## 插件 API 1.6
