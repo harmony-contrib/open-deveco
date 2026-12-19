@@ -18,6 +18,8 @@ use open_deveco_core::{
 use crate::i18n::LanguageOption;
 use crate::services::app_services;
 
+pub(crate) mod ai;
+pub(crate) mod analysis;
 mod build;
 pub(crate) mod configurations;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
@@ -179,6 +181,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Assistant,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -187,6 +190,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Assistant => "ai.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
@@ -331,6 +335,7 @@ pub(super) struct IdeState {
     hilog_filter: String,
     job: Option<execution::Job>,
     status_message: StatusText,
+    analysis: analysis::History,
     output_logs: Vec<SharedString>,
     native_projects: Vec<native::NativeProject>,
     native_job: Option<native::Job>,
@@ -612,6 +617,7 @@ impl Default for IdeState {
             hilog_filter: String::new(),
             job: None,
             status_message: StatusText::Key("status.ready"),
+            analysis: Default::default(),
             output_logs,
             native_projects: Vec::new(),
             native_job: None,

@@ -21,7 +21,7 @@ Rust 插件 → plugin-sdk（Wasm 客户端）→ core::plugin
 | [events.rs](../crates/plugin/src/events.rs) | 校验工作区与文档事件的订阅范围，筛选可传递的元数据 |
 | [lib.rs](../crates/plugin/src/lib.rs) | 安装、授权、刷新、停用、卸载、主题选择和调用分发 |
 | [runtime.rs](../crates/plugin/src/runtime.rs) | Wasmtime 编译、ABI 校验、调用预算、取消和实例隔离 |
-| [point.rs](../crates/plugin/src/point.rs) | 新宿主可自定义的强类型扩展点 |
+| [point.rs](../crates/core/src/plugin/point.rs) | 新宿主可自定义的强类型扩展点 |
 | [source.rs](../crates/plugin/src/source.rs) | 校验离线源、固定公钥与签名、验证版本升级 |
 | [storage.rs](../crates/plugin/src/storage.rs) | 插件私有 JSON 快照、并发提交和卸载清理 |
 | [tools/](../crates/plugin/src/tools/) | 匹配本地工具配置、执行任务与 MCP 会话 |
@@ -31,7 +31,7 @@ Rust 插件 → plugin-sdk（Wasm 客户端）→ core::plugin
 
 ## 独立宿主扩展
 
-[类型化扩展点](../crates/plugin/src/point.rs) 提供 `ExtensionPoint`。宿主定义 ID、版本和三种 Rust 类型 `Config`、`Input`、`Output`。插件用 `[[extensions]]` 声明配置和唯一贡献 ID。宿主通过 `bind` 固定快照，`providers` 获取可用实现，`invoke` 单播或 `broadcast` 按序收集每个实现的独立结果。跨版本调用失效后需要重新绑定。自定义调用方负责筛选可提供的输入，不应将文件内容、凭据或访问令牌放入通用扩展载荷。
+[类型化扩展点](../crates/core/src/plugin/point.rs) 提供 `ExtensionPoint`。宿主定义 ID、版本和三种 Rust 类型 `Config`、`Input`、`Output`。插件用 `[[extensions]]` 声明配置和唯一贡献 ID。宿主通过 `bind` 固定快照，`providers` 获取可用实现，`invoke` 单播或 `broadcast` 按序收集每个实现的独立结果。跨版本调用失效后需要重新绑定。自定义调用方负责筛选可提供的输入，不应将文件内容、凭据或访问令牌放入通用扩展载荷。
 
 可执行示例见 [Demo Tools](../examples/plugins/demo-tools/extension.toml) 中的 `example.text-metrics`。一个扩展点必须有消费方，声明新名称不会让 IDE 自动获得新的平台功能。
 
@@ -301,9 +301,9 @@ test_debug = { runner = "wasm:example.demo-tools.tests", suite = "Demo syntax", 
 [依赖与服务集成测试](../crates/plugin/tests/dependencies.rs) 覆盖作用域变更、权限升级、环与可选依赖、资源指纹、服务隔离、编辑器写入和生命周期通知。测试用 Wasm 组件直接构造协议消息，验证宿主的检查独立于 SDK。
 
 ```bash
-cargo test -p open-deveco-plugin -j 1 -- --test-threads=1
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
-cargo test -p open-deveco-ui -j 1 -- --test-threads=1
+cargo test -p open-deveco-plugin -- --test-threads=1
+cargo test -p open-deveco-lsp -- --test-threads=1
+cargo test -p open-deveco-ui -- --test-threads=1
 ./scripts/test-plugin.sh
 ```
 
@@ -386,6 +386,42 @@ config = { title = "Review", git = true, operations = ["status", "diff", "histor
 - `blame` 逐行展示所选文件的提交、作者、摘要和文本，默认使用当前编辑文件在磁盘上的版本。最多 4,096 行，不转发邮件地址或原始 Git 元数据。
 - `conflict` 分别展示共同祖先、当前版本与合入版本，缺失的阶段会明确标识。先用编辑器手动合并并保存，再点击“标记为已解决”。宿主拒绝仍含冲突标记的文件，用户确认后暂存已保存的结果，不自动选择任一分支覆盖文件。
 - 所有变更均采用预览和确认两阶段。预览保留操作、授权代次、提供方、工作区、HEAD 和相关索引或文件版本，确认时重新计算。若内容或目标分支已改变，则拒绝旧预览。确认阶段不会再次调用插件。此机制防止使用过期的界面状态，无法阻止独立的 Git 进程在校验后并发修改仓库。
-- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[提交面板](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project -j 1 git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
+- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[提交面板](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
 
-构建 Demo Tools 的 Wasm 组件后，运行 `cargo test -p open-deveco-desktop -j 1 --bin open-deveco vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1` 验证真实仓库、插件读取、禁用和权限拦截。
+构建 Demo Tools 的 Wasm 组件后，运行 `cargo test -p open-deveco-desktop --bin open-deveco vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1` 验证真实仓库、插件读取、禁用和权限拦截。
+
+## 声明式插件发现
+
+桌面宿主启动时检查 `~/.open-deveco/plugins/` 的直属子目录。每个插件使用一个目录，内含 `extension.toml`。自动发现仅接受无需权限的数据包，包括主题、工程首页模板和 JSON5 规则。可执行组件和工具仍需在设置中安装并审批。已签名来源、已停用状态和不同来源的同名安装均受保护。使用插件管理页的重载和卸载来更新或删除托管副本。
+
+```toml
+id = "example"
+name = "Example"
+version = "1.0.0"
+api_version = "1"
+schema_version = 1
+
+[[extensions]]
+id = "example.home"
+point = "project.template"
+version = 1
+[extensions.config]
+title = "Hello ArkUI"
+index = """
+@Entry
+@Component
+struct Index {
+  build() { Text('Hello ArkUI') }
+}
+"""
+
+[[extensions]]
+id = "example.config"
+point = "json5.schema"
+version = 1
+[extensions.config]
+filename = "example.json5"
+schema = { type = "object", required = ["title"], properties = { title = { type = "string" } } }
+```
+
+新建应用时可搜索模板标题。宿主按向导选择的模块名创建 Stage 模型的 Empty Ability 工程，插件只提供 `<模块名>/src/main/ets/pages/Index.ets` 内容。JSON5 规则精确匹配文件名，支持对象属性、必填字段、类型、枚举、常量、数组项、长度和数值边界。规则不允许远程引用或正则表达式。详见[清单类型](../crates/core/src/plugin/manifest.rs)。

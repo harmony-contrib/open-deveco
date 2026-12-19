@@ -44,12 +44,17 @@ fn open_search(replace: bool) {
 pub fn workspace_shell() -> impl IntoElement {
     store::git::watch();
     crate::plugins::bind_shortcuts();
-    let shift = signal(crate::workbench::DoubleShift::default());
+    let shift = global::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
     view()
-        .on_key_down(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
+        .on_key_down(move |e: &nsh_core::KeyEvent| {
+            if e.key.as_ref() == "Escape" && !e.is_composing {
+                store::ai::dismiss_inline();
+            }
+            crate::workbench::key(shift, e)
+        })
         .on_key_up(move |e: &nsh_core::KeyEvent| crate::workbench::key(shift, e))
         .on_mouse_move(move |e: &nsh_core::MouseEvent| {
             crate::workbench::modifiers(shift, e.modifiers, e.pressed_button.is_some())
@@ -263,6 +268,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("run_config.rebuild"), store::rebuild)
                     .disabled(store::build_busy)
                     .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("analysis.build"), store::analysis::show).into_element(),
+                menu_action(tr("analysis.package"), store::analysis::choose_package).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("run_config.debug"), || {
                     profiles::set_mode(BuildMode::Debug)
@@ -1237,6 +1245,9 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
                                         px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Assistant
+                                    {
+                                        px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
                                         RightPanelTab::Previewer | RightPanelTab::DeviceFiles
@@ -1394,7 +1405,13 @@ fn right_auxiliary_panel() -> View {
                     )
                 },
             )
-            .otherwise(auxiliary_tools)
+            .otherwise(|| {
+                when(
+                    || store::active_right_tab() == RightPanelTab::Assistant,
+                    crate::panels::assistant::panel,
+                )
+                .otherwise(auxiliary_tools)
+            })
         }),
     )
 }
@@ -1460,6 +1477,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::Assistant))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))

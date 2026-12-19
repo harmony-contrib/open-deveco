@@ -19,13 +19,29 @@
 
 ```sh
 arkdown check --project . --module entry --target hap
-arkdown build --project . --target hap --product pro --build-target-name lite --mode release --clearScreen false --module entry
+arkdown build --project . --target hap --product pro --build-target-name lite --mode release --module entry
 arkdown clean --project .
 ```
 
 HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 clean，成功后继续构建原目标。关闭缓存对应 `--no-cache`。并行度通过 `RAYON_NUM_THREADS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给读取这些变量的工具。额外参数使用 shell-words 分词，不通过 shell 启动。环境变量仅传给当前 Arkdown 子进程。
 
 [runner.rs](../crates/build/src/runner.rs) 负责流式日志、超时及取消。[parser.rs](../crates/build/src/parser.rs) 解析编译诊断与本轮产物，结合模块实际 srcPath、product 和 target 定位输出。构建器按产品签名策略和当前运行配置处理产物签名。
+
+### 构建分析器
+
+从构建菜单或底部构建面板打开分析器。左边列出当前工程的构建记录，右边可以切换概览与任务。概览按类别汇总耗时，任务视图按耗时降序排列，支持按模块或类别分组、搜索、选择任务和按级别筛选日志。点击已选任务可取消日志过滤。
+
+[耗时解析](../crates/build/src/parser/timings.rs)读取 Arkdown 的阶段计时以及 Hvigor 的任务结束与缓存命中记录。工具只报告整条命令时显示实测步骤耗时。工作台还会读取工程下最近的 20 份 `.hvigor/report/report-*.json`，可手动导入 Hvigor 事件报告或带有完整时长事件的 Chrome Trace JSON。单份报告上限为 32 MiB。
+
+时间轴只使用包含开始时间的跨度。Hvigor 的工作线程子跨度用于展示并行活动，不重复计入主任务。各项占比使用任务累计耗时作分母，并行任务的累计耗时可能超过构建总时长。
+
+### 包体分析
+
+在工程树打开 HAP、HSP、HAR 或 APP，或使用构建菜单中的「分析 HAP/APP…」选择外部包。构建成功后可以从构建面板打开产物。文件树显示原始大小、压缩后大小和原始大小占比，点击列名可排序。下方提供只读文本预览、按类别汇总的概览、模块清单以及签名信息。
+
+[归档分析器](../crates/build/src/analyzer.rs)在内存中检查 ZIP 和 TAR/GZIP 格式的 HAR，不解压到磁盘。对 APP 中的 HAP 和 HSP，外层条目显示模块包自身的大小，分类统计只累加模块内部文件。整体压缩的 HAR 无法提供逐文件压缩大小。压缩率表示压缩后字节数与原始字节数之比。
+
+单个归档和内嵌模块累计读取上限分别为 512 MiB，最多处理十万个文件。单份模块清单上限为 2 MiB。签名页通过 `ApplicationVerifier` 检查包内容完整性并列出证书信息。该结果不代表签发机构受到设备信任。
 
 ### Hot Reload
 
@@ -39,7 +55,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 原子保存产生的临时文件可能被监听器判为缺失的源文件，见 [Arkdown #36](https://github.com/richerfu/arkdown/issues/36)。
 
-本地回归执行 `cargo test --locked -p open-deveco-build -j 1 -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
+本地回归执行 `cargo test --locked -p open-deveco-build -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
 
 ## 产品与签名材料
 

@@ -81,7 +81,7 @@ register_extension!(MyTools);
 
 ```sh
 rustup target add wasm32-wasip2
-cargo build --target wasm32-wasip2 --target-dir target --release -j 1
+cargo build --target wasm32-wasip2 --target-dir target --release
 cp target/wasm32-wasip2/release/extension.wasm ./extension.wasm
 ```
 

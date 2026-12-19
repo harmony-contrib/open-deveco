@@ -22,11 +22,11 @@ cargo tree --locked -i oxc_span
 ```sh
 scripts/build-arkts-lsp.sh --source ../../ohos-rs/oxk-zed --profile dev
 target/debug/arkts-lsp --version
-cargo build -p open-deveco-desktop -j 1
+cargo build -p open-deveco-desktop
 target/debug/open-deveco
 ```
 
-省略 `--source` 时，首次执行会从上游获取固定提交。脚本检查缓存检出的提交和工作树状态，拒绝使用被修改的缓存。依赖由该提交的锁文件固定，Cargo 使用 `--locked -p arkts-lsp --bin arkts-lsp -j 1`。离线构建还需要预先准备该版本所需的 Cargo Git 和注册表缓存。
+省略 `--source` 时，首次执行会从上游获取固定提交。脚本检查缓存检出的提交和工作树状态，拒绝使用被修改的缓存。依赖由该提交的锁文件固定，Cargo 使用 `--locked -p arkts-lsp --bin arkts-lsp`。离线构建还需要预先准备该版本所需的 Cargo Git 和注册表缓存。
 
 ```sh
 scripts/build-arkts-lsp.sh --profile release
@@ -57,9 +57,9 @@ ARKTS_LSP_PATH="$PWD/target/release/arkts-lsp" target/debug/open-deveco
 先构建开发版服务。下面三条命令分别验证 ArkTS、TS、JS、JSON5 的类型与资源能力，oxk 格式化和 lint，以及 LLVM 的 C/C++ 能力。测试使用独立临时工程。后两条命令需要本机已安装相应程序。
 
 ```sh
-ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
-OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-lsp --test clangd -j 1 -- --ignored --test-threads=1
+ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -- --ignored --test-threads=1
+OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test clangd -- --ignored --test-threads=1
 ```
 
 `.ets` 离线语法模式与 oxk-zed 一致，使用 `SourceType::ets()`。不自动切换到 `ets-static`。没有可用的语言服务时，IDE 仍可解析 ArkUI、格式化和执行本地规则，工程级类型检查需要 tsrs。

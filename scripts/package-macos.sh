@@ -24,7 +24,7 @@ if sys.platform != "darwin":
     cli.error("macOS packaging requires macOS, nsh and codesign.")
 
 out = args.out.resolve()
-env = dict(os.environ, CARGO_BUILD_JOBS="1")
+env = os.environ.copy()
 if args.offline:
     env["CARGO_NET_OFFLINE"] = "true"
 
