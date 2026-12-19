@@ -26,6 +26,7 @@ pub use resources::{index_resources, resolve_resource};
 
 pub use templates::create_project;
 pub(crate) use templates::native_sources;
+pub(crate) use templates::with_entry;
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;

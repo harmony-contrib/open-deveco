@@ -12,8 +12,8 @@ printf '%s\n' "$guest_tree" | awk '
     $1 ~ /^(wasmtime|gpui|nsh-core)$/ { bad = 1 }
     bad { print "Unexpected guest dependency: " $0; exit 1 }
 '
-cargo build -p demo-tools --target wasm32-wasip2 --target-dir target/plugin-demo --release --locked -j 1
+cargo build -p demo-tools --target wasm32-wasip2 --target-dir target/plugin-demo --release --locked
 cp target/plugin-demo/wasm32-wasip2/release/extension.wasm examples/plugins/demo-tools/extension.wasm
-cargo test -p open-deveco-desktop --test plugin_wasm --locked -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-desktop --bin open-deveco --locked -j 1 \
+cargo test -p open-deveco-desktop --test plugin_wasm --locked -- --ignored --test-threads=1
+cargo test -p open-deveco-desktop --bin open-deveco --locked \
     vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1

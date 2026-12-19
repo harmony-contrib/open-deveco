@@ -364,6 +364,7 @@ impl open_deveco_core::TestService for FallbackStub {
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
+        ai: None,
         plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
         plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
         syntax: Arc::new(open_deveco_core::NoSyntax),

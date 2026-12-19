@@ -316,6 +316,13 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add ability"))
     }
+    fn create_project_with_entry(
+        &self,
+        _config: &NewProjectConfig,
+        _source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        Err(crate::CoreError::NotImplemented("custom project template"))
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }
@@ -472,6 +479,15 @@ pub trait SigningProvider: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
+        Err(crate::CoreError::NotImplemented("package analysis"))
+    }
+    fn build_history(&self, _root: &Path) -> CoreResult<Vec<crate::BuildAnalysis>> {
+        Ok(Vec::new())
+    }
+    fn analyze_trace(&self, _path: &Path) -> CoreResult<crate::BuildAnalysis> {
+        Err(crate::CoreError::NotImplemented("build trace"))
+    }
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         None
     }
@@ -1098,6 +1114,7 @@ pub trait TestService: Send + Sync {
 /// 注入到 UI 层的服务聚合容器，保证 `crates/ui` 不直接依赖任何后端具体实现 crate。
 #[derive(Clone)]
 pub struct AppServices {
+    pub ai: Option<Arc<dyn crate::ai::AiService>>,
     pub tests: Arc<dyn TestService>,
     pub plugins: Arc<dyn crate::plugin::PluginService>,
     pub plugin_tools: Arc<dyn crate::plugin::ToolService>,

@@ -409,6 +409,16 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn create_project_with_entry(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry(config, Some(source))?;
+        self.db.upsert_project(&info)?;
+        Ok(info)
+    }
+
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",
@@ -1317,6 +1327,8 @@ mod tests {
         let repo = temp_root.join("repo");
         fs::create_dir_all(repo.join("entry/src")).unwrap();
         run_git_test_cmd(&repo, &["init", "-b", "main"]);
+        // The clone does not inherit the source repository's local Git config.
+        fs::write(repo.join(".gitattributes"), "*.ets text eol=lf\n").unwrap();
         run_git_test_cmd(&repo, &["config", "user.name", "OpenDevEco Test"]);
         run_git_test_cmd(&repo, &["config", "user.email", "test@opendeveco.local"]);
         assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));

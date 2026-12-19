@@ -187,6 +187,7 @@ struct NewProjectModalState {
     bundle_name: String,
     parent_dir: String,
     template: ProjectTemplateKind,
+    custom: Option<(String, String)>,
     error: Option<SharedString>,
 }
 
@@ -196,6 +197,7 @@ impl Default for NewProjectModalState {
             project_name: "HarmonyApp".to_owned(),
             bundle_name: "com.example.harmonyapp".to_owned(),
             parent_dir: default_projects_dir(),
+            custom: None,
             template: ProjectTemplateKind::EmptyAbility,
             error: None,
         }
@@ -238,7 +240,27 @@ fn submit_new_project() {
         template: snap.template,
     };
 
-    match app_services().project.create_project(&config) {
+    let services = app_services();
+    let result = if let Some((id, _)) = snap.custom {
+        let template = services
+            .plugins
+            .catalog()
+            .extensions
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.project_template());
+        let Some(template) = template else {
+            new_project_state()
+                .update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable").into()));
+            return;
+        };
+        services
+            .project
+            .create_project_with_entry(&config, &template.index)
+    } else {
+        services.project.create_project(&config)
+    };
+    match result {
         Ok(info) => {
             new_project_state().update(|s| s.error = None);
             store::close_new_project_modal();
@@ -344,11 +366,40 @@ fn template_preview(kind: ProjectTemplateKind, large: bool) -> impl IntoElement 
         )
 }
 
-fn template_card(kind: ProjectTemplateKind) -> impl IntoElement {
-    let selected = move || new_project_state().with(|s| s.template == kind);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Choice {
+    kind: ProjectTemplateKind,
+    custom: Option<(String, String)>,
+}
+impl Choice {
+    fn current() -> Self {
+        new_project_state().with(|s| Self {
+            kind: s.template,
+            custom: s.custom.clone(),
+        })
+    }
+    fn select(&self) {
+        new_project_state().update(|s| {
+            s.template = self.kind;
+            s.custom = self.custom.clone()
+        })
+    }
+    fn label(&self) -> SharedString {
+        self.custom
+            .as_ref()
+            .map(|(_, title)| title.clone().into())
+            .unwrap_or_else(|| tr(template_label(self.kind))())
+    }
+}
+fn template_card(choice: Choice) -> impl IntoElement {
+    let kind = choice.kind;
+    let pressed = choice.clone();
+    let observed = choice.clone();
+    let selected = computed(move || Choice::current() == observed);
+    let selected = move || selected.get();
     button()
         .selected(selected)
-        .on_press(move || new_project_state().update(|s| s.template = kind))
+        .on_press(move || pressed.select())
         .w(relative(0.32))
         .min_w(px(0.))
         .flex_col()
@@ -373,7 +424,7 @@ fn template_card(kind: ProjectTemplateKind) -> impl IntoElement {
                 .child(template_preview(kind, false)),
         )
         .child(
-            text(tr(template_label(kind)))
+            text(move || choice.label())
                 .max_w(relative(1.))
                 .text_center()
                 .text_size(px(13.))
@@ -381,10 +432,7 @@ fn template_card(kind: ProjectTemplateKind) -> impl IntoElement {
         )
 }
 
-fn choose_template(
-    query: Signal<String>,
-    matches: Memo<Vec<ProjectTemplateKind>>,
-) -> impl IntoElement {
+fn choose_template(query: Signal<String>, matches: Memo<Vec<Choice>>) -> impl IntoElement {
     let mut categories = view()
         .w(relative(0.24))
         .min_w(px(142.))
@@ -412,6 +460,7 @@ fn choose_template(
                     query.set(String::new());
                     if !selected() {
                         new_project_state().update(|s| {
+                            s.custom = None;
                             s.template = if atomic {
                                 ProjectTemplateKind::AtomicService
                             } else {
@@ -483,12 +532,10 @@ fn choose_template(
                                         .on_change(move |v: &str| {
                                             query.set(v.to_owned());
                                             let filtered = matches.get();
-                                            if let Some(&kind) = filtered.first()
-                                                && !filtered.contains(
-                                                    &new_project_state().get_untracked().template,
-                                                )
+                                            if let Some(first) = filtered.first()
+                                                && !filtered.contains(&Choice::current())
                                             {
-                                                new_project_state().update(|s| s.template = kind);
+                                                first.select();
                                             }
                                         }),
                                 ),
@@ -503,7 +550,7 @@ fn choose_template(
                             .gap_1()
                             .child(each(
                                 move || matches.get(),
-                                |kind| kind.id(),
+                                |choice| (choice.kind.id(), choice.custom.clone()),
                                 |item, _| template_card(item.get_untracked()),
                             ))
                             .child(when(
@@ -614,7 +661,7 @@ fn configure_project() -> impl IntoElement {
                     .gap_3()
                     .child(template_preview(kind, true))
                     .child(
-                        text(tr(template_label(kind)))
+                        text(move || Choice::current().label())
                             .text_center()
                             .text_size(px(13.))
                             .text_color(|| theme().foreground),
@@ -630,17 +677,32 @@ fn new_project_content() -> impl IntoElement {
     let matches = computed(move || {
         let term = query.get().trim().to_lowercase();
         let atomic = new_project_state().with(|s| s.template == ProjectTemplateKind::AtomicService);
-        ProjectTemplateKind::ALL
+        let mut options = ProjectTemplateKind::ALL
             .into_iter()
-            .filter(|kind| {
-                (*kind == ProjectTemplateKind::AtomicService) == atomic
-                    && (term.is_empty()
-                        || nsh_core::t!(template_label(*kind))
-                            .to_lowercase()
-                            .contains(&term)
-                        || kind.id().contains(&term))
-            })
-            .collect::<Vec<_>>()
+            .filter(|kind| (*kind == ProjectTemplateKind::AtomicService) == atomic)
+            .map(|kind| Choice { kind, custom: None })
+            .collect::<Vec<_>>();
+        if !atomic {
+            for ext in &crate::plugins::catalog().extensions {
+                if let Some(template) = ext.project_template() {
+                    options.push(Choice {
+                        kind: ProjectTemplateKind::EmptyAbility,
+                        custom: Some((ext.id.clone(), template.title)),
+                    })
+                }
+            }
+        }
+        options.retain(|item| {
+            term.is_empty()
+                || item.label().to_lowercase().contains(&term)
+                || item
+                    .custom
+                    .as_ref()
+                    .map(|c| c.0.as_str())
+                    .unwrap_or_else(|| item.kind.id())
+                    .contains(&term)
+        });
+        options
     });
     dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
         .child(
@@ -1983,6 +2045,7 @@ mod tests {
         let prev = app_services();
         let mock = Arc::new(MockServices(state));
         set_app_services(AppServices {
+            ai: None,
             tests: app_services().tests,
             plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
             plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),

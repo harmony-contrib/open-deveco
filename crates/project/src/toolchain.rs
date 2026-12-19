@@ -252,33 +252,17 @@ mod tests {
             std::fs::create_dir_all(root.join(api).join("previewer")).unwrap();
         }
         let settings = detect_toolchain_with_sdk(Some(root.display().to_string()), None);
-        assert!(
-            settings
-                .hdc_path
-                .as_deref()
-                .unwrap_or_default()
-                .contains("API14/toolchains/hdc"),
-            "{:?}",
-            settings.hdc_path
-        );
-        assert!(
-            settings
-                .ndk_path
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with("API14/native"),
-            "{:?}",
-            settings.ndk_path
-        );
-        assert!(
-            settings
-                .previewer_path
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with("API14/previewer"),
-            "{:?}",
-            settings.previewer_path
-        );
+        let latest = root.join("API14");
+        for (actual, relative) in [
+            (settings.hdc_path, "toolchains/hdc"),
+            (settings.ndk_path, "native"),
+            (settings.previewer_path, "previewer"),
+        ] {
+            assert_eq!(
+                actual.map(std::path::PathBuf::from),
+                Some(latest.join(relative))
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

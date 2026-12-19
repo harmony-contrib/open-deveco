@@ -2,7 +2,7 @@
 # Build the native server outside the IDE workspace dependency graph.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-exec python3 - "$root" "$@" <<'PY'
+exec "${PYTHON:-python3}" - "$root" "$@" <<'PY'
 import argparse
 import json
 import os
@@ -35,12 +35,15 @@ output = (args.output_dir or target / ("debug" if args.profile == "dev" else "re
 
 
 def pinned_source():
-    source = build / ("oxk-zed-" + REV)
+    # Cargo caches can prune files inside a nested Git checkout. Keep the
+    # pinned tree in the runner's per-job directory when packaging in CI.
+    cache = Path(os.environ.get("ARKTS_LSP_SOURCE_CACHE", build))
+    source = cache / ("oxk-zed-" + REV)
     if not source.exists():
         if args.offline:
             cli.error("Pinned source is not cached. Supply --source PATH or omit --offline.")
-        build.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=build) as temp:
+        cache.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=cache) as temp:
             checkout = Path(temp) / "checkout"
             subprocess.run(["git", "init", "-q", str(checkout)], check=True)
             git = ["git", "-C", str(checkout)]
@@ -50,7 +53,9 @@ def pinned_source():
     git = ["git", "-C", str(source)]
     head = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
     changes = subprocess.check_output(git + ["status", "--porcelain", "--ignored"])
-    if head != REV or changes:
+    # Some Cargo distributions always write to the workspace's own target/.
+    # Accept only that ignored output, never edits, extra sources or configuration.
+    if head != REV or any(line != b"!! target/" for line in changes.splitlines()):
         cli.error("Cached source differs from the pinned revision. Use --source for local changes.")
     return source
 
@@ -73,9 +78,11 @@ def check_oxc(source):
                 cli.error(f"{lock} contains more than one {name}")
             seen.add(name)
             origin, _, commit = package.get("source", "").partition("#")
-            # oxc_index is independently versioned and published to crates.io.
-            if name == "oxc_index":
-                identity = (package["version"], origin, package.get("checksum"))
+            # The index and source map crates ship independently of the compiler fork.
+            if name in {"oxc_index", "oxc_sourcemap"}:
+                if origin != "registry+https://github.com/rust-lang/crates.io-index" or not package.get("checksum"):
+                    cli.error(f"{lock} must pin {name} to a crates.io checksum")
+                identity = (package["version"], origin, package["checksum"])
             else:
                 if origin.split("?")[0] != "git+https://github.com/ohos-rs/oxc" or not commit:
                     cli.error(f"{lock} must use the OHOS OXC fork for {name}")
@@ -96,7 +103,7 @@ def compile_server(source):
         if not (source / required).is_file():
             cli.error(f"Missing oxk-zed file: {source / required}")
     cmd = ["cargo", "build", "--locked", "--manifest-path", str(source / "Cargo.toml"),
-           "-p", "arkts-lsp", "-j", "1", "--bin", "arkts-lsp", "--profile", args.profile,
+           "-p", "arkts-lsp", "--bin", "arkts-lsp", "--profile", args.profile,
            "--target-dir", str(build), "--message-format=json-render-diagnostics"]
     if args.profile == "dev":
         # System resource indexing scans large DevEco SDK files on startup.
