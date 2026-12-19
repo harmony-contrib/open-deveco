@@ -486,9 +486,51 @@ pub(crate) fn install() {
             }
             bar.push(menu("menu.tools", tools).disabled(blocked));
             if workspace {
-                let mut items = vec![action("vcs.open", plugins::vcs::graph::toggle)];
+                use plugins::vcs::workflows::{self, Dialog};
+                let entry = |page: Dialog| action(page.key(), move || workflows::show(page));
+                let mut items = Vec::new();
                 if git {
-                    items.push(action("vcs.commit_tab", plugins::vcs::open));
+                    items.extend([
+                        action("vcs.commit_tab", plugins::vcs::open),
+                        action("vcs.push", workflows::push),
+                        Item::separator(),
+                        entry(Dialog::Update),
+                        action("vcs.pull", workflows::pull),
+                        action("vcs.fetch", workflows::fetch),
+                        entry(Dialog::Rebase),
+                        action("vcs.branches", || plugins::vcs::graph::open(None)),
+                        entry(Dialog::Tag),
+                        entry(Dialog::Reset),
+                        entry(Dialog::Checkout),
+                        entry(Dialog::NewWorktree),
+                        entry(Dialog::Worktrees),
+                        Item::separator(),
+                    ]);
+                }
+                items.push(action("vcs.open", plugins::vcs::graph::toggle));
+                if git {
+                    items.extend([
+                        menu(
+                            "vcs.patch_group",
+                            [
+                                entry(Dialog::Export),
+                                entry(Dialog::Apply),
+                                action("vcs.clipboard", workflows::clipboard),
+                            ],
+                        ),
+                        menu(
+                            "vcs.uncommitted_group",
+                            [
+                                entry(Dialog::Shelve),
+                                action("vcs.show_shelf", || workflows::saved_list(true)),
+                                entry(Dialog::Stash),
+                                action("vcs.unstash", || workflows::saved_list(false)),
+                            ],
+                        ),
+                        Item::separator(),
+                        entry(Dialog::Remotes),
+                        entry(Dialog::Operations),
+                    ]);
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }

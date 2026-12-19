@@ -8,6 +8,7 @@ pub(crate) use panel::{change_color, toolbar};
 pub(crate) mod graph;
 pub(crate) mod merge;
 mod tree;
+pub(crate) mod workflows;
 
 use super::controller::{background_task, catalog, generation_is_current};
 use crate::{controls::secondary_button, i18n::tr, services::app_services, store};
@@ -35,6 +36,10 @@ struct Window {
     only: Option<String>,
     collapsed: std::collections::BTreeSet<String>,
     sidebar: Option<Arc<Response>>,
+    saved_shelf: bool,
+    commit: workflows::CommitIntent,
+    warnings: Vec<String>,
+    reviewed: bool,
     changes: Arc<Vec<VcsChange>>,
 }
 
@@ -43,6 +48,8 @@ struct Draft {
     branch: String,
     message: String,
     amend: bool,
+    analyze: bool,
+    reformat: bool,
 }
 
 #[derive(Clone, Default)]
@@ -87,6 +94,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
     });
     graph::reset();
     merge::reset();
+    workflows::close();
 }
 
 pub(crate) fn open() {
@@ -204,7 +212,8 @@ fn begin(provider: Provider, operation: Operation) {
 fn changes_worktree(operation: &Operation) -> bool {
     matches!(
         operation,
-        Operation::Merge { .. }
+        Operation::Workflow(_)
+            | Operation::Merge { .. }
             | Operation::Track { .. }
             | Operation::AbortMerge
             | Operation::SaveResolution { .. }
@@ -243,6 +252,10 @@ fn confirm() {
     let Some(result) = global::<Window>().with_untracked(|w| w.result.clone()) else {
         return;
     };
+    if global::<Window>().with_untracked(|w| !w.warnings.is_empty() && !w.reviewed) {
+        global::<Window>().update(|w| w.reviewed = true);
+        return;
+    }
     if let Response::Preview(preview) = result.as_ref() {
         submit(preview.operation.clone(), Intent::Confirm);
     }
@@ -303,6 +316,16 @@ fn submit(operation: Operation, intent: Intent) {
     };
     global::<Window>().update(|w| {
         w.serial = serial;
+        w.warnings.clear();
+        w.reviewed = false;
+        if !workflows::committing(&operation)
+            && !matches!(
+                operation,
+                Operation::Workflow(vcs::Workflow::Reformat { .. })
+            )
+        {
+            w.commit = Default::default();
+        }
         if !matches!(
             operation,
             Operation::CommitDiff { .. }
@@ -321,24 +344,32 @@ fn submit(operation: Operation, intent: Intent) {
     });
     let worker_root = root.clone();
     let services = app_services();
+    let draft = global::<Draft>().get_untracked();
     background_task(
         move |_| {
             if request.provider.is_empty() {
-                services
-                    .project
-                    .git_vcs(&worker_root, &request)
-                    .map_err(|e| e.to_string())
+                workflows::review(&services, &worker_root, &request, &draft)
             } else {
-                services.plugin_tools.vcs(&worker_root, request)
+                services
+                    .plugin_tools
+                    .vcs(&worker_root, request)
+                    .map(|r| (r, vec![]))
             }
         },
-        move |result| {
+        move |outcome| {
+            let (result, warnings) = match outcome {
+                Ok((r, w)) => (Ok(r), w),
+                Err(error) => (Err(error), vec![]),
+            };
             if Some(&root) != target(&provider).as_ref()
                 || !generation_is_current(window.generation)
             {
                 return;
             }
             let applied = matches!(result, Ok(Response::Applied { .. }));
+            if matches!(operation, Operation::Workflow(_) | Operation::Pull) && result.is_err() {
+                store::git::refresh();
+            }
             if applied {
                 if changes_worktree(&operation) {
                     store::refresh_after_branch_switch();
@@ -364,9 +395,23 @@ fn submit(operation: Operation, intent: Intent) {
             }
             global::<Window>().update(|w| {
                 w.busy = false;
+                w.warnings = warnings;
                 match result {
                     Ok(Response::Applied { .. }) => {}
                     Ok(data) => {
+                        if let Response::Preview(plan) = &data
+                            && matches!(
+                                plan.operation,
+                                Operation::Workflow(vcs::Workflow::Reformat { .. })
+                            )
+                        {
+                            w.commit.after_format = Some(operation.clone());
+                            w.operation = Some(plan.operation.clone());
+                        }
+                        if let Response::Snapshot(vcs::Snapshot::Changes(_)) = &data {
+                            w.saved_shelf =
+                                matches!(operation, Operation::Query(vcs::Query::Shelves));
+                        }
                         if let Response::MergeEditor(source) = &data {
                             merge::load(source);
                         }
@@ -381,6 +426,7 @@ fn submit(operation: Operation, intent: Intent) {
                                     | Response::History { .. }
                                     | Response::Branches { .. }
                                     | Response::Graph { .. }
+                                    | Response::Snapshot(vcs::Snapshot::Changes(_))
                             )
                         ) {
                             w.sidebar = w.result.clone();
@@ -390,6 +436,15 @@ fn submit(operation: Operation, intent: Intent) {
                 }
             });
             if applied {
+                if matches!(
+                    operation,
+                    Operation::Workflow(vcs::Workflow::Reformat { .. })
+                ) && let Some(next) = window.commit.after_format
+                {
+                    run(next);
+                    return;
+                }
+                let push = window.commit.push && workflows::committing(&operation);
                 global::<Draft>().update(|d| match operation {
                     Operation::Commit { .. }
                     | Operation::CommitFile { .. }
@@ -401,7 +456,11 @@ fn submit(operation: Operation, intent: Intent) {
                     _ => (),
                 });
                 global::<Window>().update(|w| w.only = None);
-                run(Operation::Status);
+                run(if push {
+                    Operation::Push
+                } else {
+                    Operation::Status
+                });
                 global::<Window>().update(|w| w.notice = Some(nsh_core::t!("vcs.applied")));
             }
         },

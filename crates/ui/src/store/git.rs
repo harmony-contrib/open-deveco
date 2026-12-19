@@ -6,7 +6,7 @@ use nsh_base::editor::{
 };
 use open_deveco_core::plugin::{
     ChangeKind,
-    vcs::{GitEditorInfo, Operation, Request, Response},
+    vcs::{GitEditorInfo, Operation, Progress, Query as GitQuery, Request, Response, Snapshot},
 };
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 struct Tree {
     colors: BTreeMap<PathBuf, ChangeKind>,
     refs: Vec<open_deveco_core::plugin::vcs::GitRef>,
-    merging: bool,
+    progress: Option<Progress>,
 }
 #[derive(Default, Clone)]
 struct Refresh(u64);
@@ -45,7 +45,11 @@ pub(crate) fn show_log() {
 }
 
 pub(crate) fn merging() -> bool {
-    global::<Tree>().with(|t| t.merging)
+    progress() == Some(Progress::Merging)
+}
+
+pub(crate) fn progress() -> Option<Progress> {
+    global::<Tree>().with(|t| t.progress)
 }
 
 pub(crate) fn branches() -> Vec<String> {
@@ -229,10 +233,11 @@ pub(crate) fn watch() {
                     return Err("workspace changed".into());
                 }
                 let branches = read(&source, Operation::References)?;
-                let merging = matches!(
-                    read(&source, Operation::MergeState)?,
-                    Response::MergeState { active: true }
-                );
+                let Response::Snapshot(Snapshot::Progress(progress)) =
+                    read(&source, Operation::Query(GitQuery::Progress))?
+                else {
+                    return Err("Unexpected Git operation state".into());
+                };
                 let mut colors = BTreeMap::new();
                 for base in &repos {
                     if ticket.cancelled() {
@@ -257,7 +262,7 @@ pub(crate) fn watch() {
                         }
                     }
                 }
-                Ok((status, branches, merging, colors))
+                Ok((status, branches, progress, colors))
             },
             move |answer| {
                 if selected().as_ref() != Some(&root) || current_screen() != AppScreen::Workspace {
@@ -267,7 +272,7 @@ pub(crate) fn watch() {
                     Ok((
                         status @ Response::Status { .. },
                         Response::References { items },
-                        merging,
+                        progress,
                         colors,
                     )) => {
                         let Response::Status { branch, .. } = &status else {
@@ -278,7 +283,7 @@ pub(crate) fn watch() {
                         }
                         global::<Tree>().set(Tree {
                             refs: items,
-                            merging,
+                            progress,
                             colors,
                         });
                         crate::plugins::vcs::live_status(Ok(status));

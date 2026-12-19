@@ -154,7 +154,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## Git 工作区契约
 
-内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数和合并状态过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
+内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数、合并状态和 `LogSearch` 过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
+
+[Git 工作流类型](../crates/core/src/plugin/vcs/workflows.rs)仅供宿主使用。`Operation::Query` 读取 `Response::Snapshot` 或差异。`Progress` 区分合并、变基与拣选。`Operation::Workflow` 复用预览确认契约，记录远端、储藏、补丁、引用和历史写操作的具体目标。`CommitSource` 保存本次代码检查的文件名和正文。工作流请求、快照和确认凭据均不向扩展序列化。
 
 - `ProjectService::watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()>` 监听打开的目录。默认实现只支持单目录。
 - `ProjectService::git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>>` 返回去重的工作树根目录。内置 Git 访问这些根目录，插件授权范围仍限于主工程。

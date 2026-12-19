@@ -667,6 +667,7 @@ fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
                 },
                 days: Some(7),
                 merges,
+                ..Default::default()
             },
             skip,
             path: path.map(str::to_owned),
@@ -705,3 +706,5 @@ fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
     repo.git(&["config", "user.email", "a@example.invalid"]);
     assert_eq!(me(), ["second", "other", "outside", "first"]);
 }
+
+mod workflows;

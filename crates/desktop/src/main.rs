@@ -122,6 +122,15 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    if let Some(result) = open_deveco_project::edit_rebase_sequence() {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--syntax-worker")) {
         return match open_deveco_syntax::serve_worker() {
             Ok(()) => ExitCode::SUCCESS,

@@ -139,6 +139,9 @@ impl Repository<'_> {
         let mut patch = None;
         let changes = self.status()?;
         let detail = match &request.operation {
+            Operation::Workflow(flow) => {
+                return self.plan(request, flow, head, branch, revision, changes);
+            }
             Operation::SaveResolution {
                 path,
                 original,
@@ -218,7 +221,11 @@ impl Repository<'_> {
             | Operation::CommitFile { message, .. } => {
                 let amend = matches!(request.operation, Operation::Amend { .. });
                 if amend {
-                    self.idle_checkout()?;
+                    if self.allow_amend(head)? {
+                        revision.push_str("rebase-edit\n");
+                    } else {
+                        self.idle_checkout()?;
+                    }
                     if head.is_empty() {
                         return Err(invalid("No commit to amend"));
                     }
@@ -389,6 +396,7 @@ impl Repository<'_> {
             return Err(invalid("Review expired. Refresh and review changes again."));
         }
         let summary = match &request.operation {
+            Operation::Workflow(flow) => self.execute_flow(&current, flow, &head)?,
             Operation::Stage { path } | Operation::Resolve { path } => {
                 self.git(&["add", "--", path])?
             }

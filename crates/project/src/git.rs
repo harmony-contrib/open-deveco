@@ -110,6 +110,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_git_configured(cwd, args, timeout, limit, input, None)
+}
+
+fn run_git_configured<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+    sequence: Option<&str>,
+) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     if cfg!(target_env = "ohos") {
         return Err(CoreError::NotImplemented("git CLI"));
     }
@@ -152,6 +167,36 @@ where
             "-c",
             "color.ui=never",
         ]);
+    }
+    if limit.is_some() {
+        cmd.env_remove("GIT_SEQUENCE_EDITOR")
+            .env_remove("GIT_EDITOR")
+            .env_remove("OPEN_DEVECO_REBASE_PLAN");
+    }
+    if let Some(plan) = sequence {
+        // Give Git a plain executable name, never a script or a shell command.
+        // The executable directory can contain spaces and stays out of argv.
+        let executable = std::env::current_exe().map_err(|e| CoreError::Internal(e.to_string()))?;
+        let name = executable
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| {
+                s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            .ok_or_else(|| CoreError::InvalidInput("Invalid sequence editor name".into()))?;
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            executable
+                .parent()
+                .into_iter()
+                .map(Path::to_owned)
+                .chain(std::env::split_paths(&paths)),
+        )
+        .map_err(|e| CoreError::Internal(e.to_string()))?;
+        cmd.env("PATH", path)
+            .env("GIT_SEQUENCE_EDITOR", name)
+            .env("OPEN_DEVECO_REBASE_PLAN", plan);
     }
     cmd.args(args)
         .stdin(if input.is_some() {

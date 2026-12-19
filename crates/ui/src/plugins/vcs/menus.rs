@@ -67,6 +67,13 @@ pub(crate) fn branch_menu(room: Memo<f32>) -> AnyElement {
                 begin(Provider::git(), op.clone())
             }));
         }
+        for page in [
+            workflows::Dialog::Update,
+            workflows::Dialog::Remotes,
+            workflows::Dialog::Operations,
+        ] {
+            list = list.child(menu_action(tr(page.key()), move || workflows::show(page)));
+        }
         list = list.child(menu_divider()).child(menu_action(
             tr(if store::git::annotated() {
                 "vcs.hide_annotations"
@@ -134,6 +141,7 @@ fn file_menu_items(index: usize) -> AnyElement {
                 id: None,
             },
         ),
+        ("vcs.compare_ref", Operation::References),
         ("vcs.blame", Operation::Blame { path: path.clone() }),
         ("vcs.discard", Operation::Discard { path }),
     ];
@@ -150,6 +158,10 @@ fn file_menu_items(index: usize) -> AnyElement {
                 || false,
                 move || {
                     if !store::git::select(root.clone()) {
+                        return;
+                    }
+                    if matches!(op, Operation::References) {
+                        workflows::at(workflows::Dialog::Compare, file.clone());
                         return;
                     }
                     begin(Provider::git(), op.clone());

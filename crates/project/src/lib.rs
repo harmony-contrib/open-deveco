@@ -3,6 +3,7 @@
 mod catalog;
 mod db;
 mod git;
+pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
 mod scaffold;
 mod scanner;

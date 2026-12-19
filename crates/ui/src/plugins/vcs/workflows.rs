@@ -1,0 +1,488 @@
+//! Native Git tool-window commands, reviewed through the same provider as
+//! the change tree. Dialogs are bound to the selected repository.
+mod commit;
+mod dialogs;
+use super::*;
+use crate::{
+    controls::{icon_button, option_checkbox, primary_button, tab_item},
+    icons::Lucide,
+};
+pub(super) use commit::{CommitIntent, committing, review, submit_commit};
+pub(crate) use dialogs::dialog;
+use nsh_base::theme;
+use open_deveco_core::{
+    PullStrategy,
+    plugin::vcs::{
+        PatchSource, Progress, Query, ReplayAction, ReplayStep, ResetMode, Restore, Resume,
+        SavedChange, Snapshot, Workflow,
+    },
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    #[default]
+    Operations,
+    Update,
+    Remotes,
+    DefineRemote,
+    NewWorktree,
+    Worktrees,
+    Reset,
+    Rebase,
+    Interactive,
+    Tag,
+    Checkout,
+    Stash,
+    Shelve,
+    Export,
+    Apply,
+    Compare,
+    Messages,
+    Checks,
+}
+
+impl Dialog {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Operations => "vcs.operations",
+            Self::Update => "vcs.update",
+            Self::Remotes => "vcs.manage_remotes",
+            Self::DefineRemote => "vcs.define_remote",
+            Self::NewWorktree => "vcs.new_worktree",
+            Self::Worktrees => "vcs.worktrees",
+            Self::Reset => "vcs.reset_head",
+            Self::Rebase => "vcs.rebase",
+            Self::Interactive => "vcs.interactive",
+            Self::Tag => "vcs.new_tag",
+            Self::Checkout => "vcs.checkout",
+            Self::Stash => "vcs.stash",
+            Self::Shelve => "vcs.shelve",
+            Self::Export => "vcs.create_patch",
+            Self::Apply => "vcs.apply_patch",
+            Self::Compare => "vcs.compare_ref",
+            Self::Messages => "vcs.messages",
+            Self::Checks => "vcs.options",
+        }
+    }
+}
+
+pub(super) fn title(flow: &Workflow) -> &'static str {
+    match flow {
+        Workflow::Update { .. } => "vcs.update",
+        Workflow::SetRemote { .. } => "vcs.define_remote",
+        Workflow::RemoveRemote { .. } => "vcs.remove_remote",
+        Workflow::CherryPick { .. } => "vcs.cherry_pick",
+        Workflow::Rebase { .. } => "vcs.rebase",
+        Workflow::Resume { action, .. } => resume_title(*action),
+        Workflow::Reset { .. } => "vcs.reset_head",
+        Workflow::Checkout { .. } => "vcs.checkout",
+        Workflow::Tag { .. } => "vcs.new_tag",
+        Workflow::DeleteTag { .. } => "vcs.delete_tag",
+        Workflow::PushTag { .. } => "vcs.push_tag",
+        Workflow::AddWorktree { .. } => "vcs.new_worktree",
+        Workflow::RemoveWorktree { .. } => "vcs.remove_worktree",
+        Workflow::Stash { .. } => "vcs.stash",
+        Workflow::Restore { shelf, action, .. } => restore_title(*shelf, *action),
+        Workflow::Shelve { .. } => "vcs.shelve",
+        Workflow::Export { .. } => "vcs.create_patch",
+        Workflow::Apply(_) => "vcs.apply_patch",
+        Workflow::Reformat { .. } => "vcs.reformat",
+    }
+}
+
+#[derive(Default, Clone)]
+struct Route {
+    root: Option<PathBuf>,
+    page: Dialog,
+}
+
+#[derive(Default, Clone)]
+struct Fields {
+    previous: Option<String>,
+    reference: String,
+    name: String,
+    location: String,
+    branch: String,
+    reset: ResetMode,
+    flag: bool,
+    excluded: std::collections::BTreeSet<String>,
+    steps: Vec<ReplayStep>,
+}
+
+pub(crate) fn visible() -> bool {
+    global::<Route>().with(|r| r.root.is_some() && r.root == store::git::selected())
+}
+
+pub(crate) fn close() {
+    global::<Route>().set(Route::default());
+    global::<Fields>().set(Fields::default());
+}
+
+fn select_page(page: Dialog) {
+    global::<Route>().set(Route {
+        root: store::git::selected(),
+        page,
+    });
+}
+
+pub(crate) fn show(page: Dialog) {
+    at(page, "HEAD".into());
+}
+
+pub(super) fn at(page: Dialog, reference: String) {
+    let Some(root) = store::git::selected() else {
+        return;
+    };
+    if writing() {
+        return;
+    }
+    let mut fields = Fields {
+        reference,
+        ..Default::default()
+    };
+    if page == Dialog::NewWorktree {
+        fields.location = root.parent().unwrap_or(&root).display().to_string();
+        fields.reference = store::git::branches()
+            .into_iter()
+            .find(|b| Some(b) != store::git_branch().as_ref())
+            .unwrap_or_else(|| "HEAD".into());
+    }
+    if page == Dialog::Export {
+        fields.name = "changes.patch".into();
+    }
+    if page == Dialog::Update {
+        fields.flag = store::preferences().pull == PullStrategy::Rebase;
+    }
+    let op = match page {
+        Dialog::Remotes => Operation::Query(Query::Remotes),
+        Dialog::Worktrees => Operation::Query(Query::Worktrees),
+        Dialog::Messages => Operation::Query(Query::Messages),
+        Dialog::Interactive => Operation::Query(Query::Replay {
+            base: fields.reference.clone(),
+        }),
+        _ => Operation::Status,
+    };
+    if global::<Window>().with_untracked(|w| {
+        current(w) && w.provider.as_ref().is_some_and(|p| p.id.is_empty()) && !w.busy
+    }) {
+        run(op);
+    } else {
+        begin(Provider::git(), op);
+    }
+    global::<Fields>().set(fields);
+    select_page(page);
+}
+
+pub(crate) fn clipboard() {
+    let Some(root) = store::git::selected() else {
+        return;
+    };
+    spawn(async move {
+        let text = clipboard_text().await;
+        if store::git::selected().as_ref() == Some(&root) {
+            begin(
+                Provider::git(),
+                Operation::Workflow(Workflow::Apply(PatchSource::Clipboard(text))),
+            );
+        }
+    });
+}
+
+fn resume_title(action: Resume) -> &'static str {
+    match action {
+        Resume::Continue => "vcs.continue_op",
+        Resume::Abort => "vcs.abort_op",
+        Resume::Skip => "vcs.skip_op",
+    }
+}
+
+pub(super) fn banner(progress: Progress) -> AnyElement {
+    let title = match progress {
+        Progress::Rebasing => "vcs.rebasing",
+        Progress::Merging => "vcs.merging",
+        Progress::CherryPicking => "vcs.picking",
+    };
+    let mut row = view().flex_row().items_center().w_full().gap_1();
+    for action in [Resume::Continue, Resume::Skip, Resume::Abort] {
+        if progress == Progress::Merging && action == Resume::Skip {
+            continue;
+        }
+        row = row.child(secondary_button(tr(resume_title(action)), move || {
+            run(Operation::Workflow(Workflow::Resume { progress, action }))
+        }));
+    }
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .bg(|| theme().accent)
+        .child(
+            text(tr(title))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().foreground),
+        )
+        .child(row)
+        .into_element()
+}
+
+pub(crate) fn saved_list(shelf: bool) {
+    begin(
+        Provider::git(),
+        Operation::Query(if shelf {
+            Query::Shelves
+        } else {
+            Query::Stashes
+        }),
+    );
+}
+
+pub(super) fn tabs(w: &Window) -> AnyElement {
+    let showing = matches!(
+        w.sidebar.as_deref(),
+        Some(Response::Snapshot(Snapshot::Changes(_)))
+    );
+    let shelf = w.saved_shelf;
+    view()
+        .w_full()
+        .h(px(32.))
+        .flex_row()
+        .items_center()
+        .px_1()
+        .child(tab_item(tr("vcs.changes"), move || !showing, open))
+        .child(tab_item(
+            tr("vcs.shelf"),
+            move || showing && shelf,
+            || saved_list(true),
+        ))
+        .child(tab_item(
+            tr("vcs.stashes"),
+            move || showing && !shelf,
+            || saved_list(false),
+        ))
+        .child(view().flex_1())
+        .child(icon_button(
+            Lucide::Ellipsis,
+            tr("vcs.operations"),
+            || false,
+            || show(Dialog::Operations),
+        ))
+        .into_element()
+}
+
+fn restore_title(shelf: bool, action: Restore) -> &'static str {
+    match action {
+        Restore::Pop if shelf => "vcs.unshelve",
+        Restore::Pop => "vcs.pop",
+        Restore::Drop => "vcs.drop",
+        Restore::Apply => "vcs.apply_filter",
+    }
+}
+
+pub(super) fn saved(shelf: bool, items: &[SavedChange]) -> AnyElement {
+    let page = if shelf { Dialog::Shelve } else { Dialog::Stash };
+    let mut list = view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(secondary_button(tr(page.key()), move || show(page)));
+    if items.is_empty() {
+        list = list.child(
+            text(tr("vcs.no_saved"))
+                .text_color(|| theme().muted_foreground)
+                .text_size(px(12.)),
+        );
+    }
+    for item in items {
+        let id = item.id.clone();
+        let mut row = view().w_full().gap_1().flex_row().items_center();
+        for action in [Restore::Apply, Restore::Pop, Restore::Drop] {
+            let id = id.clone();
+            row = row.child(secondary_button(
+                tr(restore_title(shelf, action)),
+                move || {
+                    run(Operation::Workflow(Workflow::Restore {
+                        shelf,
+                        id: id.clone(),
+                        action,
+                    }))
+                },
+            ));
+        }
+        list = list.child(
+            view()
+                .flex_col()
+                .w_full()
+                .gap_1()
+                .py_1()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(
+                    nsh_base::button()
+                        .w_full()
+                        .h(px(26.))
+                        .on_press(move || {
+                            run(Operation::Query(Query::SavedDiff {
+                                shelf,
+                                id: id.clone(),
+                            }))
+                        })
+                        .child(
+                            text(SharedString::from(item.title.clone()))
+                                .w_full()
+                                .text_left()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(|| theme().ring),
+                        ),
+                )
+                .child(row),
+        );
+    }
+    scroll().size_full().child(list).into_element()
+}
+
+pub(crate) fn push() {
+    begin(Provider::git(), Operation::Push);
+}
+pub(crate) fn pull() {
+    begin(Provider::git(), Operation::Pull);
+}
+pub(crate) fn fetch() {
+    begin(Provider::git(), Operation::Fetch);
+}
+
+pub(super) fn log_menu(root: &std::path::Path, id: &str) -> Vec<AnyElement> {
+    [
+        "vcs.cherry_pick",
+        "vcs.rebase",
+        "vcs.interactive",
+        "vcs.reset_to",
+        "vcs.new_tag",
+        "vcs.checkout",
+    ]
+    .into_iter()
+    .map(|key| {
+        let root = root.to_owned();
+        let id = id.to_owned();
+        crate::controls::context_menu_action(
+            None,
+            tr(key),
+            None,
+            || false,
+            move || {
+                if !store::git::select(root.clone()) {
+                    return;
+                }
+                match key {
+                    "vcs.cherry_pick" => begin(
+                        Provider::git(),
+                        Operation::Workflow(Workflow::CherryPick { id: id.clone() }),
+                    ),
+                    "vcs.rebase" => at(Dialog::Rebase, id.clone()),
+                    "vcs.interactive" => at(Dialog::Interactive, id.clone()),
+                    "vcs.reset_to" => at(Dialog::Reset, id.clone()),
+                    "vcs.new_tag" => at(Dialog::Tag, id.clone()),
+                    _ => at(Dialog::Checkout, id.clone()),
+                }
+            },
+        )
+        .into_element()
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{LanguageOption, init_i18n};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn WorkflowHarness() -> impl IntoElement {
+        init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        crate::plugins::initialize();
+        let root = PathBuf::from("/work/test");
+        global::<store::git::Roots>().set(store::git::Roots {
+            selected: root.clone(),
+            repos: vec![root.clone()],
+            ready: true,
+            ..Default::default()
+        });
+        global::<Window>().set(Window {
+            root: Some(root),
+            provider: Some(Provider::git()),
+            generation: catalog().generation,
+            operation: Some(Operation::Status),
+            ..Window::default()
+        });
+        view()
+            .size_full()
+            .child(
+                view()
+                    .size_full()
+                    .flex_col()
+                    .child(secondary_button("Options", || select_page(Dialog::Checks)))
+                    .child(secondary_button("Remote", || select_page(Dialog::Remotes)))
+                    .child(secondary_button("Shelve", || select_page(Dialog::Shelve)))
+                    .child(secondary_button("Errors", || {
+                        let op = Operation::Commit {
+                            message: "Test".into(),
+                        };
+                        global::<Window>().update(|w| {
+                            w.operation = Some(op.clone());
+                            w.result = Some(Arc::new(Response::Preview(vcs::Preview {
+                                provider: String::new(),
+                                generation: w.generation,
+                                operation: op,
+                                detail: "Commit".into(),
+                                patch: None,
+                                revision: "head".into(),
+                                target_revision: None,
+                            })));
+                            w.warnings = vec!["index.ets:3 · missing type".into()];
+                        });
+                    }))
+                    .child(banner(Progress::Rebasing))
+                    .child(sidebar()),
+            )
+            .child(when(visible, || {
+                crate::modals::dismiss_on_escape(close);
+                dynamic(dialog)
+            }))
+    }
+
+    #[test]
+    fn workflow_dialogs_close_before_commit_and_analysis_requires_confirmation()
+    -> Result<(), String> {
+        let mut app = Headless::start(nsh_engine::EngineConfig {
+            viewport: nsh_engine::Size::new(px(1080.), px(780.)),
+            ..nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<WorkflowHarness>())
+        })
+        .expect("workflow harness");
+        app.wait_for("Commit and Push…")?;
+        app.wait_for("Continue")?;
+        app.wait_for("Skip")?;
+        app.wait_for("Abort")?;
+        app.press("Options")?;
+        app.wait_for("Reformat code")?;
+        app.wait_for("Analyze code")?;
+        app.press_key("escape")?;
+        app.press("Remote")?;
+        app.wait_for("Manage Remotes…")?;
+        app.press("Add")?;
+        app.wait_for("Define Remote")?;
+        app.press("Cancel")?;
+        app.press("Shelve")?;
+        app.wait_for("Shelve Changes…")?;
+        app.press("Cancel")?;
+        app.press("Errors")?;
+        app.wait_for("index.ets:3 · missing type")?;
+        app.press("Review Errors")?;
+        app.wait_for("Commit Anyway")?;
+        Ok(())
+    }
+}

@@ -7,6 +7,8 @@ mod merge;
 mod remote;
 pub(crate) use changes::editor_info;
 mod review;
+mod workflows;
+pub use workflows::edit_rebase_sequence;
 #[cfg(test)]
 mod tests;
 
@@ -315,7 +317,16 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
     if !request.operation.writes() && request.confirmation.is_some() {
         return Err(invalid("Unexpected VCS confirmation"));
     }
+    if !request.provider.is_empty()
+        && matches!(
+            request.operation,
+            Operation::Query(_) | Operation::Workflow(_)
+        )
+    {
+        return Err(invalid("Native Git operation required"));
+    }
     Ok(match &request.operation {
+        Operation::Query(query) => repo.query(query)?,
         Operation::Status => Response::Status {
             branch: repo.branch()?,
             changes: repo.status()?,
