@@ -37,7 +37,7 @@
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
 - **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
-- **测试命令**：`cargo test -p open-deveco-device -j 1`
+- **测试命令**：`cargo test -p open-deveco-device`
 
 ## 设备文件与应用
 
@@ -89,6 +89,6 @@
 以下测试分别需要已安装的同架构 Phone 镜像、QEMU 与 HDC，以及对上游校验文件的网络访问。第一条命令在临时目录启动独立实例，`OPEN_DEVECO_QEMU_HEADLESS` 关闭 QEMU 图形输出。
 
 ```sh
-OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device -j 1 local_boot_and_hdc -- --ignored --nocapture
-cargo test -p open-deveco-device -j 1 published_catalog_has_digests -- --ignored
+OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
+cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```

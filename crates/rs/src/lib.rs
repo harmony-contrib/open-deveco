@@ -279,8 +279,6 @@ fn build_command(bin: PathBuf, settings: &ToolchainSettings) -> Command {
     if let Some(dir) = tools::ndk(settings) {
         cmd.arg("--sdk-native").arg(dir);
     }
-    // ohpm-rs owns Cargo's message format and emits rendered diagnostics.
-    cmd.args(["--", "-j", "1"]);
     cmd
 }
 
@@ -387,7 +385,7 @@ mod tests {
         assert_eq!(args[0], cli.display().to_string());
         assert_eq!(args[1..5], ["build", "--arch", "arm64", "--sdk-native"]);
         assert_eq!(args[5], root.join("native").display().to_string());
-        assert_eq!(args[6..], ["--", "-j", "1"]);
+        assert_eq!(args.len(), 6);
         for name in [
             "dist/arm64-v8a/libdemo.so",
             "dist/index.d.ts",

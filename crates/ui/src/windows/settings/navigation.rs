@@ -7,9 +7,9 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 13] = [
-    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Git, Build, Toolchains,
-    Languages, Terminal,
+const PAGES: [SettingsPage; 14] = [
+    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant, Git, Build,
+    Toolchains, Languages, Terminal,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
@@ -22,6 +22,7 @@ fn label(page: SettingsPage) -> &'static str {
         Editor => "prefs.editor",
         Font => "prefs.font",
         Plugins => "plugins.title",
+        Assistant => "ai.title",
         Git => "prefs.git",
         Build => "prefs.build",
         Toolchains => "welcome.toolchain_title",
@@ -52,6 +53,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Editor => "editor tab spaces indent wrap format on save inlay hints",
         Font => "editor font size line height ligatures",
         Plugins => "plugins wasm install permissions",
+        Assistant => "ai assistant codegenie mcp openai ollama",
         Git => "git version control pull merge rebase",
         Build => "build execution deployment jobs cache",
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",

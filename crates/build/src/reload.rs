@@ -160,7 +160,7 @@ pub(super) fn baseline(runner: &BuildRunner, req: &BuildRequest) -> CoreResult<B
     let layout = Layout::new(req)?;
     let started = SystemTime::now();
     let symbols = action(runner, &fresh, &layout, false)?;
-    report.elapsed_ms += symbols.elapsed_ms;
+    report.append_timings(symbols.task_timings, symbols.elapsed_ms);
     report.logs.extend(symbols.logs);
     report.reload_ready = symbols.success
         && layout
