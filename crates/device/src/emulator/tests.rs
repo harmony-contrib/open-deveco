@@ -37,6 +37,14 @@ fn wait(manager: &Manager, id: &str, expected: EmulatorStatus, seconds: u64) {
 #[test]
 #[ignore = "Needs an installed ohos-qemu image, QEMU and hdc. Starts an isolated test guest."]
 fn local_boot_and_hdc() {
+    exercise_local_guest(false);
+}
+#[test]
+#[ignore = "Needs qemu-img, a same-architecture QEMU image, QEMU and hdc"]
+fn local_checkpoint_boot() {
+    exercise_local_guest(true);
+}
+fn exercise_local_guest(checkpoint: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let manager = Manager::new(tmp.path().into());
     manager
@@ -48,12 +56,15 @@ fn local_boot_and_hdc() {
         scan.images.len(),
         scan.instances.len()
     );
+    let prefix = std::env::var_os("OHOS_QEMU_PREFIX").map(PathBuf::from);
     let image = scan
         .images
         .iter()
         .find(|i| {
-            i.installed.is_some()
-                && i.kind == "phone"
+            i.installed
+                .as_ref()
+                .is_some_and(|p| prefix.as_ref().is_none_or(|dir| p.starts_with(dir)))
+                && matches!(i.kind.as_str(), "phone" | "2in1")
                 && i.arch
                     == if cfg!(target_arch = "aarch64") {
                         "arm64"
@@ -62,14 +73,30 @@ fn local_boot_and_hdc() {
                     }
         })
         .unwrap();
+    let device = spec(image);
     manager
-        .execute(EmulatorCommand::Create(spec(image)))
+        .execute(EmulatorCommand::Create(device.clone()))
         .unwrap();
-    let id = manager.inventory().instances.last().unwrap().id.clone();
+    let id = manager
+        .inventory()
+        .instances
+        .into_iter()
+        .find(|d| d.spec == device && !scan.instances.iter().any(|old| old.id == d.id))
+        .expect("missing new isolated QEMU instance")
+        .id;
+    assert!(
+        tmp.path()
+            .join("devices")
+            .join(&id)
+            .join("device.json")
+            .is_file()
+    );
+    let cold = Instant::now();
     manager
         .execute(EmulatorCommand::Start(id.clone(), true))
         .unwrap();
     wait(&manager, &id, EmulatorStatus::Running, 160);
+    let elapsed = cold.elapsed();
     let d = manager.instance(&id).unwrap();
     let target = d.detail;
     assert!(
@@ -95,6 +122,62 @@ fn local_boot_and_hdc() {
         Some(version.trim().parse::<u32>().unwrap()),
         d.spec.api_version
     );
+    if checkpoint {
+        use open_deveco_core::{EmulatorControl::*, EmulatorSnapshot};
+        let caps = manager.capabilities(&id).unwrap();
+        eprintln!("Features: {caps:?}");
+        assert_eq!(caps.snapshot, EmulatorSnapshot::Empty);
+        let hdc = crate::hdc::resolve_hdc(&ToolchainSettings::default()).unwrap();
+        let shell = |args: &[&str]| {
+            runtime::output(
+                std::process::Command::new(&hdc)
+                    .args(["-t", &target, "shell"])
+                    .args(args),
+            )
+            .unwrap()
+        };
+        let boot_id = shell(&["cat", "/proc/sys/kernel/random/boot_id"]);
+        assert!(uuid::Uuid::parse_str(boot_id.trim()).is_ok());
+        if caps.battery {
+            manager.control(&id, SetBattery(67)).unwrap();
+            if caps.charging {
+                manager.control(&id, SetCharging(false)).unwrap();
+                manager.control(&id, SetCharging(true)).unwrap();
+            }
+            let raw = shell(&["hidumper", "-s", "BatteryService", "-a", "-i"]);
+            assert!(raw.lines().any(|s| s.trim() == "capacity: 67"), "{raw}");
+        }
+        assert!(manager.control(&id, SetBattery(101)).is_err());
+        manager.control(&id, SaveSnapshot).unwrap();
+        manager.control(&id, SetQuickBoot(true)).unwrap();
+        manager.execute(EmulatorCommand::Stop(id.clone())).unwrap();
+        let quick = Instant::now();
+        manager
+            .execute(EmulatorCommand::Start(id.clone(), false))
+            .unwrap();
+        wait(&manager, &id, EmulatorStatus::Running, 160);
+        eprintln!("Cold boot {elapsed:?}, Quick Boot {:?}", quick.elapsed());
+        assert_eq!(
+            manager.capabilities(&id).unwrap().snapshot,
+            EmulatorSnapshot::QuickBoot
+        );
+        let restored = manager.instance(&id).unwrap().detail;
+        let read_boot_id = || {
+            runtime::output(std::process::Command::new(&hdc).args([
+                "-t",
+                &restored,
+                "shell",
+                "cat",
+                "/proc/sys/kernel/random/boot_id",
+            ]))
+            .unwrap()
+        };
+        assert_eq!(boot_id, read_boot_id());
+        manager.control(&id, SetNetwork(false)).unwrap();
+        manager.control(&id, SetNetwork(true)).unwrap();
+        manager.control(&id, LoadSnapshot).unwrap();
+        assert_eq!(boot_id, read_boot_id());
+    }
     manager.shutdown();
     assert_eq!(
         manager.instance(&id).unwrap().status,
@@ -215,6 +298,7 @@ fn both_architectures_forward_only_loopback_and_isolate_the_product_disks() {
             &tmp.path().join("user, data"),
             accel,
             true,
+            false,
         );
         let args = cmd
             .get_args()

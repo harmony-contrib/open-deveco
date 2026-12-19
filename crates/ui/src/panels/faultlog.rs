@@ -64,7 +64,7 @@ fn switch_tab(paste: bool) {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 pub(super) fn busy() -> bool {
     state().with(|s| s.job.is_some())
@@ -700,6 +700,34 @@ fn panes() -> impl IntoElement {
         )
 }
 
+pub(crate) fn use_release(directory: PathBuf) {
+    cancel();
+    let root = store::current_project_root();
+    let id = device();
+    if state().with_untracked(|s| s.root != root || s.device != id) {
+        state().set(State {
+            root,
+            device: id,
+            ..Default::default()
+        });
+    }
+    switch_tab(true);
+    state().update(|s| {
+        s.map = Some(directory.join("sourceMaps.map"));
+        s.cache = Some(directory.join("nameCache.json"));
+        s.error.clear();
+        s.active = Report::default();
+        s.revision = s.revision.wrapping_add(1);
+    });
+    if !store::show_bottom_panel() || store::active_bottom_tab() != store::BottomTab::HiLog {
+        store::select_bottom_stripe_tab(store::BottomTab::HiLog);
+    }
+    crate::projects::local::<OpenArchive>().update(|s| s.0 = true);
+}
+
+#[derive(Default, Clone)]
+struct OpenArchive(bool);
+
 fn tabs(log: bool) -> impl IntoElement {
     effect(|| {
         let root = store::current_project_root();
@@ -714,6 +742,15 @@ fn tabs(log: bool) -> impl IntoElement {
         }
     });
     let hilog = signal(log);
+    if log {
+        effect(move || {
+            let pending = crate::projects::local::<OpenArchive>();
+            if pending.with(|s| s.0) {
+                pending.set(OpenArchive(false));
+                hilog.set(false);
+            }
+        });
+    }
     column()
         .flex_1()
         .min_h(px(0.))

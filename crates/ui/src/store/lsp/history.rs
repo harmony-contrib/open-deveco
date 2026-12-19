@@ -69,6 +69,25 @@ fn can_replay(batch: &PluginUndo, s: &IdeState, generation: u64) -> bool {
         })
 }
 
+pub(super) fn binding_history_available(redo: bool) -> bool {
+    state().with(|s| {
+        let Some(history) = s.plugin_undo.as_ref() else {
+            return false;
+        };
+        let batch = if redo {
+            history.future.last()
+        } else {
+            history.past.back()
+        };
+        batch.is_some_and(|b| {
+            b.binding_cursor.is_some() && s.active_file_index == Some(b.changes[0].index)
+        })
+    }) && (if redo {
+        can_redo_plugin_workspace_edit()
+    } else {
+        can_undo_plugin_workspace_edit()
+    })
+}
 pub fn can_undo_plugin_workspace_edit() -> bool {
     state().with(|s| {
         s.plugin_undo
@@ -164,6 +183,7 @@ mod tests {
             root: PathBuf::new(),
             generation: 1,
             inventory: None,
+            binding_cursor: None,
             changes: vec![PluginBuffer {
                 index: 0,
                 path: path.clone(),
@@ -196,6 +216,7 @@ mod tests {
                 changes: Vec::new(),
                 generation: n,
                 inventory: None,
+                binding_cursor: None,
             });
         }
         assert_eq!(history.past.front().unwrap().generation, 4);

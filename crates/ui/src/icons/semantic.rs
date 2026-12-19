@@ -81,6 +81,8 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "sh" | "bat" | "ps1" => icon(Lucide::FileTerminal, Success),
         _ => match LanguageId::builtin(path).or(lang) {
             Some(LanguageId::ArkTs) => icon(Lucide::FileCodeCorner, Code),
+            Some(LanguageId::Hml) => icon(Lucide::CodeXml, Warning),
+            Some(LanguageId::Css) => icon(Lucide::Braces, Accent),
             Some(LanguageId::TypeScript) => icon(Lucide::FileCode, Accent),
             Some(LanguageId::Json5) => icon(Lucide::Braces, Data),
             Some(LanguageId::Cpp) => icon(Lucide::CodeXml, Accent),
@@ -199,10 +201,17 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::Notifications => Lucide::Bell,
             Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
+            Self::Hierarchy => Lucide::GitBranch,
+            Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
+            Self::Database => Lucide::Database,
+            Self::Hvigor => Lucide::Layers,
             Self::Inspector => Lucide::ScanEye,
+            Self::AppAnalyzer => Lucide::Activity,
+            Self::Obfuscation => Lucide::Braces,
         }
     }
 }
@@ -212,8 +221,10 @@ impl BottomTab {
         match self {
             Self::BuildOutput => Lucide::Hammer,
             Self::Problems => Lucide::CircleExclamationPoint,
+            Self::CodeLinter => Lucide::CodeXml,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
+            Self::Inspector => Lucide::ScanEye,
             Self::Profiler => Lucide::Gauge,
             Self::Operation => Lucide::ChartLine,
             Self::Requestor => Lucide::Send,
@@ -221,6 +232,7 @@ impl BottomTab {
             Self::Terminal => Lucide::SquareTerminal,
             Self::References => Lucide::Link,
             Self::Git => Lucide::GitGraph,
+            Self::ApiChange => Lucide::Scan,
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
         }
@@ -340,10 +352,14 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Notifications,
                     RightPanelTab::Assistant,
+                    RightPanelTab::Database,
+                    RightPanelTab::Hvigor,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
-                    RightPanelTab::Inspector,
+                    RightPanelTab::AppAnalyzer,
+                    RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),
             )

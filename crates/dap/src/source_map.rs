@@ -39,20 +39,26 @@ fn vlq(input: &mut std::str::Bytes<'_>) -> Option<i64> {
     None
 }
 
+pub(super) fn source_path(name: &str) -> Option<PathBuf> {
+    if name
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        open_deveco_core::path::file_uri_to_path(name)
+    } else {
+        Some(PathBuf::from(name.split(['?', '#']).next()?))
+    }
+}
+
 impl Script {
     fn parse(root: &Path, map: &Value) -> Option<Self> {
         if map["version"] != 3 {
             return None;
         }
-        let base = root.join(
-            map["sourceRoot"]
-                .as_str()
-                .unwrap_or("")
-                .trim_start_matches("file://"),
-        );
+        let base = root.join(source_path(map["sourceRoot"].as_str().unwrap_or(""))?);
         let mut script = Self::default();
         for name in map["sources"].as_array()? {
-            let path = base.join(name.as_str()?.trim_start_matches("file://"));
+            let path = base.join(source_path(name.as_str()?)?);
             if !path.starts_with(root) || path.components().any(|c| c == Component::ParentDir) {
                 return None;
             }
@@ -92,6 +98,10 @@ impl Script {
 
 impl Maps {
     pub fn load(root: Option<&Path>, product: Option<&str>) -> Self {
+        Self::load_from(root, product, "build")
+    }
+
+    pub(super) fn load_from(root: Option<&Path>, product: Option<&str>, output: &str) -> Self {
         let Some(root) = root else {
             return Self::default();
         };
@@ -116,7 +126,7 @@ impl Maps {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let path = entry.path();
-                if kind.is_dir() && name == "build" {
+                if kind.is_dir() && name == output {
                     for variant in fs::read_dir(path).into_iter().flatten().flatten() {
                         if !variant.file_type().is_ok_and(|t| t.is_dir())
                             || product.is_some_and(|p| variant.file_name() != p)
@@ -128,6 +138,7 @@ impl Maps {
                             "outputs",
                             "intermediates/source_map",
                             "intermediates/loader_out",
+                            "intermediates/assets",
                         ] {
                             for target in fs::read_dir(base.join(output))
                                 .into_iter()
@@ -227,7 +238,8 @@ impl Maps {
     }
 
     pub fn original(&self, url: &str, at: Position) -> Option<(PathBuf, Position)> {
-        let url = url.trim_start_matches("file://").split(['?', '#']).next()?;
+        let name = source_path(url)?.to_str()?.replace('\\', "/");
+        let url = name.as_str();
         let script = self.scripts.get(url).or_else(|| {
             let mut candidates = self.scripts.iter().filter(|(name, _)| {
                 let suffix = name.rsplit('|').next().unwrap_or(name);

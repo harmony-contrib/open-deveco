@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(super) struct Job {
     stop: Arc<AtomicBool>,
+    pub(super) controls: Option<controls::Session>,
     thread: Option<JoinHandle<()>>,
 }
 impl Job {
@@ -107,10 +108,32 @@ pub(super) fn launch(
         .find_map(|port| TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).ok())
         .ok_or_else(|| failed("No free emulator HDC port"))?;
     let port = socket.local_addr().map_err(failed)?.port();
-    let command = provider.start(&device, port, cold)?;
+    let (mut command, store) = provider.start(&device, port, cold)?;
+    let listener = if device.spec.provider == EmulatorBackend::OhosQemu {
+        Some(qmp::listen(&mut command)?)
+    } else {
+        None
+    };
+    let devtool = if device.spec.provider == EmulatorBackend::LocalDevEco {
+        Some(PathBuf::from(command.get_program()))
+    } else {
+        None
+    };
     let stop = provider.stop(&device);
     drop(socket);
-    supervise(root, &device.id, port, hdc, command, stop, state)
+    let mut job = supervise(root, &device.id, port, hdc.clone(), command, stop, state)?;
+    let monitor = listener
+        .map(|l| qmp::Monitor::accept(l, || job.finished()))
+        .transpose()?;
+    job.controls = Some(controls::Session::new(
+        hdc,
+        port,
+        devtool,
+        monitor,
+        store,
+        job.stop.clone(),
+    ));
+    Ok(job)
 }
 
 // QEMU release tags identify builds, not API levels. Prefer the running guest.
@@ -141,6 +164,19 @@ fn read_guest_api(hdc: &Path, target: &str, id: &str, state: &Mutex<EmulatorInve
         {
             img.api_version = Some(api);
         }
+    }
+}
+
+pub(super) fn connect_hdc(hdc: &Path, target: &str) -> CoreResult<()> {
+    let message = output(Command::new(hdc).args(["tconn", target]))?;
+    let devices = output(Command::new(hdc).args(["list", "targets", "-v"]))?;
+    if crate::hdc::parse_list_targets(&devices)
+        .iter()
+        .any(|d| d.id == target && d.state == open_deveco_core::DeviceState::Online)
+    {
+        Ok(())
+    } else {
+        Err(failed(format!("HDC {target} offline · {}", message.trim())))
     }
 }
 
@@ -214,19 +250,7 @@ pub(super) fn supervise(
                             return Err(failed(format!("HDC {target} timed out · {diagnostic}")));
                         }
                         if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-                            let result = output(Command::new(&hdc).args(["tconn", &target]))
-                                .and_then(|msg| {
-                                    let devices =
-                                        output(Command::new(&hdc).args(["list", "targets", "-v"]))?;
-                                    if crate::hdc::parse_list_targets(&devices).iter().any(|d| {
-                                        d.id == target
-                                            && d.state == open_deveco_core::DeviceState::Online
-                                    }) {
-                                        Ok(())
-                                    } else {
-                                        Err(failed(msg.trim()))
-                                    }
-                                });
+                            let result = connect_hdc(&hdc, &target);
                             match result {
                                 Ok(()) => {
                                     connected = true;
@@ -241,6 +265,7 @@ pub(super) fn supervise(
                     thread::sleep(Duration::from_millis(100));
                 }
             })();
+            cancel.store(true, Ordering::Release);
             if connected
                 && let Err(e) = output(Command::new(&hdc).args(["tconn", &target, "-remove"]))
             {
@@ -258,6 +283,7 @@ pub(super) fn supervise(
         .map_err(failed)?;
     Ok(Job {
         stop,
+        controls: None,
         thread: Some(handle),
     })
 }

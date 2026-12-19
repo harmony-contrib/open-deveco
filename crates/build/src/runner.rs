@@ -111,32 +111,13 @@ pub(crate) fn resolve_executable(
     names: &[&str],
     extra_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
-    if let Some(path_str) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(path_str);
-        if p.is_file() {
-            return Some(p);
-        }
+    use open_deveco_core::path::{expand_user_input_path, resolve_executable as find};
+    if let Some(raw) = explicit.filter(|v| !v.trim().is_empty()) {
+        return find(&expand_user_input_path(raw), extra_dirs);
     }
-
-    for dir in extra_dirs {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    names
+        .iter()
+        .find_map(|name| find(Path::new(name), extra_dirs))
 }
 
 pub(crate) fn run_streaming_command(
@@ -327,10 +308,33 @@ fn terminate(child: &mut std::process::Child) {
 pub(super) const LOCAL_SIGNING_REQUIRED: &str =
     "[sign] Arkdown could not decode the local signing credentials";
 
+pub(super) const HVIGOR_LOCAL_SIGNING_REQUIRED: &str =
+    "[sign] Hvigor cannot decode the local signing credentials";
+
 fn redact(mut line: String, secrets: &[String]) -> String {
+    // Hvigor emits SGR even when piped. Normalize it before checking for
+    // credentials, so a color transition cannot split a sensitive word.
+    if line.contains("\x1b[") {
+        let mut fields = line.split("\x1b[");
+        let mut plain = String::from(fields.next().unwrap_or_default());
+        for field in fields {
+            let suffix =
+                field.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'));
+            if let Some(rest) = suffix.strip_prefix('m') {
+                plain.push_str(rest);
+            } else {
+                plain.push_str("\x1b[");
+                plain.push_str(field);
+            }
+        }
+        line = plain;
+    }
     // Classify before redaction. Never retain any part of a credential-bearing line.
     if line.trim().starts_with("error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters") {
         return LOCAL_SIGNING_REQUIRED.into();
+    }
+    if line.contains("Error Message: The length of the storePassword or keyPassword field in the signature configuration is less than 32.") {
+        return HVIGOR_LOCAL_SIGNING_REQUIRED.into();
     }
     let lower = line.to_ascii_lowercase();
     if lower.contains("password") {
@@ -340,4 +344,81 @@ fn redact(mut line: String, secrets: &[String]) -> String {
         line = line.replace(secret, "[redacted]")
     }
     line
+}
+
+#[test]
+fn normalizes_hvigor_colors_before_credential_filtering() {
+    assert_eq!(
+        redact("> hvigor \x1b[32mFinished\x1b[39m".into(), &[]),
+        "> hvigor Finished"
+    );
+    assert_eq!(
+        redact("storePass\x1b[1;31mword=hidden".into(), &[]),
+        "[sign] [redacted]"
+    );
+}
+
+/// A private protocol separate from the live build streams. Never expose the
+/// adapter's request, stderr, raw response or authentication errors in logs.
+pub(super) fn run_signing_adapter(
+    adapter: &Path,
+    operation: &'static str,
+    request: serde_json::Value,
+    cancel: &AtomicBool,
+) -> CoreResult<serde_json::Value> {
+    use std::io::{Read, Write};
+    let failure = || CoreError::ProcessFailed(format!("AGC {operation} failed"));
+    if cancel.load(Ordering::Acquire) {
+        return Err(failure());
+    }
+    let mut cmd = Command::new(adapter);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .arg(operation)
+        .current_dir(adapter.parent().ok_or_else(failure)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| failure())?;
+    let mut input = child.stdin.take().ok_or_else(failure)?;
+    let output = child.stdout.take().ok_or_else(failure)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = input.write_all(request.to_string().as_bytes());
+        drop(input);
+        let mut buf = vec![];
+        let limit = 4 * 1024 * 1024;
+        if result.is_ok()
+            && output.take(limit + 1).read_to_end(&mut buf).is_ok()
+            && buf.len() as u64 <= limit
+        {
+            let _ = tx.send(buf);
+        }
+    });
+    let start = Instant::now();
+    loop {
+        if cancel.load(Ordering::Acquire) || start.elapsed() >= Duration::from_secs(90) {
+            terminate(&mut child);
+            return Err(failure());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let bytes = rx
+                    .recv_timeout(Duration::from_secs(1))
+                    .map_err(|_| failure())?;
+                return serde_json::from_slice(&bytes).map_err(|_| failure());
+            }
+            Ok(Some(_)) => return Err(failure()),
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                terminate(&mut child);
+                return Err(failure());
+            }
+        }
+    }
 }

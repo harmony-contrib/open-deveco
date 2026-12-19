@@ -3,6 +3,10 @@
 //! 负责探测 OpenHarmony / HarmonyOS NDK（`clang++`、`cmake`、`clangd`、`lldb-dap`），
 //! 检索工程 `CMakeLists.txt` 与 Hvigor/CMake 生成的 `compile_commands.json`。
 
+mod bindings;
+mod cmake;
+#[cfg(test)]
+use cmake::OUT;
 use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
 use open_deveco_toolchain as tools;
 use std::env;
@@ -162,7 +166,7 @@ impl LanguageToolchainService for CppNdkManager {
         root: &Path,
         settings: &ToolchainSettings,
     ) -> CoreResult<Vec<String>> {
-        let cmd = configure(root, settings)?;
+        let cmd = cmake::preview(root, settings)?;
         Ok(std::iter::once(cmd.get_program())
             .chain(cmd.get_args())
             .map(|v| v.to_string_lossy().into_owned())
@@ -174,30 +178,32 @@ impl LanguageToolchainService for CppNdkManager {
         action: LanguageBuildAction,
         job: &mut LanguageBuildRequest<'_>,
     ) -> CoreResult<LanguageBuildReport> {
-        if action == LanguageBuildAction::Test {
-            return Err(CoreError::NotImplemented("CTest"));
+        if action == LanguageBuildAction::GenerateBindings {
+            return self.generate_bindings(job);
         }
-        let root = job.root;
-        let mut cmd = configure(root, job.toolchain)?;
-        let mut report = LanguageBuildReport::default();
-        let mut parse = |line: &str| {
-            if let Some(d) = tools::located_message(root, line) {
-                report.diagnostics.push(d)
-            }
-        };
-        if action == LanguageBuildAction::Build && !tools::stream(&mut cmd, job, &mut parse)? {
-            return Ok(report);
-        }
-        let mut build = Command::new(cmd.get_program());
-        build.arg("--build").arg(root.join(OUT));
-        if action == LanguageBuildAction::Clean {
-            build.args(["--target", "clean"]);
-        }
-        report.success = tools::stream(&mut build, job, parse)?;
-        report.artifacts = tools::discover(&root.join(OUT), true, |name| {
-            name == "compile_commands.json" || name.ends_with(".so")
-        });
-        Ok(report)
+        cmake::run(action, job)
+    }
+
+    fn detect_bindings(&self, root: &Path) -> CoreResult<Vec<PathBuf>> {
+        Ok(tools::discover(root, false, |name| {
+            matches!(name, "index.d.ts" | "napi_init.cpp")
+        }))
+    }
+
+    fn binding_edit(
+        &self,
+        file: &Path,
+        text: &str,
+        cursor: open_deveco_core::TextPosition,
+        buffers: &std::collections::BTreeMap<PathBuf, String>,
+    ) -> CoreResult<Option<open_deveco_core::BindingEdit>> {
+        bindings::suggest(file, text, cursor, buffers)
+    }
+    fn generate_bindings(
+        &self,
+        job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        bindings::generate(job)
     }
 
     fn format_file(
@@ -216,43 +222,6 @@ impl LanguageToolchainService for CppNdkManager {
         cmd.arg(format!("--assume-filename={}", path.display()));
         tools::format(&mut cmd, content)
     }
-}
-
-const OUT: &str = "build/ohos-cpp";
-fn configure(root: &Path, settings: &ToolchainSettings) -> CoreResult<Command> {
-    let ndk = CppNdkManager::ndk_root(settings);
-    let cmake = if let Some(path) = &settings.cmake {
-        Some(PathBuf::from(path)).filter(|p| p.is_absolute() && p.is_file())
-    } else {
-        CppNdkManager::resolve_ndk_tool(
-            ndk.as_deref(),
-            &["build-tools/cmake/bin"],
-            &["cmake", "cmake.exe"],
-        )
-    }
-    .ok_or_else(|| tools::failure("cmake not found in NDK or PATH"))?;
-    let mut cmd = Command::new(cmake);
-    cmd.arg("-S")
-        .arg(root)
-        .arg("-B")
-        .arg(root.join(OUT))
-        .arg("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
-    if let Some(ndk) = ndk {
-        let tc = ndk.join("build/cmake/ohos.toolchain.cmake");
-        if !tc.is_file() {
-            return Err(tools::failure(format!("missing {}", tc.display())));
-        }
-        cmd.arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", tc.display()))
-            .arg("-DOHOS_ARCH=arm64-v8a");
-        let ninja = ndk
-            .join("build-tools/cmake/bin")
-            .join(format!("ninja{}", std::env::consts::EXE_SUFFIX));
-        if ninja.is_file() {
-            cmd.args(["-G", "Ninja"])
-                .arg(format!("-DCMAKE_MAKE_PROGRAM={}", ninja.display()));
-        }
-    }
-    Ok(cmd)
 }
 
 #[cfg(test)]

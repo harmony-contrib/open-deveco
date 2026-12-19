@@ -34,7 +34,10 @@ impl Counts {
             .ok()?
             .to_string_lossy()
             .replace('\\', "/");
-        Some(FileCoverage {
+        Some(self.into_file(path))
+    }
+    fn into_file(self, path: String) -> FileCoverage {
+        FileCoverage {
             path,
             lines: self
                 .0
@@ -51,7 +54,7 @@ impl Counts {
                 })
                 .collect(),
             functions: vec![],
-        })
+        }
     }
 }
 
@@ -139,6 +142,43 @@ pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
             .ok_or_else(|| invalid("Invalid coverage report"))?
         {
             let mut counts = Counts::default();
+            // SDK BJC records use original ArkTS positions, indexed from one.
+            for function in f["functions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["ignored"] != 1)
+            {
+                for region in function["regions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| item["ignored"] != 1)
+                {
+                    let first = row(&region["startLoc"]["line"]);
+                    let last = row(&region["endLoc"]["line"]).max(first);
+                    if last > 1_000_000 {
+                        return Err(invalid("Invalid coverage region"));
+                    }
+                    let hits = region["count"].as_u64().unwrap_or_default();
+                    // Inner regions override the less specific function counter.
+                    for line in first.max(1)..=last {
+                        counts.0.insert(line, hits);
+                    }
+                }
+                for b in function["branches"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| item["ignored"] != 1)
+                {
+                    for key in ["trueCount", "falseCount"] {
+                        if let Some(n) = b[key].as_u64() {
+                            counts.branch(row(&b["startLoc"]["line"]), n > 0);
+                        }
+                    }
+                }
+            }
             for (id, loc) in f["statementMap"].as_object().into_iter().flatten() {
                 if let Some(hits) = f["s"][id].as_u64() {
                     counts.line(row(&loc["start"]["line"]), hits);
@@ -156,4 +196,90 @@ pub(super) fn json(root: &Path, module: &Path, source: &str) -> CoreResult<Vec<F
         }
     }
     Ok(files)
+}
+
+/// Resolve instrumented LCOV positions before filtering on original project paths.
+pub(super) fn map_lcov(text: &str, maps: &str) -> CoreResult<String> {
+    let doc: Value = serde_json::from_str(maps).map_err(failure)?;
+    let mut out = String::new();
+    for record in text.split("end_of_record") {
+        let Some(name) = record.lines().find_map(|s| s.strip_prefix("SF:")) else {
+            continue;
+        };
+        let entry = if doc["version"] == 3 && doc["file"] == name {
+            Some(&doc)
+        } else {
+            let mut options = doc
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| k.as_str() == name || k.rsplit('|').next() == Some(name));
+            options
+                .next()
+                .filter(|_| options.next().is_none())
+                .map(|(_, v)| v)
+        };
+        let Some(map) = entry else {
+            out.push_str(record);
+            out.push_str("\nend_of_record\n");
+            continue;
+        };
+        let mut obj = map.clone();
+        obj.as_object_mut()
+            .ok_or_else(|| invalid("Invalid coverage source map"))?
+            .entry("names")
+            .or_insert_with(|| Value::Array(vec![]));
+        let raw = obj.to_string();
+        let map = oxc_sourcemap::SourceMap::from_json_string(&raw).map_err(invalid)?;
+        let lookup = map.generate_lookup_table();
+        for line in record.lines() {
+            let Some((kind, nums)) = line
+                .split_once(':')
+                .filter(|(k, _)| matches!(*k, "DA" | "BRDA"))
+            else {
+                continue;
+            };
+            let (row, counts) = nums
+                .split_once(',')
+                .ok_or_else(|| invalid("Invalid LCOV counters"))?;
+            let row = row
+                .parse::<u32>()
+                .map_err(invalid)?
+                .checked_sub(1)
+                .ok_or_else(|| invalid("Invalid coverage line"))?;
+            let Some(token) = map.lookup_source_view_token(&lookup, row, u32::MAX) else {
+                continue;
+            };
+            if token.get_dst_line() != row {
+                continue;
+            }
+            if let (Some(source), original, ..) = token.to_tuple() {
+                if source.contains(['\r', '\n']) {
+                    return Err(invalid("Invalid coverage source"));
+                }
+                let original = original.saturating_add(1);
+                out.push_str(&format!(
+                    "SF:{source}\n{kind}:{original},{counts}\nend_of_record\n"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Repeated runs may cover different branches or files in the same module.
+pub(super) fn merge(files: &mut Vec<FileCoverage>) {
+    let mut grouped = BTreeMap::<String, Counts>::new();
+    for file in std::mem::take(files) {
+        let counts = grouped.entry(file.path).or_default();
+        for line in file.lines {
+            counts.line(line.line, line.hits);
+        }
+        for b in file.branches {
+            let branch = counts.1.entry(b.line).or_default();
+            branch.0 = branch.0.max(b.covered);
+            branch.1 = branch.1.max(b.total);
+        }
+    }
+    files.extend(grouped.into_iter().map(|(path, c)| c.into_file(path)));
 }

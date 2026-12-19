@@ -21,6 +21,14 @@ impl TransportHandle {
 }
 
 impl DapService for DapManager {
+    fn debug_command(
+        &self,
+        id: &str,
+        revision: u64,
+        command: open_deveco_core::DebugCommand,
+    ) -> CoreResult<open_deveco_core::DebugResponse> {
+        self.command(id, revision, command)
+    }
     fn record_ark_profile(
         &self,
         target: &open_deveco_core::ProfileTarget,
@@ -50,6 +58,34 @@ impl DapService for DapManager {
         )
     }
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
+        if config.local_test {
+            if !config.device_id.is_empty()
+                || config.enable_native_lldb
+                || config.dual_mode
+                || config.core_dump.is_some()
+            {
+                return Err(invalid());
+            }
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+            return self.start_cdp_session(
+                format!("dap-{id}"),
+                config
+                    .local_debug_port
+                    .filter(|p| *p != 0)
+                    .ok_or_else(invalid)?,
+                &config,
+                None,
+            );
+        }
+        if config.core_dump.is_some()
+            && (!config.enable_native_lldb
+                || config.local_debug_port.is_some()
+                || config.pid.is_some()
+                || !config.device_id.is_empty()
+                || config.dual_mode)
+        {
+            return Err(invalid());
+        }
         if config.dual_mode
             || (self.device.is_some()
                 && !config.device_id.is_empty()
@@ -149,7 +185,19 @@ impl DapService for DapManager {
     }
 
     fn select_frame(&self, session_id: &str, frame_id: i64) -> CoreResult<()> {
-        let session = self.get_session(session_id)?;
+        if frame_id < 0 && self.linked_engines(session_id).len() == 2 {
+            let view = self.snapshot_for(session_id).ok_or_else(invalid)?;
+            if !view.frames.iter().any(|f| f.id == frame_id) {
+                return Err(invalid());
+            }
+            let native = view.backend != DebugBackendKind::LldbDap;
+            let peer = self.frame_session(session_id, Some(native))?;
+            peer.transport
+                .inspector()
+                .select(&peer.snapshot, !frame_id)?;
+            return self.select_engine(session_id, native);
+        }
+        let session = self.frame_session(session_id, None)?;
         session
             .transport
             .inspector()
@@ -201,7 +249,7 @@ impl DapService for DapManager {
         }
     }
     fn expand_variables(&self, sid: &str, parent: i64) -> CoreResult<Vec<DebugVariable>> {
-        let session = self.get_session(sid)?;
+        let session = self.frame_session(sid, None)?;
         let revision = {
             let s = session.snapshot.lock().unwrap();
             if s.selected_frame_id.is_none() || parent <= 0 {
@@ -218,13 +266,14 @@ impl DapService for DapManager {
         Ok(vars)
     }
     fn set_variable(&self, sid: &str, parent: i64, name: &str, value: &str) -> CoreResult<()> {
-        let session = self.get_session(sid)?;
-        let frame = session
-            .snapshot
-            .lock()
-            .unwrap()
-            .selected_frame_id
-            .ok_or_else(invalid)?;
+        let session = self.frame_session(sid, None)?;
+        let frame = {
+            let snap = session.snapshot.lock().unwrap();
+            if snap.offline {
+                return Err(invalid());
+            }
+            snap.selected_frame_id.ok_or_else(invalid)?
+        };
         let inspector = session.transport.inspector();
         inspector.assign(frame, parent, name, value)?;
         inspector.select(&session.snapshot, frame)
@@ -237,7 +286,7 @@ impl DapService for DapManager {
             }
             return Ok(());
         }
-        let session = self.get_session(sid)?;
+        let session = self.frame_session(sid, None)?;
         let mut values = pending(expressions);
         let (revision, frame) = {
             let mut s = session.snapshot.lock().unwrap();
@@ -254,7 +303,7 @@ impl DapService for DapManager {
         Ok(())
     }
     fn hover(&self, sid: &str, frame: i64, expr: &str) -> CoreResult<String> {
-        let session = self.get_session(sid)?;
+        let session = self.frame_session(sid, None)?;
         if session.snapshot.lock().unwrap().selected_frame_id != Some(frame) {
             return Err(invalid());
         }
@@ -271,7 +320,7 @@ impl DapService for DapManager {
         frame_id: Option<i64>,
         expression: &str,
     ) -> CoreResult<String> {
-        let session = self.get_session(session_id)?;
+        let session = self.frame_session(session_id, None)?;
         let effective_frame = frame_id.or_else(|| {
             session
                 .snapshot
@@ -375,10 +424,10 @@ impl DapManager {
         dap: fn(&DapClient, i64) -> CoreResult<()>,
         cdp: fn(&crate::cdp_bridge::CdpClient) -> CoreResult<()>,
     ) -> CoreResult<()> {
-        let session = self.get_session(sid)?;
+        let session = self.execution_session(sid)?;
         let (revision, thread) = {
             let s = session.snapshot.lock().unwrap();
-            if !matches!(s.status, DebugSessionStatus::Paused { .. }) {
+            if s.offline || !matches!(s.status, DebugSessionStatus::Paused { .. }) {
                 return Err(invalid());
             }
             (s.revision, s.active_thread_id.ok_or_else(invalid)?)

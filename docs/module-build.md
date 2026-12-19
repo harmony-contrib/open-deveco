@@ -4,12 +4,12 @@
 
 ## 工具链
 
-在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。应用打包使用 Arkdown，依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Stage 预览路径仅用于 SDK 的 `PreviewBuild`。
+在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。默认使用 Arkdown。需要 TypeScript 构建钩子的工程可以选择 Hvigor，配置 `hvigorw` 路径。运行配置可覆盖这个默认选择。带 ArkGuard 的发布向导使用 SDK Hvigor，工具链路径还用于 Stage 预览、测试和发布构建。Rust 原生子工程继续使用 `ohpm-rs build`。
 
 ## 同步与依赖事务
 
 - [ohpm_rs.rs](../crates/build/src/ohpm_rs.rs) 在任务线程上创建 Tokio 运行时，读取工程与用户配置，调用 `ohpm_core::install::{install, update, uninstall}`。不需要在 PATH 中安装包管理器。项目自己的生命周期钩子仍由上游库处理。
-- 工程同步在存在根清单时使用项目作用域和 `all` 选项，再执行 `arkdown check`。上一步失败或被取消时不会启动下一步。独立模块安装使用 `ModuleScope::Package`。用户启用私服时将 registry 传入本次操作。
+- 工程同步在存在根清单时使用项目作用域和 `all` 选项，再执行 `arkdown check` 或 Hvigor 的工程级 `init`。上一步失败或被取消时不会启动下一步。独立模块安装使用 `ModuleScope::Package`。用户启用私服时将 registry 传入本次操作。
 - 包窗口将生产、开发、动态依赖映射为三个互斥的保存选项。指定版本通过安装请求更新，「更新依赖」按声明范围更新当前模块。库的卸载操作覆盖所有分组，发现同名包跨组时提示用户单独编辑清单。编辑器已修改的清单不会被后台刷新覆盖。
 - 依赖版本和授权范围见 [DEPENDENCIES.md](../DEPENDENCIES.md)。依赖解析的取消和五分钟超时在异步让出执行权时生效，无法抢占库内部的同步操作。
 
@@ -23,9 +23,21 @@ arkdown build --project . --target hap --product pro --build-target-name lite --
 arkdown clean --project .
 ```
 
-HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 clean，成功后继续构建原目标。关闭缓存对应 `--no-cache`。并行度通过 `RAYON_NUM_THREADS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给读取这些变量的工具。额外参数使用 shell-words 分词，不通过 shell 启动。环境变量仅传给当前 Arkdown 子进程。
+HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 clean，成功后继续构建原目标。关闭缓存对应 `--no-cache`。并行度通过 `RAYON_NUM_THREADS` 和 `CMAKE_BUILD_PARALLEL_LEVEL` 传给读取这些变量的工具。额外参数使用 shell-words 分词，不通过 shell 启动。运行配置中的环境变量传给所选后端的子进程。
 
 [runner.rs](../crates/build/src/runner.rs) 负责流式日志、超时及取消。[parser.rs](../crates/build/src/parser.rs) 解析编译诊断与本轮产物，结合模块实际 srcPath、product 和 target 定位输出。构建器按产品签名策略和当前运行配置处理产物签名。
+
+### Hvigor 任务
+
+[Hvigor 后端](../crates/build/src/hvigor.rs) 优先使用显式配置的可执行文件，再查找工程根目录的包装器、SDK 同级工具目录、工具链目录与 PATH。构建使用 `--daemon`，关闭缓存时另传 `--no-incremental`。工程任务使用 `--mode project`，模块任务使用 `--mode module -p module=模块@目标`，均传入所选产品与构建模式。
+
+右侧 Hvigor 面板按工程、模块和任务组组织任务。点击刷新才会在当前工程和产品适用的模块目标上执行 `hvigorw tasks` 以发现自定义任务。此操作会加载工程脚本，请先确认工程来源可信。双击任务或点击运行按钮执行，也可通过命令框输入 `hvigor 任务名` 或 `hvigor 模块@目标:任务名`。任务名作为独立参数传递，命令框不执行 shell 命令。构建输出面板显示日志和耗时，编译错误进入问题面板。
+
+未签名产物按产品策略使用内置签名器。使用本地凭据库签名的 HAP 和 HSP 会关闭增量缓存，确保本轮生成未签名包。遇到 Hvigor 的空口令错误 `00303116` 时，仅当所选模块的 HAP 或 HSP 已完成新一轮打包、失败仅发生在对应签名任务且本地凭据可用时才接管签名。其他错误按原样报告，构建日志中的敏感字段会被遮盖。
+
+### APP 预检
+
+[包一致性检查](../crates/build/src/paccheck.rs) 在调用构建工具前校验目标产品的应用与模块清单。构建完成后、签名前再读取 APP 的 `pack.info` 和内嵌 HAP/HSP 的 `module.json`。校验项包括发布模式、调试标记、包名、版本号、版本名称、最低与目标 API 版本、模块名唯一性、同设备类型的入口冲突以及签名证书一致性。全部未签名的内包允许进入后续签名阶段，混合签名状态会被拒绝。冲突信息带有 `paccheck` 前缀及冲突字段。
 
 ### 构建分析器
 
@@ -45,7 +57,7 @@ HAP、HSP 和 HAR 使用模块名，APP 使用工程范围。重建先执行 cle
 
 ### Hot Reload
 
-在调试 HAP 的配置窗口选择 Hot Reload 并启动监听，构建服务会执行带有 `--action hot-reload-build` 的 Arkdown 命令。保存源码时，Arkdown 在模块的 `build/<product>/open-deveco/<target>/patch` 下生成补丁。监听最长持续一小时，可从顶部或构建面板停止。此监听只生成本地补丁。将改动推送到已运行的应用使用工具栏的「应用更改」。
+在调试 HAP 的配置窗口选择 Hot Reload 并启动监听，构建服务会执行带有 `--action hot-reload-build` 的 Arkdown 命令。保存源码时，Arkdown 在模块的 `build/<product>/open-deveco/<target>/patch` 下生成补丁。监听最长持续一小时，可从顶部或构建面板停止。独立监听用于本地生成补丁。向设备推送补丁时，在运行配置中开启「保存时自动应用热重载」再运行或调试应用，或手动点击工具栏的「应用更改」。
 
 [hot_reload.rs](../crates/build/src/hot_reload.rs) 优先使用模块已有的 `build/config/buildConfig.json`，其中须包含有效的热重载配置。文件不存在时为本次监听临时创建，退出时仅清理内容仍与创建时一致的临时文件。
 
@@ -63,17 +75,34 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 `BuildRequest.product_name` 指定 `app.products` 中的产品。请求签名时，构建器精确查找该产品的 `signingConfig`，再按名称查找 `app.signingConfigs`。多个产品可共用配置，也可以分别指定调试和发布材料。配置缺失、重名、材料无效或签名失败均会中止签名构建。普通构建在所选产品启用「构建时签名」或当前配置勾选「要求签名产物」时请求签名。运行和调试需要安装时始终请求签名。HAR 不参与安装与应用签名。
 
-对于要求签名的 HAP、HSP 和 APP，构建器核对 Arkdown 已签名产物的签名者指纹，或使用 [hapsigner](../crates/build/src/signing.rs) 为未签名产物签名。写入正式文件前，`ApplicationVerifier` 检查签名块与内容摘要，构建器检查证书与 Profile 的有效期及签名者指纹。验签结果表示内容完整和证书匹配，设备信任策略与商店审核仍由对应平台决定。
+对于要求签名的 HAP、HSP 和 APP，构建器核对构建后端已签名产物的签名者指纹，或使用 [hapsigner](../crates/build/src/signing.rs) 为未签名产物签名。写入正式文件前，`ApplicationVerifier` 检查签名块与内容摘要，构建器检查证书与 Profile 的有效期及签名者指纹。验签结果表示内容完整和证书匹配，设备信任策略与商店审核仍由对应平台决定。
 
-[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/build/src/signing/edit.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
+[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/json5-edit/src/lib.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
 
-[本地凭据](../crates/build/src/signing/vault.rs) 存放在用户数据目录下的 `open-deveco/signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
+[本地凭据](../crates/build/src/signing/vault.rs) 存放在[应用数据目录](module-core.md)下的 `signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
 
 ## 证书与远端服务
 
 [密钥与证书](../crates/build/src/signing/certificates.rs) 使用 `hapsigner::cert_tools` 生成 P-256 密钥库和 PKCS#10 CSR，也支持使用现有密钥创建 CSR。新文件拒绝覆盖。OpenHarmony 调试套件使用独立的本地根 CA、应用证书及 Profile 签名证书。仅保留根证书、应用密钥库、证书链与签名后的调试 Profile。设备需信任对应的调试根证书。
 
-宿主可用 `BuildRunner::with_remote_signer` 注入 `RemoteSigner`。提供者管理登录和授权，`provision` 返回带 `agc:<alias>` 别名、证书和 Profile 路径的配置。构建器通过 `hapsigner::ExternalSigner` 获取证书链，并将 DER 编码的认证属性和算法交给提供者签名。分发前重新核对包摘要、签名与发布类型。默认宿主未装配 AGC 账号服务，远端申请和分发按钮会显示接入提示。
+宿主可用 `BuildRunner::with_remote_signer` 注入 `RemoteSigner`。提供者管理登录和授权，`provision` 返回带 `agc:<alias>` 别名、证书和 Profile 路径的配置。构建器通过 `hapsigner::ExternalSigner` 获取证书链，并将 DER 编码的认证属性和算法交给提供者签名。分发前重新核对包摘要、签名与发布类型。桌面宿主仅在 `OPEN_DEVECO_AGC_CLI` 指向用户指定的绝对可执行文件路径时装配 [外部适配器](../crates/build/src/signing/agc.rs)。
+
+### 调试签名适配协议
+
+由适配器使用用户授权的 Connect API 客户端及安全凭据存储完成认证。请勿把 Client Secret 或令牌写入项目或运行配置。IDE 在「项目结构 → 签名配置」中显示当前设备及数据用途。主动点击申请后才会读取设备 UDID，在本机生成私钥和 CSR。适配器按顺序注册设备、签发证书和申请调试 Profile。IDE 核对公钥、有效期、应用包名、设备范围和 Profile 签名，再填入配置草稿。点击「应用」或「确定」提交配置，私钥与口令保留在本机。
+
+适配器接收一个操作名参数，从标准输入读取一个 JSON 对象，并向标准输出返回一个 JSON 对象。二进制字段采用字节数组，证书链采用 PEM 字符串。单次调用最多 90 秒，返回内容上限为 4 MiB。退出码非零或响应无效时停止流程。适配器的原始响应及错误流不进入构建日志。
+
+| 操作 | 输入字段 | 成功响应字段 |
+| --- | --- | --- |
+| `register-device` | `team`, `udid` | `registered` 为 true |
+| `issue-debug-certificate` | `team`, `csr` | `certificate` |
+| `issue-debug-profile` | `team`, `bundle`, `name`, `udid`, `certificate` | `profile` 为已签名 Profile |
+| `certificates` | `alias` | `certificate` |
+| `sign` | `alias`, `algorithm`, `attributes` | `signature` |
+| `distribute` | `team`, `app` | `accepted` 为 true |
+
+后三项用于远程密钥签名与显式分发。申请调试证书不会发布应用。
 
 ## ArkTS 增量补丁
 
@@ -83,9 +112,21 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 生成补丁前先确认当前产品的签名证书与部署时的 HAP 一致。仅接受本轮生成的单个未签名 HQF，检查 `patch.json` 与非空的 `ets/modules.abc` 后使用产品签名配置签名，签名成功再递增补丁版本号。若包内有 `ets/sourceMaps.map`，将映射一并返回调试会话。
 
+自动应用只接受当前运行模块内成功保存的源文件。连续保存会合并，尚有脏缓冲区时暂缓。生成补丁后复查配置、运行进程和目标设备，使用 `DeviceService::apply_patch` 推送已签名的 HQF。有调试会话与新映射时调用 `DapService::update_source_map`。状态栏显示耗时和结果。使用 Hvigor 构建基础包时，增量补丁仍需安装 Arkdown。
+
 ## 工程配置协作
 
 项目结构保存签名配置时通过 [JSON5 编辑器](module-json5-edit.md) 更新指定产品和签名项。工程向导使用同一编辑器追加模块。两个调用方分别校验写回前的原始内容，避免用过期文档覆盖新字段。
+
+## 多产品 Release 归档
+
+[发布任务](../crates/build/src/release/mod.rs)接收工程服务生成的产品和模块目标清单。先在工程结构中为每个产品绑定签名配置，提供发行证书及其签发链、对应密钥与包名匹配的已签名 release profile。密钥库口令由本地签名服务读取。已用 DevEco 专用格式加密的口令需要在签名配置中重新设置。验签检查签发关系、有效期、证书指纹、profile 和内容摘要，不提供应用市场信任或吊销状态判定。
+
+任务在各自的临时目录中准备源码与依赖，剥离根清单的签名配置，跳过旧输出和密钥库。请先完成依赖安装，确保依赖、构建脚本和资源可以在工程目录内独立解析。指向工程外的符号链接不受支持。通过 Hvigor 针对每个产品以 release 模式非增量执行 `assembleApp`。原工程的配置保持不变。独立 Rust 原生构建继续使用 `ohpm-rs`。
+
+[产物检查](../crates/build/src/release/package.rs)交叉核对 `pack.info`、内嵌模块清单、版本和包名，拒绝路径异常、缺包、重复权限和调试产物。存在 SDK 的 `PermissionDefinitions.json` 时，还按权限级别和 profile 中的 ACL 检查受限权限。签名服务分别签署 APP 与从中提取的独立 HAP/HSP 并验签。
+
+所有产品通过后，整批归档出现在 `build/releases/<批次>/<产品>/`。每个产品包含已签名的包，模块子目录保存本轮目标的 `nameCache.json` 和 `sourceMaps.map`。取消任务、缺少映射或校验失败均不会发布本批次。映射含有源码信息，应与分发用的安装包分开保管。
 
 ## 本地云函数
 
@@ -110,4 +151,4 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 | `apm-upload-mapping` | `app`、`sourceMap`、`nameCache` | 上传单个模块的映射，缺少名称缓存时 `nameCache` 为 `null` |
 | `cloud-review-status` | `app` | `{"status":"…"}` |
 
-“上传产品”复核发布签名、包摘要和签名类型后，经 `AppDistributionProvider` 委托已配置的 `RemoteSigner::distribute` 执行包预检和上传。缺少分发提供者时操作失败。上传进度由提供者回调报告，仅返回完成状态的适配器显示开始和完成两种进度。
+“上传产品”复核发布签名、包摘要和签名类型后，由 `AppDistributionProvider` 执行 `paccheck` 并调用适配器的 `distribute` 操作。缺少分发提供者时操作失败。进度显示开始、包预检通过和上传完成三个阶段。关闭窗口可取消本地进程，无法撤回已由远端接受的包。

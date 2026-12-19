@@ -196,6 +196,56 @@ fn bounded_command(program: &Path, args: &[String]) -> std::io::Result<std::proc
     })
 }
 
+pub(super) fn signing_udid(toolchain: &ToolchainSettings, device: &str) -> CoreResult<String> {
+    let failure = || CoreError::ProcessFailed("Cannot read selected device UDID".into());
+    if device.is_empty() || device.starts_with('-') || device.chars().any(char::is_whitespace) {
+        return Err(failure());
+    }
+    let out = run_hdc(
+        toolchain,
+        &[
+            "-t".into(),
+            device.into(),
+            "shell".into(),
+            "bm".into(),
+            "get".into(),
+            "-u".into(),
+        ],
+    )
+    .map_err(|_| failure())?;
+    parse_udid(&out).ok_or_else(failure)
+}
+
+fn parse_udid(out: &str) -> Option<String> {
+    let mut values = out
+        .lines()
+        .map(str::trim)
+        .map(|s| {
+            s.strip_prefix("udid:")
+                .or_else(|| s.strip_prefix("UDID:"))
+                .unwrap_or(s)
+                .trim()
+        })
+        .filter(|s| {
+            (32..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        });
+    let udid = values.next()?;
+    values.next().is_none().then(|| udid.to_owned())
+}
+
+#[test]
+fn signing_identifier_does_not_use_serial_or_ambiguous_output() {
+    let id = "AB".repeat(32);
+    assert_eq!(parse_udid(&format!("udid: {id}\r\n")), Some(id.clone()));
+    for invalid in [
+        "serial123".to_owned(),
+        format!("{id}\n{id}"),
+        format!("Error: {id}"),
+    ] {
+        assert_eq!(parse_udid(&invalid), None);
+    }
+}
+
 pub(super) fn apply_patch(
     toolchain: &ToolchainSettings,
     device: &str,

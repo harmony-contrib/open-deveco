@@ -178,12 +178,21 @@ fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
             .iter()
             .find(|m| m.name == req.module)
             .ok_or_else(|| invalid("Select an entry module"))?;
-        if !module.root.starts_with(root)
-            || module.root.canonicalize().map_err(invalid)? != module.root
+        // The scanner uses workspace paths, while cloud inventory and writes
+        // use native canonical paths (verbatim drive paths on Windows).
+        let relative = module.root.strip_prefix(&project.root).map_err(invalid)?;
+        if relative.as_os_str().is_empty()
+            || !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
         {
             return Err(invalid("Invalid client module"));
         }
-        Ok(module.root.join("src/main/ets/cloud"))
+        let directory = root.join(relative);
+        if directory.canonicalize().map_err(invalid)? != directory {
+            return Err(invalid("Invalid client module"));
+        }
+        Ok(directory.join("src/main/ets/cloud"))
     };
     let function = cloud.join("cloudfunctions").join(name);
     let db = cloud.join("clouddb");
@@ -443,6 +452,17 @@ mod tests {
                 .exists()
         );
         assert!(!root.join("CloudProgram/clouddb/models/Keep.ts").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_client_module() {
+        let (_temp, project, root) = workspace();
+        let outside = tempfile::tempdir().unwrap();
+        fs::rename(root.join("entry"), outside.path().join("entry")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("entry"), root.join("entry")).unwrap();
+        let request = scaffold(Kind::ObjectType, "Book", r#"{"id":"number"}"#);
+        assert!(project.create(&root, &request).is_err());
+        assert!(!outside.path().join("entry/src/main/ets/cloud").exists());
     }
     #[cfg(unix)]
     #[test]

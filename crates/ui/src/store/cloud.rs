@@ -47,16 +47,24 @@ pub(crate) struct State {
     pub pending: Option<Action>,
     pub status: String,
     loaded: bool,
-    debug: bool,
     session_id: Option<String>,
     operation: Option<Operation>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Other,
+    Debug,
+    AutomaticMapping,
+}
 #[derive(Clone)]
 struct Operation {
+    kind: Job,
     receiver: Arc<Mutex<mpsc::Receiver<Event>>>,
     cancel: Arc<AtomicBool>,
 }
 enum Event {
+    Interrupted,
+    MissingArchive,
     Debug(Box<DebugSessionSnapshot>),
     Connected(String, Vec<App>),
     SignedOut,
@@ -94,16 +102,14 @@ pub(crate) fn cancel() {
     })
 }
 pub(super) fn cancel_debug() {
-    if get(|s| s.debug) {
-        cancel()
-    }
+    get(|s| s.cancel_job(Job::Debug));
 }
 pub(super) fn reset() {
     cancel();
     edit(|s| *s = State::default());
 }
 fn start(
-    debug: bool,
+    kind: Job,
     work: impl FnOnce(AppServices, Arc<AtomicBool>, &mpsc::Sender<Event>) -> CoreResult<Event>
     + Send
     + 'static,
@@ -116,8 +122,8 @@ fn start(
     let cancel = Arc::new(AtomicBool::new(false));
     edit(|s| {
         s.status.clear();
-        s.debug = debug;
         s.operation = Some(Operation {
+            kind,
             receiver: Arc::new(Mutex::new(rx)),
             cancel: cancel.clone(),
         });
@@ -128,6 +134,24 @@ fn start(
     });
 }
 impl State {
+    fn cancel_job(&self, kind: Job) {
+        if let Some(op) = &self.operation
+            && op.kind == kind
+        {
+            op.cancel.store(true, Ordering::Release);
+        }
+    }
+    fn allow_upload(&mut self, value: bool) {
+        self.auto_upload = value;
+        if !value {
+            self.release = None;
+            self.cancel_job(Job::AutomaticMapping);
+        }
+    }
+    fn missing_archive(&mut self) {
+        self.status = nsh_core::t!("cloud.missing");
+        notices::post(notices::Level::Warning, self.status.clone(), None);
+    }
     fn update_inventory(&mut self, files: Inventory, first: Option<&PathBuf>) {
         self.selected = files
             .resources
@@ -171,8 +195,7 @@ impl State {
         self.filters = Default::default();
         self.selected_fault = None;
         self.trace = None;
-        self.auto_upload = false;
-        self.release = None;
+        self.allow_upload(false);
         self.pending = None;
         self.status.clear();
     }
@@ -263,9 +286,10 @@ pub(super) fn poll() {
                 s.active_bottom_tab = BottomTab::Requestor;
             }
         }
-        c.debug = false;
         c.operation = None;
         match event {
+            Event::Interrupted => c.status = nsh_core::t!("cloud.interrupted"),
+            Event::MissingArchive => c.missing_archive(),
             Event::Connected(account, apps) => {
                 c.account = Some(account);
                 c.select_app(apps.iter().find(|app| app.bundle == bundle).cloned());
@@ -330,7 +354,7 @@ fn scan(request: Option<Scaffold>) {
         }
         s.loaded = true
     });
-    start(false, move |svc, _, _| {
+    start(Job::Other, move |svc, _, _| {
         let project = svc
             .project
             .cloud_project()
@@ -384,7 +408,8 @@ pub(crate) fn invoke(debug: bool) {
         )
     });
     edit(|s| s.response.clear());
-    start(debug, move |svc, cancel, tx| {
+    let kind = if debug { Job::Debug } else { Job::Other };
+    start(kind, move |svc, cancel, tx| {
         let runtime = svc
             .build
             .cloud_runtime()
@@ -414,7 +439,7 @@ fn remote(work: impl FnOnce(&dyn Agc, &AtomicBool) -> CoreResult<Event> + Send +
         return;
     }
     let account = get(|s| s.account.clone());
-    start(false, move |svc, cancel, _| {
+    start(Job::Other, move |svc, cancel, _| {
         let provider = svc
             .build
             .cloud_runtime()
@@ -470,7 +495,7 @@ pub(crate) fn inspect(index: usize) {
         s.trace = None;
     });
     let root = current_project_root();
-    start(false, move |svc, cancel, _| {
+    start(Job::Other, move |svc, cancel, _| {
         svc.profiler
             .symbolicate_cloud_fault(&fault, &root, archive.as_deref(), &tools, cancel)
             .map(|r| Event::Trace(index, r))
@@ -515,12 +540,7 @@ struct ReleaseTarget {
     product: String,
 }
 pub(crate) fn allow_upload(value: bool) {
-    edit(|s| {
-        s.auto_upload = value;
-        if !value {
-            s.release = None
-        }
-    })
+    edit(|s| s.allow_upload(value));
 }
 fn release_target() -> Option<ReleaseTarget> {
     state().with(|s| {
@@ -553,16 +573,32 @@ pub(super) fn package_built(package: Option<&open_deveco_core::BuildArtifact>) {
         upload_release(target, dir.to_owned());
     }
 }
+pub(super) fn archives_built(archives: &[open_deveco_core::ReleaseArchive]) {
+    let mut release = None;
+    edit(|s| release = s.release.take());
+    let Some(target) = release else { return };
+    if let Some(archive) = archives
+        .iter()
+        .find(|r| r.product == target.product && r.bundle == target.app.bundle)
+    {
+        upload_release(target, archive.directory.clone());
+    }
+}
 fn upload_release(target: ReleaseTarget, dir: PathBuf) {
-    if release_target().as_ref() != Some(&target) || !target.matches(&dir) {
+    if release_target().as_ref() != Some(&target) {
+        return;
+    }
+    if !target.matches(&dir) {
+        // An ordinary APP build writes to build/outputs. Never substitute
+        // a mapping from a different release or a previous archive.
+        edit(State::missing_archive);
         return;
     }
     if busy() {
         edit(|s| s.status = nsh_core::t!("cloud.waiting"));
         return;
     }
-    let missing = nsh_core::t!("cloud.missing");
-    start(false, move |svc, cancel, _| {
+    start(Job::AutomaticMapping, move |svc, cancel, _| {
         let files = svc
             .project
             .cloud_project()
@@ -573,24 +609,47 @@ fn upload_release(target: ReleaseTarget, dir: PathBuf) {
             .cloud_runtime()
             .and_then(|r| r.provider())
             .ok_or(CoreError::NotImplemented("AGC"))?;
-        if provider.account(&cancel)?.as_ref() != Some(&target.account) {
-            return Ok(Event::SignedOut);
-        }
-        let mut uploaded = false;
-        for module in files.archives.iter().filter(|p| p.parent() == Some(&dir)) {
-            provider.upload_mapping(&target.app, module, &cancel)?;
-            uploaded = true;
-        }
-        if !uploaded {
-            return Ok(Event::Note(missing));
-        }
-        Ok(Event::Published(files))
+        send_mappings(provider, &target, &dir, files, &cancel)
     });
+}
+
+fn send_mappings(
+    provider: &dyn Agc,
+    target: &ReleaseTarget,
+    dir: &std::path::Path,
+    files: Inventory,
+    cancel: &AtomicBool,
+) -> CoreResult<Event> {
+    if cancel.load(Ordering::Acquire) {
+        return Ok(Event::Interrupted);
+    }
+    if provider.account(cancel)?.as_ref() != Some(&target.account) {
+        return Ok(Event::SignedOut);
+    }
+    let mut uploaded = false;
+    for module in files.archives.iter().filter(|p| p.parent() == Some(dir)) {
+        // Account and upload calls may block. A provider can finish a request
+        // already in flight, but a revoked grant must not start another one.
+        if cancel.load(Ordering::Acquire) {
+            return Ok(Event::Interrupted);
+        }
+        provider.upload_mapping(&target.app, module, cancel)?;
+        uploaded = true;
+    }
+    if !uploaded {
+        return Ok(Event::MissingArchive);
+    }
+    Ok(Event::Published(files))
 }
 impl ReleaseTarget {
     fn matches(&self, dir: &std::path::Path) -> bool {
         dir.file_name().is_some_and(|n| n == self.product.as_str())
-            && dir.parent().and_then(|batch| batch.parent())
-                == Some(&self.root.join("build/releases"))
+            && dir
+                .parent()
+                .and_then(|batch| batch.parent())
+                .is_some_and(|base| {
+                    open_deveco_core::path::to_posix_rel_path(&self.root, base).as_deref()
+                        == Some("build/releases")
+                })
     }
 }

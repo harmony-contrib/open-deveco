@@ -16,6 +16,26 @@ use std::{path::Path, time::Duration};
 struct Mock {
     uploaded: AtomicBool,
     deployed: AtomicBool,
+    mappings: std::sync::atomic::AtomicUsize,
+    pause: Mutex<Option<Pause>>,
+}
+
+struct Pause {
+    after: usize,
+    entered: mpsc::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+impl Mock {
+    fn pause_after(&self, completed: usize) {
+        let mut slot = self.pause.lock().unwrap();
+        if let Some(gate) = slot.as_ref()
+            && gate.after == completed
+        {
+            gate.entered.send(()).unwrap();
+            gate.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            *slot = None;
+        }
+    }
 }
 impl BuildService for Mock {
     fn name(&self) -> &'static str {
@@ -82,6 +102,7 @@ impl CloudRuntime for Mock {
 }
 impl CredentialStore for Mock {
     fn account(&self, _: &AtomicBool) -> CoreResult<Option<String>> {
+        self.pause_after(0);
         Ok(Some("Offline".into()))
     }
     fn sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
@@ -147,7 +168,9 @@ impl ApmProvider for Mock {
         }])
     }
     fn upload_mapping(&self, _: &App, _: &Path, _: &AtomicBool) -> CoreResult<()> {
-        unreachable!()
+        let completed = self.mappings.fetch_add(1, Ordering::AcqRel) + 1;
+        self.pause_after(completed);
+        Ok(())
     }
 }
 impl AppDistributionProvider for Mock {
@@ -225,6 +248,19 @@ fn Harness() -> impl IntoElement {
                         )),
                 ),
         )
+        .child(crate::controls::secondary_button(
+            "Standalone release",
+            || {
+                allow_upload(true);
+                begin_release();
+                package_built(Some(&BuildArtifact {
+                    target: BuildTarget::App,
+                    output_path: "workspace/build/outputs/default/example.app".into(),
+                    signed: true,
+                }));
+                assert!(!busy());
+            },
+        ))
         .child(crate::windows::signing::upload())
 }
 fn start_mock() -> (Restore, Arc<Mock>, Headless) {
@@ -291,6 +327,32 @@ fn upload_product_requires_a_verified_release_and_reports_completion() -> Result
     Ok(())
 }
 #[test]
+fn standalone_release_reports_missing_archive_instead_of_using_an_older_mapping()
+-> Result<(), String> {
+    let (_restore, _backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("Standalone release")?;
+    ui.wait_for("No matching mapping archive. Create a release archive before uploading mappings.")
+}
+
+#[test]
+fn release_matching_accepts_only_the_current_workspace_and_product() {
+    let release = ReleaseTarget {
+        root: r"C:\work\demo".into(),
+        account: "Offline".into(),
+        app: app(),
+        product: "dev".into(),
+    };
+    let native = Path::new(r"\\?\C:\work\demo");
+    assert!(release.matches(&native.join("build/releases/batch/dev")));
+    assert!(!release.matches(&native.join("build/releases/batch/prod")));
+    assert!(!release.matches(&native.join("other/build/releases/batch/dev")));
+    assert!(!release.matches(&Path::new(r"\\?\C:\work\demo2").join("build/releases/batch/dev")));
+}
+
+#[test]
 fn changing_apps_drops_report_data_and_revokes_every_pending_grant() {
     let release = ReleaseTarget {
         root: "workspace".into(),
@@ -311,4 +373,66 @@ fn changing_apps_drops_report_data_and_revokes_every_pending_grant() {
     };
     s.select_app(None);
     assert!(!s.auto_upload && s.pending.is_none() && s.release.is_none() && s.faults.is_empty());
+}
+
+#[test]
+fn revoking_upload_during_account_check_or_first_mapping_blocks_later_requests() {
+    for after in [0, 1] {
+        let (entered, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let backend = Arc::new(Mock {
+            pause: Mutex::new(Some(Pause {
+                after,
+                entered,
+                resume,
+            })),
+            ..Default::default()
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut state = State {
+            auto_upload: true,
+            operation: Some(Operation {
+                kind: Job::AutomaticMapping,
+                receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+                cancel: cancel.clone(),
+            }),
+            ..Default::default()
+        };
+        let worker = backend.clone();
+        let task = std::thread::spawn(move || {
+            let target = ReleaseTarget {
+                root: "workspace".into(),
+                account: "Offline".into(),
+                app: app(),
+                product: "dev".into(),
+            };
+            let dir = target.root.join("build/releases/batch/dev");
+            let files = Inventory {
+                archives: vec![dir.join("entry"), dir.join("shared")],
+                ..Default::default()
+            };
+            send_mappings(worker.as_ref(), &target, &dir, files, &cancel)
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.allow_upload(false);
+        state.allow_upload(true); // A new opt-in cannot revive the old task.
+        release.send(()).unwrap();
+        assert!(matches!(task.join().unwrap().unwrap(), Event::Interrupted));
+        assert_eq!(backend.mappings.load(Ordering::Acquire), after);
+    }
+}
+
+#[test]
+fn revoking_upload_preserves_other_cloud_work() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut state = State {
+        operation: Some(Operation {
+            kind: Job::Other,
+            receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+            cancel: cancel.clone(),
+        }),
+        ..Default::default()
+    };
+    state.allow_upload(false);
+    assert!(!cancel.load(Ordering::Acquire));
 }

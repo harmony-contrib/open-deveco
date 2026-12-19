@@ -166,6 +166,20 @@ impl CredentialStore for BuildRunner {
             .map(drop)
     }
 }
+// The IDE supplies a workspace root while inventory paths are native.
+// Accept the Windows verbatim alias only when it names this exact root.
+fn native_workspace(root: &Path) -> CoreResult<PathBuf> {
+    let native = root
+        .canonicalize()
+        .map_err(|_| invalid("Missing workspace"))?;
+    if native != root
+        && open_deveco_core::path::to_posix_rel_path(&native, root).as_deref() != Some("")
+    {
+        return Err(invalid("Linked cloud workspace"));
+    }
+    Ok(native)
+}
+
 fn checked(path: &Path) -> CoreResult<&Path> {
     if path.canonicalize().as_deref().ok() != Some(path) {
         return Err(invalid("Missing or linked cloud resource"));
@@ -236,10 +250,11 @@ impl CloudProvider for BuildRunner {
         resource: &Resource,
         cancel: &AtomicBool,
     ) -> CoreResult<()> {
-        let cloud = checked(root)?.join("CloudProgram");
+        let root = native_workspace(root)?;
+        let cloud = root.join("CloudProgram");
         let expected = match resource.kind {
             Kind::Program => cloud,
-            Kind::Function => function_path(root, &resource.name)?,
+            Kind::Function => function_path(&root, &resource.name)?,
             Kind::ObjectType => cloud.join("clouddb/objecttypes"),
             Kind::DataEntry => cloud.join("clouddb/data"),
             Kind::ArkDataUtd => cloud.join("arkdata/utd"),
@@ -269,7 +284,7 @@ impl CloudProvider for BuildRunner {
         .map(drop)
     }
     fn sync_schema(&self, app: &App, root: &Path, cancel: &AtomicBool) -> CoreResult<()> {
-        let path = checked(root)?.join("CloudProgram/clouddb/objecttypes");
+        let path = native_workspace(root)?.join("CloudProgram/clouddb/objecttypes");
         let path = checked(&path)?;
         check_tree(path, cancel)?;
         self.cloud_call(
@@ -331,14 +346,21 @@ impl AppDistributionProvider for BuildRunner {
         {
             return Err(invalid("Select an APP package"));
         }
-        // The distribution adapter performs paccheck on the nested HAPs.
-        // There is no fallback that can skip the release checks.
         let release = self
             .remote
             .as_ref()
             .ok_or_else(|| invalid("No APP preflight and distribution provider"))?;
         progress(0);
-        release.distribute(team, package)?;
+        crate::paccheck::archive(package, None)?;
+        progress(25);
+        if cancel.load(Ordering::Acquire) {
+            return Err(invalid("Upload cancelled"));
+        }
+        if let Some(cli) = &self.cloud_cli {
+            crate::signing::distribute(cli, team, package, cancel)?;
+        } else {
+            release.distribute(team, package)?;
+        }
         progress(100);
         Ok(())
     }
@@ -371,6 +393,21 @@ mod tests {
                 debug: false,
             },
         )
+    }
+
+    #[test]
+    fn cloud_workspace_accepts_native_and_editor_paths_but_rejects_links() {
+        let (_temp, request) = fixture();
+        let editor = open_deveco_core::path::canonicalize_clean(&request.root).unwrap();
+        assert_eq!(native_workspace(&editor).unwrap(), request.root);
+        assert_eq!(native_workspace(&request.root).unwrap(), request.root);
+        #[cfg(unix)]
+        {
+            let alias = tempfile::tempdir().unwrap();
+            let link = alias.path().join("alias");
+            std::os::unix::fs::symlink(&editor, &link).unwrap();
+            assert!(native_workspace(&link).is_err());
+        }
     }
 
     #[test]

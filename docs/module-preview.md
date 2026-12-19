@@ -8,10 +8,42 @@
 
 打开 Stage 工程的 ArkTS 页面，在工作区右侧选择 Previewer。页面名旁的菜单可切换同一文件里的 `@Entry` 和多个 `@Preview` 目标。支持常量参数 `title`、`deviceType`、`width`、`height`、`dpi`、`colorMode` 和 `locale`。组件预览按结构体名加载。卡片根据模块中表单扩展的配置文件或 `WidgetCard.ets` 入口识别。
 
-- 选择设备可切换手机、折叠态、展开态、平板、二合一和手表。设备上方可旋转屏幕，更多菜单中可设置语言、配色、字体与显示大小。字号通过显示密度调整，布局也会随之缩放。
-- 画布支持点击、拖动和滚轮。点击输入框后可使用键盘。输入法支持取决于 SDK。切换至选取模式后，点击组件跳到源码，在编辑器中定位对应行可高亮组件。源码映射需要 SDK 提供调试行信息。
-- LivePreview 开启时，保存源码或更改资源会触发构建。普通页面使用增量构建，服务卡片在切换源码时重新生成 `widgets.abc`，以免复用中断任务留下的空输出。运行时仅切换卡片画布尺寸时会复用已有构建产物。重载会重新创建运行时并重置页面状态。关闭 LivePreview 后可手动刷新。停止、收起面板或关闭工程会结束预览会话。
-- Lite 入口为应用 `pages` 下的 JS 或 HML 文件，应用目录需要 `app.js` 和 `manifest.json`。Lite 使用手表画布，支持触控、表冠滚动和语言切换。
+画布支持点击、拖动和滚轮。点击输入框后可使用键盘，输入法能力取决于 SDK。切换至选取模式后，点击组件跳到源码，在编辑器中定位对应行可高亮组件。源码映射需要 SDK 提供调试行信息。
+
+## 设备配置
+
+点击工具栏的「配置」，开启「多配置预览」。手机、展开的折叠屏和平板会同时显示。通过「可用配置」添加设备，或从「运行中的配置」移出设备。Stage 预览最多同时运行四个独立视口。创建与内置设备尺寸相同的自定义配置，可分别比较深浅色、横竖屏或不同语言。设备上方的旋转按钮和更多菜单仅作用于当前设备。单设备模式下，在折叠和展开配置之间切换会保留字号、配色、语言和方向。支持 `FoldStatus` 的引擎可在当前运行时切换屏幕尺寸。
+
+「新建配置」可以保存设备类型、分辨率、DPI、语言、配色和圆角半径。宽高取 20–3000 个物理像素，DPI 取 120–640，圆角半径最多为短边的一半。自定义配置保存在当前工程的本地设置中，可在列表中编辑和删除。
+
+「设备设置」中的字体大小支持 85%–200%。预览器优先尝试 SDK 的 `FontScale` 命令。引擎不支持该命令时，Stage 页面可通过组件局部更新调整数值字号、`fp` 字号和检查器提供的默认字号。依赖资源或表达式计算的字号可能无法调整。缩放保持设备 DPI 和 `vp` 宽度不变。
+
+Lite 入口为应用 `pages` 下的 JS 或 HML 文件，应用目录需要 `app.js` 和 `manifest.json`。Lite 使用单个手表画布，支持触控、表冠滚动和语言切换。
+
+## LivePreview
+
+开启 LivePreview 后保存页面，所有视口共用一次增量构建。对于 SDK 提供源码映射和 TypeScript 编译缓存的 Stage 页面，IDE 比较 `build()` 中的组件树，调用 SDK 编译器生成变更子树的字节码，再按各视口中的实际组件标识通过 `MemoryRefresh` 发送。未替换的输入框和滚动容器保留状态，页面的 `@State` 仍在原运行时中。
+
+服务卡片在切换源码时重新生成 `widgets.abc`，避免复用中断任务留下的空输出。仅切换卡片画布尺寸时会复用已有构建产物。
+
+资源、依赖、页面逻辑或复杂控制流发生变化，无法定位唯一组件，或 SDK 不支持局部更新时，预览器用新产物重启。重启会重置运行时状态。关闭 LivePreview 后可手动重新加载。停止、收起面板或关闭工程会结束预览会话。
+
+## API Mock 和日志
+
+在模块的 `src/mock/mock-config.json5` 中配置预览专用实现。例如：
+
+```json5
+{
+  'libentry.so': { source: 'src/mock/entry.mock.ets' },
+  '@ohos.example': { source: 'src/mock/example.mock.ets' }
+}
+```
+
+`source` 相对模块根目录。实现文件需提供被导入的成员和默认导出。预览构建由 Hvigor 根据 SDK 支持的模块名解析 Native、`@ohos.*` 和 `@kit.*` 映射。预览器会检查文件路径和生成的绑定表。若 SDK 将 `@kit.*` 的具名导入转换为底层模块，预览器按源码和编译缓存的局部绑定名补齐运行时映射，并保留 SDK 已生成的显式映射。若底层模块使用默认导出，Mock 文件也需提供相应默认导出。
+
+打开导入 `lib*.so` 的页面，从预览器「选项」选择「生成 Native Mock 桩代码」。该操作补充缺失的映射和 `.mock.ets` 文件，保留已有映射、注释和实现。生成的基础返回值仅供起步，需要按应用实际接口补充行为。
+
+打开底部「PreviewerLog」可查看带视口编号的构建输出、应用日志和运行异常。支持过滤系统日志、普通或正则搜索、自动换行、滚动到底部和清除日志。
 
 ## 模块边界
 
@@ -21,9 +53,11 @@
 | [parser.rs](../crates/preview/src/parser.rs) | 从源文本提取组件、状态变量、声明式节点和预览目标。没有匹配的引擎时提供结构化视图。 |
 | [project.rs](../crates/preview/src/project.rs) | 解析模块、产品、路由和资源，通过工具链中的「Stage 预览」路径调用 Hvigor 的 `PreviewBuild` 或 SDK 的 Lite 构建工具。Stage 优先使用模块首个 target 绑定的首个产品。 |
 | [session.rs](../crates/preview/src/session.rs) | 在后台管理编译、进程、命令通道、回环 WebSocket 和心跳。新请求替换旧任务。已收到帧的会话异常断开时，用原产物重新启动一次。 |
+| [quick.rs](../crates/preview/src/quick.rs) 和 [quick.cjs](../crates/preview/src/quick.cjs) | 通过外部 Node 和 SDK 的 TypeScript 解析器与 `es2abc` 生成局部更新。在宿主中只解析页面源码。 |
+| [mock.rs](../crates/preview/src/mock.rs) | 校验 Mock 路径和构建产物，为 Native 导入生成桩代码。 |
 | [protocol.rs](../crates/preview/src/protocol.rs) | 校验并解码整帧 RGBA、JPEG 或 PNG，转换输入事件和组件位置。 |
 | [previewer.rs](../crates/ui/src/panels/previewer.rs) | 通过 NSH 展示最新画面，处理焦点、选取、缩放、设备设置和结构视图。 |
 
 Stage 构建产物位于模块的 `.preview` 缓存中。DevEco Studio 写入的监视模式配置会固定编译入口。构建期间暂时隔离这份生成文件，结束后恢复原件。若其他实例在此期间写入了新配置，保留新文件和原件备份。两个 IDE 同时编译同一模块仍会共用产物目录。
 
-[工作区监听器](../crates/project/src/watcher.rs) 合并源码和资源变更，忽略构建产物、包缓存与版本控制目录。UI 通过 `reload_preview` 提交 [PreviewRequest](../crates/core/src/model/preview.rs)，通过 `poll_preview` 取走最新帧、组件范围、日志与错误。画布显示的位图可以降采样，`send_input` 和检查器始终使用原始屏幕像素坐标。
+[工作区监听器](../crates/project/src/watcher.rs) 合并源码和资源变更，忽略构建产物、包缓存与版本控制目录。UI 通过 `reload_profiles` 提交 [PreviewRequest](../crates/core/src/model/preview.rs)，通过 `poll_profile` 取走各视口的最新帧、组件范围、日志与错误。画布显示的位图可以降采样，`send_profile_input` 和检查器始终使用原始屏幕像素坐标。
