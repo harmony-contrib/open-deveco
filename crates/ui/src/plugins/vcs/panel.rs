@@ -461,9 +461,9 @@ pub(crate) fn toolbar() -> AnyElement {
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
         }
-        bar.child(icon_button(
+        bar.child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();

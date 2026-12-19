@@ -36,6 +36,15 @@ pub fn open_tabs() -> Vec<usize> {
     })
 }
 
+pub(crate) fn tab_path(idx: usize) -> SharedString {
+    state().with(|s| {
+        s.files
+            .get(idx)
+            .map(|f| f.full_path.display().to_string().into())
+            .unwrap_or_default()
+    })
+}
+
 pub fn tab_label(idx: usize) -> SharedString {
     state().with(|s| {
         s.files
@@ -497,6 +506,9 @@ pub(super) fn select(index: usize, record: bool) {
             s.open_tabs.push(index);
         }
         if s.active_file_index != Some(index) {
+            if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
+                s.navigation.visit_tab(&old.full_path);
+            }
             if record {
                 super::navigation::remember(s);
             }

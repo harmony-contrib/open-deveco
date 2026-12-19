@@ -223,12 +223,17 @@ pub fn poll_runtime_streams() {
     };
 
     let cancelled = cancelling();
+    let mut completed = false;
     if let Some(outcome) = &finished {
         let success = !cancelled
             && outcome.report.as_ref().is_ok_and(|report| report.success)
             && !matches!(outcome.deploy_note, Some(Err(_)));
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
+        completed = success
+            && !failed
+            && (!matches!(outcome.kind, BuildJobKind::Run { .. })
+                || matches!(outcome.deploy_note, Some(Ok(_))));
         crate::plugins::build_finished(success, failed);
         if outcome.report.is_ok() {
             native::prepare(true);
@@ -290,6 +295,7 @@ pub fn poll_runtime_streams() {
             }
             s.job = None;
             s.status_message = StatusText::Key("status.task_lost");
+            notices::job(false, false, s.status_message.resolve());
             push_log(s, nsh_core::t!("status.task_lost"));
         });
     }
@@ -417,6 +423,7 @@ pub fn poll_runtime_streams() {
                     s.ohpm_selected_module = 0;
                 }
             }
+            let succeeded = op_out.report.as_ref().is_ok_and(|r| r.success);
             let msg = if cancelled {
                 nsh_core::t!("status.task_stopped")
             } else {
@@ -434,6 +441,7 @@ pub fn poll_runtime_streams() {
                     ),
                 }
             };
+            notices::job(succeeded, cancelled, msg.clone().into());
             s.ohpm_notice = Some(msg.clone().into());
             s.status_message = StatusText::Custom(msg.clone().into());
             push_log(s, msg);
@@ -445,6 +453,7 @@ pub fn poll_runtime_streams() {
                     super::debug::release(snapshot.session_id);
                 }
                 s.status_message = StatusText::Key("status.task_stopped");
+                notices::job(false, true, s.status_message.resolve());
                 push_log(s, nsh_core::t!("status.task_stopped"));
                 return;
             }
@@ -638,6 +647,7 @@ pub fn poll_runtime_streams() {
                     push_log(s, format!("[build] Error: {err}"));
                 }
             }
+            notices::job(completed, false, s.status_message.resolve());
         }
     });
 

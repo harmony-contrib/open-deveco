@@ -180,6 +180,7 @@ fn view_menu() -> Item {
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::Notifications,
         RightPanelTab::Assistant,
         RightPanelTab::Database,
         RightPanelTab::DeviceFiles,

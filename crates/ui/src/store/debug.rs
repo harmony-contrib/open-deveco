@@ -181,6 +181,11 @@ pub(super) fn deploy(debug: bool) {
         None
     };
     if let Some(key) = error {
+        notices::post(
+            notices::Level::Warning,
+            nsh_core::t!(key),
+            Some(notices::Action::Toolchain),
+        );
         state().update(|s| {
             s.status_message = StatusText::Key(key);
             push_log(s, nsh_core::t!(key));
@@ -194,6 +199,11 @@ pub(super) fn deploy(debug: bool) {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
             Err(error) => {
+                notices::post(
+                    notices::Level::Error,
+                    error.clone(),
+                    Some(notices::Action::Output),
+                );
                 state().update(|s| {
                     s.status_message = StatusText::DebugNotice(error.clone().into());
                     push_log(s, error);

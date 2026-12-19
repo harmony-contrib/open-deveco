@@ -49,6 +49,8 @@ macro_rules! actions {
 // IDs are stable locale keys, independent of the current language.
 actions! {
     "menu.navigate" {
+        "interaction.recent_tab", "ctrl+tab", "ctrl+tab", document, || store::navigation::cycle_tabs(false);
+        "interaction.previous_tab", "ctrl+shift+tab", "ctrl+shift+tab", document, || store::navigation::cycle_tabs(true);
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
         "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
@@ -338,6 +340,9 @@ pub(crate) fn cancel_shift_tap() {
 }
 
 pub(crate) fn key(state: Signal<DoubleShift>, e: &nsh_core::KeyEvent) {
+    if !e.modifiers.ctrl && !e.modifiers.cmd {
+        store::navigation::end_cycle();
+    }
     modifiers(
         state,
         e.modifiers,

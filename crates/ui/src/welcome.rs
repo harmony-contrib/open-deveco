@@ -12,7 +12,7 @@ use crate::controls::{
     log_choices, lucide_icon, primary_icon_button, secondary_icon_button, section_header,
     version_badge,
 };
-use crate::i18n::{self, LanguageOption, tr, tr_string};
+use crate::i18n::{self, tr, tr_string};
 use crate::icons::{IconSpec, Lucide, project_icon};
 use crate::services::app_services;
 use crate::store::{self, WelcomeTab};
@@ -678,79 +678,12 @@ fn diag_icon_for_key(key: &str) -> Lucide {
     }
 }
 
-fn diag_core_section_title() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "核心服务模块",
-        LanguageOption::ZhTw => "核心服務模組",
-        LanguageOption::En => "Core IDE Modules",
-        LanguageOption::Ru => "Основные модули IDE",
-    }
-    .into()
-}
-
-fn diag_toolchain_section_title() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "语言与原生工具链 (CJ / Rust / C++)",
-        LanguageOption::ZhTw => "語言與原生工具鏈 (CJ / Rust / C++)",
-        LanguageOption::En => "Language & Native Toolchains (CJ / Rust / C++)",
-        LanguageOption::Ru => "Языковые и нативные инструменты (CJ / Rust / C++)",
-    }
-    .into()
-}
-
-fn diag_log_title() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "日志记录 (Log)",
-        LanguageOption::ZhTw => "日誌記錄 (Log)",
-        LanguageOption::En => "File Logger (Log)",
-        LanguageOption::Ru => "Журнал логов (Log)",
-    }
-    .into()
-}
-
 fn diag_lang_title(which: &str) -> SharedString {
-    match (store::ui_language(), which) {
-        (LanguageOption::ZhCn, "cj") => "仓颉工具链 (Cangjie)",
-        (LanguageOption::ZhTw, "cj") => "倉頡工具鏈 (Cangjie)",
-        (LanguageOption::En, "cj") => "Cangjie Toolchain (CJ)",
-        (LanguageOption::Ru, "cj") => "Инструментарий Cangjie (CJ)",
-        (LanguageOption::ZhCn, "rs") => "Rust 鸿蒙工具链 (Rust)",
-        (LanguageOption::ZhTw, "rs") => "Rust 鴻蒙工具鏈 (Rust)",
-        (LanguageOption::En, "rs") => "Rust OHOS Toolchain (Rust)",
-        (LanguageOption::Ru, "rs") => "Инструментарий Rust OHOS",
-        _ => "C/C++ Native NDK (C++)",
-    }
-    .into()
-}
-
-fn diag_status_loaded() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "已加载",
-        LanguageOption::ZhTw => "已載入",
-        LanguageOption::En => "Loaded",
-        LanguageOption::Ru => "Загружен",
-    }
-    .into()
-}
-
-fn diag_status_stub() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "内置桩",
-        LanguageOption::ZhTw => "內建樁",
-        LanguageOption::En => "Stub",
-        LanguageOption::Ru => "Заглушка",
-    }
-    .into()
-}
-
-fn diag_status_available() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "可用",
-        LanguageOption::ZhTw => "可用",
-        LanguageOption::En => "Available",
-        LanguageOption::Ru => "Доступно",
-    }
-    .into()
+    tr(match which {
+        "cj" => "interaction.diag_cj",
+        "rs" => "interaction.diag_rs",
+        _ => "interaction.diag_cpp",
+    })()
 }
 
 fn format_toolchain_diag_detail(report: &LanguageToolchainReport) -> SharedString {
@@ -812,9 +745,9 @@ fn diagnose_panel() -> impl IntoElement {
         let ready = !status.starts_with("fallback-");
         let badge = move || {
             if ready {
-                diag_status_loaded()
+                tr("interaction.diag_status_loaded")()
             } else {
-                diag_status_stub()
+                tr("interaction.diag_status_stub")()
             }
         };
         core_list = core_list.child(diag_card(
@@ -827,14 +760,14 @@ fn diagnose_panel() -> impl IntoElement {
     }
     core_list = core_list.child(diag_card(
         Lucide::ScrollText,
-        diag_log_title,
+        tr("interaction.diag_log_title"),
         log_detail,
         log_ready,
         move || {
             if log_ready {
-                diag_status_loaded()
+                tr("interaction.diag_status_loaded")()
             } else {
-                diag_status_stub()
+                tr("interaction.diag_status_stub")()
             }
         },
     ));
@@ -850,7 +783,7 @@ fn diagnose_panel() -> impl IntoElement {
             available,
             move || -> SharedString {
                 if available {
-                    diag_status_available()
+                    tr("interaction.diag_status_available")()
                 } else {
                     nsh_core::t!("settings.not_detected").into()
                 }
@@ -906,7 +839,7 @@ fn diagnose_panel() -> impl IntoElement {
                         .flex_col()
                         .gap_2()
                         .child(section_header(
-                            diag_core_section_title,
+                            tr("interaction.diag_core_section_title"),
                             Some(
                                 version_badge(format!("{core_ready_count}/{core_total_count}"))
                                     .into_element(),
@@ -921,7 +854,7 @@ fn diagnose_panel() -> impl IntoElement {
                         .flex_col()
                         .gap_2()
                         .child(section_header(
-                            diag_toolchain_section_title,
+                            tr("interaction.diag_toolchain_section_title"),
                             Some(
                                 version_badge(format!("{lang_ready_count}/{lang_total_count}"))
                                     .into_element(),
@@ -1149,7 +1082,7 @@ mod tests {
     #[component]
     fn RecentProjectRowHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
         let opened = signal(false);
         let removed = signal(false);
 

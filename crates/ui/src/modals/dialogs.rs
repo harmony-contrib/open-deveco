@@ -15,7 +15,7 @@ use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
-use crate::i18n::{LanguageOption, tr, tr_string};
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
@@ -49,21 +49,12 @@ fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
     }
 }
 
-fn pick_confirm_label() -> &'static str {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "选择",
-        LanguageOption::ZhTw => "選擇",
-        LanguageOption::En => "Select",
-        LanguageOption::Ru => "Выбрать",
-    }
-}
-
 fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
     if app_services().project.project_directory().is_some() {
         super::folders::choose(PathBuf::from(initial_value), Some(on_picked));
         return;
     }
-    let confirm_label = pick_confirm_label();
+    let confirm_label = nsh_core::t!("interaction.pick_confirm_label");
     spawn(async move {
         let mut dialog = OpenDialog::folders()
             .title(title_text)
@@ -79,6 +70,7 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
             }
             Ok(None) => {}
             Err(err) => {
+                store::notices::picker_error(&err);
                 log::warn!("Folder picker dialog unavailable: {err}");
             }
         }
@@ -1535,7 +1527,7 @@ mod tests {
     #[component]
     fn ModalsHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
         view()
             .relative()
             .w_full()

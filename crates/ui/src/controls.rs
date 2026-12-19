@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod bitmap;
+pub(crate) mod rows;
 pub(crate) use bitmap::bitmap_stream;
 mod preferences;
 pub(crate) use preferences::{language_choices, log_choices};
@@ -99,6 +100,7 @@ fn action_button(
         .gap_1p5()
         .rounded(px(4.0))
         .active(|s| s.opacity(0.8))
+        .disabled_style(|s| s.opacity(0.4))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
     action = if primary {
         action.bg(move || theme().primary).hover(|s| s.opacity(0.9))
@@ -211,6 +213,33 @@ pub(crate) fn item_color(selected: bool) -> AdaptiveColor {
     }
 }
 
+/// Resolve the live keymap by action ID, even when two labels translate alike.
+pub(crate) fn action_hint(key: &'static str) -> impl Fn() -> SharedString + Copy {
+    move || {
+        let command = match key {
+            "toolbar.build" => "menu.build_target",
+            "toolbar.sync" => "menu.sync_project",
+            "vcs.git" => "vcs.open",
+            _ => key,
+        };
+        let label = nsh_core::t!(key);
+        match crate::workbench::shortcut(command) {
+            Some(keys) => format!("{label}  {}", key_label(&keys)).into(),
+            None => label.into(),
+        }
+    }
+}
+
+pub(crate) fn command_button(
+    icon: Lucide,
+    key: &'static str,
+    active: impl Fn() -> bool + Copy + 'static,
+    run: impl Fn() + 'static,
+) -> ButtonElement {
+    icon_button(icon, crate::i18n::tr(key), active, run)
+        .tooltip(nsh_base::tooltip().child(text(action_hint(key))))
+}
+
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
 pub fn icon_button<M>(
     icon: Lucide,
@@ -224,14 +253,14 @@ pub fn icon_button<M>(
 pub fn stripe_button(
     focused: Signal<bool>,
     icon: Lucide,
-    label: impl Fn() -> SharedString + Copy + 'static,
+    key: impl Fn() -> &'static str + Copy + 'static,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let highlighted = move || active() && focused.get();
     button()
-        .accessibility_label(label)
-        .tooltip(nsh_base::tooltip().child(text(label)))
+        .accessibility_label(move || crate::i18n::tr(key())())
+        .tooltip(nsh_base::tooltip().child(text(move || action_hint(key())())))
         .selected(active)
         .on_press(on_press)
         .w(px(30.))
@@ -299,6 +328,7 @@ fn tool_button<M>(
         .bg(move || item_background(active(), false))
         .hover(|s| s.bg(move || item_background(active(), true)))
         .active(|s| s.opacity(0.8))
+        .disabled_style(|s| s.opacity(0.4))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(lucide_icon(icon, icon_size, move || {
             color(item_color(active()))
@@ -431,7 +461,7 @@ pub(crate) fn icon_menu(icon: Lucide, key: &'static str, size: f32) -> nsh_base:
             .rounded(|| theme().radius)
             .hover(|s| s.bg(|| theme().accent))
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .tooltip(nsh_base::tooltip().child(text(label)))
+            .tooltip(nsh_base::tooltip().child(text(action_hint(key))))
             .child(lucide_icon(icon, size * 0.6, || {
                 color(theme().sidebar_foreground)
             })),

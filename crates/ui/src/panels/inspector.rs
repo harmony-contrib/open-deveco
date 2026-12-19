@@ -956,6 +956,7 @@ fn snapshot_screen_size(snapshot: &UiInspectorSnapshot) -> (u32, u32) {
 }
 
 fn inspector_tree_pane() -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     view()
         .w_full()
         .h_full()
@@ -1017,7 +1018,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                     n.depth, n.widget_type, n.id, n.text, n.bounds, n.clickable
                                 )
                             },
-                            |item, _| {
+                            move |item, rank| {
                                 let (orig_idx, node) = item.get_untracked();
                                 let indent = px((node.depth.min(10) * 12) as f32 + 6.0);
                                 let selected = move || inspector_selected_idx() == Some(orig_idx);
@@ -1039,98 +1040,90 @@ fn inspector_tree_pane() -> impl IntoElement {
                                     !children_of(&s.nodes, orig_idx).is_empty()
                                 });
                                 let anchor = element_ref();
+                                anchor.on_focus_in(move || set_inspector_selected_idx(orig_idx));
                                 effect(move || {
                                     if selected() {
                                         anchor.reveal(Default::default());
                                     }
                                 });
 
-                                button()
-                                    .test_id(&format!("inspector-node-{orig_idx}"))
-                                    .selected(selected)
-                                    .on_press(move || set_inspector_selected_idx(orig_idx))
-                                    .w_full()
-                                    .min_w(px(0.0))
-                                    .pl(indent)
-                                    .pr_2()
-                                    .py_1()
-                                    .rounded(move || theme().radius)
-                                    .bg(move || item_background(selected(), false))
-                                    .hover(|s| s.bg(move || item_background(selected(), true)))
-                                    .focus_visible(|s| {
-                                        s.outline(px(2.0)).outline_color(move || theme().ring)
-                                    })
-                                    .flex_col()
-                                    .items_start()
-                                    .gap_0p5()
-                                    .child(
-                                        view()
-                                            .w_full()
-                                            .min_w(px(0.0))
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_1()
-                                            .when(has_children, |row| {
-                                                row.child(
-                                                    button()
-                                                        .test_id(&format!(
-                                                            "inspector-toggle-{orig_idx}"
-                                                        ))
-                                                        .accessibility_label(tr(
-                                                            "panels.inspector_toggle",
-                                                        ))
-                                                        .w(px(16.0))
-                                                        .h(px(16.0))
-                                                        .flex_shrink_0()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .rounded(px(3.0))
-                                                        .hover(|s| s.bg(move || theme().accent))
-                                                        .on_press(move || {
-                                                            toggle_inspector_collapsed(orig_idx)
-                                                        })
-                                                        .child(lucide_icon(
-                                                            move || {
-                                                                if inspector_collapsed(orig_idx) {
-                                                                    Lucide::ChevronRight
-                                                                } else {
-                                                                    Lucide::ChevronDown
-                                                                }
-                                                            },
-                                                            12.0,
-                                                            move || color(theme().muted_foreground),
-                                                        )),
-                                                )
-                                            })
-                                            .child(
-                                                view()
-                                                    .px_1p5()
-                                                    .py_0p5()
+                                rows.node(
+                                    move || rank.get(),
+                                    node.depth,
+                                    anchor,
+                                    move || has_children.then(|| !inspector_collapsed(orig_idx)),
+                                    move || toggle_inspector_collapsed(orig_idx),
+                                )
+                                .test_id(&format!("inspector-node-{orig_idx}"))
+                                .selected(selected)
+                                .on_press(move || {
+                                    anchor.focus();
+                                    set_inspector_selected_idx(orig_idx);
+                                })
+                                .w_full()
+                                .min_w(px(0.0))
+                                .pl(indent)
+                                .pr_2()
+                                .py_1()
+                                .rounded(move || theme().radius)
+                                .bg(move || item_background(selected(), false))
+                                .hover(|s| s.bg(move || item_background(selected(), true)))
+                                .focus_visible(|s| {
+                                    s.outline(px(2.0)).outline_color(move || theme().ring)
+                                })
+                                .flex_col()
+                                .items_start()
+                                .gap_0p5()
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .min_w(px(0.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(has_children, |row| {
+                                            row.child(
+                                                button()
+                                                    .test_id(&format!(
+                                                        "inspector-toggle-{orig_idx}"
+                                                    ))
+                                                    .accessibility_label(tr(
+                                                        "panels.inspector_toggle",
+                                                    ))
+                                                    .w(px(16.0))
+                                                    .h(px(16.0))
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .justify_center()
                                                     .rounded(px(3.0))
-                                                    .bg(move || theme().muted)
-                                                    .child(
-                                                        text(type_label)
-                                                            .text_size(px(10.5))
-                                                            .line_height(LineHeight::Normal)
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(move || {
-                                                                if selected() {
-                                                                    theme()
-                                                                        .sidebar_primary_foreground
-                                                                } else {
-                                                                    theme().foreground
-                                                                }
-                                                            }),
-                                                    ),
+                                                    .hover(|s| s.bg(move || theme().accent))
+                                                    .on_press(move || {
+                                                        toggle_inspector_collapsed(orig_idx)
+                                                    })
+                                                    .child(lucide_icon(
+                                                        move || {
+                                                            if inspector_collapsed(orig_idx) {
+                                                                Lucide::ChevronRight
+                                                            } else {
+                                                                Lucide::ChevronDown
+                                                            }
+                                                        },
+                                                        12.0,
+                                                        move || color(theme().muted_foreground),
+                                                    )),
                                             )
-                                            .when(!text_summary.is_empty(), |v| {
-                                                v.child(
-                                                    text(text_summary)
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .truncate()
-                                                        .text_size(px(11.5))
+                                        })
+                                        .child(
+                                            view()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(px(3.0))
+                                                .bg(move || theme().muted)
+                                                .child(
+                                                    text(type_label)
+                                                        .text_size(px(10.5))
                                                         .line_height(LineHeight::Normal)
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(move || {
                                                             if selected() {
                                                                 theme().sidebar_primary_foreground
@@ -1138,32 +1131,46 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                                 theme().foreground
                                                             }
                                                         }),
-                                                )
-                                            })
-                                            .when(clickable, |v| {
-                                                v.child(badge_pill("Click", || {
-                                                    crate::theme::SUCCESS
-                                                }))
+                                                ),
+                                        )
+                                        .when(!text_summary.is_empty(), |v| {
+                                            v.child(
+                                                text(text_summary)
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(11.5))
+                                                    .line_height(LineHeight::Normal)
+                                                    .text_color(move || {
+                                                        if selected() {
+                                                            theme().sidebar_primary_foreground
+                                                        } else {
+                                                            theme().foreground
+                                                        }
+                                                    }),
+                                            )
+                                        })
+                                        .when(clickable, |v| {
+                                            v.child(badge_pill("Click", || crate::theme::SUCCESS))
+                                        }),
+                                )
+                                .when(!bounds.is_empty(), |v| {
+                                    v.child(
+                                        text(bounds)
+                                            .w_full()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(px(10.0))
+                                            .line_height(LineHeight::Normal)
+                                            .text_color(move || {
+                                                if selected() {
+                                                    theme().sidebar_primary_foreground
+                                                } else {
+                                                    theme().muted_foreground
+                                                }
                                             }),
                                     )
-                                    .when(!bounds.is_empty(), |v| {
-                                        v.child(
-                                            text(bounds)
-                                                .w_full()
-                                                .min_w(px(0.0))
-                                                .truncate()
-                                                .text_size(px(10.0))
-                                                .line_height(LineHeight::Normal)
-                                                .text_color(move || {
-                                                    if selected() {
-                                                        theme().sidebar_primary_foreground
-                                                    } else {
-                                                        theme().muted_foreground
-                                                    }
-                                                }),
-                                        )
-                                    })
-                                    .element_ref(&anchor)
+                                })
                             },
                         )),
                 ),
