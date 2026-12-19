@@ -30,10 +30,10 @@ pub(crate) struct Tree {
 struct Console(VecDeque<String>);
 
 pub(crate) fn tree() -> Signal<Tree> {
-    global::<Tree>()
+    crate::projects::local::<Tree>()
 }
 pub(crate) fn logs() -> String {
-    global::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
+    crate::projects::local::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
 }
 
 enum Update {
@@ -42,13 +42,13 @@ enum Update {
     Finished(CoreResult<TestRunReport>),
 }
 
-thread_local! {
-    static INBOX:RefCell<Option<mpsc::Receiver<Update>>>=const{RefCell::new(None)};
+fn inbox() -> Signal<RefCell<Option<mpsc::Receiver<Update>>>> {
+    crate::projects::local()
 }
 
 fn channel() -> mpsc::SyncSender<Update> {
     let (tx, rx) = mpsc::sync_channel(512);
-    INBOX.with(|slot| slot.replace(Some(rx)));
+    inbox().with_untracked(|slot| slot.replace(Some(rx)));
     tx
 }
 
@@ -57,9 +57,9 @@ pub(super) fn reset() {
         super::cancel_active_build();
         state().update(|s| s.job = None);
     }
-    INBOX.with(|s| s.take());
+    inbox().with_untracked(|s| s.take());
     tree().set(Tree::default());
-    global::<Console>().set(Console::default());
+    crate::projects::local::<Console>().set(Console::default());
 }
 
 pub(super) fn open() {
@@ -150,6 +150,99 @@ pub(crate) fn run_coverage() {
     }
 }
 
+pub(crate) fn cover(id: TestId) {
+    start(None, vec![id], Mode::Coverage)
+}
+
+pub(crate) fn can_export() -> bool {
+    !running()
+        && tree().with(|s| {
+            !s.results.is_empty() && s.results.values().all(|r| r.status != TestStatus::Running)
+        })
+}
+pub(crate) fn export(format: open_deveco_core::TestReportFormat) {
+    if !can_export() {
+        return;
+    }
+    let service = app_services().tests;
+    let project = state().with_untracked(|s| s.project.clone());
+    let root = project.root.clone();
+    let results = tree().with_untracked(|s| s.results.values().cloned().collect::<Vec<_>>());
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .export_report(&project, &results, format)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if super::current_project_root() != root {
+                return;
+            }
+            match result {
+                Ok(path) => {
+                    super::set_status_custom(path.display().to_string());
+                    drop(nsh_core::element::open_path(&path));
+                }
+                Err(e) => tree().update(|t| t.error = e),
+            }
+        },
+    );
+}
+pub(crate) fn can_generate() -> bool {
+    !super::build_busy()
+        && !super::debug_active()
+        && state().with(|s| {
+            s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|file| {
+                    file.path.ends_with(".ets")
+                        && s.project
+                            .modules
+                            .iter()
+                            .any(|module| file.full_path.starts_with(module.root.join("src/main")))
+                })
+        })
+}
+pub(crate) fn generate_current(kind: TestKind, mock: bool) {
+    if can_generate()
+        && let Some(file) = super::active_file_index().and_then(super::plugin_file)
+    {
+        generate(file.full_path, super::editor_cursor_pos().0, kind, mock)
+    }
+}
+pub(crate) fn generate(path: std::path::PathBuf, line: u32, kind: TestKind, mock: bool) {
+    if super::build_busy() || super::debug_active() {
+        return;
+    }
+    if super::has_dirty_path(|p| p == path || p.ends_with("List.test.ets")) {
+        super::set_status_custom(nsh_core::t!("testing.save"));
+        return;
+    }
+    let service = app_services().tests;
+    let project = state().with_untracked(|s| s.project.clone());
+    let root = project.root.clone();
+    crate::plugins::background_task(
+        move |_| {
+            service
+                .create_test(&project, &path, line, kind, mock)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if super::current_project_root() != root {
+                return;
+            }
+            match result {
+                Ok(file) => {
+                    super::files_written(&[file.with_file_name("List.test.ets"), file.clone()]);
+                    super::open_tab_by_path(&file);
+                    refresh();
+                }
+                Err(e) => super::set_status_custom(e),
+            }
+        },
+    );
+}
+
 pub(crate) fn rerun_failed() {
     let targets = tree().with_untracked(|t| {
         t.results
@@ -221,7 +314,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
             if let Some((module, kind)) = &req.group {
                 return *module != id.module || *kind != id.kind;
             }
-            if req.coverage {
+            if req.coverage && req.targets.is_empty() {
                 return id.kind != TestKind::LocalTest;
             }
             !req.targets.is_empty()
@@ -233,7 +326,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
                 })
         });
     });
-    global::<Console>().set(Console::default());
+    crate::projects::local::<Console>().set(Console::default());
     let tx = channel();
     let service = app_services().tests;
     std::thread::spawn(move || {
@@ -245,7 +338,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
 }
 
 pub(super) fn poll() {
-    let events = INBOX.with(|slot| {
+    let events = inbox().with_untracked(|slot| {
         let mut slot = slot.borrow_mut();
         let mut events = vec![];
         if let Some(rx) = slot.as_ref() {
@@ -346,7 +439,7 @@ pub(super) fn poll() {
         }
     }
     if !lines.is_empty() {
-        global::<Console>().update(|c| {
+        crate::projects::local::<Console>().update(|c| {
             c.0.extend(lines);
             while c.0.len() > 600 {
                 c.0.pop_front();

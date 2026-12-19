@@ -357,7 +357,7 @@ pub(super) fn watch() {
     // Share one context across visible blocks and re-evaluate enable_when
     // when a command's selection requirement changes.
     let available = computed(|| {
-        if global::<State>().with(|s| s.overlays.lenses.is_empty()) {
+        if crate::projects::local::<State>().with(|s| s.overlays.lenses.is_empty()) {
             return Enabled::default();
         }
         let ctx = Target::Editor(EditorTarget::Primary).context();
@@ -370,12 +370,12 @@ pub(super) fn watch() {
                 .collect(),
         )
     });
-    effect(move || global::<Enabled>().set(available.get()));
+    effect(move || crate::projects::local::<Enabled>().set(available.get()));
     let active = computed(Document::active);
     effect(move || {
         let doc = active.get();
         untracked(|| {
-            global::<State>().update(|state| {
+            crate::projects::local::<State>().update(|state| {
                 state.serial += 1;
                 state.doc = doc.clone();
                 state.overlays = Arc::default();
@@ -390,7 +390,8 @@ pub(super) fn watch() {
                 move |service| doc.collect(service, syntax.as_ref()),
                 move |answer| match answer {
                     Ok(overlays) if super::controller::generation_is_current(generation) => {
-                        global::<State>().update(|s| s.overlays = Arc::new(overlays))
+                        crate::projects::local::<State>()
+                            .update(|s| s.overlays = Arc::new(overlays))
                     }
                     Ok(_) => (),
                     Err(error) => log::warn!("Editor overlays: {error}"),
@@ -401,12 +402,12 @@ pub(super) fn watch() {
 }
 
 fn current(serial: u64) -> bool {
-    global::<State>()
+    crate::projects::local::<State>()
         .with_untracked(|s| s.serial == serial && s.doc.is_some() && s.doc == Document::active())
 }
 
 pub(crate) fn decorations() -> Vec<EditorDecoration> {
-    global::<State>().with(|s| {
+    crate::projects::local::<State>().with(|s| {
         s.overlays
             .marks
             .iter()
@@ -428,7 +429,7 @@ pub(crate) fn decorations() -> Vec<EditorDecoration> {
 }
 
 pub(crate) fn blocks() -> Vec<EditorBlock> {
-    global::<State>().with(|s| {
+    crate::projects::local::<State>().with(|s| {
         s.overlays
             .lenses
             .keys()
@@ -438,7 +439,7 @@ pub(crate) fn blocks() -> Vec<EditorBlock> {
 }
 
 pub(crate) fn render(block: &EditorBlock) -> AnyElement {
-    let snapshot = global::<State>().get_untracked();
+    let snapshot = crate::projects::local::<State>().get_untracked();
     let serial = snapshot.serial;
     let mut row = view()
         .size_full()
@@ -469,7 +470,8 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
                     .h(px(22.0))
                     .px_1()
                     .disabled(move || {
-                        global::<Enabled>().with(|allowed| !allowed.0.contains(&command))
+                        crate::projects::local::<Enabled>()
+                            .with(|allowed| !allowed.0.contains(&command))
                     })
                     .on_press(move || {
                         if current(serial)
@@ -509,7 +511,7 @@ fn selection_item(serial: u64, title: String, range: EditorRange) -> MenuItem {
 }
 
 pub(super) fn menu(position: EditorPosition) -> Vec<MenuItem> {
-    let s = global::<State>().get_untracked();
+    let s = crate::projects::local::<State>().get_untracked();
     let mut items = Vec::new();
     let contains = |r: &EditorRange| r.start <= position && position < r.end;
     for (left, right) in &s.overlays.brackets {

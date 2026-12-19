@@ -1,0 +1,405 @@
+use crate::{
+    controls::{scope_chip, secondary_button},
+    i18n::tr,
+    icons::Lucide,
+    services::app_services,
+    store,
+};
+use nsh_base::{button, theme};
+use nsh_core::{file_dialog::SaveDialog, prelude::*};
+use open_deveco_core::{
+    CheckGroup as Group, EnvironmentCheck as Check, EnvironmentReport as Report,
+    HealthAction as Action, HealthStatus as Status,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default, Clone)]
+struct State {
+    running: Option<Arc<AtomicBool>>,
+    report: Option<Arc<Report>>,
+    selected: Option<usize>,
+    message: String,
+    exporting: bool,
+}
+fn state() -> Signal<State> {
+    crate::projects::local::<State>()
+}
+fn busy() -> bool {
+    state().with(|s| s.running.is_some())
+}
+fn cancel() {
+    state().update(|s| {
+        if let Some(flag) = s.running.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    })
+}
+fn scan() {
+    if busy() {
+        cancel();
+        return;
+    }
+    let project = app_services().project;
+    let sdk = app_services().sdk;
+    let settings = store::current_toolchain();
+    let registry = store::ohpm_use_custom_host().then(store::ohpm_custom_host);
+    let token = Arc::new(AtomicBool::new(false));
+    let task = token.clone();
+    state().update(|s| {
+        s.running = Some(token.clone());
+        s.selected = None;
+        s.message.clear();
+    });
+    crate::plugins::background_task(
+        move |_| {
+            let proxy = sdk
+                .load_sdk_manager_config()
+                .map_err(|e| e.to_string())?
+                .proxy_url;
+            project
+                .diagnose_environment(&settings, registry.as_deref(), proxy.as_deref(), &task)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if token.load(Ordering::Relaxed) {
+                return;
+            }
+            state().update(|s| {
+                s.running = None;
+                match result {
+                    Ok(report) => s.report = Some(Arc::new(report)),
+                    Err(e) => s.message = e,
+                }
+            });
+        },
+    );
+}
+
+fn export() {
+    let Some(report) = state().with_untracked(|s| s.report.clone()) else {
+        return;
+    };
+    let services = app_services();
+    spawn(async move {
+        let dialog = SaveDialog::new()
+            .file_name("open-deveco-diagnostics.zip")
+            .title(nsh_core::t!("health.export"));
+        let path = match pick_save_path(dialog).await {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(e) => {
+                state().update(|s| s.message = e.to_string());
+                return;
+            }
+        };
+        state().update(|s| {
+            s.exporting = true;
+            s.message.clear();
+        });
+        crate::plugins::background_task(
+            move |_| {
+                let logs = services.log.recent_lines(200).map_err(|e| e.to_string())?;
+                services
+                    .project
+                    .export_diagnostics(&report, &logs, &path)
+                    .map_err(|e| e.to_string())?;
+                Ok(path)
+            },
+            |result| {
+                state().update(|s| {
+                    s.exporting = false;
+                    s.message = match result {
+                        Ok(path) => format!("{}  {}", tr("health.saved")(), path.display()),
+                        Err(e) => e,
+                    };
+                })
+            },
+        );
+    });
+}
+
+fn label(item: &Check) -> SharedString {
+    match item.name.as_str() {
+        "os" => tr("health.os")(),
+        "ram" => tr("health.ram")(),
+        "sdk" => tr("health.sdk")(),
+        "registry" => tr("health.registry")(),
+        "port" => tr("health.port")(),
+        "proxy" => tr("health.proxy")(),
+        _ => item.name.clone().into(),
+    }
+}
+fn status_key(status: Status) -> &'static str {
+    match status {
+        Status::Passed => "health.ok",
+        Status::Failed => "health.failed",
+        Status::Disabled => "health.disabled",
+        Status::Missing => "health.missing",
+        Status::Incomplete => "health.incomplete",
+        Status::Unavailable => "health.unavailable",
+        Status::TimedOut => "health.timeout",
+        Status::InUse => "health.occupied",
+    }
+}
+fn advice(item: &Check) -> &'static str {
+    match item.action {
+        Action::Toolchains => "health.fix_tools",
+        Action::Registry => "health.fix_registry",
+        Action::Proxy => "health.fix_proxy",
+        Action::Sdk => "health.fix_sdk",
+        Action::None if item.name == "port" => "health.fix_port",
+        _ => "health.fix_os",
+    }
+}
+fn fix(action: Action, page: store::SettingsPage) {
+    match action {
+        Action::Toolchains => store::select_settings_page(page),
+        Action::Sdk | Action::Proxy => store::open_sdk_settings(),
+        Action::Registry => store::open_ohpm_window(),
+        Action::None => {}
+    }
+}
+fn table(report: &Report) -> View {
+    let mut list = view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .border_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .w_full()
+                .h(px(30.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .bg(|| theme().muted)
+                .child(text(tr("health.item")).w(relative(0.32)).text_size(px(12.)))
+                .child(text(tr("health.result")).w(px(84.)).text_size(px(12.)))
+                .child(
+                    text(tr("health.suggestion"))
+                        .flex_1()
+                        .text_size(px(12.))
+                        .truncate(),
+                ),
+        );
+    for (group, key) in [
+        (Group::Computer, "health.computer"),
+        (Group::Network, "health.network"),
+        (Group::Tools, "health.tools"),
+        (Group::Sdk, "health.components"),
+        (Group::Languages, "health.languages"),
+    ] {
+        list = list.child(
+            text(tr(key))
+                .px_2()
+                .pt_2()
+                .pb_1()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD),
+        );
+        for (index, item) in report
+            .checks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.group == group)
+        {
+            let status = item.status;
+            let action = item.action;
+            let page = match item.name.as_str() {
+                "Git" => store::SettingsPage::Git,
+                "Rust" | "Cangjie" | "ohpm-rs" | "NDK" => store::SettingsPage::Languages,
+                _ => store::SettingsPage::Toolchains,
+            };
+            let suggestion = item
+                .suggested_path
+                .clone()
+                .map(|p| (item.name.clone(), p.to_string_lossy().into_owned()));
+            let bad = !matches!(status, Status::Passed | Status::Disabled);
+            let selected = move || state().with(|s| s.selected == Some(index));
+            let hint = if suggestion.is_some() {
+                "health.available"
+            } else {
+                advice(item)
+            };
+            let detail = if bad {
+                format!("{}  {}", item.detail, tr(hint)()).trim().to_owned()
+            } else {
+                item.detail.clone()
+            };
+            let full = detail.clone();
+            list = list
+                .child(
+                    button()
+                        .w_full()
+                        .min_h(px(31.))
+                        .px_2()
+                        .flex_row()
+                        .items_center()
+                        .hover(|s| s.bg(|| theme().accent))
+                        .bg(move || {
+                            if selected() {
+                                theme().muted
+                            } else {
+                                theme().card
+                            }
+                        })
+                        .on_press(move || {
+                            state().update(|s| {
+                                s.selected = if s.selected == Some(index) {
+                                    None
+                                } else {
+                                    Some(index)
+                                }
+                            })
+                        })
+                        .child(
+                            text(label(item))
+                                .text_size(px(12.))
+                                .w(relative(0.32))
+                                .truncate(),
+                        )
+                        .child(
+                            view()
+                                .w(px(84.))
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(crate::controls::lucide_icon(
+                                    if bad {
+                                        Lucide::X
+                                    } else if status == Status::Disabled {
+                                        Lucide::Minus
+                                    } else {
+                                        Lucide::Check
+                                    },
+                                    14.,
+                                    move || {
+                                        color(if bad {
+                                            theme().destructive
+                                        } else if status == Status::Disabled {
+                                            theme().muted_foreground
+                                        } else {
+                                            crate::theme::SUCCESS
+                                        })
+                                    },
+                                ))
+                                .child(text(tr(status_key(status))).text_size(px(11.)).truncate()),
+                        )
+                        .child(
+                            text(detail)
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(move || {
+                                    if bad {
+                                        theme().destructive
+                                    } else {
+                                        theme().muted_foreground
+                                    }
+                                }),
+                        ),
+                )
+                .child(when(selected, move || {
+                    let mut row = view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .bg(|| theme().muted)
+                        .child(text(full.clone()).flex_1().min_w(px(0.)).text_size(px(12.)));
+                    if let Some((name, path)) = suggestion.clone() {
+                        row = row.child(secondary_button(tr("health.use"), move || {
+                            store::open_toolchain_settings();
+                            match name.as_str() {
+                                "Node.js" => store::set_draft_node_path(path.clone()),
+                                "HDC" => store::set_draft_hdc_path(path.clone()),
+                                "Hvigor" => store::set_draft_hvigorw_path(path.clone()),
+                                _ => {}
+                            }
+                        }));
+                    }
+                    if action != Action::None {
+                        row = row.child(secondary_button(
+                            tr(match action {
+                                Action::Sdk | Action::Proxy => "health.sdk_manager",
+                                Action::Registry => "health.ohpm",
+                                _ => "welcome.configure_action",
+                            }),
+                            move || fix(action, page),
+                        ));
+                    }
+                    row
+                }));
+        }
+    }
+    list
+}
+
+pub(super) fn panel() -> impl IntoElement {
+    if state().with_untracked(|s| s.report.is_none() && s.running.is_none()) {
+        scan()
+    }
+    cleanup(cancel);
+    let report = computed(|| state().with(|s| s.report.clone()));
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .gap_2()
+        .child(
+            text(tr("health.title"))
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            text(tr("health.intro"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    text(format!("Open-DevEco {}", env!("CARGO_PKG_VERSION")))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(view().flex_1())
+                .child(when(busy, || {
+                    text(tr("health.checking")).text_size(px(12.))
+                }))
+                .child(
+                    secondary_button(tr("health.export"), export)
+                        .disabled(|| busy() || state().with(|s| s.exporting || s.report.is_none())),
+                )
+                .child(scope_chip(
+                    || {
+                        if busy() {
+                            tr("health.cancel")()
+                        } else {
+                            tr("health.again")()
+                        }
+                    },
+                    busy,
+                    scan,
+                )),
+        )
+        .child(when(
+            || state().with(|s| !s.message.is_empty()),
+            || text(|| state().with(|s| s.message.clone())).text_size(px(12.)),
+        ))
+        .child(dynamic(move || {
+            report.get().map(|r| table(&r)).unwrap_or_else(view)
+        }))
+}

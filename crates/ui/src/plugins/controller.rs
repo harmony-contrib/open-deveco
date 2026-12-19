@@ -58,13 +58,13 @@ pub(super) struct UiState {
 }
 
 pub(super) fn ui_state() -> Signal<UiState> {
-    global::<UiState>()
+    crate::projects::local::<UiState>()
 }
 
 pub(crate) fn initialize() {
     // Initialize in App's scope, never from a short-lived menu item.
     let owner = Owner::current();
-    global::<Host>().update(|host| host.owner = owner);
+    crate::projects::local::<Host>().update(|host| host.owner = owner);
     theme::apply_plugin_theme(&catalog());
     super::events::watch();
     super::annotations::watch();
@@ -72,27 +72,27 @@ pub(crate) fn initialize() {
 }
 
 pub(super) fn service() -> Arc<dyn PluginService> {
-    global::<Host>().with_untracked(|h| h.service.clone())
+    crate::projects::local::<Host>().with_untracked(|h| h.service.clone())
 }
 
 pub(crate) fn catalog() -> Arc<Catalog> {
-    global::<Host>().with(|host| host.catalog.clone())
+    crate::projects::local::<Host>().with(|host| host.catalog.clone())
 }
 
 /// A service can publish a revoke or reload on a worker before its UI
 /// callback has had a chance to refresh the displayed catalog.
 pub(super) fn generation_is_current(generation: u64) -> bool {
-    global::<Host>().with_untracked(|host| {
+    crate::projects::local::<Host>().with_untracked(|host| {
         host.catalog.generation == generation && host.service.catalog().generation == generation
     })
 }
 
 pub(super) fn workbench() -> Arc<Workbench> {
-    global::<Host>().with(|host| host.workbench.clone())
+    crate::projects::local::<Host>().with(|host| host.workbench.clone())
 }
 
 pub(crate) fn refresh_catalog() -> Arc<Catalog> {
-    let next = global::<Host>().with_untracked(|host| host.service.catalog());
+    let next = crate::projects::local::<Host>().with_untracked(|host| host.service.catalog());
     if catalog().generation == next.generation {
         return next;
     }
@@ -103,7 +103,7 @@ pub(crate) fn refresh_catalog() -> Arc<Catalog> {
     {
         show(None);
     }
-    global::<Host>().update(|host| {
+    crate::projects::local::<Host>().update(|host| {
         host.workbench = Arc::new(Workbench::collect(&next));
         host.catalog = next.clone();
     });
@@ -166,14 +166,15 @@ pub(super) fn management_error(message: String) {
 }
 
 pub(crate) fn app_owner() -> Owner {
-    global::<Host>().with_untracked(|h| h.owner)
+    crate::projects::local::<Host>().with_untracked(|h| h.owner)
 }
 
 pub(crate) fn background_task<T: Send + 'static>(
     task: impl FnOnce(&dyn PluginService) -> Result<T, String> + Send + 'static,
     finish: impl FnOnce(Result<T, String>) + 'static,
 ) {
-    let (owner, service) = global::<Host>().with_untracked(|h| (h.owner, h.service.clone()));
+    let (owner, service) =
+        crate::projects::local::<Host>().with_untracked(|h| (h.owner, h.service.clone()));
     owner.run(|| {
         spawn(async move {
             let result = blocking(move || task(service.as_ref()))

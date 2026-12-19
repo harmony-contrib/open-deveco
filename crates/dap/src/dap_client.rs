@@ -154,6 +154,7 @@ struct PendingMap {
 }
 
 pub struct DapClient {
+    pub(super) native_caps: std::sync::OnceLock<crate::native_inspection::Capabilities>,
     pub(super) maps: Mutex<crate::source_map::Maps>,
     exception_filters: Mutex<Vec<String>>,
     writer: mpsc::SyncSender<Value>,
@@ -231,6 +232,7 @@ impl DapClient {
         // thread so the launch deadline can still cancel and reap that process.
         let (outgoing, requests) = mpsc::sync_channel::<Value>(64);
         let client = Arc::new(Self {
+            native_caps: std::sync::OnceLock::new(),
             maps: Mutex::default(),
             exception_filters: Mutex::default(),
             writer: outgoing,
@@ -359,6 +361,10 @@ impl DapClient {
 
     pub fn initialize(&self, adapter_id: &str) -> CoreResult<Value> {
         let caps = self.request("initialize", Self::initialize_args(adapter_id))?;
+        if adapter_id == "lldb" {
+            self.native_caps
+                .get_or_init(|| crate::native_inspection::Capabilities::from_dap(&caps));
+        }
         self.remember_filters(&caps);
         Ok(caps)
     }
@@ -532,6 +538,10 @@ impl DapClient {
                             .map(|(p, (l, c))| (Some(p), l.saturating_add(1), c.saturating_add(1)))
                             .unwrap_or((file, line, column));
                         Some(DebugStackFrame {
+                            origin: open_deveco_core::FrameOrigin::Adapter,
+                            instruction_pointer: f["instructionPointerReference"]
+                                .as_str()
+                                .map(String::from),
                             id,
                             name,
                             file,
@@ -726,6 +736,18 @@ pub fn apply_dap_event(
                 .unwrap_or("breakpoint")
                 .to_owned();
             let thread_id = body.get("threadId").and_then(Value::as_i64).unwrap_or(1);
+            // LLDB can report one stop per thread in a core file. Keep the
+            // faulting thread selected while listing all threads for inspection.
+            {
+                let snap = snapshot.lock().unwrap();
+                if snap.offline
+                    && snap.selected_frame_id.is_some()
+                    && (body["preserveFocusHint"] == true
+                        || snap.active_thread_id == Some(thread_id))
+                {
+                    return;
+                }
+            }
             client.pause(snapshot, thread_id, reason);
         }
         "thread" => match client.threads_named() {
