@@ -295,6 +295,7 @@ fn compact_toolbar_button(
 }
 
 fn ohpm_top_toolbar() -> impl IntoElement {
+    let narrow = signal(false);
     view()
         .w_full()
         .min_w(px(0.0))
@@ -425,7 +426,23 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(scope_selector_bar())
+                .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 780.))
+                .child(
+                    when(
+                        move || narrow.get(),
+                        || {
+                            crate::controls::compact_select(
+                                "ohpm-scope",
+                                "inline.scope",
+                                196.,
+                                OhpmDepScope::ALL.map(|s| (s, scope_i18n_key(s))),
+                                selected_scope,
+                                set_selected_scope,
+                            )
+                        },
+                    )
+                    .otherwise(scope_selector_bar),
+                )
                 .child(when(
                     move || store::ohpm_active_module().is_some(),
                     || {

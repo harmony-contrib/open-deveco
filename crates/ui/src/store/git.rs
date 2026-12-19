@@ -48,14 +48,6 @@ pub(crate) fn merging() -> bool {
     crate::projects::local::<Tree>().with(|t| t.merging)
 }
 
-pub(crate) fn branches() -> Vec<String> {
-    references()
-        .into_iter()
-        .filter(|r| r.kind == open_deveco_core::plugin::vcs::RefKind::Local)
-        .map(|r| r.name)
-        .collect()
-}
-
 pub(crate) fn references() -> Vec<open_deveco_core::plugin::vcs::GitRef> {
     crate::projects::local::<Tree>().with(|t| t.refs.clone())
 }

@@ -519,7 +519,7 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
     s.folding_ranges.clear();
     s.outline.clear();
     s.code_actions.clear();
-    s.show_code_actions_modal = false;
+    s.showing_actions = false;
     schedule_active_analysis(services, s);
 }
 
@@ -636,7 +636,7 @@ pub fn refresh_signature_help() {
         return;
     };
     let ch = char_before_cursor(content.as_str(), line, column);
-    if matches!(ch, Some('(') | Some(',')) {
+    if matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
         query_document(
             Query::Signature,
             &full_path,
@@ -645,7 +645,16 @@ pub fn refresh_signature_help() {
             move |result| {
                 state().update(|s| {
                     if (s.cursor_line, s.cursor_column) == (line, column) {
-                        s.signature_help = result.ok().flatten();
+                        let mut next = result
+                            .ok()
+                            .flatten()
+                            .filter(|help| !help.signatures.is_empty());
+                        if let (Some(current), Some(help)) = (&s.signature_help, &mut next)
+                            && current.signatures == help.signatures
+                        {
+                            help.active_signature = current.active_signature;
+                        }
+                        s.signature_help = next;
                     }
                 })
             },
@@ -654,6 +663,23 @@ pub fn refresh_signature_help() {
         Query::Signature.cancel();
         state().update(|s| s.signature_help = None);
     }
+}
+
+pub(crate) fn hide_signature() {
+    Query::Signature.cancel();
+    state().update(|s| s.signature_help = None);
+}
+
+pub(crate) fn step_signature(forward: bool) {
+    state().update(|s| {
+        if let Some(help) = &mut s.signature_help {
+            let n = help.signatures.len() as u32;
+            if n > 1 {
+                help.active_signature =
+                    (help.active_signature + if forward { 1 } else { n - 1 }) % n;
+            }
+        }
+    });
 }
 
 pub fn signature_help() -> Option<SignatureHelp> {
@@ -715,8 +741,8 @@ pub fn clear_reference_results() {
     });
 }
 
-pub fn show_rename_symbol_modal() -> bool {
-    state().with(|s| s.show_rename_symbol_modal)
+pub fn editing_symbol() -> bool {
+    state().with(|s| s.editing_symbol)
 }
 
 pub fn rename_symbol_old_name() -> String {
@@ -801,11 +827,15 @@ pub fn plugin_rename_request() -> bool {
 
 fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
     let result = apply_workspace_edit(services, edit, "symbol rename");
+    if result.is_ok() {
+        Query::References.cancel();
+        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
+    }
     state().update(|s| {
         s.plugin_preview = None;
         match result {
             Ok(count) => {
-                s.show_rename_symbol_modal = false;
+                s.editing_symbol = false;
                 s.rename_symbol_error = None;
                 s.status_message = StatusText::Custom(
                     format!(
@@ -827,7 +857,39 @@ pub fn rename_symbol_error() -> Option<SharedString> {
     state().with(|s| s.rename_symbol_error.clone())
 }
 
+pub(crate) fn rename_start() -> Option<(u32, u32)> {
+    let (line, at) = state().with(|s| s.rename_symbol_position)?;
+    let (_, content) = active_file_snapshot()?;
+    let (left, _) = cursor_parts(&content, line, at)?;
+    let units = left
+        .rsplit(|c| !is_symbol_char(c))
+        .next()?
+        .encode_utf16()
+        .count();
+    Some((line, at.saturating_sub(units as u32)))
+}
+
+pub(crate) fn rename_ranges() -> Vec<TextRange> {
+    state().with(|s| {
+        if !s.editing_symbol {
+            return vec![];
+        }
+        if let Some(preview) = &s.plugin_preview {
+            return preview
+                .edit
+                .file_edits
+                .iter()
+                .filter(|edit| Some(&edit.file) == s.rename_symbol_file.as_ref())
+                .flat_map(|edit| edit.edits.iter().map(|e| e.range))
+                .collect();
+        }
+        s.rename_ranges.clone()
+    })
+}
+
 pub fn begin_rename_symbol(line: u32, column: u32) {
+    hide_signature();
+    close_code_actions();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
@@ -839,13 +901,33 @@ pub fn begin_rename_symbol(line: u32, column: u32) {
     };
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = true;
+        s.editing_symbol = true;
         s.rename_symbol_old_name = word.clone();
         s.rename_symbol_new_name = word;
         s.rename_symbol_file = Some(full_path.clone());
         s.rename_symbol_position = Some((line, column));
+        s.rename_ranges.clear();
         s.rename_symbol_error = None;
     });
+    query_document(
+        Query::References,
+        &full_path,
+        &content,
+        move |lsp, path, source| lsp.references(path, source, TextPosition { line, column }, true),
+        move |result| {
+            if let Ok(refs) = result {
+                state().update(|s| {
+                    if s.editing_symbol && s.rename_symbol_position == Some((line, column)) {
+                        s.rename_ranges = refs
+                            .into_iter()
+                            .filter(|r| Some(&r.file) == s.rename_symbol_file.as_ref())
+                            .map(|r| r.range)
+                            .collect()
+                    }
+                });
+            }
+        },
+    );
 }
 
 pub fn begin_rename_symbol_at_cursor() {
@@ -854,10 +936,11 @@ pub fn begin_rename_symbol_at_cursor() {
 }
 
 pub fn cancel_rename_symbol() {
+    Query::References.cancel();
     Query::Rename.cancel();
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = false;
+        s.editing_symbol = false;
         s.rename_symbol_error = None;
     });
 }
@@ -907,7 +990,7 @@ pub fn commit_rename_symbol() {
         &content,
         move |lsp, path, text| lsp.rename(path, text, TextPosition { line, column }, &proposed),
         move |result| {
-            if !show_rename_symbol_modal() || rename_symbol_new_name().trim() != new_name {
+            if !editing_symbol() || rename_symbol_new_name().trim() != new_name {
                 return;
             }
             match result {
@@ -939,6 +1022,7 @@ pub fn commit_rename_symbol() {
 }
 
 pub fn request_code_actions(range: TextRange) {
+    hide_signature();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
@@ -952,7 +1036,7 @@ pub fn request_code_actions(range: TextRange) {
                 let actions = result.unwrap_or_default();
                 if actions.is_empty() {
                     s.status_message = StatusText::Key("status.no_code_actions");
-                    s.show_code_actions_modal = false;
+                    s.showing_actions = false;
                     s.code_actions.clear();
                 } else {
                     s.status_message = StatusText::Custom(
@@ -960,15 +1044,15 @@ pub fn request_code_actions(range: TextRange) {
                             .into(),
                     );
                     s.code_actions = actions;
-                    s.show_code_actions_modal = true;
+                    s.showing_actions = true;
                 }
             })
         },
     );
 }
 
-pub fn show_code_actions_modal() -> bool {
-    state().with(|s| s.show_code_actions_modal)
+pub fn showing_actions() -> bool {
+    state().with(|s| s.showing_actions)
 }
 
 pub fn request_code_actions_at_cursor() {
@@ -985,8 +1069,9 @@ pub fn code_actions() -> Vec<CodeAction> {
 }
 
 pub fn close_code_actions() {
+    Query::Actions.cancel();
     state().update(|s| {
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         s.code_actions.clear();
     });
 }
@@ -1316,7 +1401,7 @@ impl PluginUndo {
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
         s.code_actions.clear();
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         let catalog = services.plugins.catalog();
         let mut secondary = Vec::new();
         for change in &self.changes {

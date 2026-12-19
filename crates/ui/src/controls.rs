@@ -885,6 +885,211 @@ pub(crate) fn labeled_checkbox(
         )
 }
 
+/// Keep input offsets in the same UTF-16 units as NSH.
+pub(crate) fn selected_input(initial: String, end: u32) -> (ElementRef, Input) {
+    let field = element_ref();
+    let first = signal(true);
+    field.on_focus_in(move || {
+        if first.get_untracked() {
+            first.set(false);
+            field.set_selection(0, end);
+            field.reveal(Default::default());
+        }
+    });
+    (
+        field,
+        text_field()
+            .element_ref(&field)
+            .auto_focus(true)
+            .default_value(initial),
+    )
+}
+
+/// GPUI sends system alerts to the application root. Desktop workspaces
+/// live in a child window, so present the NSH alert on that window's row.
+pub(crate) fn confirm_delete(
+    anchor: ElementRef,
+    message: String,
+    yes: fn(),
+    no: fn(),
+) -> impl IntoElement {
+    use crate::i18n::tr;
+    let options = nsh_base::alert_dialog()
+        .title(tr("modals.delete_title")())
+        .description(message)
+        .cancel("cancel", tr("modals.cancel")())
+        .destructive("delete", tr("modals.delete")())
+        .close_on_escape(true)
+        .close_on_backdrop_press(true);
+    let cancel = element_ref();
+    let confirm = element_ref();
+    popup_tabs(vec![cancel, confirm]);
+    nsh_core::element::after_render(move || cancel.focus());
+    let mut buttons = view().flex_row().justify_end().gap_2();
+    for action in options.actions {
+        buttons = if action.role == nsh_base::AlertDialogRole::Destructive {
+            buttons.child(
+                primary_button(action.label, yes)
+                    .element_ref(&confirm)
+                    .test_id("tree-delete")
+                    .bg(|| theme().destructive),
+            )
+        } else {
+            buttons.child(secondary_button(action.label, no).element_ref(&cancel))
+        };
+    }
+    overlay()
+        .anchor(&anchor)
+        .placement(Placement::Bottom)
+        .margin(px(8.))
+        .offset(px(4.))
+        .on_press_outside(move |_: &Point<Points>| {
+            if options.close_on_backdrop_press == Some(true) {
+                no()
+            }
+        })
+        .on_cancel(move || {
+            if options.close_on_escape == Some(true) {
+                no()
+            }
+        })
+        .child(
+            view()
+                .w(px(308.))
+                .flex_col()
+                .p_3()
+                .gap_2()
+                .rounded_md()
+                .shadow_md()
+                .bg(|| theme().popover)
+                .border_1()
+                .border_color(|| theme().border)
+                .child(
+                    text(options.title.unwrap_or_default())
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(text(options.description.unwrap_or_default()).text_size(px(13.)))
+                .child(buttons),
+        )
+}
+
+pub(crate) fn compact_select<T: Copy + PartialEq + 'static, const N: usize>(
+    id: &'static str,
+    key: &'static str,
+    width: f32,
+    entries: [(T, &'static str); N],
+    current: fn() -> T,
+    select: fn(T),
+) -> impl IntoElement {
+    use crate::i18n::tr;
+    let field = element_ref();
+    let active = move || {
+        entries
+            .iter()
+            .position(|(v, _)| *v == current())
+            .unwrap_or_default()
+    };
+    nsh_base::select()
+        .test_id(id)
+        .w(px(width))
+        .cover(false)
+        .accessibility_label(tr(key))
+        .on_open(move || nsh_core::element::after_render(move || field.focus()))
+        .items(move || {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, (_, label))| nsh_base::SelectItem::new(i.to_string(), tr(label)()))
+                .collect::<Vec<_>>()
+        })
+        .value(move || Some(SharedString::from(active().to_string())))
+        .trigger(
+            field_frame()
+                .h(px(25.))
+                .element_ref(&field)
+                .focusable(true)
+                .child(
+                    text(move || tr(entries[active()].1)())
+                        .truncate()
+                        .flex_1()
+                        .text_size(px(12.)),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 12., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(196.))
+                .bg(|| theme().popover)
+                .rounded_md()
+                .border_1()
+                .border_color(|| theme().border)
+                .shadow_md()
+        })
+        .item_class("focus:bg-accent hover:bg-accent")
+        .render_item(|e: &nsh_base::SelectEntry| {
+            text(e.title.clone()).text_size(px(13.)).px_2().py_1()
+        })
+        .on_change(move |v: &Option<SharedString>| {
+            if let Some(i) = v.as_ref().and_then(|s| s.parse::<usize>().ok())
+                && let Some((value, _)) = entries.get(i)
+            {
+                select(*value)
+            }
+        })
+}
+
+pub(crate) fn popup(placement: Placement) -> nsh_base::PopoverElement {
+    nsh_base::popover()
+        .placement(placement)
+        .margin(px(6.))
+        .offset(px(4.))
+        .popup_style(|s| {
+            s.rounded_md()
+                .shadow_md()
+                .bg(|| theme().popover)
+                .border_1()
+                .border_color(|| theme().border)
+        })
+}
+
+pub(crate) fn popup_key(key: &str, handler: impl Fn() + 'static) {
+    nsh_core::element::on_key_with(
+        key,
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            repeat: matches!(key, "up" | "down"),
+            ..Default::default()
+        },
+        move |_| handler(),
+    );
+}
+
+pub(crate) fn popup_selection(len: impl Fn() -> usize + Copy + 'static) -> Signal<usize> {
+    let index = signal(0usize);
+    for (key, forward) in [("up", false), ("down", true)] {
+        popup_key(key, move || {
+            let n = len().max(1);
+            index.update(|i| *i = (*i + if forward { 1 } else { n - 1 }) % n);
+        });
+    }
+    index
+}
+
+pub(crate) fn popup_tabs(fields: Vec<ElementRef>) {
+    let index = signal(0usize);
+    for (key, forward) in [("tab", true), ("shift+tab", false)] {
+        let fields = fields.clone();
+        popup_key(key, move || {
+            let n = fields.len();
+            index.update(|i| *i = (*i + if forward { 1 } else { n - 1 }) % n);
+            fields[index.get_untracked()].focus();
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nsh_engine::{EngineConfig, Points, Root, Size};

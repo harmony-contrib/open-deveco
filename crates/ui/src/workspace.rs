@@ -17,10 +17,7 @@ use crate::controls::{
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons::Lucide;
-use crate::modals::{
-    code_actions_modal, delete_confirm_modal, local_history_modal, new_entry_modal, rename_modal,
-    rename_symbol_modal, workspace_symbol_modal,
-};
+use crate::modals::{actions_popup, local_history_modal, symbol_field, workspace_symbol_modal};
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
     problems_panel, profiler_panel, references_panel, terminal_panel,
@@ -73,15 +70,8 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(menu_bar_row())
         .child(work_area())
         .child(status_bar())
-        .child(crate::editor::navigation::dialog())
-        .child(when(move || store::rename_target().is_some(), rename_modal))
-        .child(when(store::show_new_entry_modal, new_entry_modal))
-        .child(when(
-            move || store::delete_target_rel().is_some(),
-            delete_confirm_modal,
-        ))
-        .child(when(store::show_rename_symbol_modal, rename_symbol_modal))
-        .child(when(store::show_code_actions_modal, code_actions_modal))
+        .child(when(store::editing_symbol, symbol_field))
+        .child(when(store::showing_actions, actions_popup))
         .child(when(
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
@@ -939,41 +929,76 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
         vec![
             dynamic(move || {
                 let mut items = Vec::new();
-                for device in devices
-                    .get()
-                    .into_iter()
-                    .filter(|d| d.state == open_deveco_core::DeviceState::Online)
-                {
-                    let id = device.id;
-                    let selected = id.clone();
-                    let label = store::device_label(&device.name, &id);
-                    items.push(
-                        nsh_base::menu_item()
-                            .on_select(move || store::select_device(id.clone()))
-                            .h(px(28.))
-                            .px_2()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .hover(|s| s.bg(|| theme().accent))
-                            .child(view().w(px(16.)).child(when(
-                                move || store::selected_device_id().as_ref() == Some(&selected),
-                                || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
-                            )))
-                            .child(
-                                text(label)
-                                    .max_w(px(440.))
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(|| theme().foreground),
-                            )
-                            .into_element(),
-                    );
+                use open_deveco_core::DeviceState;
+                let all = devices.get();
+                for online in [true, false] {
+                    let filtered = all
+                        .iter()
+                        .filter(|d| (d.state == DeviceState::Online) == online);
+                    let mut heading = true;
+                    for device in filtered {
+                        if heading {
+                            items.push(
+                                project_menu_heading(if online {
+                                    "inline.running"
+                                } else {
+                                    "inline.unavailable"
+                                })
+                                .into_element(),
+                            );
+                            heading = false;
+                        }
+                        let id = device.id.clone();
+                        let selected = id.clone();
+                        let label = store::device_label(&device.name, &id);
+                        let badge = match device.state {
+                            DeviceState::Online => "panels.device_online",
+                            DeviceState::Offline => "panels.device_offline",
+                            DeviceState::Unauthorized => "panels.device_unauthorized",
+                        };
+                        items.push(
+                            nsh_base::menu_item()
+                                .disabled(!online)
+                                .on_select(move || store::select_device(id.clone()))
+                                .h(px(28.))
+                                .px_2()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .hover(|s| s.bg(|| theme().accent))
+                                .child(view().w(px(16.)).child(when(
+                                    move || store::selected_device_id().as_ref() == Some(&selected),
+                                    || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
+                                )))
+                                .child(
+                                    text(label)
+                                        .max_w(px(440.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().foreground),
+                                )
+                                .child(text(tr(badge)).px_1().text_size(px(11.)).text_color(
+                                    move || {
+                                        if online {
+                                            theme().ring
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    },
+                                ))
+                                .into_element(),
+                        );
+                    }
                 }
+                let mut first = true;
                 for emulator in store::emulator::instances() {
                     use open_deveco_core::EmulatorStatus;
                     if emulator.status == EmulatorStatus::Running {
                         continue;
+                    }
+                    if first {
+                        items.push(project_menu_heading("inline.emulators").into_element());
+                        first = false;
                     }
                     let ready = matches!(
                         emulator.status,
@@ -1098,6 +1123,9 @@ fn variant_menu() -> impl IntoElement {
                 .tooltip(nsh_base::tooltip().child(text(profiles::summary)))
                 .child(lucide_icon(Lucide::Layers, 16., || {
                     color(theme().sidebar_foreground)
+                }))
+                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                    color(theme().muted_foreground)
                 })),
         )
         .child(project_menu_heading("run_config.product_menu"))
@@ -1120,11 +1148,23 @@ fn variant_menu() -> impl IntoElement {
                 .collect::<Vec<_>>()
         }))
         .child(menu_divider())
-        .child(menu_action(tr("run_config.debug"), || {
-            profiles::set_mode(BuildMode::Debug)
-        }))
-        .child(menu_action(tr("run_config.release"), || {
-            profiles::set_mode(BuildMode::Release)
+        .child(dynamic(|| {
+            [
+                (BuildMode::Debug, "run_config.debug"),
+                (BuildMode::Release, "run_config.release"),
+            ]
+            .into_iter()
+            .map(|(mode, key)| {
+                crate::controls::context_menu_action(
+                    (profiles::mode() == mode).then_some(Lucide::Check),
+                    tr(key),
+                    None,
+                    || false,
+                    move || profiles::set_mode(mode.clone()),
+                )
+                .into_element()
+            })
+            .collect::<Vec<_>>()
         }))
         .child(menu_action(profiles::sign_action, profiles::toggle_sign))
         .child(menu_divider())
@@ -1565,6 +1605,10 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2p5()
+                .child(when(
+                    || store::git_branch().is_some(),
+                    crate::plugins::vcs::status_menu,
+                ))
                 .child(breadcrumbs())
                 .child(when(store::git::annotated, || {
                     text(store::git::annotation)
@@ -1700,23 +1744,25 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(top_menu(
-                    move || SharedString::from(store::ui_language().short_code()),
-                    LanguageOption::ALL
-                        .into_iter()
-                        .map(|lang| {
-                            menu_action(lang.native_name(), move || {
-                                store::set_ui_language(lang);
-                            })
-                            .into_element()
-                        })
-                        .collect(),
-                ))
                 .child(
-                    text(store::active_language_label)
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                    crate::controls::popup_menu()
+                        .placement(Placement::Top)
+                        .trigger(
+                            view()
+                                .test_id("status-locale")
+                                .px_1()
+                                .h(px(22.))
+                                .justify_center()
+                                .child(
+                                    text(move || {
+                                        SharedString::from(store::ui_language().short_code())
+                                    })
+                                    .text_size(px(12.)),
+                                ),
+                        )
+                        .children(LanguageOption::ALL.into_iter().map(|lang| {
+                            menu_action(lang.native_name(), move || store::set_ui_language(lang))
+                        })),
                 )
                 .child(crate::editor::status::controls()),
         )
@@ -1788,25 +1834,6 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         workspace_shell()
-    }
-
-    #[test]
-    fn project_add_menu_offers_both_entries_at_minimum_width() -> Result<(), String> {
-        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
-        config.viewport = Size::new(px(840.), px(560.));
-        let mut app = Headless::start(config).expect("workspace");
-        for action in ["新建文件", "新建文件夹"] {
-            app.wait_for("新建文件或文件夹")?;
-            app.press("新建文件或文件夹")?;
-            app.wait_for(action)?;
-            app.press(action)?;
-            // The outgoing menu can still intercept a press on a narrow surface.
-            app.wait_for_gone("模块…", Duration::from_secs(1))?;
-            app.wait_for("创建")?;
-            app.press("取消")?;
-            app.wait_for_gone("创建", Duration::from_secs(1))?;
-        }
-        Ok(())
     }
 
     #[test]

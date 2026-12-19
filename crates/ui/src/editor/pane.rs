@@ -529,6 +529,13 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
                     decorations.extend(super::navigation::marks(false));
+                    decorations.extend(store::rename_ranges().into_iter().map(|r| {
+                        let pos = |p: TextPosition| EditorPosition::new(p.line, p.column);
+                        let mut mark = EditorDecoration::default();
+                        mark.range = EditorRange::new(pos(r.start), pos(r.end));
+                        mark.class = Some("bg-blue-500/20 underline".into());
+                        mark
+                    }));
                     decorations.extend(store::git::decorations(false));
                     decorations.extend(hint_labels(false));
                     decorations
@@ -674,69 +681,13 @@ fn primary_editor_view() -> impl IntoElement {
                 }),
         )
         .child(when(
-            move || store::signature_help().is_some(),
-            signature_help_popup,
+            move || {
+                store::signature_help().is_some()
+                    && !store::editing_symbol()
+                    && !store::showing_actions()
+            },
+            crate::modals::lsp::signature,
         ))
-}
-
-fn signature_help_popup() -> impl IntoElement {
-    view()
-        .absolute()
-        .left(px(12.0))
-        .bottom(px(12.0))
-        .max_w(px(560.0))
-        .p_2p5()
-        .flex_col()
-        .gap_1()
-        .rounded(move || theme().radius)
-        .bg(move || theme().popover)
-        .border_1()
-        .border_color(move || theme().border)
-        .shadow_lg()
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                help.signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                    .map(|sig| SharedString::from(sig.label.clone()))
-                    .unwrap_or_default()
-            })
-            .text_size(px(12.0))
-            .line_height(LineHeight::Normal)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || theme().popover_foreground),
-        )
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                let Some(sig) = help
-                    .signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                else {
-                    return SharedString::from("");
-                };
-                let active = sig
-                    .parameters
-                    .get(help.active_parameter as usize)
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                let doc = sig.documentation.clone().unwrap_or_default();
-                format!(
-                    "{}: {active}  {doc}",
-                    nsh_core::t!("panels.signature_active")
-                )
-                .into()
-            })
-            .text_size(px(11.5))
-            .line_height(LineHeight::Normal)
-            .text_color(move || theme().muted_foreground),
-        )
 }
 
 fn split_editor_view() -> impl IntoElement {
