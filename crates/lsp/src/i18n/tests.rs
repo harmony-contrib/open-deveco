@@ -220,6 +220,40 @@ fn incremental_changes_recompute_only_affected_keys_and_refresh_columns() {
 }
 
 #[test]
+fn generated_scope_includes_resource_changes_and_reports_only_touched_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lsp = LspManager::in_process();
+    lsp.generate_lint_config(root).unwrap();
+    let base = r#"{"string":[
+    {"name":"one","value":"%d"},
+    {"name":"two","value":"%d"}
+    ]}"#;
+    file(root, "base", "string.json", base);
+    let source = base.replace("%d", "%s");
+    let path = file(root, "zh_CN", "string.json", &source);
+    let report = lsp.lint_workspace(root).unwrap();
+    assert_eq!(
+        report.iter().filter(|d| d.file == path).count(),
+        2,
+        "{report:?}"
+    );
+    let change = open_deveco_core::LintChange {
+        relative_path: path.strip_prefix(root).unwrap().to_owned(),
+        source,
+        lines: std::iter::once(2..3).collect(),
+    };
+    let rows = lsp.lint_changes(root, &[change]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].line, 3);
+    assert_eq!(rows[0].file, path);
+    assert_eq!(
+        rows[0].code.as_deref(),
+        Some("@i18n/inconsistent-formatting-arguments")
+    );
+}
+
+#[test]
 fn absent_element_file_uses_its_own_kind_and_keeps_the_source_value() {
     let dir = fixture();
     let data = r#"{"string":[{"name":"title","value":"Map","comment":"Navigation"}]}"#;

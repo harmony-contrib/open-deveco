@@ -66,13 +66,37 @@ pub(super) fn general() -> impl IntoElement {
                 .child(indented(check!("activate", activate_output)))
         }))
         .child(section("run_config.build_settings"))
+        .child(row(
+            "hvigor.backend",
+            view().flex_row().flex_wrap().gap_1().children(
+                [
+                    (None, nsh_core::t!("hvigor.default")),
+                    (
+                        Some(open_deveco_core::BuildBackend::Arkdown),
+                        "Arkdown".into(),
+                    ),
+                    (
+                        Some(open_deveco_core::BuildBackend::Hvigor),
+                        "Hvigor".into(),
+                    ),
+                ]
+                .map(|(backend, label)| {
+                    crate::controls::scope_chip(
+                        label,
+                        move || profiles::draft().config.build_backend == backend,
+                        move || profiles::update(|d| d.config.build_backend = backend),
+                    )
+                    .into_element()
+                }),
+            ),
+        ))
         .child(row("run_config.output", artifact_picker()))
         .child(picker("run_config.mode", Field::Mode))
         .child(row(
             "run_config.build_flags",
             text_field()
                 .w_full()
-                .placeholder("--arkts-version 1.1")
+                .placeholder(tr_string("hvigor.flags_hint"))
                 .value(|| profiles::draft().build_flags)
                 .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
         ))
@@ -81,6 +105,13 @@ pub(super) fn general() -> impl IntoElement {
             || indented(check!("sign", sign)),
         ))
         .child(hint("run_config.sign_hint"))
+        .child(when(
+            || {
+                profiles::draft().config.target == BuildTarget::Hap
+                    && profiles::draft().config.build_mode == open_deveco_core::BuildMode::Debug
+            },
+            || indented(check!("auto_apply", auto_apply)),
+        ))
 }
 
 fn deploy_options() -> impl IntoElement {

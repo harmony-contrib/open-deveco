@@ -16,37 +16,9 @@ pub(crate) fn editor_info(
     let repo = Repository(&root);
     repo.check_path(path)?;
     let head = repo.head()?;
-    let blob = if head.is_empty() {
-        None
-    } else {
-        let entries = repo.git(&["ls-tree", "-z", &head, "--", path])?;
-        entries
-            .split_once('\t')
-            .and_then(|(meta, _)| {
-                meta.strip_prefix("100644 blob ")
-                    .or_else(|| meta.strip_prefix("100755 blob "))
-            })
-            .map(str::to_owned)
-    };
-    let original = match &blob {
-        Some(id) => repo.git(&["cat-file", "blob", id])?,
-        None => String::new(),
-    };
-    if original.contains('\0') {
-        return Err(invalid("Cannot compare binary content"));
-    }
-    let input = InternedInput::new(original.as_str(), buffer);
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
-    let changes = diff
-        .hunks()
-        .map(|h| GitLineChange {
-            start: h.after.start,
-            removed: h.before.end - h.before.start,
-            added: h.after.end - h.after.start,
-        })
-        .collect();
-    let annotations = if annotate && blob.is_some() && !buffer.is_empty() {
+    let (original, tracked) = head_source(&repo, &head, path)?;
+    let changes = line_changes(&original, buffer);
+    let annotations = if annotate && tracked && !buffer.is_empty() {
         let data = repo.with_input(
             &[
                 "blame",
@@ -67,6 +39,108 @@ pub(crate) fn editor_info(
         changes,
         annotations,
     })
+}
+
+fn head_source(repo: &Repository<'_>, head: &str, path: &str) -> CoreResult<(String, bool)> {
+    let blob = if head.is_empty() {
+        None
+    } else {
+        let entries = repo.git(&["ls-tree", "-z", head, "--", path])?;
+        entries
+            .split_once('\t')
+            .and_then(|(meta, _)| {
+                meta.strip_prefix("100644 blob ")
+                    .or_else(|| meta.strip_prefix("100755 blob "))
+            })
+            .map(str::to_owned)
+    };
+    let original = match &blob {
+        Some(id) => repo.git(&["cat-file", "blob", id])?,
+        None => String::new(),
+    };
+    if original.contains('\0') {
+        return Err(invalid("Cannot compare binary content"));
+    }
+    Ok((original, blob.is_some()))
+}
+
+fn line_changes(original: &str, buffer: &str) -> Vec<GitLineChange> {
+    let input = InternedInput::new(original, buffer);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    diff.hunks()
+        .map(|h| GitLineChange {
+            start: h.after.start,
+            removed: h.before.end - h.before.start,
+            added: h.after.end - h.after.start,
+        })
+        .collect()
+}
+
+pub(crate) fn lint_changes(workspace: &Path) -> CoreResult<Vec<open_deveco_core::LintChange>> {
+    use open_deveco_core::{LanguageId, LintChange};
+    let root = repository_root(workspace)?;
+    let repo = Repository(&root);
+    let head = repo.head()?;
+    // An index entry and a worktree entry can describe the same destination.
+    // Preserve the original HEAD name for a staged rename followed by edits.
+    let mut paths = std::collections::BTreeMap::new();
+    for change in repo.status()? {
+        paths.entry(change.path).or_insert(change.previous);
+    }
+    let mut files = Vec::new();
+    for (path, previous) in paths {
+        let relative = Path::new(&path);
+        let element = matches!(
+            relative.extension().and_then(|e| e.to_str()),
+            Some("json" | "json5")
+        ) && relative.parent().is_some_and(|p| p.ends_with("element"))
+            && relative
+                .ancestors()
+                .nth(3)
+                .is_some_and(|p| p.ends_with("resources"));
+        if !element
+            && !matches!(
+                LanguageId::builtin(relative),
+                Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
+            )
+            && relative
+                .file_name()
+                .is_none_or(|name| name != "module.json5")
+        {
+            continue;
+        }
+        let full = root.join(relative);
+        repo.check_path(&path)?;
+        if !full.try_exists().map_err(|e| invalid(&e.to_string()))? {
+            continue;
+        }
+        let meta = full.metadata().map_err(|e| invalid(&e.to_string()))?;
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > MAX_BYTES as u64 {
+            return Err(invalid(&format!(
+                "Git inspection file exceeds 1 MiB: {path}"
+            )));
+        }
+        let source =
+            std::fs::read_to_string(&full).map_err(|e| invalid(&format!("{path}: {e}")))?;
+        let (before, _) = head_source(&repo, &head, previous.as_deref().unwrap_or(&path))?;
+        let lines: Vec<_> = line_changes(&before, &source)
+            .into_iter()
+            .filter(|h| h.added > 0)
+            .map(|h| h.start..h.start + h.added)
+            .collect();
+        if !lines.is_empty() {
+            files.push(LintChange {
+                relative_path: relative.into(),
+                source,
+                lines,
+            });
+        }
+    }
+    Ok(files)
 }
 
 // Only split ordinary text modifications. A partial add/delete, mode change,

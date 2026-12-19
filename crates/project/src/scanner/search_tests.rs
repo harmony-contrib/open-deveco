@@ -221,6 +221,146 @@ fn symlinks_do_not_escape_search_or_resource_writes() {
 }
 
 #[test]
+fn resource_table_lists_qualifiers_and_delete_removes_entry() {
+    let (_dir, p, root) = fixture();
+    let directory = root.join("entry/src/main/resources");
+    for (q, value) in [("zh_CN", "你好"), ("en_US", "Hello")] {
+        let edit = ResourceEdit {
+            directory: directory.clone(),
+            qualifier: q.into(),
+            kind: "string".into(),
+            name: "greeting".into(),
+            expected: None,
+            value: value.into(),
+        };
+        p.upsert_resource(&root, &edit).unwrap();
+    }
+    let warning = ResourceEdit {
+        directory: directory.clone(),
+        qualifier: "base".into(),
+        kind: "string".into(),
+        name: "greeting".into(),
+        expected: None,
+        value: "Hi".into(),
+    };
+    p.upsert_resource(&root, &warning).unwrap();
+    let table = p.resource_table(&root, &directory, "string").unwrap();
+    assert_eq!(table.qualifiers.first().map(String::as_str), Some("base"));
+    assert!(table.qualifiers.contains(&"zh_CN".into()));
+    assert!(table.qualifiers.contains(&"en_US".into()));
+    let row = table.rows.iter().find(|r| r.name == "greeting").unwrap();
+    let cell = |q: &str| {
+        row.cells
+            .iter()
+            .find(|c| c.qualifier == q)
+            .and_then(|c| c.value.clone())
+    };
+    assert_eq!(cell("base").as_deref(), Some("Hi"));
+    assert_eq!(cell("zh_CN").as_deref(), Some("你好"));
+    assert_eq!(cell("en_US").as_deref(), Some("Hello"));
+
+    let delete = open_deveco_core::ResourceDelete {
+        directory: directory.clone(),
+        qualifier: "en_US".into(),
+        kind: "string".into(),
+        name: "greeting".into(),
+        expected: Some("wrong".into()),
+    };
+    assert!(p.delete_resource(&root, &delete).is_err());
+    let mut delete = delete;
+    delete.expected = Some("Hello".into());
+    let removed = p.delete_resource(&root, &delete).unwrap();
+    assert_eq!(removed, directory.join("en_US/element/string.json"));
+    let table = p.resource_table(&root, &directory, "string").unwrap();
+    let row = table.rows.iter().find(|r| r.name == "greeting").unwrap();
+    assert_eq!(
+        row.cells
+            .iter()
+            .find(|c| c.qualifier == "en_US")
+            .and_then(|c| c.value.clone()),
+        None
+    );
+    assert!(p.delete_resource(&root, &delete).is_err());
+}
+
+#[test]
+fn media_preview_reads_raster_and_svg_dimensions() {
+    let (_dir, p, root) = fixture();
+    let media = root.join("entry/src/main/resources/base/media");
+    fs::create_dir_all(&media).unwrap();
+    let png = media.join("banner.png");
+    image::RgbaImage::from_pixel(6, 4, image::Rgba([255, 0, 0, 255]))
+        .save(&png)
+        .unwrap();
+    let preview = p.read_media_preview(&root, &png).unwrap();
+    assert_eq!(preview.kind, open_deveco_core::MediaKind::Raster);
+    assert_eq!((preview.width, preview.height), (6, 4));
+    assert_eq!(preview.rgba.as_ref().unwrap().len(), 6 * 4 * 4);
+    assert_eq!(&preview.rgba.as_ref().unwrap()[0..4], &[255, 0, 0, 255]);
+    assert!(preview.byte_len > 0);
+
+    let svg = media.join("logo.svg");
+    fs::write(
+        &svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="48" height="24" fill="#123456"/></svg>"##,
+    )
+    .unwrap();
+    let preview = p.read_media_preview(&root, &svg).unwrap();
+    assert_eq!(preview.kind, open_deveco_core::MediaKind::Svg);
+    assert_eq!((preview.width, preview.height), (48, 24));
+    assert!(preview.svg.unwrap().contains("<svg"));
+    // Files outside the workspace are rejected.
+    let outside = (_dir.path()).join("outside.png");
+    image::RgbaImage::new(2, 2).save(&outside).unwrap();
+    assert!(p.read_media_preview(&root, &outside).is_err());
+}
+
+#[test]
+fn layered_icon_writes_assets_and_manifest() {
+    let (_dir, p, root) = fixture();
+    let media = root.join("entry/src/main/resources/base/media");
+    fs::create_dir_all(&media).unwrap();
+    let foreground = root.join("fg.svg");
+    fs::write(
+        &foreground,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="28" fill="#ff0000"/></svg>"##,
+    )
+    .unwrap();
+    let request = open_deveco_core::LayeredIconRequest {
+        media_dir: media.clone(),
+        name: "app_icon_layered_image".into(),
+        foreground: foreground.clone(),
+        background: None,
+        background_color: Some("#00AAFF".into()),
+    };
+    let result = p.create_layered_icon(&root, &request).unwrap();
+    assert_eq!(
+        result.config_path,
+        media.join("app_icon_layered_image.json")
+    );
+    let config = fs::read_to_string(&result.config_path).unwrap();
+    assert!(config.contains("app_icon_foreground"));
+    assert!(config.contains("app_icon_background"));
+    assert!(media.join("app_icon_foreground.png").is_file());
+    assert!(media.join("app_icon_background.png").is_file());
+    for path in &result.files {
+        assert!(path.is_file(), "missing {}", path.display());
+    }
+    // The foreground raster is square and readable, proving SVG rasterization.
+    let fg = image::open(media.join("app_icon_foreground.png")).unwrap();
+    assert_eq!(fg.width(), fg.height());
+    // Invalid colors are rejected before writing files.
+    let bad = open_deveco_core::LayeredIconRequest {
+        media_dir: media.clone(),
+        name: "bad".into(),
+        foreground: foreground.clone(),
+        background: None,
+        background_color: Some("nope".into()),
+    };
+    assert!(p.create_layered_icon(&root, &bad).is_err());
+}
+
+#[test]
 fn missing_translation_file_respects_module_boundaries_and_preserves_existing_data() {
     let (_dir, p, root) = fixture();
     let locale = root.join("entry/src/main/resources/en_US");
@@ -235,7 +375,16 @@ fn missing_translation_file_respects_module_boundaries_and_preserves_existing_da
         p.create_translation_file(&root, &root.join("element/string.json"), source)
             .is_err()
     );
-    p.create_translation_file(&root, &path, source).unwrap();
+    let workspace = open_deveco_core::path::canonicalize_clean(&root).unwrap();
+    let target = workspace.join("entry/src/main/resources/en_US/element/string.json");
+    let traversal = workspace.join("entry/src/main/resources/base/../en_US/element/string.json");
+    assert!(
+        p.create_translation_file(&workspace, &traversal, source)
+            .is_err()
+    );
+    assert!(!path.exists());
+    p.create_translation_file(&workspace, &target, source)
+        .unwrap();
     assert!(
         p.create_translation_file(&root, &path, &source.replace("title", "other"))
             .is_err()

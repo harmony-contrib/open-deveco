@@ -52,7 +52,7 @@ impl LocalLog {
     }
 }
 
-fn load(path: &Path) -> CoreResult<String> {
+pub(super) fn load(path: &Path) -> CoreResult<String> {
     if path.metadata().map_err(failure)?.len() > 32 * 1024 * 1024 {
         return Err(invalid("Test report exceeds 32 MiB"));
     }

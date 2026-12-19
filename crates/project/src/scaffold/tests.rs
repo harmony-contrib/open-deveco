@@ -389,3 +389,212 @@ fn hml_widgets_require_dynamic_mode_and_create_assets() {
         assert!(folder.join(path).is_file());
     }
 }
+
+fn stage_fixture() -> tempfile::TempDir {
+    let tmp = fixture();
+    add_module(tmp.path(), &config("entry", ModuleTemplate::EmptyAbility)).unwrap();
+    tmp
+}
+
+#[test]
+fn worker_registration_preserves_build_options_and_is_atomic() {
+    use open_deveco_core::NewWorkerConfig;
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let module = open_deveco_core::path::normalize_workspace_path(root).join("modules/entry");
+    let profile = module.join("build-profile.json5");
+    fs::write(&profile,"{ // keep\n apiType:'stageMode',buildOption:{sourceOption:{workers:['./old.ets'],extra:true}}}").unwrap();
+    let worker = |name: &str| {
+        add_worker(
+            root,
+            &NewWorkerConfig {
+                module: "entry".into(),
+                name: name.into(),
+            },
+        )
+    };
+    let result = worker("worker").unwrap();
+    assert_eq!(result.file, module.join("src/main/ets/workers/worker.ets"));
+    assert!(
+        fs::read_to_string(&result.file)
+            .unwrap()
+            .contains("ThreadWorkerGlobalScope")
+    );
+    let source = read(profile.clone())["buildOption"]["sourceOption"].clone();
+    assert_eq!(
+        source,
+        json!({"workers":["./old.ets","./src/main/ets/workers/worker.ets"],"extra":true})
+    );
+    assert!(fs::read_to_string(&profile).unwrap().contains("// keep"));
+    for invalid in [
+        "worker",
+        "WORKER",
+        "../bad",
+        "1task",
+        "12345678901234567890123456789012",
+        "",
+    ] {
+        assert!(worker(invalid).is_err());
+    }
+    fs::remove_file(&result.file).unwrap();
+    assert!(worker("worker").is_err());
+    fs::write(&profile, "{buildOption:{sourceOption:null}}").unwrap();
+    assert!(worker("worker").is_err());
+    assert!(!result.file.exists());
+}
+
+#[test]
+fn startup_and_intents_keep_existing_registrations_and_reject_invalid_bindings() {
+    use open_deveco_core::{InsightIntentMode, NewInsightIntentConfig, NewStartupTaskConfig};
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let main = root.join("modules/entry/src/main");
+    let profiles = main.join("resources/base/profile");
+    let startup = |name: &str| {
+        add_startup_task(
+            root,
+            &NewStartupTaskConfig {
+                module: "entry".into(),
+                name: name.into(),
+                wait_on_main_thread: false,
+                exclude_from_auto_start: true,
+            },
+        )
+    };
+    startup("LoadData").unwrap();
+    startup("LoadTheme").unwrap();
+    assert!(startup("LoadData").is_err());
+    let manifest = read(main.join("module.json5"));
+    assert_eq!(manifest["module"]["appStartup"], "$profile:startup_config");
+    let profile = read(profiles.join("startup_config.json"));
+    assert!(
+        main.join(profile["configEntry"].as_str().unwrap())
+            .is_file()
+    );
+    assert_eq!(profile["startupTasks"][0]["excludeFromAutoStart"], true);
+    assert_eq!(profile["startupTasks"][1]["name"], "LoadTheme");
+    let mut intent = NewInsightIntentConfig {
+        module: "entry".into(),
+        name: "ReadData".into(),
+        version: "1.0.0".into(),
+        domain: "app".into(),
+        ability: "Missing".into(),
+        mode: InsightIntentMode::Foreground,
+        input_params: vec![json!({"name":"title","type":"string"})],
+        output_params: vec![],
+    };
+    assert!(add_insight_intent(root, &intent).is_err());
+    assert_eq!(read(main.join("module.json5")), manifest);
+    intent.ability = "DemoAbility".into();
+    let result = add_insight_intent(root, &intent).unwrap();
+    assert!(result.file.ends_with("ReadData/IntentExecutorImpl.ets"));
+    assert!(
+        fs::read_to_string(&result.file)
+            .unwrap()
+            .contains("window.WindowStage")
+    );
+    assert!(add_insight_intent(root, &intent).is_err());
+    intent.name = "SyncData".into();
+    intent.mode = InsightIntentMode::Background;
+    add_insight_intent(root, &intent).unwrap();
+    let profile = read(profiles.join("insight_intent.json"));
+    assert_eq!(
+        profile["insightIntents"][0]["inputParams"][0]["name"],
+        "title"
+    );
+    assert_eq!(
+        profile["insightIntents"][1]["uiAbility"]["executeMode"][0],
+        "background"
+    );
+    let manifest = read(main.join("module.json5"));
+    let refs = manifest["module"]["metadata"].as_array().unwrap();
+    assert_eq!(
+        refs.iter()
+            .filter(|m| m["resource"] == "$profile:insight_intent")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn extension_matrix_registers_sources_and_binds_ui_intents() {
+    use open_deveco_core::{
+        ExtensionAbilityTemplateKind as Extension, InsightIntentMode, NewInsightIntentConfig,
+    };
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let main = root.join("modules/entry/src/main");
+    for kind in Extension::ALL {
+        let template = NewAbilityConfig {
+            module: "entry".into(),
+            kind: AbilityKind::Extension(kind),
+            name: format!("My{}", kind.class_name()),
+            directory: "extensions".into(),
+            exported: false,
+        };
+        let result = add_ability(root, &template).unwrap();
+        let source = fs::read_to_string(&result.file).unwrap();
+        assert!(source.contains(&format!("extends {}", kind.class_name())));
+        assert!(add_ability(root, &template).is_err());
+    }
+    let manifest = read(main.join("module.json5"));
+    let entries = manifest["module"]["extensionAbilities"].as_array().unwrap();
+    assert_eq!(entries.len(), Extension::ALL.len());
+    assert!(
+        entries
+            .iter()
+            .all(|e| main.join(e["srcEntry"].as_str().unwrap()).is_file())
+    );
+    let backup = entries.iter().find(|e| e["type"] == "backup").unwrap();
+    assert_eq!(backup["metadata"][0]["resource"], "$profile:backup_config");
+    assert_eq!(
+        read(main.join("resources/base/profile/backup_config.json"))["allowToBackupRestore"],
+        true
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["type"] == "dataShare" && e["uri"].is_string())
+    );
+    let intent = NewInsightIntentConfig {
+        module: "entry".into(),
+        name: "ShowData".into(),
+        domain: "app".into(),
+        version: "1.0.0".into(),
+        ability: "MyUIExtensionAbility".into(),
+        mode: InsightIntentMode::UiExtension,
+        input_params: vec![],
+        output_params: vec![],
+    };
+    add_insight_intent(root, &intent).unwrap();
+    let profile = read(main.join("resources/base/profile/insight_intent.json"));
+    assert_eq!(
+        profile["insightIntents"][0]["uiExtension"]["ability"],
+        "MyUIExtensionAbility"
+    );
+}
+
+#[test]
+fn arkui_x_discovery_accepts_config_or_bridge_without_changing_modules() {
+    let tmp = stage_fixture();
+    let root = tmp.path();
+    let original = scanner::detect_project(root).unwrap();
+    assert!(original.arkui_x.is_none());
+    fs::write(root.join("arkui-x-config.json5"), "{}").unwrap();
+    assert!(
+        scanner::detect_project(root)
+            .unwrap()
+            .arkui_x
+            .unwrap()
+            .config
+            .is_some()
+    );
+    let bridge = original.root.join(".arkui-x");
+    fs::create_dir_all(bridge.join("android")).unwrap();
+    fs::create_dir_all(bridge.join("ios")).unwrap();
+    let project = scanner::detect_project(root).unwrap();
+    let cross = project.arkui_x.unwrap();
+    assert_eq!(cross.android, Some(bridge.join("android")));
+    assert_eq!(cross.ios, Some(bridge.join("ios")));
+    assert_eq!(project.modules, original.modules);
+}

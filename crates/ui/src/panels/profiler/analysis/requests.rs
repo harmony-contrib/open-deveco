@@ -50,7 +50,7 @@ impl Session {
 }
 
 fn session() -> Signal<Session> {
-    global::<Session>()
+    crate::projects::local::<Session>()
 }
 fn target() -> (String, String) {
     let bundle = state().with(|s| s.bundle.trim().to_owned());

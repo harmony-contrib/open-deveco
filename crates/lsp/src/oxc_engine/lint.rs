@@ -11,6 +11,9 @@ use oxc_span::{GetSpan, Span};
 
 use super::policy::{Policy, Rule};
 
+mod arkui;
+mod native;
+
 pub(crate) struct Fix {
     pub title: &'static str,
     pub edit: TextEdit,
@@ -55,13 +58,6 @@ pub(crate) fn inspect_with_rtl(
     syntax: bool,
     rtl: bool,
 ) -> Inspection {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, content, super::source_type(path, language))
-        .with_options(ParseOptions {
-            parse_regular_expression: true,
-            ..Default::default()
-        })
-        .parse();
     let mut check = Checker {
         path,
         text: content,
@@ -73,6 +69,24 @@ pub(crate) fn inspect_with_rtl(
             .collect(),
         out: Inspection::default(),
     };
+    if matches!(language, LanguageId::Cpp | LanguageId::Json5) {
+        if policy.accepts(path) {
+            if language == LanguageId::Cpp {
+                check.native()
+            } else {
+                check.abilities()
+            }
+        }
+        check.out.diagnostics.sort_by_key(|d| (d.line, d.column));
+        return check.out;
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, content, super::source_type(path, language))
+        .with_options(ParseOptions {
+            parse_regular_expression: true,
+            ..Default::default()
+        })
+        .parse();
     if syntax {
         for err in &parsed.diagnostics {
             let offset = err.labels.first().map_or(0, |l| l.offset());
@@ -111,6 +125,46 @@ pub(crate) fn inspect_with_rtl(
 }
 
 impl Checker<'_> {
+    fn abilities(&mut self) {
+        use crate::json5_validator::locate::{Segment, scan_objects};
+        if self.policy.rule(Rule::Ability).is_none()
+            || self.path.file_name().is_none_or(|f| f != "module.json5")
+        {
+            return;
+        }
+        let Ok(config) = json5::from_str::<serde_json::Value>(self.text) else {
+            return;
+        };
+        for property in scan_objects(self.text) {
+            let [
+                Segment::Key(module),
+                Segment::Key(group),
+                Segment::Index(index),
+                Segment::Key(key),
+            ] = property.path.as_slice()
+            else {
+                continue;
+            };
+            if module != "module"
+                || !matches!(group.as_str(), "abilities" | "extensionAbilities")
+                || key != "exported"
+            {
+                continue;
+            }
+            let entry = &config["module"][group][*index];
+            if entry["exported"] == true
+                && !entry["permissions"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                })
+            {
+                let range = property.key.unwrap_or(property.value);
+                self.emit(Rule::Ability, Span::new(range.start as u32,range.end as u32),
+                    "Review the exported ability. Declare permissions or verify callers if access should be restricted.",None);
+            }
+        }
+    }
+
     fn position(&self, offset: u32) -> (TextPosition, u32) {
         let offset = self
             .text
@@ -175,7 +229,15 @@ impl Checker<'_> {
                 );
             }
         }
+        let components = if self.ark {
+            arkui::Components::collect(sem)
+        } else {
+            arkui::Components::default()
+        };
         for node in sem.nodes().iter() {
+            if self.ark {
+                self.check_ui(sem, node.kind(), &components);
+            }
             match node.kind() {
                 AstKind::VariableDeclaration(decl) => self.declaration(sem, decl),
                 AstKind::TSAnyKeyword(it) if self.ark || self.policy.configured => self.emit(
@@ -377,6 +439,46 @@ impl Checker<'_> {
                 Rule::SyncInBuild,
                 callee.span(),
                 "Avoid synchronous I/O while building the UI.",
+                None,
+            );
+        }
+        if callee.is_specific_member_access("Math", "random")
+            && let Expression::StaticMemberExpression(member) = callee
+            && member.object.is_global_reference(sem.scoping())
+            && sem
+                .nodes()
+                .ancestor_kinds(it.node_id.get())
+                .take_while(|kind| {
+                    !matches!(
+                        kind,
+                        AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
+                    )
+                })
+                .any(|kind| match kind {
+                    AstKind::VariableDeclarator(d) => {
+                        d.id.get_binding_identifier()
+                            .is_some_and(|id| arkui::random_key(id.name.as_str()))
+                    }
+                    AstKind::ObjectProperty(p) => p
+                        .key
+                        .static_name()
+                        .and_then(|k| k.into_cow_str())
+                        .is_some_and(|k| arkui::random_key(&k)),
+                    AstKind::AssignmentExpression(a) => arkui::random_key(
+                        a.left
+                            .span()
+                            .source_text(self.text)
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or_default(),
+                    ),
+                    _ => false,
+                })
+        {
+            self.emit(
+                Rule::Random,
+                callee.span(),
+                "Use a secure random source for a token, nonce or credential.",
                 None,
             );
         }

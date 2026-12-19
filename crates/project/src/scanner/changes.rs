@@ -123,3 +123,60 @@ pub(super) fn commit(
     }
     Ok(())
 }
+
+/// Binary-safe staged commit for generated media assets (no text history).
+pub(super) struct BinaryChange {
+    pub path: PathBuf,
+    pub original: Option<Vec<u8>>,
+    pub next: Vec<u8>,
+}
+
+pub(super) fn commit_bytes(root: &Path, changes: &[BinaryChange]) -> CoreResult<()> {
+    let mut staged = Vec::new();
+    for BinaryChange {
+        path,
+        original,
+        next,
+    } in changes
+    {
+        if !path.starts_with(root)
+            || path
+                .parent()
+                .is_none_or(|p| p.canonicalize().as_deref().ok() != Some(p))
+            || path.is_symlink()
+        {
+            return Err(invalid("Invalid workspace path"));
+        }
+        let matches = match original {
+            None => {
+                matches!(path.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+            }
+            Some(old) => {
+                let meta = path.symlink_metadata().map_err(io)?;
+                meta.is_file()
+                    && !meta.permissions().readonly()
+                    && fs::read(path).map_err(io)? == *old
+            }
+        };
+        if !matches {
+            return Err(invalid(format!(
+                "File changed or not writable: {}",
+                path.display()
+            )));
+        }
+        let mut temp =
+            NamedTempFile::new_in(path.parent().ok_or_else(|| invalid("Missing parent"))?)
+                .map_err(io)?;
+        temp.write_all(next).map_err(io)?;
+        temp.as_file().sync_all().map_err(io)?;
+        staged.push(temp.into_temp_path());
+    }
+    for (BinaryChange { path, original, .. }, temp) in changes.iter().zip(staged) {
+        if original.is_some() {
+            temp.persist(path).map_err(io)?;
+        } else {
+            temp.persist_noclobber(path).map_err(io)?;
+        }
+    }
+    Ok(())
+}

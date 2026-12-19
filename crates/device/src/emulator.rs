@@ -1,7 +1,10 @@
 //! Local emulator inventory and lifecycle. Only instances we launch have an owned child.
+mod controls;
 mod images;
 mod providers;
+mod qmp;
 mod runtime;
+mod snapshots;
 
 use std::collections::HashMap;
 use std::fs;
@@ -41,8 +44,12 @@ impl Default for Manager {
     fn default() -> Self {
         let root = std::env::var_os("OPEN_DEVECO_EMULATOR_HOME")
             .map(PathBuf::from)
-            .or_else(|| dirs::data_local_dir().map(|p| p.join("open-deveco/emulator")))
-            .unwrap_or_default();
+            .filter(|p| p.is_absolute() && std::env::var_os("OPEN_DEVECO_HOME").is_none())
+            .unwrap_or_else(|| {
+                open_deveco_core::AppPaths::discover()
+                    .data_dir
+                    .join("emulator")
+            });
         Self::new(root)
     }
 }
@@ -312,6 +319,18 @@ fn instance(id: String, spec: EmulatorSpec) -> EmulatorInstance {
 }
 
 impl EmulatorService for Manager {
+    fn capabilities(&self, id: &str) -> CoreResult<open_deveco_core::EmulatorCapabilities> {
+        self.controls(id, controls::Session::probe)
+    }
+    fn control(&self, id: &str, command: open_deveco_core::EmulatorControl) -> CoreResult<()> {
+        self.controls(id, |session, spec| session.execute(spec, command))
+    }
+    fn display_size(&self, id: &str) -> CoreResult<Option<(u32, u32)>> {
+        self.controls(id, |session, _| session.display_size())
+    }
+    fn playback(&self, id: &str) -> open_deveco_core::GpxPlayback {
+        self.playback_progress(id)
+    }
     fn inventory(&self) -> EmulatorInventory {
         lock(&self.state).clone()
     }

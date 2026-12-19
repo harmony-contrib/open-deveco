@@ -154,3 +154,43 @@ printf 'demo::render\n/old/src/lib.rs:9:3\n'
     assert_eq!((f.line, f.column, f.in_project), (Some(9), Some(3), true));
     assert!(!report.frames[1].in_project);
 }
+
+#[test]
+fn cloud_fault_matches_source_only_in_the_selected_release_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    file(&root, "src/Index.ets", "code");
+    let archive = "build/releases/batch/default/entry";
+    file(
+        &root,
+        &format!("{archive}/sourceMaps.map"),
+        r#"{"version":3,"file":"api.js","names":[],"sources":["src/Index.ets"],"mappings":"AAAA"}"#,
+    );
+    let fault = open_deveco_core::cloud::Fault {
+        kind: "Crash".into(),
+        timestamp: "2026-01-02".into(),
+        stack: "Stacktrace:\n at api.js:1:1".into(),
+        ..Default::default()
+    };
+    let report = cloud(
+        &fault,
+        &root,
+        Some(&root.join(archive)),
+        &Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(report.summary.timestamp, fault.timestamp);
+    assert!(report.frames[0].in_project);
+    assert_eq!(report.frames[0].file, Some(root.join("src/Index.ets")));
+    assert!(
+        cloud(
+            &fault,
+            &root,
+            Some(&root),
+            &Default::default(),
+            Default::default()
+        )
+        .is_err()
+    );
+}

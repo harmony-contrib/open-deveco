@@ -37,6 +37,23 @@ struct Style {
     semi: Option<bool>,
 }
 
+pub(crate) const DEFAULT_CONFIG: &str = r#"{
+  "files": ["**/*.{ets,ts,mts,cts,tsx,js,jsx,mjs,cjs,c,cc,cpp,cxx,h,hh,hpp,hxx,inl}", "**/module.json5", "**/resources/*/element/*.{json,json5}"],
+  "ignore": ["**/build/**", "**/oh_modules/**", "**/node_modules/**"],
+  "ruleSet": [
+    "plugin:@arkts/recommended",
+    "plugin:@correctness/recommended",
+    "plugin:@performance/recommended",
+    "plugin:@cross-device-app-dev/recommended",
+    "plugin:@security/recommended",
+    "plugin:@hw-stylistic/recommended",
+    "plugin:@cppaudit/recommended",
+    "plugin:@i18n/recommended"
+  ],
+  "rules": {}
+}
+"#;
+
 fn invalid(message: impl std::fmt::Display) -> CoreError {
     CoreError::InvalidInput(format!("code-linter.json5: {message}"))
 }
@@ -80,6 +97,10 @@ pub(super) enum Group {
     Strict,
     Performance,
     Security,
+    Correctness,
+    CrossDevice,
+    Stylistic,
+    Native,
     I18n,
 }
 
@@ -143,6 +164,19 @@ rules! {
     Crypto, Security, Error, "@security/no-weak-crypto" | "@security/no-insecure-crypto";
     NewFunction, Security, Error, "@security/no-new-func" | "no-new-func";
     ImpliedEval, Security, Error, "@security/no-implied-eval" | "@typescript-eslint/no-implied-eval";
+    StateWrite, Correctness, Error, "@correctness/no-state-write-in-build";
+    DeepWrite, Correctness, Warning, "@correctness/observe-nested-state";
+    ReuseHook, Correctness, Warning, "@correctness/reusable-lifecycle";
+    ReuseItem, Performance, Warning, "@performance/reuse-list-item";
+    LayoutDepth, Performance, Warning, "@performance/avoid-deep-layout";
+    FixedSize, CrossDevice, Warning, "@cross-device-app-dev/no-fixed-screen-size";
+    WebFiles, Security, Error, "@security/restrict-web-file-access";
+    Random, Security, Warning, "@security/no-insecure-random";
+    Ability, Security, Warning, "@security/check-exported-ability";
+    ComponentName, Stylistic, Information, "@hw-stylistic/component-name";
+    Scope, Native, Error, "@cppaudit/close-handle-scope";
+    Environment, Native, Warning, "@cppaudit/no-shared-env";
+    Status, Native, Warning, "@cppaudit/check-napi-status";
     Eval, Security, Error, "@security/no-eval" | "no-eval";
 }
 
@@ -197,7 +231,25 @@ impl Default for Policy {
             allowed_terms: Vec::new(),
             files: GlobSet::empty(),
             ignore: GlobSet::empty(),
-            settings: Rule::preset(Group::Recommended).collect(),
+            settings: [
+                Group::Recommended,
+                Group::Correctness,
+                Group::CrossDevice,
+                Group::Stylistic,
+                Group::Native,
+            ]
+            .into_iter()
+            .flat_map(Rule::preset)
+            .chain(
+                Rule::preset(Group::Security).filter(|(rule, _)| {
+                    matches!(rule, Rule::WebFiles | Rule::Random | Rule::Ability)
+                }),
+            )
+            .chain(
+                Rule::preset(Group::Performance)
+                    .filter(|(rule, _)| matches!(rule, Rule::ReuseItem | Rule::LayoutDepth)),
+            )
+            .collect(),
             style: None,
         }
     }
@@ -208,28 +260,41 @@ impl Policy {
         let mut cfg: Config = json5::from_str(text).map_err(invalid)?;
         let mut settings = BTreeMap::new();
         for name in cfg.rule_set.unwrap_or_else(|| vec!["recommended".into()]) {
-            let group = match name.as_str() {
-                "recommended"
-                | "plugin:@typescript-eslint/recommended"
-                | "plugin:@arkts/recommended" => Group::Recommended,
-                "strict"
-                | "plugin:@typescript-eslint/strict"
-                | "plugin:@typescript-eslint/all"
-                | "plugin:@arkts/strict"
-                | "plugin:@arkts/all" => Group::Strict,
-                "performance" | "plugin:@performance/recommended" | "plugin:@performance/all" => {
-                    Group::Performance
+            let (family, preset) = match name.strip_prefix("plugin:@") {
+                None => (name.as_str(), None),
+                Some(plugin) => {
+                    let (family, preset) = plugin.split_once('/').ok_or_else(|| invalid(&name))?;
+                    if preset.is_empty()
+                        || !preset
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                    {
+                        return Err(invalid(format!("unsupported ruleSet {name}")));
+                    }
+                    (family, Some(preset))
                 }
-                "plugin:@i18n/recommended" => {
+            };
+            let group = match (family, preset) {
+                ("recommended", None) => Group::Recommended,
+                ("strict", None) | ("arkts" | "typescript-eslint", Some("all" | "strict")) => {
+                    Group::Strict
+                }
+                ("arkts" | "typescript-eslint", Some(_)) => Group::Recommended,
+                ("i18n", Some("recommended")) => {
                     settings.extend(
                         Rule::preset(Group::I18n).filter(|(rule, _)| *rule != Rule::Hybrid),
                     );
                     continue;
                 }
-                "i18n" | "plugin:@i18n/all" => Group::I18n,
-                "security" | "plugin:@security/recommended" | "plugin:@security/all" => {
-                    Group::Security
-                }
+                ("i18n", None | Some("all")) => Group::I18n,
+                ("performance", _) => Group::Performance,
+                ("security", _) => Group::Security,
+                ("correctness", _) => Group::Correctness,
+                ("cross-device-app-dev", _) => Group::CrossDevice,
+                ("hw-stylistic", _) => Group::Stylistic,
+                ("cppaudit", _) => Group::Native,
+                // Other analyzers consume these presets. Do not run an unrelated fallback.
+                ("compatibility" | "previewer" | "private", Some(_)) => continue,
                 _ => return Err(invalid(format!("unsupported ruleSet {name}"))),
             };
             settings.extend(Rule::preset(group));

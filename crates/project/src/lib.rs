@@ -1,18 +1,27 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
 mod catalog;
+mod cloud;
 mod db;
 mod diagnostics;
 mod git;
+mod kit;
 mod manifest;
+
+pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
+mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod syscap;
+mod syscap_tool;
 mod toolchain;
+mod transfer;
 mod watcher;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
@@ -24,11 +33,16 @@ use open_deveco_core::{
 use db::{ProjectDb, default_db_path};
 use watcher::WorkspaceWatcher;
 
+// Windows have separate watchers and service objects. Invalidate all cached
+// Git options after a successful preferences write. Each manager still reads
+// only its own database, including in hosts with separate profiles.
+static PREFERENCES_REVISION: AtomicUsize = AtomicUsize::new(0);
+
 /// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
-    git_options: std::sync::RwLock<Option<git::Options>>,
+    git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
@@ -60,18 +74,25 @@ impl ProjectManager {
     }
 
     fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
-        let settings = self.git_options.read().unwrap().clone();
-        let options = match settings {
-            Some(v) => v,
-            None => {
-                let mut lock = self.git_options.write().unwrap();
-                if let Some(v) = lock.as_ref() {
-                    v.clone()
-                } else {
-                    let options = git::Options::from(&self.db.load_preferences()?);
-                    *lock = Some(options.clone());
-                    options
-                }
+        let revision = PREFERENCES_REVISION.load(Ordering::Acquire);
+        let current = |(version, _): &&(usize, git::Options)| *version == revision;
+        let cached = self
+            .git_options
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(current)
+            .cloned();
+        let options = if let Some((_, options)) = cached {
+            options
+        } else {
+            let mut lock = self.git_options.write().unwrap();
+            if let Some((_, options)) = lock.as_ref().filter(current) {
+                options.clone()
+            } else {
+                let options = git::Options::from(&self.db.load_preferences()?);
+                *lock = Some((revision, options.clone()));
+                options
             }
         };
         git::scoped(options, f)
@@ -83,8 +104,39 @@ impl ProjectManager {
 }
 
 impl ProjectService for ProjectManager {
+    fn cloud_project(&self) -> Option<&dyn open_deveco_core::cloud::CloudProject> {
+        Some(self)
+    }
+    fn needs_ohpm_migration(&self, root: &Path) -> CoreResult<bool> {
+        transfer::needs_migration(root)
+    }
+    fn review_transfer(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::transfer::ProjectTransfer,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::transfer::TransferReview> {
+        transfer::review(self, root, request, cancel)
+    }
+    fn apply_transfer(
+        &self,
+        root: &Path,
+        review: &open_deveco_core::transfer::TransferReview,
+        choices: &[open_deveco_core::transfer::TransferChoice],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::transfer::TransferReport> {
+        transfer::apply(self, root, review, choices, cancel)
+    }
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
+    }
+
+    fn validate_syscap(
+        &self,
+        request: &open_deveco_core::BuildRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        syscap::preflight(request, cancel)
     }
 
     fn project_directory(&self) -> Option<&Path> {
@@ -98,7 +150,9 @@ impl ProjectService for ProjectManager {
         let io_error =
             |err: std::io::Error| CoreError::Internal(format!("{}: {err}", parent.display()));
         let mut paths = Vec::new();
-        for entry in std::fs::read_dir(parent).map_err(io_error)? {
+        // Keep folder picker entries in the same namespace as detected and recent projects.
+        let directory = open_deveco_core::path::normalize_workspace_path(parent);
+        for entry in std::fs::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             if entry.file_type().map_err(io_error)?.is_dir() {
                 paths.push(entry.path());
@@ -172,6 +226,21 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn prepare_resource(
+        &self,
+        root: &Path,
+        edit: &open_deveco_core::ResourceEdit,
+    ) -> CoreResult<open_deveco_core::source::SourceChange> {
+        scanner::source::resource(root, edit)
+    }
+    fn apply_source_plan(
+        &self,
+        root: &Path,
+        plan: &open_deveco_core::source::SourcePlan,
+        undo: bool,
+    ) -> CoreResult<()> {
+        scanner::source::apply(self, root, plan, undo)
+    }
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
         log::info!(
             "Renaming project file {} -> {}",
@@ -225,6 +294,16 @@ impl ProjectService for ProjectManager {
         scanner::index_resources(workspace_root)
     }
 
+    fn unused_resources(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::UnusedResource>> {
+        scanner::unused::inspect(root)
+    }
+    fn clean_unused_resources(
+        &self,
+        root: &Path,
+        selected: &[open_deveco_core::UnusedResource],
+    ) -> CoreResult<PathBuf> {
+        scanner::unused::clean(self, root, selected)
+    }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
         scanner::extract_outline(file_path, content)
     }
@@ -238,13 +317,13 @@ impl ProjectService for ProjectManager {
     }
 
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-        self.db.load_toolchain_settings()
+        self.db.load_toolchain_settings().map(toolchain::normalize)
     }
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         log::info!("Saving toolchain settings to SQLite");
         self.db
-            .save_toolchain_settings(settings)
+            .save_toolchain_settings(&toolchain::normalize(settings.clone()))
             .inspect_err(|err| {
                 log::error!("Failed to save toolchain settings: {err}");
             })
@@ -267,15 +346,70 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn project_directory_exists(&self, root: &Path) -> bool {
+        root.is_dir()
+    }
+    fn samples(&self, refresh: bool) -> CoreResult<Vec<open_deveco_core::SampleProject>> {
+        samples::catalog(&self.db, refresh)
+    }
+    fn sample_readme(&self, sample: &open_deveco_core::SampleProject) -> CoreResult<String> {
+        samples::readme(sample)
+    }
+    fn clone_sample(
+        &self,
+        sample: &open_deveco_core::SampleProject,
+        parent: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        self.with_git(|| samples::import(sample, parent, cancel))
+    }
+    fn load_welcome(&self) -> CoreResult<open_deveco_core::WelcomeSettings> {
+        self.db
+            .load_setting_pub("ide.welcome")?
+            .map(|v| serde_json::from_str(&v).map_err(|e| CoreError::InvalidInput(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn save_welcome(&self, value: &open_deveco_core::WelcomeSettings) -> CoreResult<()> {
+        self.db.save_setting_pub(
+            "ide.welcome",
+            Some(
+                &serde_json::to_string(value)
+                    .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
+            ),
+        )
+    }
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()
     }
     fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
-        let mut options = self.git_options.write().unwrap();
         self.db.save_preferences(prefs)?;
-        *options = Some(git::Options::from(prefs));
+        PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
         Ok(())
     }
+    fn obfuscation(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read(root, module, file)
+    }
+    fn save_obfuscation(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::Obfuscation,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::save(self, root, draft)
+    }
+    fn release_plan(
+        &self,
+        root: &Path,
+        product: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan(root, product)
+    }
+
     fn project_structure(
         &self,
         root: &Path,
@@ -288,6 +422,43 @@ impl ProjectService for ProjectManager {
         draft: &open_deveco_core::ProjectStructureSnapshot,
     ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
         scanner::structure::save(self, root, draft)
+    }
+    fn preview_presets(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::PreviewPreset>> {
+        let key = format!("preview.profiles.{}", root.display());
+        self.db
+            .load_setting_pub(&key)?
+            .map(|v| {
+                serde_json::from_str(&v)
+                    .map_err(|e| open_deveco_core::CoreError::InvalidInput(e.to_string()))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn save_preview_presets(
+        &self,
+        root: &Path,
+        presets: &[open_deveco_core::PreviewPreset],
+    ) -> CoreResult<()> {
+        let mut ids = std::collections::HashSet::new();
+        if presets.iter().any(|p| {
+            p.id.trim().is_empty()
+                || p.id.len() > 96
+                || !ids.insert(&p.id)
+                || !p.profile.valid()
+                || p.corner_radius
+                    .is_some_and(|r| r > p.profile.width.min(p.profile.height) / 2)
+        }) {
+            return Err(open_deveco_core::CoreError::InvalidInput(
+                "invalid preview profile".into(),
+            ));
+        }
+        let value = serde_json::to_string(presets)
+            .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+        self.db.save_setting_pub(
+            &format!("preview.profiles.{}", root.display()),
+            Some(&value),
+        )
     }
 
     fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
@@ -334,6 +505,19 @@ impl ProjectService for ProjectManager {
         self.db.save_log_level(level.as_str()).inspect_err(|err| {
             log::error!("Failed to save log.level: {err}");
         })
+    }
+
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        toolchain::normalize(settings)
+    }
+
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        version: &SdkInstalledVersion,
+    ) {
+        toolchain::apply_version_paths(tools, root, version);
     }
 
     fn diagnose_environment(
@@ -416,6 +600,26 @@ impl ProjectService for ProjectManager {
         scanner::resolve_resource(workspace_root, resource_expr)
     }
 
+    fn kit_catalog(&self, sdk: &Path) -> CoreResult<open_deveco_core::kit::KitCatalog> {
+        kit::catalog(
+            sdk,
+            Some(
+                &open_deveco_core::AppPaths::discover()
+                    .config_dir
+                    .join("partner-sdks.toml"),
+            ),
+        )
+    }
+    fn kit_plan(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+    ) -> CoreResult<open_deveco_core::kit::KitPlan> {
+        kit::plan(target, snippet)
+    }
+    fn ohpm_repository(&self, root: &Path, registry: &str, confirm: bool) -> CoreResult<bool> {
+        kit::repository(root, registry, confirm)
+    }
     fn list_ohpm_modules(&self, workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
         ohpm::list_ohpm_modules(workspace_root)
     }
@@ -510,6 +714,27 @@ impl ProjectService for ProjectManager {
         sdk: &Path,
     ) -> CoreResult<open_deveco_core::ManifestCatalog> {
         manifest::catalog(file, sdk)
+    }
+    fn add_worker(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWorkerConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_worker(root, config)
+    }
+    fn add_startup_task(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewStartupTaskConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_startup_task(root, config)
+    }
+    fn add_insight_intent(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewInsightIntentConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_insight_intent(root, config)
     }
     fn add_ability(
         &self,
@@ -631,6 +856,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ResourceThumbnail> {
         scanner::resource_edit::thumbnail(root, file)
     }
+    fn read_media_preview(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<open_deveco_core::MediaPreview> {
+        scanner::resource_edit::read_media_preview(root, file)
+    }
+    fn resource_table(
+        &self,
+        root: &Path,
+        directory: &Path,
+        kind: &str,
+    ) -> CoreResult<open_deveco_core::ResourceTable> {
+        scanner::resource_edit::table(root, directory, kind)
+    }
+    fn delete_resource(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ResourceDelete,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::delete(self, root, request)
+    }
+    fn create_layered_icon(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::LayeredIconRequest,
+    ) -> CoreResult<open_deveco_core::LayeredIconResult> {
+        scanner::resource_edit::layered_icon(self, root, request)
+    }
     fn save_local_history(
         &self,
         workspace_root: &Path,
@@ -663,6 +917,10 @@ impl ProjectService for ProjectManager {
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
         self.with_git(|| git::vcs::execute(workspace_root, request))
+    }
+
+    fn git_lint_changes(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::LintChange>> {
+        self.with_git(|| git::vcs::lint_changes(root))
     }
 
     fn git_line_changes(
@@ -820,6 +1078,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_proj_{tag}_{uniq}_{seq}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn preview_presets_are_project_local_and_validate_before_writing() {
+        use open_deveco_core::PreviewPreset;
+        let dir = temp_test_dir("preview");
+        let db = dir.join("history.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        let first = dir.join("one");
+        let preset = PreviewPreset {
+            id: "Reader".into(),
+            profile: Default::default(),
+            corner_radius: Some(28),
+        };
+        let presets = std::slice::from_ref(&preset);
+        project.save_preview_presets(&first, presets).unwrap();
+        assert!(
+            project
+                .save_preview_presets(&first, &[preset.clone(), preset.clone()])
+                .is_err()
+        );
+        drop(project);
+
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.preview_presets(&first).unwrap(), presets);
+        assert!(
+            reopened
+                .preview_presets(&dir.join("two"))
+                .unwrap()
+                .is_empty()
+        );
+        reopened.save_preview_presets(&first, &[]).unwrap();
+        assert!(reopened.preview_presets(&first).unwrap().is_empty());
+        drop(reopened);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1013,6 +1306,16 @@ mod tests {
         let remaining = pm.list_recent_projects().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].root, proj_b.root);
+        let parent = temp_root.canonicalize().unwrap();
+        assert_eq!(
+            proj_b.root,
+            open_deveco_core::path::normalize_workspace_path(&parent.join("BetaApp"))
+        );
+        assert!(
+            pm.child_directories(&parent)
+                .unwrap()
+                .contains(&proj_b.root)
+        );
 
         // 3. scoped ohpm dependencies via ProjectService
         let root_pkg = proj_b.root.join("oh-package.json5");
@@ -1644,6 +1947,8 @@ mod configuration_tests {
                     target_name: "lite".into(),
                     target: BuildTarget::Hsp,
                     build_mode: BuildMode::Custom("test".into()),
+                    auto_apply: true,
+                    build_backend: Some(open_deveco_core::BuildBackend::Arkdown),
                     deployment: Deployment::InstallOnly,
                     extra_args: vec!["--coverage".into()],
                     launch_args: vec!["--ps".into(), "key".into(), "hello world".into()],
@@ -1659,6 +1964,7 @@ mod configuration_tests {
             arkdown_path: Some("/tools/arkdown".into()),
             ohpm_path: Some("/tools/ohpm-rs".into()),
             hvigorw_path: Some("/tools/hvigorw".into()),
+            build_backend: open_deveco_core::BuildBackend::Hvigor,
             disable_build_cache: true,
             build_jobs: std::num::NonZeroU16::new(4),
             ..Default::default()

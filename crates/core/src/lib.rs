@@ -6,9 +6,19 @@
 pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
+pub mod cloud;
+#[cfg(feature = "ide")]
+pub mod kit;
+#[cfg(feature = "ide")]
+pub mod mcp;
 pub mod plugin;
 #[cfg(feature = "ide")]
 pub use analysis::*;
+
+#[cfg(feature = "ide")]
+pub mod path;
+#[cfg(feature = "ide")]
+pub use path::AppPaths;
 
 #[cfg(feature = "ide")]
 pub mod error;
@@ -21,7 +31,12 @@ mod health;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
-pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, StructureModule};
+pub mod transfer;
+#[cfg(feature = "ide")]
+pub use model::{
+    IdePreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
+    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, WelcomeSettings,
+};
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
 #[cfg(feature = "ide")]
@@ -34,7 +49,13 @@ pub use profile::{
     ProfilePoint, ProfileRecorder, ProfileTarget,
 };
 #[cfg(feature = "ide")]
+mod quality;
+#[cfg(feature = "ide")]
+pub use quality::*;
+#[cfg(feature = "ide")]
 pub mod services;
+#[cfg(feature = "ide")]
+pub mod source;
 #[cfg(feature = "ide")]
 mod workbench;
 #[cfg(feature = "ide")]
@@ -54,34 +75,42 @@ mod inspection;
 pub use inspection::*;
 #[cfg(feature = "ide")]
 pub use model::{
-    AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
-    CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
-    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
-    DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceFileEntry,
-    DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen, DeviceState,
-    Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload,
-    EmulatorImageInfo, EmulatorInstance, EmulatorInventory, EmulatorSpec, EmulatorStatus,
-    ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry,
-    HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest,
-    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
-    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
-    ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig,
-    NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
+    AbilityKind, ApiMigrationReport, ApiMigrationRequest, ArkUiXInfo, BindingEdit, BuildArtifact,
+    BuildBackend, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask, CertificateInfo,
+    CodeAction, CompletionItem, CompletionKind, DataBreakpoint, DebugBackendKind, DebugCommand,
+    DebugResponse, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
+    DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment,
+    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen,
+    DeviceState, Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCapabilities,
+    EmulatorCommand, EmulatorControl, EmulatorDownload, EmulatorFoldState, EmulatorImageInfo,
+    EmulatorInstance, EmulatorInventory, EmulatorKey, EmulatorSensor, EmulatorSnapshot,
+    EmulatorSpec, EmulatorStatus, ExceptionBreakpoints, ExtensionAbilityTemplateKind,
+    FaultLogSummary, FileCoverage, FileEdit, FoldingRange, FrameOrigin, GitCommitEntry,
+    GpxPlayback, HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, HvigorTask, IdeEvent,
+    InlayHint, InsightIntentMode, KeyRequest, LanguageBuildAction, LanguageBuildReport,
+    LanguageBuildRequest, LanguageId, LanguageToolchainReport, LaunchConfig, LayeredIconRequest,
+    LayeredIconResult, LintChange, LintFormat, LocalHistoryEntry, LocationLink, LogRecordLevel,
+    MediaKind, MediaPreview, ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate,
+    NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig, NewProjectConfig,
+    NewStartupTaskConfig, NewWorkerConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
     OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight,
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
-    PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate,
-    ProductInfo, ProductSigning, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceCatalog, ResourceEdit,
-    ResourceEntry, ResourceThumbnail, RunConfiguration, RunConfigurations, Sanitizer,
+    PreviewPreset, PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot, PreviewState,
+    PreviewTarget, PreviewUpdate, ProductInfo, ProductSigning, ProfileHotspot, ProfileReport,
+    ProfileSampleKind, ProjectInfo, ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord,
+    ResourceCatalog, ResourceDelete, ResourceEdit, ResourceEntry, ResourceTable, ResourceTableCell,
+    ResourceTableRow, ResourceThumbnail, RunConfiguration, RunConfigurations, Sanitizer,
     ScaffoldResult, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
     SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureInfo, SignatureVerification,
-    SigningConfig, SigningSettings, SourceBreakpoint, TestCase, TestEvent, TestId, TestKind,
-    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport,
-    WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol,
-    hit_test_ui_nodes,
+    SigningConfig, SigningSettings, SourceBreakpoint, StepTarget, SysCapDiagnostic, TestCase,
+    TestEvent, TestId, TestKind, TestReportFormat, TestResult, TestRunReport, TestRunRequest,
+    TestStatus, TestSuite, TextEdit, TextPosition, TextRange, ToolchainSettings, UiInspectorNode,
+    UiInspectorSnapshot, UiRect, UnusedResource, WatchAccess, WorkspaceEdit, WorkspaceEditSnapshot,
+    WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport, WorkspaceReplaceRequest,
+    WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol, hit_test_ui_nodes,
 };
+#[cfg(feature = "ide")]
+pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
 #[cfg(feature = "ide")]
 pub use model::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,

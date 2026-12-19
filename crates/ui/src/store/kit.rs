@@ -1,0 +1,344 @@
+//! Current-window catalog, preview and approval. All SDK, declaration and
+//! project parsing stays in the corresponding core services.
+use super::*;
+use open_deveco_core::{TextEdit, TextPosition, kit::*};
+use std::sync::Arc;
+
+#[derive(Default, Clone)]
+pub(super) struct State {
+    pub catalog: Arc<KitCatalog>,
+    pub notice: Option<String>,
+    pub pending: Option<Arc<Preview>>,
+    busy: bool,
+    loading: bool,
+    pub partners: bool,
+    pub(super) revision: u64,
+}
+
+pub(crate) struct Preview {
+    pub plan: KitPlan,
+    pub name: String,
+    pub files: Vec<(String, String)>,
+    target: KitTarget,
+    generation: u64,
+}
+
+pub(crate) fn catalog() -> Arc<KitCatalog> {
+    state().with(|s| s.kit.catalog.clone())
+}
+pub(crate) fn notice() -> Option<String> {
+    state().with(|s| s.kit.notice.clone())
+}
+pub(crate) fn preview() -> Option<Arc<Preview>> {
+    state().with(|s| s.kit.pending.clone())
+}
+pub(crate) fn busy() -> bool {
+    state().with(|s| s.kit.busy)
+}
+pub(crate) fn partners() -> bool {
+    state().with(|s| s.kit.partners)
+}
+pub(crate) fn set_partners(active: bool) {
+    state().update(|s| s.kit.partners = active);
+}
+pub(crate) fn open_partners() {
+    set_partners(true);
+}
+
+fn begin(loading: bool) -> u64 {
+    state().update(|s| {
+        s.kit.revision += 1;
+        s.kit.pending = None;
+        s.kit.notice = None;
+        s.kit.busy = true;
+        s.kit.loading = loading;
+    });
+    state().with_untracked(|s| s.kit.revision)
+}
+
+pub(crate) fn dismiss() {
+    state().update(|s| {
+        if s.kit.loading {
+            return;
+        }
+        s.kit.pending = None;
+        s.kit.notice = None;
+        s.kit.busy = false;
+        s.kit.revision += 1;
+    });
+}
+
+pub(crate) fn load() {
+    crate::plugins::app_owner().run(load_catalog)
+}
+
+fn load_catalog() {
+    let sdk = store_sdk();
+    let product = active_product();
+    let open_harmony = state().with_untracked(|s| {
+        s.project
+            .products
+            .iter()
+            .find(|p| p.name == product)
+            .or_else(|| s.project.products.first())
+            .and_then(|p| p.runtime_os.as_deref())
+            .is_some_and(|v| v.eq_ignore_ascii_case("OpenHarmony"))
+    });
+    let revision = begin(true);
+    let services = app_services();
+    crate::plugins::background_task(
+        move |plugins| {
+            let mut items = services
+                .project
+                .kit_catalog(&sdk)
+                .map_err(|e| e.to_string())?;
+            if open_harmony {
+                items.groups.retain(|g| !g.hms);
+            }
+            services.lsp.kit_metadata(&mut items);
+            let catalog = plugins.catalog();
+            for lang in &catalog.languages {
+                for (label, code) in &lang.snippets {
+                    let Some((kit, name)) =
+                        label.strip_prefix("@kit.").and_then(|l| l.split_once('/'))
+                    else {
+                        continue;
+                    };
+                    if let Some(group) = items.groups.iter_mut().find(|g| g.name == kit)
+                        && !name.trim().is_empty()
+                        && !code.trim().is_empty()
+                    {
+                        group.snippets.push(KitSnippet {
+                            kit: kit.into(),
+                            name: name.into(),
+                            provider: lang.id.clone(),
+                            code: code.clone(),
+                            component: true,
+                            since: 12,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            Ok(Arc::new(items))
+        },
+        move |result| {
+            state().update(|s| {
+                if s.kit.revision != revision {
+                    return;
+                }
+                s.kit.busy = false;
+                s.kit.loading = false;
+                match result {
+                    Ok(items) => s.kit.catalog = items,
+                    Err(e) => {
+                        s.kit.catalog = Arc::default();
+                        s.kit.notice = Some(e);
+                    }
+                }
+            });
+        },
+    );
+}
+
+fn store_sdk() -> PathBuf {
+    state().with_untracked(|s| {
+        s.toolchain
+            .sdk_path
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_default()
+    })
+}
+
+fn target(reason: String) -> Option<KitTarget> {
+    let product = active_product();
+    state().with_untracked(|s| {
+        let file = s.files.get(s.active_file_index?)?.full_path.clone();
+        let open = s
+            .open_tabs
+            .iter()
+            .filter_map(|idx| {
+                let item = s.files.get(*idx)?;
+                if item.full_path != file
+                    && !item
+                        .full_path
+                        .parent()
+                        .is_some_and(|p| p.ends_with("resources/base/profile"))
+                    && !matches!(
+                        item.full_path.file_name()?.to_str()?,
+                        "module.json5" | "string.json" | "syscap.json" | "app.json5"
+                    )
+                {
+                    return None;
+                }
+                Some((item.full_path.clone(), item.content.as_ref()?.to_string()))
+            })
+            .collect();
+        Some(KitTarget {
+            project: s.project.clone(),
+            product,
+            file,
+            open,
+            cursor: TextPosition {
+                line: s.cursor_line,
+                column: s.cursor_column,
+            },
+            reason,
+        })
+    })
+}
+
+pub(crate) fn prepare(snippet: KitSnippet, reason: String) {
+    // Setting busy rebuilds the snippet row synchronously. Keep the request
+    // and its completion attached to the project that owned that row.
+    crate::plugins::app_owner().run(|| prepare_preview(snippet, reason))
+}
+
+fn prepare_preview(snippet: KitSnippet, reason: String) {
+    let Some(target) = target(reason) else {
+        state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.arkui")));
+        return;
+    };
+    let revision = begin(false);
+    let services = app_services();
+    let catalog = services.plugins.catalog();
+    let generation = catalog.generation;
+    if !snippet.provider.is_empty() {
+        let label = format!("@kit.{}/{}", snippet.kit, snippet.name);
+        if !catalog.languages.iter().any(|lang| {
+            lang.id == snippet.provider
+                && lang
+                    .snippets
+                    .iter()
+                    .any(|(key, value)| key == &label && value == &snippet.code)
+        }) {
+            dismiss();
+            state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.changed")));
+            return;
+        }
+    }
+    crate::plugins::background_task(
+        move |_| {
+            let mut plan = services
+                .project
+                .kit_plan(&target, &snippet)
+                .map_err(|e| e.to_string())?;
+            services
+                .lsp
+                .kit_code(&target, &snippet, &mut plan)
+                .map_err(|e| e.to_string())?;
+            let mut files = Vec::new();
+            for item in &plan.edit.file_edits {
+                let rel = item
+                    .file
+                    .strip_prefix(&target.project.root)
+                    .map_err(|e| e.to_string())?;
+                let source = plan
+                    .originals
+                    .get(&item.file)
+                    .ok_or("Missing preview snapshot")?;
+                let next = TextEdit::apply_all(source, &item.edits).map_err(|e| e.to_string())?;
+                files.push((rel.to_string_lossy().into_owned(), next));
+            }
+            Ok(Arc::new(Preview {
+                plan,
+                name: snippet.name,
+                files,
+                target,
+                generation,
+            }))
+        },
+        move |result| {
+            state().update(|s| {
+                if s.kit.revision != revision {
+                    return;
+                }
+                s.kit.busy = false;
+                match result {
+                    Ok(preview) if preview.target.project.root == s.project.root => {
+                        s.kit.pending = Some(preview)
+                    }
+                    Ok(_) => s.kit.notice = Some(nsh_core::t!("kit.changed")),
+                    Err(e) => s.kit.notice = Some(e),
+                }
+            });
+        },
+    );
+}
+
+fn buffers(s: &IdeState, p: &Preview) -> Option<Vec<super::lsp::PluginBuffer>> {
+    if p.plan.edit.is_empty()
+        || !p.plan.issues.is_empty()
+        || s.project != p.target.project
+        || s.files.get(s.active_file_index?)?.full_path != p.target.file
+    {
+        return None;
+    }
+    let services = app_services();
+    if p.generation != services.plugins.catalog().generation {
+        return None;
+    }
+    let mut changes = Vec::new();
+    for (path, original) in &p.plan.originals {
+        let (index, file) = s
+            .files
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.full_path == *path)?;
+        let was_open = s.open_tabs.contains(&index);
+        let before = if was_open {
+            file.content.as_ref()?.clone()
+        } else {
+            if file.dirty || services.project.read_project_file(path).ok()?.as_str() != original {
+                return None;
+            }
+            file.content
+                .clone()
+                .unwrap_or_else(|| original.clone().into())
+        };
+        if before.as_str() != original {
+            return None;
+        }
+        let Some(i) = p
+            .plan
+            .edit
+            .file_edits
+            .iter()
+            .position(|edit| edit.file == *path)
+        else {
+            continue;
+        };
+        changes.push(super::lsp::PluginBuffer {
+            index,
+            path: path.clone(),
+            before,
+            after: p.files.get(i)?.1.clone().into(),
+            was_dirty: file.dirty,
+            after_dirty: true,
+            was_open,
+        });
+    }
+    (changes.len() == p.files.len()).then_some(changes)
+}
+
+pub(crate) fn apply() {
+    crate::plugins::app_owner().run(apply_preview)
+}
+
+fn apply_preview() {
+    let Some(p) = preview() else {
+        return;
+    };
+    let ok = active_product() == p.target.product
+        && state()
+            .with_untracked(|s| buffers(s, &p))
+            .is_some_and(super::lsp::apply_kit);
+    dismiss();
+    if !ok {
+        state().update(|s| s.kit.notice = Some(nsh_core::t!("kit.changed")));
+    }
+}
+
+#[cfg(test)]
+mod tests;

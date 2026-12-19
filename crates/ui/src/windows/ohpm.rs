@@ -39,7 +39,7 @@ struct OhpmWindowLocalState {
 }
 
 fn local_state() -> Signal<OhpmWindowLocalState> {
-    global::<OhpmWindowLocalState>()
+    crate::projects::local::<OhpmWindowLocalState>()
 }
 
 fn selected_scope() -> OhpmDepScope {
@@ -123,8 +123,7 @@ fn format_metric(value: i64) -> String {
 
 fn display_manifest_path(path: &Path) -> String {
     let root = store::current_project_root();
-    if let Ok(rel) = path.strip_prefix(&root) {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+    if let Some(rel_str) = open_deveco_core::path::to_posix_rel_path(&root, path) {
         if rel_str.is_empty() {
             "oh-package.json5".to_owned()
         } else {
@@ -229,6 +228,35 @@ fn ohpm_window_content() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
+        .child(dynamic(|| {
+            let Some(url) = store::pending_registry() else {
+                return Vec::new();
+            };
+            vec![
+                view()
+                    .w_full()
+                    .p_3()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_1()
+                            .flex_col()
+                            .gap_1()
+                            .child(text(tr("kit.registry")).text_size(px(13.)))
+                            .child(text(SharedString::from(url)).text_size(px(12.))),
+                    )
+                    .child(crate::controls::secondary_button(tr("kit.cancel"), || {
+                        store::confirm_registry(false)
+                    }))
+                    .child(primary_button(tr("kit.add_registry"), || {
+                        store::confirm_registry(true)
+                    }))
+                    .into_element(),
+            ]
+        }))
         .child(
             view()
                 .w_full()
@@ -247,7 +275,10 @@ fn ohpm_window_content() -> impl IntoElement {
         )
         .child(when(|| !graph::visible(), ohpm_top_toolbar))
         .child(status_notice_banner())
-        .child(when(graph::visible, graph::body).otherwise(package_columns))
+        .child(crate::controls::viewport::horizontal(
+            660.,
+            when(graph::visible, graph::body).otherwise(package_columns),
+        ))
 }
 
 fn package_columns() -> impl IntoElement {
@@ -295,6 +326,7 @@ fn compact_toolbar_button(
 }
 
 fn ohpm_top_toolbar() -> impl IntoElement {
+    let narrow = signal(false);
     view()
         .w_full()
         .min_w(px(0.0))
@@ -425,7 +457,23 @@ fn ohpm_top_toolbar() -> impl IntoElement {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(scope_selector_bar())
+                .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 780.))
+                .child(
+                    when(
+                        move || narrow.get(),
+                        || {
+                            crate::controls::compact_select(
+                                "ohpm-scope",
+                                "inline.scope",
+                                196.,
+                                OhpmDepScope::ALL.map(|s| (s, scope_i18n_key(s))),
+                                selected_scope,
+                                set_selected_scope,
+                            )
+                        },
+                    )
+                    .otherwise(scope_selector_bar),
+                )
                 .child(when(
                     move || store::ohpm_active_module().is_some(),
                     || {

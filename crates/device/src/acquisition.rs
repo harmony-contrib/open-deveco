@@ -9,7 +9,7 @@ use open_deveco_core::{
 fn invalid(msg: &str) -> CoreError {
     CoreError::InvalidInput(msg.to_string())
 }
-fn command(tc: &ToolchainSettings, device: &str, args: &[&str]) -> CoreResult<String> {
+pub(super) fn command(tc: &ToolchainSettings, device: &str, args: &[&str]) -> CoreResult<String> {
     if device.is_empty()
         || device.starts_with('-')
         || device.contains(char::is_whitespace)

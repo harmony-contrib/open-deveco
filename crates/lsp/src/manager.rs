@@ -24,6 +24,7 @@ pub(super) struct Sidecars {
     oxk: bool,
     pub(super) settings: ToolchainSettings,
     root: Option<PathBuf>,
+    product: String,
 }
 
 impl Sidecars {
@@ -79,7 +80,9 @@ impl Sidecars {
 /// 多语言 LSP 管理器。
 #[derive(Default)]
 pub struct LspManager {
+    pub(super) api_catalog: crate::migration::catalog::Catalog,
     pub(crate) in_process_only: bool,
+    pub(super) api_index: Mutex<crate::source::ApiIndex>,
     pub(super) i18n: crate::i18n::Cache,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
@@ -262,6 +265,24 @@ impl LspManager {
             .filter(|p| p.is_dir())
     }
 
+    pub(super) fn select_product(&self, root: &Path, product: &str) {
+        let mut servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        if servers.root.as_deref() == Some(root) {
+            product.clone_into(&mut servers.product);
+        }
+    }
+
+    /// Take all compatibility inputs together. A concurrent switch must never
+    /// pair the previous root with the next workspace's product or SDK.
+    pub(super) fn compatibility_context(&self) -> Option<(PathBuf, String, PathBuf)> {
+        let servers = self.sidecars.lock().unwrap_or_else(|e| e.into_inner());
+        let root = servers.root.clone()?;
+        let product = servers.product.clone();
+        let sdk = PathBuf::from(servers.settings.sdk_path.as_deref()?.trim());
+        drop(servers);
+        sdk.is_dir().then_some((root, product, sdk))
+    }
+
     pub(super) fn resources_snapshot(&self) -> Vec<ResourceEntry> {
         self.resources
             .read()
@@ -362,6 +383,7 @@ impl LspManager {
         servers.root = root.map(Path::to_owned);
         servers.settings = settings.clone();
         if switch {
+            servers.product.clear();
             *self
                 .workspace_root
                 .write()
