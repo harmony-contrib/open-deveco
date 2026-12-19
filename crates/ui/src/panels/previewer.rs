@@ -365,6 +365,20 @@ pub fn previewer_body() -> impl IntoElement {
         let active = store::active_file_snapshot();
         untracked(|| panel.sync(root, revision, toolchain, active));
     });
+    let viewport = computed(store::emulator::controls::screen);
+    effect(move || {
+        if let Some((width, height)) = viewport.get() {
+            untracked(|| {
+                if !panel.lite() && panel.snapshot.with_untracked(Option::is_some) {
+                    panel.slot(panel.active.get_untracked()).profile(|profile| {
+                        profile.width = width;
+                        profile.height = height;
+                        profile.landscape = width > height;
+                    });
+                }
+            });
+        }
+    });
     let _poll = set_interval(Duration::from_millis(33), move || {
         for i in 0..panel.count.get_untracked() {
             panel.slot(i).poll();

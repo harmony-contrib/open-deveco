@@ -992,6 +992,18 @@ pub trait BuildService: Send + Sync {
 
 /// Commands may block on disk, network or process startup. Snapshots only read memory.
 pub trait EmulatorService: Send + Sync {
+    fn capabilities(&self, _id: &str) -> CoreResult<crate::EmulatorCapabilities> {
+        Ok(Default::default())
+    }
+    fn control(&self, _id: &str, _command: crate::EmulatorControl) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("emulator controls"))
+    }
+    fn display_size(&self, _id: &str) -> CoreResult<Option<(u32, u32)>> {
+        Ok(None)
+    }
+    fn playback(&self, _id: &str) -> crate::GpxPlayback {
+        Default::default()
+    }
     fn inventory(&self) -> crate::EmulatorInventory;
     fn execute(&self, command: crate::EmulatorCommand) -> CoreResult<()>;
     fn cancel_download(&self);

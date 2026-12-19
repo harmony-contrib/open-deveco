@@ -1123,6 +1123,27 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
                 for emulator in store::emulator::instances() {
                     use open_deveco_core::EmulatorStatus;
                     if emulator.status == EmulatorStatus::Running {
+                        let title = format!(
+                            "{} · {}",
+                            emulator.spec.name,
+                            nsh_core::t!("extended.title")
+                        );
+                        items.push(
+                            crate::controls::context_menu_action(
+                                Some(Lucide::SlidersHorizontal),
+                                title,
+                                None,
+                                store::emulator::busy,
+                                move || {
+                                    store::open_device_window();
+                                    store::emulator::action(
+                                        emulator.clone(),
+                                        store::emulator::Page::Controls,
+                                    );
+                                },
+                            )
+                            .into_element(),
+                        );
                         continue;
                     }
                     if first {

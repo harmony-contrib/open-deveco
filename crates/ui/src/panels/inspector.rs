@@ -479,6 +479,23 @@ pub(crate) fn show_bindings() {
 
 pub fn inspector_body() -> impl IntoElement {
     cleanup(|| untracked(session::stop));
+    let screen = computed(store::emulator::controls::screen);
+    effect(move || {
+        if screen.get().is_some() {
+            untracked(|| {
+                // Live sessions already stream size changes. Leave recordings
+                // and standalone offline snapshots untouched.
+                if inspector_state().with_untracked(|s| {
+                    !s.live
+                        && !s.busy
+                        && s.offline.is_none()
+                        && s.device.as_deref() == Some(session::device().as_str())
+                }) {
+                    session::start(false);
+                }
+            });
+        }
+    });
     let _poll = set_interval(Duration::from_millis(80), || {
         session::poll();
         poll_source_lookup();

@@ -685,15 +685,25 @@ case "$NODE_OPTIONS" in *'--require='*'local-test.cjs'*) ;; *) exit 1;; esac
 d=features/app/.test/demo/intermediates/test/coverage_data
 mkdir -p "$d"
 echo "Init tcp websocket $OPEN_DEVECO_HYPIUM_PORT" > "$d/coverage.log"
-sleep 0.15
+# Like Previewer, keep the process alive until the debugger attaches.
+i=0
+while [ ! -f debug-attached ]; do
+    if [ "$i" -ge 250 ]; then
+        echo "Timed out waiting for debugger attachment" >&2
+        exit 1
+    fi
+    i=$((i + 1))
+    sleep 0.02
+done
 echo "[PASS] Math#adds (2 ms)"
 "#,
     ));
     let mut attached = 0;
     let report = runner
         .run(&req, &AtomicBool::new(false), &mut |ev| {
-            if matches!(ev, TestEvent::DebugStarted(_)) {
-                attached += 1
+            if let TestEvent::DebugStarted(handle) = ev {
+                attached += 1;
+                fs::write(req.project.root.join("debug-attached"), handle.session_id).unwrap();
             }
         })
         .unwrap();
