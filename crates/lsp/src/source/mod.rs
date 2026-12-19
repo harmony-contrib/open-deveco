@@ -131,6 +131,14 @@ fn binding(
 }
 impl Model {
     fn parse(file: &Path, text: &str) -> Self {
+        Self::analyze(file, text, |model, _| model)
+    }
+
+    fn analyze<R>(
+        file: &Path,
+        text: &str,
+        inspect: impl FnOnce(Self, &oxc_semantic::Semantic<'_>) -> R,
+    ) -> R {
         let mut out = Self::default();
         let allocator = Allocator::default();
         let lang = LanguageId::builtin(file).unwrap_or(LanguageId::TypeScript);
@@ -272,7 +280,7 @@ impl Model {
                 _ => {}
             }
         }
-        out
+        inspect(out, &semantic)
     }
     fn owner(&self, at: usize) -> Option<&Type> {
         self.types

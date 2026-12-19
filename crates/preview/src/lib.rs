@@ -83,6 +83,7 @@ impl Default for PreviewRuntimeState {
 /// ArkUI 结构化实时预览引擎与 SDK Previewer 适配器。
 #[derive(Debug, Default)]
 pub struct ArkPreviewService {
+    in_process_only: bool,
     runtime: Mutex<PreviewRuntimeState>,
 }
 
@@ -92,6 +93,21 @@ pub type PlaceholderPreviewService = ArkPreviewService;
 impl ArkPreviewService {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Use only the structured ArkUI renderer, even when an SDK path is configured.
+    pub fn in_process() -> Self {
+        Self {
+            in_process_only: true,
+            ..Self::default()
+        }
+    }
+
+    fn session_engine(&self, toolchain: &ToolchainSettings, entry: &Path) -> Option<PathBuf> {
+        if self.in_process_only {
+            return None;
+        }
+        Self::engine(toolchain, entry)
     }
 
     /// 返回当前正在预览的入口文件路径（若预览处于停止状态则为 `None`）。
@@ -300,7 +316,10 @@ impl PreviewService for ArkPreviewService {
             ));
         }
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        if Self::engine(&request.toolchain, &request.entry_file).is_some() {
+        if self
+            .session_engine(&request.toolchain, &request.entry_file)
+            .is_some()
+        {
             let build = !rt.request.as_ref().is_some_and(|prev| {
                 prev.entry_file == request.entry_file
                     && prev.root == request.root
@@ -397,7 +416,7 @@ impl PreviewService for ArkPreviewService {
                 open_deveco_core::PreviewDevice::Wearable,
             );
         }
-        let rich_previewer_path = Self::engine(toolchain, entry_file);
+        let rich_previewer_path = self.session_engine(toolchain, entry_file);
 
         let notes = match &rich_previewer_path {
             Some(bin) => format!(

@@ -1,15 +1,21 @@
 //! `open-deveco-project` 独立工程、SQLite 历史记录、配置持久化、资源索引与磁盘监听模块。
 
+mod catalog;
 mod db;
+mod diagnostics;
 mod git;
+mod manifest;
 mod ohpm;
+mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod syscap;
 mod toolchain;
 mod watcher;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
@@ -21,10 +27,17 @@ use open_deveco_core::{
 use db::{ProjectDb, default_db_path};
 use watcher::WorkspaceWatcher;
 
+// Windows have separate watchers and service objects. Invalidate all cached
+// Git options after a successful preferences write. Each manager still reads
+// only its own database, including in hosts with separate profiles.
+static PREFERENCES_REVISION: AtomicUsize = AtomicUsize::new(0);
+
 /// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
+    git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
+    project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
 
@@ -36,17 +49,47 @@ impl Default for ProjectManager {
 
 impl ProjectManager {
     pub fn new() -> Self {
-        Self {
-            db: ProjectDb::new(default_db_path()),
-            watcher: WorkspaceWatcher::new(),
-        }
+        Self::with_db_path(default_db_path())
     }
 
     pub fn with_db_path(db_path: PathBuf) -> Self {
         Self {
             db: ProjectDb::new(db_path),
+            git_options: Default::default(),
+            project_directory: None,
             watcher: WorkspaceWatcher::new(),
         }
+    }
+
+    /// Use a local project directory as the starting point for the host's folder browser.
+    pub fn with_project_directory(mut self, path: PathBuf) -> Self {
+        self.project_directory = Some(path);
+        self
+    }
+
+    fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
+        let revision = PREFERENCES_REVISION.load(Ordering::Acquire);
+        let current = |(version, _): &&(usize, git::Options)| *version == revision;
+        let cached = self
+            .git_options
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(current)
+            .cloned();
+        let options = if let Some((_, options)) = cached {
+            options
+        } else {
+            let mut lock = self.git_options.write().unwrap();
+            if let Some((_, options)) = lock.as_ref().filter(current) {
+                options.clone()
+            } else {
+                let options = git::Options::from(&self.db.load_preferences()?);
+                *lock = Some((revision, options.clone()));
+                options
+            }
+        };
+        git::scoped(options, f)
     }
 
     pub fn db_path(&self) -> &Path {
@@ -57,6 +100,37 @@ impl ProjectManager {
 impl ProjectService for ProjectManager {
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
+    }
+
+    fn validate_syscap(
+        &self,
+        request: &open_deveco_core::BuildRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        syscap::preflight(request, cancel)
+    }
+
+    fn project_directory(&self) -> Option<&Path> {
+        self.project_directory.as_deref()
+    }
+
+    fn child_directories(&self, parent: &Path) -> CoreResult<Vec<PathBuf>> {
+        if !parent.is_absolute() {
+            return Err(CoreError::InvalidInput(parent.display().to_string()));
+        }
+        let io_error =
+            |err: std::io::Error| CoreError::Internal(format!("{}: {err}", parent.display()));
+        let mut paths = Vec::new();
+        // Keep folder picker entries in the same namespace as detected and recent projects.
+        let directory = open_deveco_core::path::normalize_workspace_path(parent);
+        for entry in std::fs::read_dir(directory).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            if entry.file_type().map_err(io_error)?.is_dir() {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {
@@ -191,6 +265,16 @@ impl ProjectService for ProjectManager {
         scanner::index_resources(workspace_root)
     }
 
+    fn unused_resources(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::UnusedResource>> {
+        scanner::unused::inspect(root)
+    }
+    fn clean_unused_resources(
+        &self,
+        root: &Path,
+        selected: &[open_deveco_core::UnusedResource],
+    ) -> CoreResult<PathBuf> {
+        scanner::unused::clean(self, root, selected)
+    }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
         scanner::extract_outline(file_path, content)
     }
@@ -204,13 +288,13 @@ impl ProjectService for ProjectManager {
     }
 
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-        self.db.load_toolchain_settings()
+        self.db.load_toolchain_settings().map(toolchain::normalize)
     }
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         log::info!("Saving toolchain settings to SQLite");
         self.db
-            .save_toolchain_settings(settings)
+            .save_toolchain_settings(&toolchain::normalize(settings.clone()))
             .inspect_err(|err| {
                 log::error!("Failed to save toolchain settings: {err}");
             })
@@ -231,6 +315,84 @@ impl ProjectService for ProjectManager {
             &format!("debug.watches.{}", root.display()),
             (!expressions.is_empty()).then_some(value.as_str()),
         )
+    }
+
+    fn project_directory_exists(&self, root: &Path) -> bool {
+        root.is_dir()
+    }
+    fn samples(&self, refresh: bool) -> CoreResult<Vec<open_deveco_core::SampleProject>> {
+        samples::catalog(&self.db, refresh)
+    }
+    fn sample_readme(&self, sample: &open_deveco_core::SampleProject) -> CoreResult<String> {
+        samples::readme(sample)
+    }
+    fn clone_sample(
+        &self,
+        sample: &open_deveco_core::SampleProject,
+        parent: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        self.with_git(|| samples::import(sample, parent, cancel))
+    }
+    fn load_welcome(&self) -> CoreResult<open_deveco_core::WelcomeSettings> {
+        self.db
+            .load_setting_pub("ide.welcome")?
+            .map(|v| serde_json::from_str(&v).map_err(|e| CoreError::InvalidInput(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn save_welcome(&self, value: &open_deveco_core::WelcomeSettings) -> CoreResult<()> {
+        self.db.save_setting_pub(
+            "ide.welcome",
+            Some(
+                &serde_json::to_string(value)
+                    .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
+            ),
+        )
+    }
+    fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        self.db.load_preferences()
+    }
+    fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        self.db.save_preferences(prefs)?;
+        PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+    fn obfuscation(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read(root, module, file)
+    }
+    fn save_obfuscation(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::Obfuscation,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::save(self, root, draft)
+    }
+    fn release_plan(
+        &self,
+        root: &Path,
+        product: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan(root, product)
+    }
+
+    fn project_structure(
+        &self,
+        root: &Path,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::read(root)
+    }
+    fn save_project_structure(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::ProjectStructureSnapshot,
+    ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
+        scanner::structure::save(self, root, draft)
     }
 
     fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
@@ -279,6 +441,53 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        toolchain::normalize(settings)
+    }
+
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        version: &SdkInstalledVersion,
+    ) {
+        toolchain::apply_version_paths(tools, root, version);
+    }
+
+    fn diagnose_environment(
+        &self,
+        settings: &ToolchainSettings,
+        registry: Option<&str>,
+        proxy: Option<&str>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::EnvironmentReport> {
+        diagnostics::check(
+            settings,
+            &self.db.load_preferences()?,
+            registry,
+            proxy,
+            cancel,
+        )
+    }
+    fn export_diagnostics(
+        &self,
+        report: &open_deveco_core::EnvironmentReport,
+        logs: &[String],
+        archive: &Path,
+    ) -> CoreResult<()> {
+        diagnostics::export(report, logs, archive)
+    }
+    fn analyze_ohpm(&self, root: &Path) -> CoreResult<open_deveco_core::OhpmAnalysis> {
+        ohpm::analysis::analyze(root)
+    }
+    fn pin_ohpm_version(
+        &self,
+        root: &Path,
+        conflict: &open_deveco_core::OhpmVersionConflict,
+        version: &str,
+    ) -> CoreResult<()> {
+        ohpm::analysis::pin(root, conflict, version)
+    }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(toolchain::detect_toolchain_settings())
     }
@@ -298,11 +507,11 @@ impl ProjectService for ProjectManager {
     }
 
     fn git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>> {
-        git::roots::discover(folders)
+        self.with_git(|| git::roots::discover(folders))
     }
 
     fn git_init(&self, folder: &Path) -> CoreResult<()> {
-        git::roots::init(folder)
+        self.with_git(|| git::roots::init(folder))
     }
 
     fn take_preview_changed(&self) -> bool {
@@ -391,6 +600,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_page(root, config)
     }
+    fn add_widget(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWidgetConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_widget(root, config)
+    }
+    fn read_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        manifest::read(kind, source)
+    }
+    fn patch_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+        edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        manifest::patch(kind, source, edited)
+    }
+    fn manifest_catalog(
+        &self,
+        file: &Path,
+        sdk: &Path,
+    ) -> CoreResult<open_deveco_core::ManifestCatalog> {
+        manifest::catalog(file, sdk)
+    }
     fn add_ability(
         &self,
         root: &Path,
@@ -398,6 +636,34 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn create_project_with_entry(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry(config, Some(source))?;
+        self.db.upsert_project(&info)?;
+        Ok(info)
+    }
+
+    fn project_sdk_versions(&self, root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
+        toolchain::project_sdk_versions(root)
+    }
+
+    fn project_input_error(
+        &self,
+        config: &NewProjectConfig,
+    ) -> Option<open_deveco_core::ProjectInputError> {
+        scanner::validate_project(config).err()
+    }
+
+    fn project_templates(
+        &self,
+        source: &str,
+    ) -> CoreResult<Vec<open_deveco_core::ProjectTemplateMeta>> {
+        catalog::load(source)
+    }
+
     fn create_project(&self, config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         log::info!(
             "Creating project '{}' ({:?}) under {}",
@@ -480,6 +746,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ResourceThumbnail> {
         scanner::resource_edit::thumbnail(root, file)
     }
+    fn read_media_preview(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<open_deveco_core::MediaPreview> {
+        scanner::resource_edit::read_media_preview(root, file)
+    }
+    fn resource_table(
+        &self,
+        root: &Path,
+        directory: &Path,
+        kind: &str,
+    ) -> CoreResult<open_deveco_core::ResourceTable> {
+        scanner::resource_edit::table(root, directory, kind)
+    }
+    fn delete_resource(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ResourceDelete,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::delete(self, root, request)
+    }
+    fn create_layered_icon(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::LayeredIconRequest,
+    ) -> CoreResult<open_deveco_core::LayeredIconResult> {
+        scanner::resource_edit::layered_icon(self, root, request)
+    }
     fn save_local_history(
         &self,
         workspace_root: &Path,
@@ -511,7 +806,7 @@ impl ProjectService for ProjectManager {
         workspace_root: &Path,
         request: &open_deveco_core::plugin::vcs::Request,
     ) -> CoreResult<open_deveco_core::plugin::vcs::Response> {
-        git::vcs::execute(workspace_root, request)
+        self.with_git(|| git::vcs::execute(workspace_root, request))
     }
 
     fn git_line_changes(
@@ -521,18 +816,19 @@ impl ProjectService for ProjectManager {
         buffer: &str,
         annotate: bool,
     ) -> CoreResult<open_deveco_core::plugin::vcs::GitEditorInfo> {
-        git::vcs::editor_info(workspace_root, relative_path, buffer, annotate)
+        self.with_git(|| git::vcs::editor_info(workspace_root, relative_path, buffer, annotate))
     }
 
     fn git_branch(&self, workspace_root: &Path) -> CoreResult<Option<String>> {
-        git::git_branch(workspace_root)
+        self.with_git(|| git::git_branch(workspace_root))
     }
 
     fn git_clone(&self, repo_url: &str, target_dir: &Path) -> CoreResult<()> {
         log::info!("Cloning git repository to {}", target_dir.display());
-        git::git_clone(repo_url, target_dir).inspect_err(|err| {
-            log::error!("git clone failed: {err}");
-        })
+        self.with_git(|| git::git_clone(repo_url, target_dir))
+            .inspect_err(|err| {
+                log::error!("git clone failed: {err}");
+            })
     }
 
     fn git_file_history(
@@ -541,7 +837,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         limit: usize,
     ) -> CoreResult<Vec<GitCommitEntry>> {
-        git::git_file_history(workspace_root, relative_path, limit)
+        self.with_git(|| git::git_file_history(workspace_root, relative_path, limit))
     }
 
     fn git_diff_file(
@@ -550,7 +846,7 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: Option<&str>,
     ) -> CoreResult<String> {
-        git::git_diff_file(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_diff_file(workspace_root, relative_path, commit))
     }
 
     fn git_show_file_at_commit(
@@ -559,14 +855,15 @@ impl ProjectService for ProjectManager {
         relative_path: &str,
         commit: &str,
     ) -> CoreResult<String> {
-        git::git_show_file_at_commit(workspace_root, relative_path, commit)
+        self.with_git(|| git::git_show_file_at_commit(workspace_root, relative_path, commit))
     }
 
     fn git_rollback_file(&self, workspace_root: &Path, relative_path: &str) -> CoreResult<()> {
         log::warn!("Rolling back '{}' via git checkout", relative_path);
-        git::git_rollback_file(workspace_root, relative_path).inspect_err(|err| {
-            log::error!("git rollback failed for '{relative_path}': {err}");
-        })
+        self.with_git(|| git::git_rollback_file(workspace_root, relative_path))
+            .inspect_err(|err| {
+                log::error!("git rollback failed for '{relative_path}': {err}");
+            })
     }
 }
 
@@ -842,6 +1139,7 @@ mod tests {
                 project_name: "AlphaApp".to_owned(),
                 bundle_name: "com.example.alpha".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         let proj_b = pm
@@ -850,6 +1148,7 @@ mod tests {
                 project_name: "BetaApp".to_owned(),
                 bundle_name: "com.example.beta".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(pm.list_recent_projects().unwrap().len(), 2);
@@ -858,6 +1157,16 @@ mod tests {
         let remaining = pm.list_recent_projects().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].root, proj_b.root);
+        let parent = temp_root.canonicalize().unwrap();
+        assert_eq!(
+            proj_b.root,
+            open_deveco_core::path::normalize_workspace_path(&parent.join("BetaApp"))
+        );
+        assert!(
+            pm.child_directories(&parent)
+                .unwrap()
+                .contains(&proj_b.root)
+        );
 
         // 3. scoped ohpm dependencies via ProjectService
         let root_pkg = proj_b.root.join("oh-package.json5");
@@ -986,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_all_five_project_templates_and_validates_inputs() {
+    fn creates_builtin_project_templates_and_validates_inputs() {
         let temp_root = temp_test_dir("templates");
         let pm = ProjectManager::with_db_path(temp_root.join("db/projects.db"));
 
@@ -998,6 +1307,7 @@ mod tests {
                     project_name: bad_name.to_owned(),
                     bundle_name: "com.example.valid".to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -1010,6 +1320,7 @@ mod tests {
                     project_name: "ValidName".to_owned(),
                     bundle_name: bad_bundle.to_owned(),
                     template: ProjectTemplateKind::EmptyAbility,
+                    options: Default::default(),
                 })
                 .unwrap_err();
             assert!(matches!(err, CoreError::InvalidInput(_)));
@@ -1025,11 +1336,12 @@ mod tests {
                 project_name: "OccupiedApp".to_owned(),
                 bundle_name: "com.example.occupied".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap_err();
         assert!(matches!(occupied_err, CoreError::InvalidInput(_)));
 
-        // Empty existing target directory should succeed
+        // An existing directory is reserved even when empty
         let empty_existing = temp_root.join("EmptyPrecreated");
         fs::create_dir_all(&empty_existing).unwrap();
         let pre = pm
@@ -1038,9 +1350,10 @@ mod tests {
                 project_name: "EmptyPrecreated".to_owned(),
                 bundle_name: "com.example.precreated".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
-            .unwrap();
-        assert_eq!(pre.name, "EmptyPrecreated");
+            .unwrap_err();
+        assert!(matches!(pre, CoreError::InvalidInput(_)));
 
         // 2. EmptyAbility
         let empty_info = pm
@@ -1049,6 +1362,7 @@ mod tests {
                 project_name: "TplEmpty".to_owned(),
                 bundle_name: "com.example.empty".to_owned(),
                 template: ProjectTemplateKind::EmptyAbility,
+                options: Default::default(),
             })
             .unwrap();
         assert_eq!(empty_info.bundle_name.as_deref(), Some("com.example.empty"));
@@ -1078,6 +1392,7 @@ mod tests {
                 project_name: "TplAtomic".to_owned(),
                 bundle_name: "com.example.atomic".to_owned(),
                 template: ProjectTemplateKind::AtomicService,
+                options: Default::default(),
             })
             .unwrap();
         let atomic_app_json =
@@ -1103,6 +1418,7 @@ mod tests {
                 project_name: "TplCpp".to_owned(),
                 bundle_name: "com.example.cpp".to_owned(),
                 template: ProjectTemplateKind::NativeCpp,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1134,6 +1450,7 @@ mod tests {
                 project_name: "TplRust".to_owned(),
                 bundle_name: "com.example.rust".to_owned(),
                 template: ProjectTemplateKind::RustNative,
+                options: Default::default(),
             })
             .unwrap();
         assert!(rs_info.root.join("native/Cargo.toml").is_file());
@@ -1152,6 +1469,7 @@ mod tests {
                 project_name: "TplCangjie".to_owned(),
                 bundle_name: "com.example.cangjie".to_owned(),
                 template: ProjectTemplateKind::CangjieInterop,
+                options: Default::default(),
             })
             .unwrap();
         assert!(
@@ -1199,9 +1517,9 @@ mod tests {
             )]
         );
 
-        // create_project also persists to recent_projects
-        assert_eq!(pm.list_recent_projects().unwrap().len(), 6);
-
+        let recent = pm.list_recent_projects().unwrap();
+        assert_eq!(recent.len(), 5);
+        assert!(!recent.iter().any(|p| p.root == empty_existing));
         let _ = fs::remove_dir_all(&temp_root);
     }
 

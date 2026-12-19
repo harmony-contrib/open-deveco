@@ -343,7 +343,15 @@ impl Project {
         ] {
             cmd.arg("-p").arg(item);
         }
-        cmd.args(["PreviewBuild", "--incremental", "--daemon"]);
+        // A cancelled card build can leave an up-to-date task with no
+        // widgets.abc. Compile the selected card explicitly when changing
+        // sources. Profile-only updates reuse a running session's output.
+        let mode = if stage.card {
+            "--no-incremental"
+        } else {
+            "--incremental"
+        };
+        cmd.args(["PreviewBuild", mode, "--daemon"]);
         Ok(cmd)
     }
     pub fn select_output(&mut self) -> io::Result<()> {
@@ -572,7 +580,7 @@ mod tests {
             "product=demo",
             "pageType=card",
             "previewer.replace.page=pages/Tile",
-            "--incremental",
+            "--no-incremental",
         ] {
             assert!(build.iter().any(|s| s == value));
         }
@@ -597,6 +605,18 @@ mod tests {
         }
         req.root = req.root.join("AppScope");
         assert!(Project::resolve(&req, "Previewer".into()).is_err());
+    }
+
+    #[test]
+    fn normal_pages_continue_to_use_incremental_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = stage(tmp.path());
+        req.entry_file.set_file_name("Index.ets");
+        write(&req.entry_file, "@Entry @Component struct Index {}");
+        let project = Project::resolve(&req, "Previewer".into()).unwrap();
+        let build = args(&project.build(&req).unwrap());
+        assert!(build.iter().any(|s| s == "pageType=page"));
+        assert!(build.iter().any(|s| s == "--incremental"));
     }
 
     #[test]

@@ -25,7 +25,7 @@ impl LspManager {
         Ok(Arc::new(Policy::default()))
     }
 
-    pub(super) fn inspect_scripts(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
+    pub(super) fn inspect_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
         if !root.is_dir() {
             return Err(CoreError::InvalidInput(format!(
                 "Not a directory: {}",
@@ -34,9 +34,21 @@ impl LspManager {
         }
         let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
+        let sdk = self.sdk_root_snapshot();
+        let resources = self.resources_snapshot();
         let mut open = self
-            .open_docs_snapshot()
-            .into_iter()
+            .docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(path, doc)| {
+                path.starts_with(root)
+                    && matches!(
+                        doc.language,
+                        LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Json5
+                    )
+            })
+            .map(|(path, doc)| (path.clone(), doc.content.clone()))
             .collect::<std::collections::BTreeMap<_, _>>();
         let walk = WalkDir::new(root)
             .sort_by_file_name()
@@ -49,19 +61,32 @@ impl LspManager {
         for entry in walk {
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
             let path = entry.path();
-            if !entry.file_type().is_file() || !policy.accepts(path) {
+            if !entry.file_type().is_file() {
                 continue;
             }
-            let Some(kind @ (LanguageId::ArkTs | LanguageId::TypeScript)) =
-                LanguageId::builtin(path)
-            else {
-                continue;
+            let kind = match LanguageId::builtin(path) {
+                Some(LanguageId::Json5) if crate::json5_validator::workspace_config(path) => {
+                    LanguageId::Json5
+                }
+                Some(k @ (LanguageId::ArkTs | LanguageId::TypeScript)) if policy.accepts(path) => k,
+                _ => continue,
             };
             let text = match open.remove(path) {
                 Some(text) => text,
                 None => fs::read_to_string(path)
                     .map_err(|e| CoreError::ProcessFailed(format!("{}: {e}", path.display())))?,
             };
+            if kind == LanguageId::Json5 {
+                diagnostics.extend(crate::json5_validator::lint_json5_with(
+                    path,
+                    &text,
+                    &resources,
+                    Some(root),
+                    sdk.as_deref(),
+                ));
+                continue;
+            }
+            diagnostics.extend(self.compatibility(path, &text, None).0);
             if self.dispatch(path, &text).script() {
                 diagnostics.extend(inspect(path, kind, &text, &policy, true).diagnostics);
             }

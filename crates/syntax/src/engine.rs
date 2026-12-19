@@ -6,8 +6,10 @@ use std::{
 };
 use tree_sitter::{
     InputEdit, Language, ParseOptions, Parser, Point, Query, QueryCursor, QueryCursorOptions,
-    StreamingIterator, Tree, WasmStore, wasmtime,
+    StreamingIterator, Tree,
 };
+#[cfg(not(target_env = "ohos"))]
+use tree_sitter::{WasmStore, wasmtime};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Snapshot {
@@ -70,6 +72,7 @@ impl Engine {
         Self::new(Parser::new(), language, &defaults)
     }
 
+    #[cfg(not(target_env = "ohos"))]
     pub fn wasm(name: &str, queries: &GrammarQueries, module: &[u8]) -> Result<Self, String> {
         let mut store = WasmStore::new(&wasmtime::Engine::default()).map_err(|e| e.to_string())?;
         let language = store

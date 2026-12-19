@@ -44,7 +44,7 @@ struct Editors([EditorState; 2]);
 impl EditorTarget {
     pub(crate) fn mount(self) -> ComponentRef<Editor> {
         let handle = component_ref::<Editor>();
-        global::<Editors>().update(|editors| {
+        crate::projects::local::<Editors>().update(|editors| {
             let state = &mut editors.0[self as usize];
             state.handle = Some(handle);
             state.has_selection = false;
@@ -60,11 +60,11 @@ impl EditorTarget {
     }
 
     pub(crate) fn focused(self) {
-        global::<Self>().set(self);
+        crate::projects::local::<Self>().set(self);
     }
 
     pub(crate) fn changed(self, selections: Option<&[EditorSelection]>) {
-        global::<Editors>().update(|editors| {
+        crate::projects::local::<Editors>().update(|editors| {
             let state = &mut editors.0[self as usize];
             state.revision += 1;
             if let Some(selections) = selections {
@@ -73,7 +73,7 @@ impl EditorTarget {
         });
     }
 
-    fn index(self) -> Option<usize> {
+    pub(crate) fn index(self) -> Option<usize> {
         match self {
             Self::Primary => store::active_file_index(),
             Self::Split => store::split_file_index(),
@@ -81,7 +81,7 @@ impl EditorTarget {
     }
 
     pub(crate) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
-        global::<Editors>().with_untracked(|editors| {
+        crate::projects::local::<Editors>().with_untracked(|editors| {
             let editor = &editors.0[self as usize];
             Some((editor.revision, editor.handle?.api()?))
         })
@@ -136,7 +136,7 @@ fn advance(position: &mut EditorPosition, text: &str) {
     }
 }
 
-fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
+pub(crate) fn byte_at(text: &str, position: EditorPosition) -> Option<usize> {
     let mut cursor = EditorPosition::default();
     for (index, ch) in text.char_indices() {
         if cursor == position {
@@ -193,7 +193,7 @@ impl EditGuard {
 impl Target {
     /// Keep the last editor target while the palette or toolbar has focus.
     pub(super) fn focused() -> Self {
-        let focused = global::<EditorTarget>().get();
+        let focused = crate::projects::local::<EditorTarget>().get();
         if focused == EditorTarget::Split && store::split_mode().is_some() {
             Self::Editor(EditorTarget::Split)
         } else {
@@ -205,7 +205,8 @@ impl Target {
         let (name, is_dir, selected, editable) = match self {
             Self::Editor(editor) => {
                 let file = editor.index().and_then(store::plugin_file);
-                let selected = global::<Editors>().with(|e| e.0[*editor as usize].has_selection);
+                let selected = crate::projects::local::<Editors>()
+                    .with(|e| e.0[*editor as usize].has_selection);
                 let open = file.is_some();
                 let primary = *editor == EditorTarget::Primary;
                 (
@@ -274,7 +275,7 @@ impl Target {
 }
 
 pub(crate) fn source_open() -> bool {
-    !super::custom_editor::is_open()
+    crate::store::analysis::active_package().is_none() && !super::custom_editor::is_open()
 }
 
 pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {
@@ -316,6 +317,19 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     }
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
+    }
+    if source_open() && target.context().has_selection {
+        use open_deveco_core::ai::Task;
+        for (key, task) in [
+            ("ai.explain", Task::Explain),
+            ("ai.fix", Task::Fix),
+            ("ai.tests", Task::Tests),
+        ] {
+            items.push(MenuItem::new(nsh_core::t!(key)).on_select(move || {
+                editor.focused();
+                store::ai::prepare(task, None);
+            }));
+        }
     }
     if items.is_empty() && actions.is_empty() {
         return;

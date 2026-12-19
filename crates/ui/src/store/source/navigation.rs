@@ -38,7 +38,7 @@ pub(crate) struct Tree {
     pub pinned: Option<Box<Tree>>,
 }
 pub(crate) fn tree() -> Signal<Tree> {
-    global::<Tree>()
+    crate::projects::local::<Tree>()
 }
 pub(super) fn reset() {
     Query::Hierarchy.cancel();
@@ -46,7 +46,7 @@ pub(super) fn reset() {
 }
 pub(super) fn show(tab: RightPanelTab) {
     state().update(|s| {
-        s.show_right_panel = true;
+        s.open_right();
         s.active_right_tab = tab;
     });
 }

@@ -2,6 +2,8 @@
 
 - **路径**：[../crates/lsp/](../crates/lsp/)
 - **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + JSON-RPC 2.0 Sidecar 第二层”的混合多语言智能引擎，支持离线零依赖响应与外挂完整语义服务扩展。
+受应用沙箱限制的宿主可调用 `LspManager::in_process()`，只使用应用内解析和语义检查，避免启动外部语言服务器。
+
 [原生服务构建说明](arkts-server.md)记录了 OXC 锁定规则。IDE 离线解析和原生服务都使用 OHOS OXC 提交 `1526b2c9`。`oxc_span`、`oxc_allocator`、`oxc_parser` 为 0.159.0。`oxc_formatter` 的包版本为 0.79.0，与解析器来自同一提交。`cargo tree --locked -i oxc_span` 可检查工作区中的实际使用方。
 
 - **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_ast` / `oxc_semantic` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`jsonschema` 0.66.1（MIT）、`serde`、`serde_json`、`toml`、`log`。
@@ -33,7 +35,7 @@
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
 | [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、单词/标识符与补全前缀提取等通用文本工具 |
 | [../crates/lsp/src/json5_validator.rs](../crates/lsp/src/json5_validator.rs) | JSON5 语法解析与美化格式化；基于 `jsonschema` 的 Schema 校验与精确行列诊断、上下文键名/枚举/权限/资源补全、字段 Hover，以及 `abilities[*].srcEntry`、`main_pages.json` 页面路径与 `$string:` / `$color:` / `$media:` 资源引用交叉检查 |
-| [../crates/lsp/src/json5_validator/schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置 HarmonyOS 全量配置文件 Schema（`app.json5`、`module.json5`、根/模块 `build-profile.json5`、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 及 `resources/*/element/{string,color,float,plural}.json`），支持从 SDK `schemas/` 目录加载同配置覆盖；`requestPermissions[*].name` 使用从 SDK 声明提取的权限枚举校验与补全 |
+| [schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置工程配置和资源规则，支持本地 SDK 与自定义覆盖 |
 | [../crates/lsp/src/json5_validator/locate.rs](../crates/lsp/src/json5_validator/locate.rs) | JSON5 词法扫描器：生成 JSON Pointer → 源码字节区间的映射（支持注释、单引号、无引号键与尾逗号），将 Schema 路径定位为 UTF-16 行列范围，并解析光标所在对象路径用于补全 |
 | [../crates/lsp/src/json5_validator/permissions.rs](../crates/lsp/src/json5_validator/permissions.rs) | 从 SDK 声明提取的 OpenHarmony 系统权限清单（862 项），供 `module.json5` 权限枚举校验与补全使用 |
 | [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 `Content-Length` JSON-RPC 2.0 Stdio 客户端（`LspClient`），处理服务端配置请求、带版本的诊断与取消，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求与响应解析 |
@@ -44,8 +46,10 @@
 
 1. **第一层（毫秒级本地离线能力）**：
    - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
-   - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
-   - `.json5`：基于 `json5` 校验语法错误行列，并使用内置 / SDK 可覆盖的 `jsonschema` Schema 对 10 类鸿蒙配置文件进行校验、精确行列诊断、键名/枚举/权限/资源补全与 Hover，同时交叉检查 `srcEntry` 文件、页面路径及 `$string:` / `$color:` / `$media:` 资源引用。
+   - ArkTS 的本地引用和重命名优先使用 OXC 的声明和引用关系，区分不同作用域中的同名变量。跨文件查询限于已打开文档中的直接命名导入与对应导出。无法绑定的成员表达式只在当前文档回退到全词匹配，仍需核对同名成员。
+   - 本地签名帮助按 UTF-16 列定位调用点，优先使用内置签名，随后查找当前文件与其余已打开文件。只收集首个匹配文件内的不同重载，避免合并其他模块里的同名声明。
+   - **深度 LSP 交互本地兜底**：`references` / `rename`（按已解析的引用生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
+   - JSON 与 JSON5 共用配置文件校验、补全和悬浮提示。工程检查还会根据配置引用检查资源名称、源码路径和本地依赖。
 2. **第二层（JSON-RPC 2.0 Stdio）**
 
    [路由与生命周期](../crates/lsp/src/manager/backend.rs) 使用 `configure_workspace` 提供的根目录和工具链。未配置工程的独立文档使用内置引擎。首次打开对应语言时，后台启动进程，同一工程内按服务复用，启动期间的多次输入合并为最近一次 `didOpen`。切换工程或返回欢迎页后释放进程、文档与资源缓存。修改 SDK 时重启受影响的服务，重放所有未保存的打开文档。
@@ -75,6 +79,14 @@
    高亮由独立的 [语法模块](../crates/syntax/src/lib.rs) 和 `SyntaxService::highlight` 负责。语言服务无需启动即可使用 Tree-sitter 渲染。`LspService` 通过 `SyntaxService::structure` 复用插件语法生成的折叠和符号。
 
 ---
+
+### SDK 配置与权限检查
+
+[SDK 读取器](../crates/lsp/src/json5_validator/sdk.rs) 从工具链指定的 SDK 读取配置。工程优先使用名为 `default` 的产品，无此产品时使用第一项。按 `compileSdkVersion` 查找 API 目录，再查普通目录。HarmonyOS 产品优先使用 HMS 的应用和模块规则，其余规则回退到 OpenHarmony。自定义 `schemas/` 覆盖优先于安装目录下的 `toolchains/{modulecheck,configcheck,syscapcheck,paccheck}`。SDK 未安装时仍可使用内置的基础校验。
+
+[配置绑定](../crates/lsp/src/json5_validator/profiles.rs) 读取已保存的模块和应用清单。页面、卡片、启动窗口等配置可使用自定义的 `$profile:` 名称。校验、补全与悬浮说明共用同一份规则。FA 工程按设备类型选择 rich 或 lite 配置。
+
+[语义检查](../crates/lsp/src/json5_validator/semantics.rs) 使用 SDK 的 `PermissionDefinitions.json` 检查授权方式和受限等级。对缺失的 `reason` 或 `usedScene`，通过问题行的灯泡或 `Alt+Enter` 补全骨架。保存前请核对实际使用场景，并为生成的字符串引用添加面向用户的说明。ACL 提示依据默认产品 Profile 的声明，无法确定授权时保留告警。发布仍需验证签名和证书链。
 
 ### 工程检查与格式化
 
@@ -184,7 +196,7 @@ patterns = { "constant.numeric" = '[0-9]+' }
 ## 3. 独立测试验证
 
 ```bash
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
+cargo test -p open-deveco-lsp -- --test-threads=1
 ```
 
 
@@ -193,14 +205,36 @@ cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 [协议回归测试](../crates/lsp/tests/builtin_sidecar.rs) 通过测试程序本身模拟两个真实子进程，覆盖语言标识、服务端配置回调、进程复用、切换工程与文本同步，无需 SDK。真实服务测试需要先准备对应的可执行文件，然后分别执行以下命令。
 
 ```bash
-ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -j 1 -- --ignored --test-threads=1
-OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
+ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -- --ignored --test-threads=1
+OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignored --test-threads=1
 ```
 
 ## 插件 API 1.6
 
 `LspService::refactor` 解析提供方，校验工作区和文档版本，以临时 URI 组织同语言快照。`Scope::resolve` 对照原文解析节点计划或文本替换，检查范围、重叠、无效更改和语法错误。每文件最多 256 项文本编辑，全计划最多 1024 项。编辑结果携带预览快照，提交前由 `validate_workspace_edit` 重新验证。插件调用只依赖语法服务，无需启动语言服务器。
+
+## API 变更助手与系统能力检查
+
+每个项目窗口通过 `LspService::set_workspace_product` 明确指定当前产品。编辑器的 API 兼容性诊断、代码操作和工程检查使用该产品的编译与兼容版本。未指定产品时使用 `default` 或首个产品。切换产品会重新检查当前文件、撤销旧的快捷修复候选并清空助手报告，保留模块筛选和内存设置。
+
+在 **工具 → API 变更助手** 中选择模块、起始版本和目标版本，点击 **开始扫描**。版本列表来自已配置 SDK 的设备描述和包信息，也包含工程声明的 API 等级。保存根 `build-profile.json5` 时，如果活动产品的编译或兼容等级改变，助手会按变更前后的范围扫描工程。设置中的内存预算用于限制源文件和保留的结果，默认 3072 MB。
+
+`LspService::api_migration` 扫描选中模块的 `src` 目录，已打开的文档优先采用编辑器缓冲区。报告按模块分组，点击条目可定位到文件、行和列。扫描可取消，切换工程会废弃旧任务。版本对比使用本机声明和注解。若只安装当前 SDK，助手可推断带版本标签的变化，无法还原已从当前 SDK 删除的声明或旧签名。
+
+- ArkTS 和 TypeScript 通过导入解析 SDK 声明，支持 Kit 转导出和本地别名。索引根据文件修订更新，读取 `@since`、`@syscap`、`@deprecated`、`@useinstead`、权限、元服务及跨平台标签。
+- 设备集合取自模块清单或 `syscap.json`。检查每个有本地定义的设备及自定义能力增删项，报告缺少所需能力的设备。未知设备缺少比较依据时不推断缺失。
+- 使用 **Alt+Enter** 为可独立包裹的表达式添加匹配的 `canIUse` 分支，或按声明中的建议替换同一接收者上的名称。需要更换对象或调用方式时保留迁移提示。保护条件不会消除权限要求或让编译 SDK 支持未来的 API。
+- 原生检查解析包含的 SDK 头文件和直接调用，并读取 NDK 的库与头文件能力映射。安装对应的两个版本时可比较能力变化。宏展开、间接调用和复杂重导出仍需人工核对。
+
+## 原生导航与接口编译
+
+[原生互操作符号](module-interop.md)支持从 ArkTS 跳转至对应实现，以及从实现反查用法。
+
+保存 `.idl` 或 `.taihe` 后，右键单击项目树中的文件或在命令面板选择“生成接口代码”。SDK 可指向包含 `default/openharmony` 的根目录或 OpenHarmony 目录。输出位于源文件旁的 `build/generated/<文件名>/`，重新生成会替换该目录，请将自行编写的实现放在其他位置。编译失败时保留上次成功结果，定位信息进入问题面板。
+
+- IDL 通过 `toolchains/idl` 分别生成 TypeScript 接口和 C++ Stub、Proxy。
+- Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 为独立函数生成 ArkTS 声明，支持基础数值、布尔、字符串、数组和可选类型。自定义类型、注解和类接口需要对应 SDK 的完整语言后端。
 
 ## ArkTS 编辑与 SDK 文档
 

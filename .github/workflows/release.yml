@@ -33,6 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        event: ["${{ github.event_name }}"]
+        exclude:
+          - event: pull_request
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +50,7 @@ jobs:
       - name: Build native desktop and language server
         shell: bash
         run: |
-          cargo build --release --locked -p open-deveco-desktop -j 1
+          cargo build --release --locked -p open-deveco-desktop
           scripts/build-arkts-lsp.sh --profile release
       - name: Get verified AppImage tools
         if: runner.os == 'Linux'

@@ -239,7 +239,9 @@ pub(super) fn persist(profiles: RunConfigurations) -> bool {
         });
         return false;
     }
+    let previous = active_product();
     state().update(|s| s.profiles = profiles);
+    super::migration::product_changed(&previous);
     super::check_current_project_sdk();
     true
 }
@@ -256,6 +258,10 @@ fn quick(change: impl FnOnce(&mut RunConfiguration)) {
     let mut profiles = state().with(|s| s.profiles.clone());
     change(&mut profiles.items[profiles.active]);
     persist(profiles);
+}
+
+pub(crate) fn mode() -> BuildMode {
+    state().with(|s| active(s).build_mode.clone())
 }
 
 pub(crate) fn set_mode(mode: BuildMode) {

@@ -1,6 +1,8 @@
+mod selection;
 use super::*;
 use ArkAction::*;
 use open_deveco_core::ResourceEdit;
+use selection::Target;
 use std::collections::BTreeMap;
 
 fn indent(text: &str, at: usize) -> &str {
@@ -286,6 +288,7 @@ fn subtree(
     model: &Model,
     sel: Range<usize>,
     action: ArkAction,
+    target: Target,
     name: &str,
 ) -> CoreResult<String> {
     let owner = model
@@ -394,6 +397,10 @@ fn subtree(
             .methods
             .iter()
             .any(|m| contains(&owner.body, m.name.start) && &text[m.name.clone()] == name)
+            || model
+                .fields
+                .iter()
+                .any(|f| contains(&owner.body, f.name.start) && &text[f.name.clone()] == name)
         {
             return Err(invalid("Method already exists"));
         }
@@ -408,15 +415,17 @@ fn subtree(
         } else {
             ""
         };
-        let ret = if action == Method
-            && !raw.contains(';')
-            && !raw.contains('\n')
-            && !raw.trim_start().starts_with("return ")
-        {
+        let ret = if matches!(target, Target::Value) {
             "return "
         } else {
             ""
         };
+        let forward = if matches!(target, Target::Statements { returns: true }) {
+            "return "
+        } else {
+            ""
+        };
+        let end = if raw.ends_with(';') { ";" } else { "" };
         next.insert_str(
             owner.body.end - 1,
             &format!(
@@ -424,7 +433,7 @@ fn subtree(
                 block(&format!("{ret}{raw}"), prefix)
             ),
         );
-        next.replace_range(sel, &format!("this.{name}({args})"));
+        next.replace_range(sel, &format!("{forward}this.{name}({args}){end}"));
     }
     Ok(next)
 }
@@ -438,7 +447,6 @@ impl LspManager {
         action: ArkAction,
         name: &str,
     ) -> CoreResult<SourcePlan> {
-        let model = Model::parse(file, text);
         let sel = selected(text, range)?;
         let name = name.trim();
         if matches!(
@@ -448,6 +456,11 @@ impl LspManager {
         {
             return Err(invalid("Enter a valid, non-reserved identifier"));
         }
+        let (model, target) = Model::analyze(file, text, |model, semantic| {
+            let target = selection::target(&model, semantic, &sel, action, name, text);
+            (model, target)
+        });
+        let target = target?;
         let mut plan = SourcePlan::default();
         let mut after = text.to_owned();
         match action {
@@ -487,12 +500,16 @@ impl LspManager {
                 after = generate(action, file, text, sel.start, &model, name)?
             }
             _ if sel.is_empty() => return Err(invalid("Select an expression or component")),
-            Builder | Component | Method => after = subtree(text, &model, sel, action, name)?,
+            Builder | Component | Method => {
+                after = subtree(text, &model, sel, action, target, name)?
+            }
             Variable | Constant => {
-                let start = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
-                let prefix = indent(text, sel.start);
+                let Target::Local(start) = target else {
+                    return Err(invalid("Select a value in a statement"));
+                };
+                let prefix = indent(text, start);
                 let keyword = if action == Variable { "let" } else { "const" };
-                let decl = format!("{prefix}{keyword} {name} = {}\n", &text[sel.clone()]);
+                let decl = format!("{keyword} {name} = {};\n{prefix}", &text[sel.clone()]);
                 after.replace_range(sel, name);
                 after.insert_str(start, &decl);
             }
@@ -525,6 +542,59 @@ mod tests {
             end: position(text, at + part.len()),
         }
     }
+    fn extract(text: &str, part: &str, action: ArkAction) -> CoreResult<String> {
+        let plan = LspManager::new().ark_refactor(
+            Path::new("A.ets"),
+            text,
+            sel(text, part),
+            action,
+            "result",
+        )?;
+        Ok(plan.changes.into_iter().next().unwrap().after)
+    }
+
+    #[test]
+    fn method_forwards_return_values_and_local_extraction_stays_in_scope() {
+        let text = "class A { f(x: number): number { return x + 1; } }";
+        let code = extract(text, "return x + 1;", Method).unwrap();
+        assert!(code.contains("{ return this.result(x); }"), "{code}");
+        assert!(
+            code.contains("result(x: number) {\n    return x + 1;"),
+            "{code}"
+        );
+        let code = extract(text, "x + 1", Method).unwrap();
+        assert!(code.contains("{ return this.result(x); }"), "{code}");
+        for (action, keyword) in [(Variable, "let"), (Constant, "const")] {
+            let code = extract(text, "x + 1", action).unwrap();
+            assert!(
+                code.contains(&format!("{{ {keyword} result = x + 1;\nreturn result; }}")),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn extraction_rejects_partial_nodes_escaping_locals_and_control_flow() {
+        let text = "class A { f(x: number): number { let y = 1; if (x) return x; x += y; return x + y; } }";
+        for part in ["x +", "if (x) return x;", "x += y;", "let y = 1;"] {
+            assert!(extract(text, part, Method).is_err(), "{part}");
+        }
+        assert!(extract(text, "x +", Constant).is_err());
+        assert!(
+            extract(
+                "class A { f() { return result + 1; } }",
+                "result + 1",
+                Variable
+            )
+            .is_err()
+        );
+        assert!(extract(text, "x += y;", Variable).is_err());
+        let text = "class A { f(x: number) { while (x) { if (x) break; continue; } } }";
+        for part in ["if (x) break;", "continue;"] {
+            assert!(extract(text, part, Method).is_err());
+        }
+    }
+
     #[test]
     fn arkui_uses_links_for_writes_and_props_for_reads() {
         let file = Path::new("Index.ets");

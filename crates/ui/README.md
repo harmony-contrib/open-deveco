@@ -182,7 +182,7 @@ lucide_icon(Lucide::Search, 15.0, || color(theme().muted_foreground))
    - 工作区停靠面板放入 `src/panels/` 并在 `panels/mod.rs` 与 `workspace.rs` 中挂载；
    - 独立工具窗口放入 `src/windows/` 并在 `windows/mod.rs` 导出，由 `lib.rs` 的 `App()` 挂载；
    - 状态与操作放入 `src/store/` 对应领域子模块。
-4. **验证命令**：`cargo test -p open-deveco-ui -j 1`（含无头界面、4 语种实时切换与独立设置窗口测试）。
+4. **验证命令**：`cargo test -p open-deveco-ui`（含无头界面、4 语种实时切换与独立设置窗口测试）。
 5. **相关文档**：[docs/module-ui.md](../../docs/module-ui.md)（模块协作说明）、[AGENTS.md](../../AGENTS.md)（架构边界）、[PLAN.md](../../PLAN.md)（路线图）。
 
 ## 运行配置

@@ -32,9 +32,9 @@ SDK 在编译 Wasm 时用 `wit-bindgen` 生成绑定。`register_extension!` 把
 ```bash
 rustup target add wasm32-wasip2
 ./scripts/test-plugin.sh
-cargo run -p open-deveco-plugin --bin ode-plugin -j 1 -- check examples/plugins/demo-tools
-cargo run -p open-deveco-plugin --bin ode-plugin -j 1 -- pack examples/plugins/demo-tools target/demo-package
-cargo run -p open-deveco-desktop -j 1
+cargo run -p open-deveco-plugin --bin ode-plugin -- check examples/plugins/demo-tools
+cargo run -p open-deveco-plugin --bin ode-plugin -- pack examples/plugins/demo-tools target/demo-package
+cargo run -p open-deveco-desktop
 ```
 
 1. 从「文件 → 设置… → 插件」或欢迎页的「插件」进入管理页，安装 `examples/plugins/demo-tools`。在工作区中可将权限限于当前项目。安装 `examples/plugins/sea-glass` 可以单独体验无 Wasm 的主题包。
@@ -116,7 +116,7 @@ config = { source = "example.report", topics = ["report.created"] }
 
 默认调用各自创建实例。在 `[host]` 中配置 `persistent = true` 后，同一插件在同一代际可以复用实例内存，忙碌时立即返回错误。每次重新初始化宿主权限上下文、fuel 预算和截止时间。出错、撤销、重载与代际变化会使缓存失效。需要跨会话保存的数据请使用 `Storage`。
 
-无头验证可运行 `cargo test -p open-deveco-plugin -j 1 --test host_api -- --test-threads=1`。[测试组件](../crates/plugin/tests/host_api.rs)通过真实 WIT 导入访问工程、创建文件并投递通知，网络拒绝用例不对外发起请求。
+无头验证可运行 `cargo test -p open-deveco-plugin --test host_api -- --test-threads=1`。[测试组件](../crates/plugin/tests/host_api.rs)通过真实 WIT 导入访问工程、创建文件并投递通知，网络拒绝用例不对外发起请求。
 
 ### 验证 Demo Tools 的宿主调用
 

@@ -14,7 +14,7 @@ pub(crate) struct Reference {
     pub busy: bool,
 }
 pub(crate) fn browser() -> Signal<Reference> {
-    global::<Reference>()
+    crate::projects::local::<Reference>()
 }
 pub(crate) fn open() {
     navigation::show(RightPanelTab::ApiReference);
@@ -76,7 +76,7 @@ pub(crate) struct ExportForm {
     pub cancel: Option<Arc<AtomicBool>>,
 }
 pub(crate) fn form() -> Signal<ExportForm> {
-    global::<ExportForm>()
+    crate::projects::local::<ExportForm>()
 }
 pub(super) fn reset() {
     Query::Api.cancel();

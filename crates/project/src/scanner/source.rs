@@ -14,19 +14,22 @@ use std::{
 };
 
 pub(crate) fn resource(root: &Path, edit: &ResourceEdit) -> CoreResult<SourceChange> {
+    let canonical = root.canonicalize().map_err(io)?;
     let Change {
         path,
         original,
         next,
     } = if let Ok(rest) = edit.directory.strip_prefix(root) {
         let mut target = edit.clone();
-        target.directory = root.canonicalize().map_err(io)?.join(rest);
+        target.directory = canonical.join(rest);
         resource_edit::prepare(root, &target, false)?
     } else {
         resource_edit::prepare(root, edit, false)?
     };
+    // The editor indexes buffers under the opened root. Keep that spelling
+    // in the plan so dirty checks and refreshes include the resource.
     Ok(SourceChange {
-        path,
+        path: root.join(path.strip_prefix(canonical).map_err(invalid)?),
         before: original,
         after: next,
     })
@@ -189,7 +192,7 @@ mod tests {
     #[test]
     fn resource_preview_has_no_side_effects_and_both_files_undo_together() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(temp.path());
         let main = root.join("entry/src/main");
         let resources = main.join("resources");
         fs::create_dir_all(&main).unwrap();
@@ -207,6 +210,7 @@ mod tests {
         };
         let change = service.prepare_resource(&root, &edit).unwrap();
         assert!(!resources.exists());
+        assert_eq!(change.path, resources.join("base/element/string.json"));
         let string = change.path.clone();
         let plan = SourcePlan {
             changes: vec![

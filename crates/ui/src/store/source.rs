@@ -46,13 +46,13 @@ pub(crate) struct Draft {
     plan: Option<Arc<SourcePlan>>,
 }
 pub(crate) fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 #[derive(Default)]
 struct History(Option<Arc<SourcePlan>>);
 pub(crate) fn reset() {
     close();
-    global::<History>().set(History::default());
+    crate::projects::local::<History>().set(History::default());
     navigation::reset();
     reference::reset();
 }
@@ -222,12 +222,12 @@ pub(crate) fn submit() {
                 error(nsh_core::t!("source.stale"));
                 return;
             }
-            global::<History>().set(History::default());
+            crate::projects::local::<History>().set(History::default());
         } else if let Err(err) = apply_disk(&root, &plan, false) {
             error(err);
             return;
         } else {
-            global::<History>().set(History(Some(plan)));
+            crate::projects::local::<History>().set(History(Some(plan)));
         }
         dismiss();
         return;
@@ -341,12 +341,12 @@ fn apply_disk(root: &Path, plan: &SourcePlan, undo: bool) -> Result<(), String> 
     Ok(())
 }
 pub(crate) fn can_undo() -> bool {
-    global::<History>().with(|h| h.0.is_some())
+    crate::projects::local::<History>().with(|h| h.0.is_some())
 }
 pub(crate) fn undo() {
-    if let Some(plan) = global::<History>().with_untracked(|h| h.0.clone()) {
+    if let Some(plan) = crate::projects::local::<History>().with_untracked(|h| h.0.clone()) {
         match apply_disk(&current_project_root(), &plan, true) {
-            Ok(()) => global::<History>().set(History::default()),
+            Ok(()) => crate::projects::local::<History>().set(History::default()),
             Err(err) => set_status_custom(err),
         }
     }
