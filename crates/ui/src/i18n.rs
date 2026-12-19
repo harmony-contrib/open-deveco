@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
 
 use nsh_core::platform::Locale;
 use nsh_core::prelude::*;
@@ -136,22 +135,6 @@ fn flatten_value(prefix: Option<&str>, value: &Value, out: &mut HashMap<String, 
     }
 }
 
-fn candidate_locale_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("locales"));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        dirs.push(parent.join("locales"));
-        if let Some(grandparent) = parent.parent() {
-            dirs.push(grandparent.join("locales"));
-        }
-    }
-    dirs
-}
-
 fn load_language_entries(lang: LanguageOption) -> HashMap<String, String> {
     let mut entries = parse_yaml_translations(lang.embedded_yaml()).unwrap_or_else(|err| {
         log::error!("Failed to parse embedded {}: {err}", lang.file_name());
@@ -159,24 +142,17 @@ fn load_language_entries(lang: LanguageOption) -> HashMap<String, String> {
     });
 
     // 若磁盘 `locales/<lang>.yaml` 存在（开发环境或外部定制语言包），允许热覆盖内置条目。
-    for dir in candidate_locale_dirs() {
-        let path = dir.join(lang.file_name());
-        if path.is_file() {
-            match fs::read_to_string(&path) {
-                Ok(raw) => match parse_yaml_translations(&raw) {
-                    Ok(disk_entries) => {
-                        entries.extend(disk_entries);
-                        break;
-                    }
-                    Err(err) => {
-                        log::warn!("Ignoring invalid locale YAML {}: {err}", path.display());
-                    }
-                },
-                Err(err) => {
-                    log::warn!("Failed to read locale YAML {}: {err}", path.display());
-                }
-            }
-        }
+    let path = open_deveco_core::AppPaths::discover()
+        .resource_dir
+        .join("locales")
+        .join(lang.file_name());
+    match fs::read_to_string(&path) {
+        Ok(raw) => match parse_yaml_translations(&raw) {
+            Ok(disk_entries) => entries.extend(disk_entries),
+            Err(err) => log::warn!("Ignoring invalid locale YAML {}: {err}", path.display()),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => log::warn!("Failed to read locale YAML {}: {err}", path.display()),
     }
 
     entries

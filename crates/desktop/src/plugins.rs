@@ -25,9 +25,8 @@ struct ServerConfig {
 }
 
 fn configure_servers(lsp: &LspManager) -> Result<(), String> {
-    let path = dirs::config_dir()
-        .ok_or("No user config directory")?
-        .join("open-deveco")
+    let path = open_deveco_core::AppPaths::discover()
+        .config_dir
         .join("language-servers.toml");
     let raw = match std::fs::read(&path) {
         Ok(data) => data,
@@ -56,9 +55,8 @@ pub(super) struct Services {
 }
 
 fn open_host(profile: PathBuf) -> Result<PluginHost, String> {
-    let path = dirs::config_dir()
-        .ok_or("No user config directory")?
-        .join("open-deveco")
+    let path = open_deveco_core::AppPaths::discover()
+        .config_dir
         .join("plugin-sources.toml");
     match std::fs::read(&path) {
         Ok(bytes) => PluginHost::open_with_sources(profile, &bytes),
@@ -72,17 +70,19 @@ pub(super) fn assemble(
     project: Arc<dyn open_deveco_core::ProjectService>,
     tools: [Arc<dyn open_deveco_core::LanguageToolchainService>; 3],
 ) -> Services {
-    let opened = dirs::data_local_dir()
-        .ok_or_else(|| "No user data directory".to_owned())
-        .and_then(|dir| open_host(dir.join("open-deveco").join("plugins")))
-        .and_then(|host| {
-            host.with_builtin_languages(&[
-                include_str!("../../../plugins/arkts/extension.toml"),
-                include_str!("../../../plugins/cpp/extension.toml"),
-                include_str!("../../../plugins/cangjie/extension.toml"),
-                include_str!("../../../plugins/rust/extension.toml"),
-            ])
-        });
+    let opened = open_host(
+        open_deveco_core::AppPaths::discover()
+            .data_dir
+            .join("plugins"),
+    )
+    .and_then(|host| {
+        host.with_builtin_languages(&[
+            include_str!("../../../plugins/arkts/extension.toml"),
+            include_str!("../../../plugins/cpp/extension.toml"),
+            include_str!("../../../plugins/cangjie/extension.toml"),
+            include_str!("../../../plugins/rust/extension.toml"),
+        ])
+    });
     let host = match opened {
         Ok(host) => Arc::new(host),
         Err(error) => {

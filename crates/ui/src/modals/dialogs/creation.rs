@@ -5,6 +5,7 @@ use open_deveco_core::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
     ProjectTemplateMeta,
 };
+use std::path::Path;
 
 mod gallery;
 mod settings;
@@ -180,7 +181,7 @@ fn set_directory(dir: String) {
 
 fn set_location(raw: &str) {
     draft().update(|s| {
-        let path = Path::new(raw);
+        let path = open_deveco_core::path::expand_user_input_path(raw);
         s.error = None;
         s.location = Some(raw.to_owned());
         s.config.parent_dir = path

@@ -5,6 +5,11 @@
 pub mod plugin;
 
 #[cfg(feature = "ide")]
+pub mod path;
+#[cfg(feature = "ide")]
+pub use path::AppPaths;
+
+#[cfg(feature = "ide")]
 pub mod error;
 #[cfg(feature = "ide")]
 mod faultlog;

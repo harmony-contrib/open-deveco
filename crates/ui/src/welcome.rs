@@ -447,6 +447,7 @@ fn recent_project_row(
         .child(
             button()
                 .on_press(on_open)
+                .tooltip(nsh_base::tooltip().child(text(path.clone())))
                 .flex_1()
                 .min_w(px(0.0))
                 .px_3()
@@ -490,13 +491,15 @@ fn recent_project_row(
                                 .group_hover(|s| s.text_color(move || theme().accent_foreground)),
                         )
                         .child(
-                            text(path)
-                                .w_full()
-                                .number_of_lines(1u32)
-                                .text_overflow(EllipsizeMode::Middle)
-                                .text_size(px(12.5))
-                                .line_height(LineHeight::Points(px(18.0)))
-                                .text_color(move || theme().muted_foreground),
+                            text(open_deveco_core::path::display_path(std::path::Path::new(
+                                path.as_str(),
+                            )))
+                            .w_full()
+                            .number_of_lines(1u32)
+                            .text_overflow(EllipsizeMode::Middle)
+                            .text_size(px(12.5))
+                            .line_height(LineHeight::Points(px(18.0)))
+                            .text_color(move || theme().muted_foreground),
                         ),
                 ),
         )

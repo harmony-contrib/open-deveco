@@ -49,9 +49,9 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 对于要求签名的 HAP、HSP 和 APP，构建器核对 Arkdown 已签名产物的签名者指纹，或使用 [hapsigner](../crates/build/src/signing.rs) 为未签名产物签名。写入正式文件前，`ApplicationVerifier` 检查签名块与内容摘要，构建器检查证书与 Profile 的有效期及签名者指纹。验签结果表示内容完整和证书匹配，设备信任策略与商店审核仍由对应平台决定。
 
-[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/build/src/signing/edit.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
+[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/json5-edit/src/lib.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
 
-[本地凭据](../crates/build/src/signing/vault.rs) 存放在用户数据目录下的 `open-deveco/signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
+[本地凭据](../crates/build/src/signing/vault.rs) 存放在[应用数据目录](module-core.md)下的 `signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
 
 ## 证书与远端服务
 

@@ -7925,7 +7925,6 @@ dependencies = [
 name = "open-deveco-build"
 version = "0.1.0"
 dependencies = [
- "dirs 6.0.0",
  "hapsigner",
  "json5 1.3.8",
  "libc",
@@ -7958,6 +7957,7 @@ dependencies = [
 name = "open-deveco-core"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "serde",
  "serde_json",
 ]
@@ -7985,7 +7985,6 @@ dependencies = [
 name = "open-deveco-desktop"
 version = "0.1.0"
 dependencies = [
- "dirs 6.0.0",
  "log",
  "nsh-core",
  "nsh-platform-gpui",
@@ -8063,7 +8062,6 @@ dependencies = [
 name = "open-deveco-log"
 version = "0.1.0"
 dependencies = [
- "dirs 6.0.0",
  "log",
  "open-deveco-core",
  "serde",

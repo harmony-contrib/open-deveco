@@ -37,7 +37,7 @@
 
 工程树与磁盘监听均排除 Hvigor 生成的 `.test` 目录，避免[本地测试](module-test.md)的临时入口和报告触发源码刷新。模块下的 `src/test` 与 `src/ohosTest` 仍参与工程索引。
 
-- **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
+- **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。[便携配置](module-core.md)使用 `OPEN_DEVECO_HOME/data/open-deveco.db`。首次打开旧库时按规范路径迁移，重复工程保留最近一次名称和打开时间，历史快照保留原有 ID。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。

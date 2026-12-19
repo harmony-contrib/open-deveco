@@ -20,7 +20,7 @@ use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectServic
 use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
-use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
+use open_deveco_log::{LogConfig, LogLevel, init_global_logger};
 use open_deveco_preview::ArkPreviewService;
 use open_deveco_profiler::ArkProfilerService;
 use open_deveco_project::ProjectManager;
@@ -29,7 +29,7 @@ use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
 
-fn assemble_services() -> (AppServices, Arc<DapManager>) {
+fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapManager>)> {
     let project = Arc::new(ProjectManager::new());
     let initial_level = project
         .load_log_level()
@@ -43,25 +43,21 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         level: initial_level,
         ..LogConfig::default()
     };
-    let logger = init_global_logger(cfg).unwrap_or_else(|err| {
-        eprintln!("Warning: falling back to temp log directory ({err})");
-        let fallback_dir = std::env::temp_dir().join("open-deveco-logs");
+    // A failed portable profile must not redirect private logs outside it.
+    let logger = init_global_logger(cfg).or_else(|err| {
+        let fallback = open_deveco_core::AppPaths::discover()
+            .cache_dir
+            .join("logs");
+        eprintln!(
+            "Cannot open log directory ({err}), trying {}",
+            fallback.display()
+        );
         init_global_logger(LogConfig {
-            log_dir: fallback_dir.clone(),
+            log_dir: fallback,
             level: initial_level,
             ..LogConfig::default()
         })
-        .unwrap_or_else(|_| {
-            Arc::new(
-                FileLogger::new(LogConfig {
-                    log_dir: std::env::temp_dir(),
-                    level: initial_level,
-                    ..LogConfig::default()
-                })
-                .expect("temp dir logger should initialize"),
-            )
-        })
-    });
+    })?;
 
     let device = Arc::new(DeviceManager::new());
     if let Ok(toolchain) = project.load_toolchain_settings() {
@@ -107,7 +103,7 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         rs,
         cpp,
     };
-    (services, dap)
+    Ok((services, dap))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -121,7 +117,13 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (services, dap) = assemble_services();
+    let (services, dap) = match assemble_services() {
+        Ok(services) => services,
+        Err(err) => {
+            eprintln!("Failed to start Open-DevEco: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     log::info!(
         "Open-DevEco initialized (log level: {}, log dir: {})",
         services.log.level().as_str(),
@@ -204,7 +206,7 @@ mod tests {
 
     #[test]
     fn desktop_assembles_all_independent_modules() {
-        let (services, _) = assemble_services();
+        let (services, _) = assemble_services().expect("desktop services");
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");

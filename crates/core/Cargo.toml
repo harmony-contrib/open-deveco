@@ -7,8 +7,9 @@ license.workspace = true
 [features]
 # Standalone plugin hosts and Wasm guests need only the shared plugin protocol.
 default = ["ide"]
-ide = []
+ide = ["dep:dirs"]
 
 [dependencies]
+dirs = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

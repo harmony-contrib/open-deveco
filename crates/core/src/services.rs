@@ -239,6 +239,37 @@ pub trait ProjectService: Send + Sync {
     fn load_log_level(&self) -> CoreResult<Option<String>>;
     fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
+    /// Hosts may restrict file and directory inspection to a sandbox.
+    fn validate_toolchain_path(
+        &self,
+        kind: crate::path::PathKind,
+        raw: &str,
+    ) -> crate::path::PathValidation {
+        kind.validate(raw)
+    }
+    fn picker_directory(&self, raw: &str) -> Option<PathBuf> {
+        let path = crate::path::expand_user_input_path(raw);
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent().filter(|p| p.is_dir()).map(Path::to_owned)
+        }
+    }
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        settings
+    }
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        _version: &SdkInstalledVersion,
+    ) {
+        tools.sdk_path = Some(root.display().to_string());
+    }
+
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
         match folders {

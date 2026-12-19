@@ -4,6 +4,10 @@
 
 ---
 
+## 跨平台目录与路径（[#44](https://github.com/harmony-contrib/open-deveco/issues/44)）
+
+- [x] [应用目录与路径](docs/module-core.md)统一桌面配置、数据、缓存、日志和资源的查找规则，支持便携目录。最近项目、会话和历史快照按工程路径归并，语言服务与调试器共用文件 URI 转换。
+
 ## 工作区交互（[#43](https://github.com/harmony-contrib/open-deveco/issues/43)）
 
 - [x] [界面层](docs/module-ui.md)统一快捷键提示、任务通知、最近标签切换、树与结果列表的键盘导航。

@@ -170,15 +170,11 @@ pub(super) fn sync_open_file_from_disk(path: &Path) {
     let Ok(disk_text) = services.project.read_project_file(path) else {
         return;
     };
-    let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let Some(index) = super::editor::indexed_file(path) else {
+        return;
+    };
     state().update(|s| {
-        if let Some(entry) = s.files.iter_mut().find(|f| {
-            f.full_path == path
-                || f.full_path
-                    .canonicalize()
-                    .unwrap_or_else(|_| f.full_path.clone())
-                    == canon
-        }) {
+        if let Some(entry) = s.files.get_mut(index) {
             if entry.dirty {
                 return;
             }

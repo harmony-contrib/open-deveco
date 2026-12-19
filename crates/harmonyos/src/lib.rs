@@ -21,8 +21,9 @@ pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
             "Ability filesDir must be absolute".into(),
         ));
     }
-    let root = files.join("open-deveco");
-    let projects = files.join("OpenDevEcoProjects");
+    let paths = open_deveco_core::AppPaths::harmonyos(files);
+    let root = paths.data_dir;
+    let projects = paths.default_projects_dir;
     for dir in [&root, &projects] {
         std::fs::create_dir_all(dir).map_err(|e| CoreError::Internal(e.to_string()))?;
     }
@@ -36,7 +37,7 @@ pub fn assemble_services(files: &Path) -> CoreResult<AppServices> {
         .map(LogLevel::from_record_level)
         .unwrap_or(LogLevel::Error);
     let log = init_global_logger(LogConfig {
-        log_dir: root.join("logs"),
+        log_dir: paths.log_dir,
         level,
         ..Default::default()
     })?;

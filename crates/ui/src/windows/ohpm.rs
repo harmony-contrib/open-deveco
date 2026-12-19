@@ -121,8 +121,7 @@ fn format_metric(value: i64) -> String {
 
 fn display_manifest_path(path: &Path) -> String {
     let root = store::current_project_root();
-    if let Ok(rel) = path.strip_prefix(&root) {
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
+    if let Some(rel_str) = open_deveco_core::path::to_posix_rel_path(&root, path) {
         if rel_str.is_empty() {
             "oh-package.json5".to_owned()
         } else {

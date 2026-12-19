@@ -236,13 +236,13 @@ impl ProjectService for ProjectManager {
     }
 
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-        self.db.load_toolchain_settings()
+        self.db.load_toolchain_settings().map(toolchain::normalize)
     }
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         log::info!("Saving toolchain settings to SQLite");
         self.db
-            .save_toolchain_settings(settings)
+            .save_toolchain_settings(&toolchain::normalize(settings.clone()))
             .inspect_err(|err| {
                 log::error!("Failed to save toolchain settings: {err}");
             })
@@ -332,6 +332,19 @@ impl ProjectService for ProjectManager {
         self.db.save_log_level(level.as_str()).inspect_err(|err| {
             log::error!("Failed to save log.level: {err}");
         })
+    }
+
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        toolchain::normalize(settings)
+    }
+
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        version: &SdkInstalledVersion,
+    ) {
+        toolchain::apply_version_paths(tools, root, version);
     }
 
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
