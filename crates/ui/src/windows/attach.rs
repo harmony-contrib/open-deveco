@@ -55,7 +55,7 @@ impl Draft {
     }
 }
 fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 pub(crate) fn is_open() -> bool {
     draft().with(|d| d.open)

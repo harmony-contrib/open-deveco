@@ -87,8 +87,8 @@ pub(in crate::plugins::vcs) fn review(
 }
 
 pub(in crate::plugins::vcs) fn submit_commit(push: bool, amend: bool) {
-    let draft = global::<Draft>().get_untracked();
-    let only = global::<Window>().with_untracked(|w| w.only.clone());
+    let draft = crate::projects::local::<Draft>().get_untracked();
+    let only = crate::projects::local::<Window>().with_untracked(|w| w.only.clone());
     let message = draft.message;
     let op = if let Some(path) = only {
         Operation::CommitFile { path, message }
@@ -97,7 +97,7 @@ pub(in crate::plugins::vcs) fn submit_commit(push: bool, amend: bool) {
     } else {
         Operation::Commit { message }
     };
-    global::<Window>().update(|w| {
+    crate::projects::local::<Window>().update(|w| {
         w.commit = CommitIntent {
             push,
             after_format: None,

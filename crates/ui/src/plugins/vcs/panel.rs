@@ -45,19 +45,19 @@ pub(super) fn page_controls(page: usize, count: usize) -> AnyElement {
     let mut controls = view().flex_row().gap_2().items_center();
     if page > 0 {
         controls = controls.child(secondary_button(tr("vcs.previous"), || {
-            global::<Window>().update(|w| w.page = w.page.saturating_sub(1))
+            crate::projects::local::<Window>().update(|w| w.page = w.page.saturating_sub(1))
         }));
     }
     if (page + 1) * PAGE < count {
         controls = controls.child(secondary_button(tr("vcs.next"), || {
-            global::<Window>().update(|w| w.page += 1)
+            crate::projects::local::<Window>().update(|w| w.page += 1)
         }));
     }
     controls.into_element()
 }
 
 pub(super) fn branch_form(native: bool) -> AnyElement {
-    let field = global::<Draft>();
+    let field = crate::projects::local::<Draft>();
     view()
         .flex_row()
         .items_center()
@@ -242,11 +242,13 @@ fn diff(patch: &str) -> AnyElement {
         .size_full()
         .min_w(px(0.))
         .min_h(px(0.))
-        .layout(if global::<Window>().with_untracked(|w| w.unified) {
-            DiffLayout::Unified
-        } else {
-            DiffLayout::Split
-        })
+        .layout(
+            if crate::projects::local::<Window>().with_untracked(|w| w.unified) {
+                DiffLayout::Unified
+            } else {
+                DiffLayout::Split
+            },
+        )
         .patch(move || Some(value.clone()))
         .into_element()
 }
@@ -270,7 +272,7 @@ fn inspect(w: &Window, patch: &Arc<str>, hunks: &[vcs::GitHunk]) -> AnyElement {
                     .h(px(32.))
                     .items_center()
                     .child(secondary_button(tr("vcs.review_hunks"), || {
-                        global::<Window>().update(|w| w.hunk = Some(0))
+                        crate::projects::local::<Window>().update(|w| w.hunk = Some(0))
                     })),
             )
             .child(view().flex_1().w_full().min_h(px(0.)).child(diff(patch)))
@@ -295,7 +297,10 @@ fn inspect(w: &Window, patch: &Arc<str>, hunks: &[vcs::GitHunk]) -> AnyElement {
                 Lucide::ChevronLeft,
                 tr("vcs.prev_hunk"),
                 || false,
-                move || global::<Window>().update(|w| w.hunk = Some(index.saturating_sub(1))),
+                move || {
+                    crate::projects::local::<Window>()
+                        .update(|w| w.hunk = Some(index.saturating_sub(1)))
+                },
             )
             .disabled(index == 0),
         )
@@ -309,7 +314,7 @@ fn inspect(w: &Window, patch: &Arc<str>, hunks: &[vcs::GitHunk]) -> AnyElement {
                 Lucide::ChevronRight,
                 tr("vcs.next_hunk"),
                 || false,
-                move || global::<Window>().update(|w| w.hunk = Some(index + 1)),
+                move || crate::projects::local::<Window>().update(|w| w.hunk = Some(index + 1)),
             )
             .disabled(index + 1 == hunks.len()),
         )
@@ -326,7 +331,7 @@ fn inspect(w: &Window, patch: &Arc<str>, hunks: &[vcs::GitHunk]) -> AnyElement {
             Lucide::List,
             tr("vcs.all_hunks"),
             || false,
-            || global::<Window>().update(|w| w.hunk = None),
+            || crate::projects::local::<Window>().update(|w| w.hunk = None),
         ));
     }
     strip = if *staged {
@@ -418,7 +423,8 @@ pub(super) fn review(plan: &vcs::Preview, error: Option<String>) -> AnyElement {
     if let Some(message) = error {
         form = form.child(note(SharedString::from(message)));
     }
-    let (warnings, reviewed) = global::<Window>().with(|w| (w.warnings.clone(), w.reviewed));
+    let (warnings, reviewed) =
+        crate::projects::local::<Window>().with(|w| (w.warnings.clone(), w.reviewed));
     let label = if warnings.is_empty() {
         "vcs.confirm"
     } else {
@@ -453,7 +459,7 @@ pub(crate) fn toolbar() -> AnyElement {
         let mut bar = view().flex_row().items_center();
         let providers = vcs::providers(&catalog());
         if !providers.is_empty() {
-            let selected = global::<Window>()
+            let selected = crate::projects::local::<Window>()
                 .with(|w| w.provider.as_ref().map(|p| p.title.clone()))
                 .unwrap_or_else(|| "Git".into());
             let options = std::iter::once(Provider::git())
@@ -471,20 +477,21 @@ pub(crate) fn toolbar() -> AnyElement {
             ));
         }
         if store::git::selected().is_some()
-            && global::<Window>().with(|w| w.provider.as_ref().is_none_or(|p| p.id.is_empty()))
+            && crate::projects::local::<Window>()
+                .with(|w| w.provider.as_ref().is_none_or(|p| p.id.is_empty()))
         {
             bar = bar
                 .child(tool(Lucide::CloudDownload, "vcs.fetch", Operation::Fetch))
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
         }
-        bar.child(icon_button(
+        bar.child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();
-                if global::<Window>().with_untracked(current) {
+                if crate::projects::local::<Window>().with_untracked(current) {
                     run(Operation::Status);
                 }
             },
@@ -636,7 +643,7 @@ pub(super) fn detail(w: &Window) -> AnyElement {
             },
             tr(if unified { "vcs.split" } else { "vcs.unified" }),
             || false,
-            || global::<Window>().update(|w| w.unified = !w.unified),
+            || crate::projects::local::<Window>().update(|w| w.unified = !w.unified),
         ));
     }
     if !path.is_empty()

@@ -110,16 +110,16 @@ struct Fields {
 }
 
 pub(crate) fn visible() -> bool {
-    global::<Route>().with(|r| r.root.is_some() && r.root == store::git::selected())
+    crate::projects::local::<Route>().with(|r| r.root.is_some() && r.root == store::git::selected())
 }
 
 pub(crate) fn close() {
-    global::<Route>().set(Route::default());
-    global::<Fields>().set(Fields::default());
+    crate::projects::local::<Route>().set(Route::default());
+    crate::projects::local::<Fields>().set(Fields::default());
 }
 
 fn select_page(page: Dialog) {
-    global::<Route>().set(Route {
+    crate::projects::local::<Route>().set(Route {
         root: store::git::selected(),
         page,
     });
@@ -162,14 +162,14 @@ pub(super) fn at(page: Dialog, reference: String) {
         }),
         _ => Operation::Status,
     };
-    if global::<Window>().with_untracked(|w| {
+    if crate::projects::local::<Window>().with_untracked(|w| {
         current(w) && w.provider.as_ref().is_some_and(|p| p.id.is_empty()) && !w.busy
     }) {
         run(op);
     } else {
         begin(Provider::git(), op);
     }
-    global::<Fields>().set(fields);
+    crate::projects::local::<Fields>().set(fields);
     select_page(page);
 }
 
@@ -406,13 +406,13 @@ mod tests {
         crate::theme::apply_ide_theme();
         crate::plugins::initialize();
         let root = PathBuf::from("/work/test");
-        global::<store::git::Roots>().set(store::git::Roots {
+        crate::projects::local::<store::git::Roots>().set(store::git::Roots {
             selected: root.clone(),
             repos: vec![root.clone()],
             ready: true,
             ..Default::default()
         });
-        global::<Window>().set(Window {
+        crate::projects::local::<Window>().set(Window {
             root: Some(root),
             provider: Some(Provider::git()),
             generation: catalog().generation,
@@ -432,7 +432,7 @@ mod tests {
                         let op = Operation::Commit {
                             message: "Test".into(),
                         };
-                        global::<Window>().update(|w| {
+                        crate::projects::local::<Window>().update(|w| {
                             w.operation = Some(op.clone());
                             w.result = Some(Arc::new(Response::Preview(vcs::Preview {
                                 provider: String::new(),

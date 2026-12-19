@@ -6,12 +6,12 @@ use nsh_core::prelude::*;
 use nsh_ghostty::{
     GhosttyCursorStyle, GhosttyTerminalEvent, TerminalRendererMode, ghostty_terminal,
 };
-use open_deveco_core::{CoreError, TerminalService};
+use open_deveco_core::{CoreError, TerminalLaunch, TerminalService, TerminalTarget};
 
 use super::{Dock, Surface, menu_action, menu_divider};
 use crate::{
     i18n::tr,
-    store::terminal::{self, Tab},
+    store::terminal::{self, Direction, Pane},
 };
 
 struct Session {
@@ -37,7 +37,7 @@ impl Session {
         ));
     }
 
-    fn resize(&self, tab: &Tab, cols: u16, rows: u16) {
+    fn resize(&self, tab: &Pane, cols: u16, rows: u16) {
         if let Some(id) = self.id.get() {
             if let Err(err) = self.service.resize_session(id, cols, rows) {
                 self.failed(err);
@@ -48,13 +48,19 @@ impl Session {
             let prefs = crate::store::preferences();
             let default = (!prefs.terminal_shell.is_empty())
                 .then(|| std::path::Path::new(&prefs.terminal_shell));
-            match self.service.open_session_with_env(
-                &tab.cwd,
-                tab.shell.as_deref().or(default),
+            let tools = crate::store::current_toolchain();
+            let target = match tab.device.as_deref() {
+                Some(id) => TerminalTarget::Hdc(id),
+                None => TerminalTarget::Local(tab.shell.as_deref().or(default)),
+            };
+            match self.service.open_terminal(TerminalLaunch {
+                cwd: &tab.cwd,
+                target,
                 cols,
                 rows,
-                &prefs.terminal_env,
-            ) {
+                environment: &prefs.terminal_env,
+                toolchain: &tools,
+            }) {
                 Ok(id) => self.id.set(Some(id)),
                 Err(err) => self.failed(err),
             }
@@ -89,8 +95,23 @@ impl Session {
 
 fn palette() -> SharedString {
     let colors = theme();
+    let background = color(colors.background);
+    // Keep all ANSI slots legible on the active editor surface. TrueColor
+    // output and the 240 extended xterm colors retain their original values.
+    let ansi = if background.luminance() < 0.35 {
+        [
+            "#202124", "#f07178", "#83c785", "#e5c07b", "#70a5f9", "#c792ea", "#55b9bc", "#c2c6cf",
+            "#878d99", "#ff9197", "#a0dc9d", "#f7d995", "#97c1ff", "#dfb0fa", "#85d9dc", "#ffffff",
+        ]
+    } else {
+        [
+            "#1e1f22", "#b72836", "#237338", "#875400", "#205ec4", "#8b399d", "#00696e", "#666a70",
+            "#565c66", "#d12d41", "#268340", "#9c6507", "#286bd6", "#a342b8", "#06787b", "#474b54",
+        ]
+    };
     serde_json::json!({
-        "background": color(colors.background).to_hex(),
+        "palette": ansi,
+        "background": background.to_hex(),
         "foreground": color(colors.foreground).to_hex(),
         "cursor": color(colors.ring).to_hex(),
         "selectionBackground": color(colors.sidebar_primary).to_hex(),
@@ -100,11 +121,21 @@ fn palette() -> SharedString {
     .into()
 }
 
-pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
+pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
     let surface = component_ref::<nsh_ghostty::GhosttyTerminal>();
     let content = element_ref();
     let focused = signal(false);
-    content.on_focus_in(move || focused.set(true));
+    crate::controls::viewport::reveal_field(content);
+    let id = tab.id;
+    let group = tab.group;
+    let cwd = tab.cwd.clone();
+    let local = tab.device.is_none();
+    content.on_focus_in(move || {
+        if untracked(terminal::active) == Some(group) && untracked(terminal::focused) != Some(id) {
+            terminal::focus(id);
+        }
+        focused.set(true);
+    });
     content.on_focus_out(move || focused.set(false));
     effect(move || {
         if !focused.get() {
@@ -115,6 +146,16 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
             for_focus: true,
             ..Default::default()
         };
+        // Ghostty binds Ctrl+W on focus too. Give just the pane shortcut
+        // precedence regardless of the order in which the focus effects run.
+        on_key_with(
+            "ctrl+w",
+            KeyOptions {
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..options
+            },
+            move |_| terminal::close_pane(),
+        );
         let apple = apple_keys();
         on_key_with(
             if apple { "cmd+c" } else { "ctrl+shift+c" },
@@ -147,8 +188,8 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
     let poll = session.clone();
     cleanup(move || session.close());
 
-    let id = tab.id;
-    let active = computed(move || terminal::visible() && terminal::active() == Some(id));
+    let visible = computed(move || terminal::visible() && terminal::active() == Some(group));
+    let active = computed(move || visible.get() && terminal::focused() == Some(id));
     effect(move || {
         let shown = active.get();
         let poll = poll.clone();
@@ -168,11 +209,12 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
         if message.with(Option::is_some) {
             return;
         }
-        let period = if shown { 20 } else { 160 };
+        let period = if visible.get() { 20 } else { 160 };
         set_interval(Duration::from_millis(period), move || poll.pump(surface));
     });
 
     view()
+        .test_id("terminal-surface")
         .element_ref(&content)
         .relative()
         .flex_1()
@@ -180,7 +222,8 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
         .min_h(px(0.0))
         .min_w(px(0.0))
         .flex_col()
-        .style_when(move || !active.get(), |s| s.hidden())
+        .style_when(move || !visible.get(), |s| s.hidden())
+        .style_when(move || visible.get() && !active.get(), |s| s.opacity(0.82))
         .child(
             ghostty_terminal()
                 .component_ref(&surface)
@@ -193,7 +236,16 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
                 .cursor_style(GhosttyCursorStyle::Bar)
                 .cursor_blink(true)
                 .clipboard_write(false)
-                .auto_detect_links(false)
+                .auto_detect_links(local)
+                .on_hyperlink_click(move |target: &SharedString| {
+                    if local {
+                        let pwd = surface
+                            .api::<nsh_ghostty::GhosttyTerminalApi>()
+                            .map(|a| a.pwd())
+                            .unwrap_or_default();
+                        super::links::open(target, &cwd, &pwd);
+                    }
+                })
                 .accessibility_label(tr("tabs.terminal"))
                 .flex_1()
                 .w_full()
@@ -204,17 +256,19 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
                     // Ghostty keeps mouse events requested by a TUI. A forwarded
                     // click carries coordinates relative to this grid.
                     if let GhosttyTerminalEvent::ContextMenu(x, y, selection) = event {
+                        terminal::focus(id);
                         context.set(Some((*x, *y, selection.is_empty())));
                     }
                 })
                 .on_resize(move |event: &GhosttyTerminalEvent| {
                     if let GhosttyTerminalEvent::Resize(cols, rows) = *event {
                         let initial = resize.id.get().is_none();
-                        if initial && !active.get_untracked() {
+                        if !visible.get_untracked() || cols == 0 || rows == 0 {
                             return;
                         }
                         resize.resize(&tab, cols as u16, rows as u16);
                         if initial
+                            && active.get_untracked()
                             && let Some(api) = surface.api::<nsh_ghostty::GhosttyTerminalApi>()
                         {
                             api.focus();
@@ -241,7 +295,15 @@ pub(super) fn pane(tab: Tab, dock: Dock, service: Arc<dyn TerminalService>) -> i
                         .child(menu_divider())
                         .child(menu_action(tr("terminal.find"), move || {
                             dock.searching.set(true)
-                        })),
+                        }))
+                        .child(menu_divider())
+                        .child(menu_action(tr("terminal.split_right"), || {
+                            terminal::split(Direction::Right)
+                        }))
+                        .child(menu_action(tr("terminal.split_down"), || {
+                            terminal::split(Direction::Down)
+                        }))
+                        .child(menu_action(tr("terminal.close_pane"), terminal::close_pane)),
                 )
             },
         ))

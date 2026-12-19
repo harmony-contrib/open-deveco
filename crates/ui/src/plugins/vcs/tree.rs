@@ -45,7 +45,7 @@ fn directory(
         .rounded(px(4.))
         .hover(|s| s.bg(|| theme().accent))
         .on_press(move || {
-            global::<Window>().update(|w| {
+            crate::projects::local::<Window>().update(|w| {
                 if !w.collapsed.remove(&id) {
                     w.collapsed.insert(id.clone());
                 }
@@ -352,7 +352,7 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
         .min_w(px(0.))
         .child(scroll().flex_1().min_h(px(0.)).w_full().child(list));
     if provider.supports("commit") {
-        let draft = global::<Draft>();
+        let draft = crate::projects::local::<Draft>();
         let only = w.only.clone();
         let merging = provider.id.is_empty() && store::git::merging();
         let amend = provider.supports("amend") && only.is_none() && !merging;
@@ -427,7 +427,7 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
                         Lucide::X,
                         tr("modals.cancel"),
                         || false,
-                        move || global::<Window>().update(|w| w.only = None),
+                        move || crate::projects::local::<Window>().update(|w| w.only = None),
                     )),
             );
         }

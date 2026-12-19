@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use open_deveco_core::{TextPosition, TextRange};
+pub(crate) use crate::text::{position_at, range_of};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Segment {
@@ -27,23 +27,6 @@ pub(crate) fn scan_objects(source: &str) -> Vec<ValueLocation> {
     let mut scanner = Scanner::new(source);
     scanner.value(Vec::new(), None);
     scanner.out
-}
-
-/// Convert a UTF-8 byte offset into the editor's 0-based line/UTF-16 column pair.
-pub(crate) fn position_at(source: &str, offset: usize) -> TextPosition {
-    let offset = offset.min(source.len());
-    let prefix = &source[..offset];
-    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
-    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
-    let column = source[line_start..offset].encode_utf16().count() as u32;
-    TextPosition { line, column }
-}
-
-pub(crate) fn range_of(source: &str, range: &Range<usize>) -> TextRange {
-    TextRange {
-        start: position_at(source, range.start),
-        end: position_at(source, range.end),
-    }
 }
 
 pub(crate) fn line_col_1based(source: &str, offset: usize) -> (u32, u32) {

@@ -2,8 +2,8 @@
 use std::path::{Path, PathBuf};
 
 use open_deveco_core::{
-    NewAbilityConfig, NewModuleConfig, NewPageConfig, PageKind, ProjectInfo, RunConfigurations,
-    ScaffoldResult,
+    NewAbilityConfig, NewInsightIntentConfig, NewModuleConfig, NewPageConfig, NewStartupTaskConfig,
+    NewWorkerConfig, PageKind, ProjectInfo, RunConfigurations, ScaffoldResult,
 };
 
 use super::*;
@@ -41,6 +41,10 @@ pub(crate) enum Request {
     Module(NewModuleConfig),
     Page(NewPageConfig),
     Ability(NewAbilityConfig),
+    Widget(open_deveco_core::NewWidgetConfig),
+    Worker(NewWorkerConfig),
+    Intent(NewInsightIntentConfig),
+    Startup(NewStartupTaskConfig),
 }
 
 fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
@@ -52,12 +56,19 @@ fn affects(request: &Request, project: &ProjectInfo, path: &Path) -> bool {
         Request::Page(c) if c.kind == PageKind::Component => return false,
         Request::Page(c) => &c.module,
         Request::Ability(c) => &c.module,
+        Request::Widget(c) => &c.module,
+        Request::Worker(c) => &c.module,
+        Request::Intent(c) => &c.module,
+        Request::Startup(c) => &c.module,
     };
     project
         .modules
         .iter()
         .find(|m| &m.name == module)
         .is_some_and(|m| {
+            if matches!(request, Request::Worker(_)) {
+                return path == m.root.join("build-profile.json5");
+            }
             let main = m.root.join("src/main");
             path == main.join("module.json5")
                 || path.starts_with(main.join("resources/base/profile"))
@@ -97,6 +108,10 @@ pub(crate) fn submit(
                 Request::Module(c) => service.add_module(&root, &c),
                 Request::Page(c) => service.add_page(&root, &c),
                 Request::Ability(c) => service.add_ability(&root, &c),
+                Request::Widget(c) => service.add_widget(&root, &c),
+                Request::Worker(c) => service.add_worker(&root, &c),
+                Request::Intent(c) => service.add_insight_intent(&root, &c),
+                Request::Startup(c) => service.add_startup_task(&root, &c),
             })
             .await
             .map_err(|e| e.to_string())
@@ -138,6 +153,7 @@ fn insert_profile(project: &ProjectInfo, profiles: &mut RunConfigurations, name:
 fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
     let services = app_services();
     let primary = result.project.root == current_project_root();
+    let previous = configurations::active_product();
     let mut save = None;
     state().update(|s| {
         if primary {
@@ -173,6 +189,7 @@ fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
             }
         }
     });
+    super::migration::product_changed(&previous);
     project::refresh_workspace_tree_inner("[project] Created project sources");
     if primary && new_module.is_some() {
         refresh_ohpm_modules();
@@ -198,6 +215,7 @@ mod tests {
     #[test]
     fn adding_library_preserves_custom_profile_and_selects_only_applicable_target() {
         let project = ProjectInfo {
+            arkui_x: None,
             name: "demo".into(),
             root: "/demo".into(),
             bundle_name: None,

@@ -37,7 +37,7 @@
 
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
-| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体 | 复用 hapsigner 依赖版本，按需启用 deflate-flate2 |
+| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单 | 关闭默认功能，构建模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
@@ -55,16 +55,18 @@
 
 | 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
+| **通知时间** | 「chrono」0.4（MIT OR Apache-2.0，clock） | crates.io | 按本地时区显示通知到达时间。 |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **设备图像与录制（`crates/device`）** | `image` 0.25（MIT OR Apache-2.0，`jpeg`/`png`/`gif`） | crates.io | 为设备文件预览、Inspector 及屏幕镜像提供 PNG 图像，通过 `GifEncoder` 增量编码录制文件 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **SDK 声明索引** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用工作区依赖提取 JSDoc 标签、Kit 导出、原生头文件与符号。控制流由已有的 ArkTS 语法树判定。 |
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
 | **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
 | **本地插件宿主** | `wasmtime` 48.0.11（Apache-2.0 WITH LLVM-exception） | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Component Model、Cranelift 与运行时，关闭默认功能，不链接 WASI 系统能力 |
 | **插件文件与网络权限** | `cap-std`、`cap-fs-ext` 4.0.3（MIT 或 Apache-2.0），`libc` 0.2、`ureq` 3（MIT 或 Apache-2.0） | [cap-std](https://github.com/bytecodealliance/cap-std)、[依赖版本](Cargo.toml) | 在宿主内按已授权目录逐层打开文件，Unix 使用非阻塞标志。复用 ureq 按精确域名下载，插件不能直接建立网络连接。 |
 | **插件源验签** | `ring` 0.17.14（Apache-2.0 AND ISC） | [ring](https://docs.rs/ring/0.17.14/ring/signature/) | 复用工作区锁定版本，以用户指定的 Ed25519 公钥验证离线发布包 |
-| **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 17 种 Tree-sitter 模式和 2 种 TextMate 词法模式，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
+| **语法解析** | `tree-sitter` 0.27.3、ArkTS 9a97c1e，以及 Bash、C、C++、CSS、Go、HTML、Java、JavaScript、JSON、Python、Rust、TypeScript、YAML 的 Tree-sitter 语法（MIT） | [工作区版本](Cargo.toml)与 [ArkTS 查询许可证](crates/syntax/queries/arkts/LICENSE) | `crates/syntax` 内置 18 种 Tree-sitter 模式（HML 与 HTML 共用语法）和 2 种 TextMate 词法模式，`crates/lsp` 复用 HTML 与 CSS 语法定位 Lite 组件的类和 ID，使用 `wasmtime-c-api-impl` 48.0.11（Apache-2.0 WITH LLVM-exception）在独立进程加载插件语法 |
 | **TextMate 规则** | `onig` 6.5.3（MIT）、`onig_sys` 69.9.3 与 Oniguruma（BSD-2-Clause） | [rust-onig](https://github.com/rust-onig/rust-onig) | 仅用于插件显式声明的 JSON 规则和内联正则，支持环视与反向引用 |
 | **插件 SDK 与协议测试** | `wit-bindgen` 0.57、`wat` 1（两者均可选 MIT） | [WIT](https://github.com/bytecodealliance/wit-bindgen)、[wasm-tools](https://github.com/bytecodealliance/wasm-tools) | 仅 Wasm 客体使用绑定生成，WAT 仅用于测试 |
 | **清单、安装与校验** | `toml` 1.2、`semver` 1、`sha2` 0.10、`tempfile` 3（MIT OR Apache-2.0） | crates.io | 清单解析、版本校验、内容摘要、暂存与原子替换。协议沿用 Serde 与 serde_json |
@@ -74,14 +76,16 @@
 | **无头 UI 测试框架** | `nsh-testing`（`0.10.0`，Apache-2.0，`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、多窗口、视图状态与布局 |
 | **终端模拟与渲染** | `nsh-ghostty`（`0.10.0`，Apache-2.0） | [richerfu/nsh-ghostty](https://github.com/richerfu/nsh-ghostty) / crates.io | UI 采用 Canvas 渲染。通过 `ghostty-vt` 和 `ghostty-vt-sys`（0.9.0，MIT 或 Apache-2.0）链接 `libghostty-vt`（1.0.1，MIT）。关闭默认特性，沿用工程 PTY 服务。 |
 | **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `arkdown`、`hdc shell` 终端会话 |
-| **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
+| **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`，MIT OR Apache-2.0，供 core 的 ide 特性解析平台目录）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
 | **文件监听与全文检索** | `notify` 8.2、`ignore` 0.4 和 `globset` 0.4（Unlicense 或 MIT）、`regex` 1（MIT 或 Apache-2.0） | crates.io | 文件监听、按 Git 规则遍历目录、文件掩码、Unicode 全词匹配与正则捕获组替换。复用 `sha2` 校验预览及 `tempfile` 暂存文件。 |
-| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片仅启用 PNG 和 JPEG 解码。 |
+| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0）、`resvg` 0.49（MIT 或 Apache-2.0，`raster-images`） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片启用 PNG、JPEG、WebP 与 GIF 解码，媒体预览按工作区边界读取并以 RGBA 交给 NSH 渲染。`resvg` 仅表示分层图标向导的前景/背景 SVG 栅格化（与 GPUI/NSH 间接依赖同源）。 |
 
 ---
 
 ### 3.2 语言服务层（LSP、语法分析、Lint、Formatting）
+
+ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`。API Reference 读取用户配置的 SDK 声明文件。Markdown 和 HTML 在本地生成，选择 ArkTSDoc 格式时通过 `open-deveco-toolchain` 启动已安装的 Node.js 与 DevEco Studio 提供的 `tools/arktsdoc/index.js`。构建产物不包含该工具或 SDK 文档。
 
 语法着色独立于语言服务器。ArkTS 语义分析使用 [oxk-zed 的原生服务](docs/arkts-server.md)，通过独立二进制隔离不同版本的 OXC。
 
@@ -94,6 +98,7 @@
 | **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
+| **权限检查与修复** | `hapsigner`、`open-deveco-json5-edit` | 复用工作区依赖 | 在内存中读取签名 Profile 的 ACL 声明，保留 JSON5 注释和严格 JSON 语法。不分发本地 SDK 数据。 |
 | **JSON5 配置校验** | `json5` + `jsonschema` 0.66.1（MIT） + 自研 HarmonyOS Schema | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`（根/模块）、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 与 `resources/*/element/{string,color,float,plural}.json`，支持精确行列定位、键名/枚举/权限（862 项）/资源补全与 Hover、跨文件 `srcEntry`/页面路径/资源引用检查，可由本地 SDK `schemas/` 目录覆盖 | **已集成**（`crates/lsp/src/json5_validator/`） |
 | **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
 | **仓颉 (Cangjie)（可选）** | `cjc`、`cjpm`、`LSPServer`、`cjfmt` | Cangjie SDK | 通过外部命令构建、测试、格式化和提供语言服务 | **已集成** |
@@ -122,7 +127,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **SDK 下载与版本管理** | 自研 Rust `sdk_manager`（`ureq` 3 + `sha2` + `zip` + `tar` + `flate2`）参考 `ohosvscode/sdk-downloader` | 自研 / `ohosvscode` | 本地多 API 版本/组件扫描、华为云镜像版本目录与 `.sha256` 探测（兼容自定义 JSON 清单）、Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 整包与嵌套组件防路径穿越安全解压、卸载与工具链回填 | **已集成**（`crates/project/src/sdk_manager.rs` + `crates/ui` SDK Manager 页签）；HarmonyOS NEXT 闭源 SDK 仅支持指向本机已有 DevEco Studio SDK 目录 |
 | **构建任务编排** | @ohos-rs/arkdown | richerfu/arkdown | 通过 CLI 独立进程执行 check、build 和 clean | 已集成 |
-| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
+| **原生互操作** | [open-deveco-interop](docs/module-interop.md)、regex 1、tempfile 3 | 工作区 / crates.io | 复用现有依赖解析导出符号和暂存生成结果。IDL 和 Taihe 通过外部 SDK 进程执行 | 已集成 |
+| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 与 CMake 适配器将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Arkdown 内部自动调用） | SDK 自带二进制 |
 | **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Arkdown 内部调用） | SDK 自带二进制 |
 | **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，`hapsigner` crate 已集成） | `harmony-contrib` | 使用 `.p12` / `.jks` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.app` 执行 V2/V3 签名与 `fs-verity` 代码签名，生成本地调试证书和签名 Profile，通过 `ExternalSigner` 调度远端签名 | **已集成至 `crates/build`**（零 JRE 依赖） |
@@ -154,7 +160,8 @@
 | **ArkTS 调试适配器（外部可选）** | `ohosvscode/arkts-dap`（参考 `ohosvscode/debugger`） | `ohosvscode`（Rust 编写） | 标准 DAP ↔ ArkJS CDP 协议桥接器，支持 Worker 多线程调试与 SourceMap | **已支持由 `crates/dap` 自动探测托管** |
 | **内置 ArkJS CDP WebSocket 桥接** | 自研纯 Rust RFC 6455 WebSocket + ArkJS CDP 客户端（`crates/dap/src/cdp_bridge.rs`） | 自研（参考 `arkcompiler/toolchain`） | 无需外置 `arkts-dap` 二进制，直连 `hdc fport tcp:<port> ark:<pid>@Debugger` 完成断点、单步、栈帧、变量与求值 | **已集成**（Phase 5） |
 | **IDE 侧 DAP 客户端** | 自研 DAP `Content-Length` Stdio/TCP 客户端（`crates/dap/src/dap_client.rs`） | 自研 | 断点管理、单步步入/步过/跳出、调用栈、作用域变量、表达式求值 | **已集成**（Phase 5） |
-| **C / C++ Native 调试** | `lldb-dap`（来自 OpenHarmony NDK LLVM） | OHOS NDK | 调试 Rust / C++ 编译出的 `.so` 动态库 | **`crates/dap` 已预留 `LldbDap` 探测入口**，跨语言混合栈与端侧 `lldb-server` 自动化推送于 Phase 7 补全 |
+| **C / C++ Native 调试** | `lldb-dap`（来自 OpenHarmony NDK LLVM） | OHOS NDK | 调试 Rust / C++ 编译出的 `.so` 动态库 | 由 `crates/dap` 调度端侧服务、混合调用栈和离线转储，复用 `base64` 0.22（MIT OR Apache-2.0）解码内存响应 |
+| **Hypium 测试扩展** | `oxc_allocator`、`oxc_ast`、`oxc_parser`、`oxc_span`（MIT），`oxc_sourcemap` 9（BSD-3-Clause），`globset` 0.4（MIT / Unlicense），`tempfile` 3（MIT OR Apache-2.0） | 复用工作区锁定版本 | 读取声明、映射 LCOV、筛选覆盖率路径、暂存测试文件与报告 | [测试模块](docs/module-test.md) |
 
 ---
 
@@ -162,8 +169,8 @@
 
 | 模块 | 所需库 / 现状 | 状态 | 说明与后续深化路径 |
 | :--- | :--- | :--- | :--- |
-| **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。SDK 由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
-| **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector.rs`（`hdc shell uitest dumpLayout` + 自研栈式 JSON 解析）+ `crates/ui` 右侧 `Inspector` 面板 | **`[核心闭环已落地 / 截屏高亮待深化]`** | **Phase 6 已落地**：拉取设备真实页面布局树并在右侧 `Inspector` 面板提供节点树过滤与全量属性查看器。<br>**Phase 7 深化**：结合设备截屏（参考 `hdckit`）叠加节点边框可视化选中。 |
+| **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。`walkdir` 2（Unlicense 或 MIT）、`base64` 0.22 和 `regex` 1（MIT 或 Apache-2.0）复用工作区版本，用于变更检测、字节码传输和 Native 导入识别。使用 `open-deveco-json5-edit` 增补 Mock 映射。Node 和 SDK 的 TypeScript、`es2abc` 及预览器均由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
+| **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector/`、工作区已有的 `tokio-tungstenite`（MIT）与 `zip`（MIT） | **已实现** | 用 HDC 转发和 WebSocket 连接调试进程，支持 ZIP 离线快照与静态 `uitest` 回退。底部 Inspector 关联画布、树与属性。 |
 | **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs` + `crates/profiler/src/faultlog.rs` | **已实现** | 读取完整日志，使用 `oxc_sourcemap` 9（BSD-3-Clause）解析 ArkTS 行列和符号。Native 帧通过用户安装的 LLVM 外部工具反解。 |
 
@@ -214,3 +221,5 @@
 > 我代表权利人，授权 Open-DevEco 按 GPL-3.0 使用、修改和再分发 ohpm-core 0.7.0，可将此授权记录在仓库
 
 本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。
+
+设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制只读 SQL 的操作和资源用量，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。

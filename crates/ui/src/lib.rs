@@ -11,9 +11,12 @@ mod highlighter;
 mod i18n;
 mod icons;
 mod modals;
+mod notices;
 mod panels;
 mod plugins;
+mod projects;
 mod services;
+pub use projects::set_workspace_factory;
 mod store;
 mod theme;
 mod welcome;
@@ -43,32 +46,28 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件，显式声明 NSH 桌面主窗口，默认进入欢迎页。
 #[component]
 pub fn App() -> impl IntoElement {
-    initialize_ui();
-    store::discover_devices(services::app_services().device, false);
-    store::emulator::refresh(false);
-    let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
-    nsh_core::element::desktop::on_app_quit(|| async {
-        store::session::save();
-        if let Some(service) = services::app_services().device.emulators() {
-            service.shutdown();
-        }
-    });
     set_quit_mode(QuitMode::LastWindowClosed);
+    nsh_core::element::desktop::on_app_quit(|| async { projects::save_all() });
+    projects::desktop()
+}
 
+fn project_window(
+    id: String,
+    title: impl IntoReactive<String>,
+) -> nsh_core::element::desktop::Window {
     let mut title_bar = TitleBarOptions::default();
     title_bar.style = TitleBarStyle::Hidden;
     title_bar.height = Some(Points(34.0));
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar);
-    attrs.min_size = Some(Some(size(Points(840.0), Points(560.0))));
+    attrs.min_size = Some(Some(size(Points(460.0), Points(360.0))));
 
     desktop_window()
-        .id("main")
-        .title(store::window_title)
+        .id(id)
+        .title(title)
         .default_size(size(px(1160.0), px(740.0)))
         .attributes(attrs)
-        .content(root_content)
 }
 
 /// Application commands remain available while typing in an editor, but
@@ -87,6 +86,7 @@ fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
 
 fn initialize_ui() {
     plugins::initialize();
+    welcome::recent::apply_appearance();
     highlighter::register_ide_languages();
     i18n::init_i18n(store::ui_language());
 }
@@ -104,17 +104,11 @@ pub fn embedded_app(
             // not terminate the Ability when the project wizard is dismissed.
             set_quit_mode(QuitMode::Explicit);
             nsh_core::element::desktop::on_app_quit(|| async { store::session::save() });
-            view()
-                .w_full()
-                .h_full()
-                .p_safe_area()
-                .bg(|| theme().background)
-                .child(shell())
-                .into_element()
+            shell().into_element()
         }
         Err(error) => {
             i18n::init_i18n(store::ui_language());
-            view()
+            controls::viewport::surface()
                 .p_4()
                 .child(text(nsh_core::t!("status.host_error")))
                 .child(text(error.to_string()))
@@ -124,47 +118,65 @@ pub fn embedded_app(
 }
 
 fn root_content() -> impl IntoElement {
+    store::discover_devices(services::app_services().device, false);
+    store::emulator::refresh(false);
+    let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
     app_menu::install();
     shell()
 }
 
 fn shell() -> impl IntoElement {
-    view()
-        .relative()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .bg(move || theme().background)
-        .child(when(
-            move || store::current_screen() == AppScreen::Welcome,
-            || {
-                workbench::bind(true);
-                welcome::welcome_screen()
-            },
-        ))
-        .child(when(
-            move || store::current_screen() == AppScreen::Workspace,
-            workspace::workspace_shell,
-        ))
-        .child(modals::new_project_modal())
-        .child(modals::folders::window())
-        .child(modals::clone_repo_modal())
-        .child(windows::attach::window())
-        .child(windows::breakpoints::window())
-        .child(windows::signing::structure())
-        .child(windows::signing::wizard())
-        .child(windows::signing::upload())
-        .child(windows::ohpm_window())
-        .child(windows::device_window())
-        .child(windows::settings_window())
-        .child(windows::configurations::window())
-        .child(windows::scaffold::module_window())
-        .child(windows::scaffold::source_window())
-        .child(welcome::help_window())
-        .child(plugins::vcs::merge::window())
-        .child(plugins::plugin_window())
+    store::notices::start_clock();
+    if !os().is_desktop() || idiom() == nsh_core::platform::Idiom::Terminal {
+        provide_context(windows::InlineHost);
+    }
+    controls::viewport::surface().child(
+        view()
+            .test_id("usable-shell")
+            .relative()
+            .flex_1()
+            .w_full()
+            .h_full()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .bg(move || theme().background)
+            .child(when(
+                move || store::current_screen() == AppScreen::Welcome,
+                || {
+                    workbench::bind(true);
+                    welcome::welcome_screen()
+                },
+            ))
+            .child(when(
+                move || store::current_screen() == AppScreen::Workspace,
+                workspace::workspace_shell,
+            ))
+            .child(projects::open_prompt())
+            .child(welcome::recent::dialog())
+            .child(welcome::samples::window())
+            .child(modals::new_project_modal())
+            .child(modals::folders::window())
+            .child(modals::clone_repo_modal())
+            .child(windows::attach::window())
+            .child(windows::debug_targets::windows())
+            .child(windows::breakpoints::window())
+            .child(windows::signing::structure())
+            .child(windows::signing::wizard())
+            .child(windows::signing::release_window())
+            .child(windows::signing::upload())
+            .child(windows::resources::table_window())
+            .child(windows::resources::layered_icon_window())
+            .child(windows::ohpm_window())
+            .child(windows::device_window())
+            .child(windows::settings_window())
+            .child(windows::configurations::window())
+            .child(windows::scaffold::module_window())
+            .child(windows::scaffold::source_window())
+            .child(welcome::help_window())
+            .child(plugins::vcs::merge::window())
+            .child(plugins::plugin_window())
+            .child(notices::stack()),
+    )
 }
 
 #[cfg(test)]

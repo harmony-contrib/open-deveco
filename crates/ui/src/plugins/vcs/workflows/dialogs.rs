@@ -3,7 +3,7 @@ use crate::controls::{labeled_checkbox, menu_action, modal_backdrop, modal_shell
 use crate::i18n::tr_string;
 
 fn input(key: &'static str, get: fn(&Fields) -> &str, set: fn(&mut Fields, String)) -> AnyElement {
-    let fields = global::<Fields>();
+    let fields = crate::projects::local::<Fields>();
     view()
         .w_full()
         .flex_row()
@@ -52,7 +52,7 @@ fn reference() -> AnyElement {
         );
         items.push(
             menu_action(SharedString::from(full.clone()), move || {
-                global::<Fields>().update(|s| s.reference = full.clone())
+                crate::projects::local::<Fields>().update(|s| s.reference = full.clone())
             })
             .into_element(),
         );
@@ -64,7 +64,7 @@ fn reference() -> AnyElement {
 }
 
 fn flag(key: &'static str) -> AnyElement {
-    let fields = global::<Fields>();
+    let fields = crate::projects::local::<Fields>();
     option_checkbox(
         key,
         move || fields.with(|s| s.flag),
@@ -147,7 +147,7 @@ fn operations() -> View {
 }
 
 fn replay(commits: &[vcs::Commit]) -> AnyElement {
-    let fields = global::<Fields>();
+    let fields = crate::projects::local::<Fields>();
     if fields.with_untracked(|f| f.steps.is_empty()) {
         fields.update(|f| {
             f.steps = commits
@@ -238,7 +238,7 @@ fn matches_selection(changes: &[VcsChange], shelf: bool) -> std::collections::BT
 }
 
 fn selection(changes: &[VcsChange], shelf: bool) -> View {
-    let fields = global::<Fields>();
+    let fields = crate::projects::local::<Fields>();
     let mut list = view().w_full().flex_col().gap_2();
     let paths = matches_selection(changes, shelf);
     if paths.is_empty() {
@@ -269,8 +269,8 @@ fn selection(changes: &[VcsChange], shelf: bool) -> View {
 }
 
 fn content(page: Dialog, w: &Window) -> AnyElement {
-    let fields = global::<Fields>();
-    let draft = global::<Draft>();
+    let fields = crate::projects::local::<Fields>();
+    let draft = crate::projects::local::<Draft>();
     let data = if let Some(Response::Snapshot(data)) = w.result.as_deref() {
         Some(data)
     } else {
@@ -341,7 +341,7 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
                 }
             }
             form = form.child(secondary_button(tr("vcs.add_remote"), || {
-                global::<Fields>().set(Fields::default());
+                crate::projects::local::<Fields>().set(Fields::default());
                 select_page(Dialog::DefineRemote);
             }));
         }
@@ -496,9 +496,9 @@ fn content(page: Dialog, w: &Window) -> AnyElement {
 }
 
 fn approve(page: Dialog) {
-    let f = global::<Fields>().get_untracked();
+    let f = crate::projects::local::<Fields>().get_untracked();
     let paths = || {
-        global::<Window>().with_untracked(|w| {
+        crate::projects::local::<Window>().with_untracked(|w| {
             matches_selection(&w.changes, page == Dialog::Shelve)
                 .difference(&f.excluded)
                 .cloned()
@@ -563,8 +563,8 @@ fn approve(page: Dialog) {
 }
 
 pub(crate) fn dialog() -> AnyElement {
-    let page = global::<Route>().get().page;
-    let w = global::<Window>().get();
+    let page = crate::projects::local::<Route>().get().page;
+    let w = crate::projects::local::<Window>().get();
     let mut footer = button_row().justify_end().child(secondary_button(
         tr(if page == Dialog::Checks {
             "modals.close"

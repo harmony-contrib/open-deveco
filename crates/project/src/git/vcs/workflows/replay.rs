@@ -88,6 +88,7 @@ impl Repository<'_> {
             GIT_CMD_TIMEOUT,
             Some(MAX_BYTES),
             None,
+            None,
             Some(&plan),
         )?;
         if result.success()

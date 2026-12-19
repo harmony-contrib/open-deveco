@@ -127,7 +127,12 @@ fn action(
 ) -> CoreResult<BuildReport> {
     let program =
         BuildRunner::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)?;
-    let mut args = crate::arkdown::build_args(req)?;
+    let mut patch = req.clone();
+    if req.toolchain.build_backend == open_deveco_core::BuildBackend::Hvigor {
+        // Only the compatibility build understands Hvigor-specific options.
+        patch.extra_args.clear();
+    }
+    let mut args = crate::arkdown::build_args(&patch)?;
     let task = if reload {
         "package-quickfix"
     } else {
@@ -159,6 +164,15 @@ pub(super) fn baseline(runner: &BuildRunner, req: &BuildRequest) -> CoreResult<B
     }
     let layout = Layout::new(req)?;
     let started = SystemTime::now();
+    if req.toolchain.build_backend == open_deveco_core::BuildBackend::Hvigor
+        && BuildRunner::resolve_arkdown(&req.toolchain, &toolchain_env_and_paths(&req.toolchain).1)
+            .is_err()
+    {
+        let warning = "[quickfix] Configure Arkdown to compile incremental ArkTS patches.";
+        push_stream_line(&runner.stream_output, warning);
+        report.logs.push(warning.into());
+        return Ok(report);
+    }
     let symbols = action(runner, &fresh, &layout, false)?;
     report.append_timings(symbols.task_timings, symbols.elapsed_ms);
     report.logs.extend(symbols.logs);

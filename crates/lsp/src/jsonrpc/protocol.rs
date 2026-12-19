@@ -8,55 +8,11 @@ pub(super) fn absolute(path: &Path) -> PathBuf {
 }
 
 pub fn path_to_uri(path: &Path) -> String {
-    use std::fmt::Write;
-    let path = absolute(path);
-    #[cfg(windows)]
-    let path = path
-        .to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .replace('\\', "/");
-    #[cfg(not(windows))]
-    let path = path.to_string_lossy();
-    let mut out = if path.starts_with('/') {
-        "file://"
-    } else {
-        "file:///"
-    }
-    .to_owned();
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
-            out.push(byte as char);
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
+    open_deveco_core::path::path_to_file_uri(path)
 }
 
 pub fn uri_to_path(uri: &str) -> PathBuf {
-    let Some(raw) = uri.strip_prefix("file://") else {
-        return PathBuf::from(uri);
-    };
-    let raw = raw.split(['?', '#']).next().unwrap_or_default();
-    let mut bytes = Vec::with_capacity(raw.len());
-    let mut cursor = 0;
-    while cursor < raw.len() {
-        if raw.as_bytes()[cursor] == b'%'
-            && let Some(encoded) = raw.get(cursor + 1..cursor + 3)
-            && let Ok(byte) = u8::from_str_radix(encoded, 16)
-        {
-            bytes.push(byte);
-            cursor += 3;
-        } else {
-            bytes.push(raw.as_bytes()[cursor]);
-            cursor += 1;
-        }
-    }
-    let decoded = String::from_utf8_lossy(&bytes);
-    let path = decoded.as_ref();
-    #[cfg(windows)]
-    let path = path.strip_prefix('/').unwrap_or(path);
-    PathBuf::from(path)
+    open_deveco_core::path::file_uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri))
 }
 
 pub(super) fn server_reply(request: &Value, options: &Value, folders: &Value) -> Value {

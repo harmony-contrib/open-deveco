@@ -19,7 +19,7 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub(super) fn capture(primary: bool) -> Option<Self> {
-        let focused = global::<EditorTarget>().get_untracked();
+        let focused = crate::projects::local::<EditorTarget>().get_untracked();
         let target = if !primary && focused == EditorTarget::Split && store::split_mode().is_some()
         {
             focused

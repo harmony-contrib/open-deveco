@@ -29,12 +29,12 @@ struct Overlay {
 pub(crate) fn show() {
     state().update(|s| {
         s.active_left_tab = LeftToolTab::Git;
-        s.show_left_sidebar = true;
+        s.open_left();
     });
 }
 
 pub(crate) fn refresh() {
-    global::<Refresh>().update(|r| r.0 += 1);
+    crate::projects::local::<Refresh>().update(|r| r.0 += 1);
 }
 
 pub(crate) fn show_log() {
@@ -49,7 +49,7 @@ pub(crate) fn merging() -> bool {
 }
 
 pub(crate) fn progress() -> Option<Progress> {
-    global::<Tree>().with(|t| t.progress)
+    crate::projects::local::<Tree>().with(|t| t.progress)
 }
 
 pub(crate) fn branches() -> Vec<String> {
@@ -61,7 +61,7 @@ pub(crate) fn branches() -> Vec<String> {
 }
 
 pub(crate) fn references() -> Vec<open_deveco_core::plugin::vcs::GitRef> {
-    global::<Tree>().with(|t| t.refs.clone())
+    crate::projects::local::<Tree>().with(|t| t.refs.clone())
 }
 
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -82,31 +82,34 @@ fn owning(roots: &[PathBuf], file: &std::path::Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn roots() -> Roots {
-    global::<Roots>().get()
+    crate::projects::local::<Roots>().get()
 }
 pub(crate) fn selected() -> Option<PathBuf> {
-    global::<Roots>().with(|r| r.repos.contains(&r.selected).then(|| r.selected.clone()))
+    crate::projects::local::<Roots>()
+        .with(|r| r.repos.contains(&r.selected).then(|| r.selected.clone()))
 }
 pub(crate) fn root() -> PathBuf {
     selected().unwrap_or_else(current_project_root)
 }
 pub(crate) fn locate(path: &std::path::Path) -> Option<(PathBuf, String)> {
-    let base = global::<Roots>().with(|r| owning(&r.repos, path))?;
-    let relative = path.strip_prefix(&base).ok()?.to_str()?.replace('\\', "/");
+    let base = crate::projects::local::<Roots>().with(|r| owning(&r.repos, path))?;
+    let relative = open_deveco_core::path::to_posix_rel_path(&base, path)?;
     Some((base, relative))
 }
 
 pub(crate) fn status(index: usize) -> Option<ChangeKind> {
-    state()
-        .with(|s| global::<Tree>().with(|t| t.colors.get(&s.files.get(index)?.full_path).copied()))
+    state().with(|s| {
+        crate::projects::local::<Tree>()
+            .with(|t| t.colors.get(&s.files.get(index)?.full_path).copied())
+    })
 }
 
 pub(crate) fn reset() {
     Query::GitRoots.cancel();
     Query::GitStatus.cancel();
-    global::<Roots>().set(Default::default());
-    global::<Tree>().set(Default::default());
-    global::<Overlay>().set(Default::default());
+    crate::projects::local::<Roots>().set(Default::default());
+    crate::projects::local::<Tree>().set(Default::default());
+    crate::projects::local::<Overlay>().set(Default::default());
 }
 
 pub(crate) fn select(path: PathBuf) -> bool {
@@ -126,18 +129,18 @@ pub(crate) fn select(path: PathBuf) -> bool {
 }
 
 fn install(next: Roots) {
-    let changed = global::<Roots>().with_untracked(|p| {
+    let changed = crate::projects::local::<Roots>().with_untracked(|p| {
         p.selected != next.selected
             || p.repos.contains(&p.selected) != next.repos.contains(&next.selected)
     });
     if changed {
         Query::GitStatus.cancel();
-        global::<Tree>().set(Default::default());
+        crate::projects::local::<Tree>().set(Default::default());
         state().update(|s| s.git_branch = None);
         crate::plugins::vcs::reset_repository(Some(&next.selected));
     }
-    if global::<Roots>().with_untracked(|r| *r != next) {
-        global::<Roots>().set(next);
+    if crate::projects::local::<Roots>().with_untracked(|r| *r != next) {
+        crate::projects::local::<Roots>().set(next);
     }
     if changed && selected().is_some() {
         if show_left_sidebar() && active_left_tab() == LeftToolTab::Git {
@@ -205,7 +208,7 @@ pub(crate) fn watch() {
         untracked(rescan);
     });
     effect(move || {
-        global::<Refresh>().with(|_| ());
+        crate::projects::local::<Refresh>().with(|_| ());
         let Some(root) = selected() else {
             return;
         };
@@ -281,7 +284,7 @@ pub(crate) fn watch() {
                         if git_branch().as_ref() != Some(branch) {
                             state().update(|s| s.git_branch = Some(branch.clone()));
                         }
-                        global::<Tree>().set(Tree {
+                        crate::projects::local::<Tree>().set(Tree {
                             refs: items,
                             progress,
                             colors,
@@ -290,7 +293,7 @@ pub(crate) fn watch() {
                         crate::plugins::vcs::graph::refresh_if_open();
                     }
                     Err(e) => {
-                        global::<Tree>().set(Tree::default());
+                        crate::projects::local::<Tree>().set(Tree::default());
                         crate::plugins::vcs::live_status(Err(e));
                     }
                     _ => log::warn!("Unexpected Git worktree response"),
@@ -316,8 +319,8 @@ fn watch_editor(split: bool) {
         }?;
         let file = plugin_file(index)?;
         let text = file.content.filter(|text| text.len() <= 1024 * 1024)?;
-        let annotate = !split && global::<Overlay>().with(|o| o.annotated);
-        let revision = global::<Refresh>().with(|r| r.0);
+        let annotate = !split && crate::projects::local::<Overlay>().with(|o| o.annotated);
+        let revision = crate::projects::local::<Refresh>().with(|r| r.0);
         let (root, path) = locate(&file.full_path)?;
         Some((root, path, text, annotate, revision))
     });
@@ -326,7 +329,7 @@ fn watch_editor(split: bool) {
         untracked(|| {
             query.cancel();
             let publish = move |data| {
-                global::<Overlay>().update(|o| {
+                crate::projects::local::<Overlay>().update(|o| {
                     if split {
                         o.split = data
                     } else {
@@ -356,16 +359,16 @@ fn watch_editor(split: bool) {
 }
 
 pub(crate) fn annotated() -> bool {
-    global::<Overlay>().with(|o| o.annotated)
+    crate::projects::local::<Overlay>().with(|o| o.annotated)
 }
 
 pub(crate) fn toggle_annotation() {
-    global::<Overlay>().update(|o| o.annotated = !o.annotated);
+    crate::projects::local::<Overlay>().update(|o| o.annotated = !o.annotated);
 }
 
 pub(crate) fn annotation() -> String {
     let (line, _) = cursor_position();
-    global::<Overlay>().with(|o| {
+    crate::projects::local::<Overlay>().with(|o| {
         let Some(row) = o.primary.annotations.get(line as usize) else {
             return String::new();
         };
@@ -411,7 +414,7 @@ fn marks(data: &GitEditorInfo) -> Vec<EditorDecoration> {
 }
 
 pub(crate) fn decorations(split: bool) -> Vec<EditorDecoration> {
-    global::<Overlay>().with(|o| marks(if split { &o.split } else { &o.primary }))
+    crate::projects::local::<Overlay>().with(|o| marks(if split { &o.split } else { &o.primary }))
 }
 
 #[test]

@@ -707,4 +707,36 @@ fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
     assert_eq!(me(), ["second", "other", "outside", "first"]);
 }
 
+#[test]
+fn lint_scope_uses_net_worktree_lines_and_preserves_index() {
+    let repo = Repo::new("lint-lines");
+    let write = |name: &str, text: &str| std::fs::write(repo.0.join(name), text).unwrap();
+    write("a b.ets", "one\ntwo\nthree\nfour\n");
+    write("deleted.ts", "gone\n");
+    write("trim.ts", "keep\ngone\n");
+    write("moved.cpp", "one\ntwo\nthree\n");
+    assert_eq!(lint_changes(&repo.0).unwrap().len(), 4);
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "Initial files"]);
+    repo.git(&["mv", "moved.cpp", "new.cpp"]);
+    write("new.cpp", "one\nTWO\nthree\n");
+    write("a b.ets", "ONE\ntwo\nthree\nfour\n");
+    repo.git(&["add", "a b.ets"]);
+    write("a b.ets", "ONE\ntwo\nTHREE\nfour\n");
+    write("trim.ts", "keep\n");
+    std::fs::remove_file(repo.0.join("deleted.ts")).unwrap();
+    write("new.ts", "a\nb\n");
+    write("ignored.txt", "plain");
+    let index = std::fs::read(repo.0.join(".git/index")).unwrap();
+    let changes = lint_changes(&repo.0).unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].relative_path, Path::new("a b.ets"));
+    assert_eq!(changes[0].lines, vec![0..1, 2..3]);
+    assert_eq!(changes[1].relative_path, Path::new("new.cpp"));
+    assert_eq!(changes[1].lines.as_slice(), std::slice::from_ref(&(1..2)));
+    assert_eq!(changes[2].source, "a\nb\n");
+    assert_eq!(changes[2].lines.as_slice(), std::slice::from_ref(&(0..2)));
+    assert_eq!(std::fs::read(repo.0.join(".git/index")).unwrap(), index);
+}
+
 mod workflows;

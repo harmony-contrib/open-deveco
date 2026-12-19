@@ -11,7 +11,7 @@ use super::requests::{Query, Ticket};
 #[derive(Default, Clone)]
 struct Hints([Vec<InlayHint>; 2]);
 pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
-    global::<Hints>().with(|h| h.0[split as usize].clone())
+    crate::projects::local::<Hints>().with(|h| h.0[split as usize].clone())
 }
 pub(crate) fn watch_inlay_hints(split: bool) {
     let lane = if split {
@@ -38,7 +38,9 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         let snapshot = doc.get();
         untracked(|| {
             lane.cancel();
-            let publish = move |items| global::<Hints>().update(|h| h.0[split as usize] = items);
+            let publish = move |items| {
+                crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
+            };
             publish(Vec::new());
             let Some((path, content)) = snapshot else {
                 return;
@@ -205,9 +207,18 @@ pub(super) fn format_and_save() {
     format_current(true)
 }
 fn format_current(save: bool) {
+    if super::format::locked(false) {
+        if save {
+            super::editor::write_active_file();
+        }
+        return;
+    }
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&path).is_some() {
+        return;
+    }
     query_document(
         Query::Format,
         &path,
@@ -230,9 +241,16 @@ fn format_current(save: bool) {
                 let services = app_services();
                 match result {
                     Ok(formatted) => {
-                        if formatted != content.as_str() {
+                        let formatted = super::format::encode(&s.formats, file, formatted.into());
+                        if formatted != content {
                             if let Some(file) = s.files.get_mut(idx) {
-                                file.content = Some(formatted.clone().into());
+                                super::navigation::edited(
+                                    &mut s.navigation,
+                                    &full_path,
+                                    &content,
+                                    &formatted,
+                                );
+                                file.content = Some(formatted.clone());
                                 file.dirty = true;
                             }
                             let _ = services
@@ -377,8 +395,8 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
             state().update(|s| {
                 s.hover_tooltip = Some(HoverTooltip {
                     text: combined.into(),
-                    x: page_x + 12.0,
-                    y: page_y + 14.0,
+                    x: page_x,
+                    y: page_y,
                 });
                 s.status_message = StatusText::Custom(
                     format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
@@ -501,7 +519,8 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
     s.folding_ranges.clear();
     s.outline.clear();
     s.code_actions.clear();
-    s.show_code_actions_modal = false;
+    s.binding_edit = None;
+    s.showing_actions = false;
     schedule_active_analysis(services, s);
 }
 
@@ -512,6 +531,10 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
         Query::Analysis.cancel();
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+        Query::Analysis.cancel();
+        return;
+    }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
         return;
@@ -614,7 +637,7 @@ pub fn refresh_signature_help() {
         return;
     };
     let ch = char_before_cursor(content.as_str(), line, column);
-    if matches!(ch, Some('(') | Some(',')) {
+    if matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
         query_document(
             Query::Signature,
             &full_path,
@@ -623,7 +646,16 @@ pub fn refresh_signature_help() {
             move |result| {
                 state().update(|s| {
                     if (s.cursor_line, s.cursor_column) == (line, column) {
-                        s.signature_help = result.ok().flatten();
+                        let mut next = result
+                            .ok()
+                            .flatten()
+                            .filter(|help| !help.signatures.is_empty());
+                        if let (Some(current), Some(help)) = (&s.signature_help, &mut next)
+                            && current.signatures == help.signatures
+                        {
+                            help.active_signature = current.active_signature;
+                        }
+                        s.signature_help = next;
                     }
                 })
             },
@@ -632,6 +664,23 @@ pub fn refresh_signature_help() {
         Query::Signature.cancel();
         state().update(|s| s.signature_help = None);
     }
+}
+
+pub(crate) fn hide_signature() {
+    Query::Signature.cancel();
+    state().update(|s| s.signature_help = None);
+}
+
+pub(crate) fn step_signature(forward: bool) {
+    state().update(|s| {
+        if let Some(help) = &mut s.signature_help {
+            let n = help.signatures.len() as u32;
+            if n > 1 {
+                help.active_signature =
+                    (help.active_signature + if forward { 1 } else { n - 1 }) % n;
+            }
+        }
+    });
 }
 
 pub fn signature_help() -> Option<SignatureHelp> {
@@ -693,8 +742,8 @@ pub fn clear_reference_results() {
     });
 }
 
-pub fn show_rename_symbol_modal() -> bool {
-    state().with(|s| s.show_rename_symbol_modal)
+pub fn editing_symbol() -> bool {
+    state().with(|s| s.editing_symbol)
 }
 
 pub fn rename_symbol_old_name() -> String {
@@ -779,11 +828,15 @@ pub fn plugin_rename_request() -> bool {
 
 fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
     let result = apply_workspace_edit(services, edit, "symbol rename");
+    if result.is_ok() {
+        Query::References.cancel();
+        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
+    }
     state().update(|s| {
         s.plugin_preview = None;
         match result {
             Ok(count) => {
-                s.show_rename_symbol_modal = false;
+                s.editing_symbol = false;
                 s.rename_symbol_error = None;
                 s.status_message = StatusText::Custom(
                     format!(
@@ -805,7 +858,39 @@ pub fn rename_symbol_error() -> Option<SharedString> {
     state().with(|s| s.rename_symbol_error.clone())
 }
 
+pub(crate) fn rename_start() -> Option<(u32, u32)> {
+    let (line, at) = state().with(|s| s.rename_symbol_position)?;
+    let (_, content) = active_file_snapshot()?;
+    let (left, _) = cursor_parts(&content, line, at)?;
+    let units = left
+        .rsplit(|c| !is_symbol_char(c))
+        .next()?
+        .encode_utf16()
+        .count();
+    Some((line, at.saturating_sub(units as u32)))
+}
+
+pub(crate) fn rename_ranges() -> Vec<TextRange> {
+    state().with(|s| {
+        if !s.editing_symbol {
+            return vec![];
+        }
+        if let Some(preview) = &s.plugin_preview {
+            return preview
+                .edit
+                .file_edits
+                .iter()
+                .filter(|edit| Some(&edit.file) == s.rename_symbol_file.as_ref())
+                .flat_map(|edit| edit.edits.iter().map(|e| e.range))
+                .collect();
+        }
+        s.rename_ranges.clone()
+    })
+}
+
 pub fn begin_rename_symbol(line: u32, column: u32) {
+    hide_signature();
+    close_code_actions();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
@@ -817,13 +902,33 @@ pub fn begin_rename_symbol(line: u32, column: u32) {
     };
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = true;
+        s.editing_symbol = true;
         s.rename_symbol_old_name = word.clone();
         s.rename_symbol_new_name = word;
         s.rename_symbol_file = Some(full_path.clone());
         s.rename_symbol_position = Some((line, column));
+        s.rename_ranges.clear();
         s.rename_symbol_error = None;
     });
+    query_document(
+        Query::References,
+        &full_path,
+        &content,
+        move |lsp, path, source| lsp.references(path, source, TextPosition { line, column }, true),
+        move |result| {
+            if let Ok(refs) = result {
+                state().update(|s| {
+                    if s.editing_symbol && s.rename_symbol_position == Some((line, column)) {
+                        s.rename_ranges = refs
+                            .into_iter()
+                            .filter(|r| Some(&r.file) == s.rename_symbol_file.as_ref())
+                            .map(|r| r.range)
+                            .collect()
+                    }
+                });
+            }
+        },
+    );
 }
 
 pub fn begin_rename_symbol_at_cursor() {
@@ -832,10 +937,11 @@ pub fn begin_rename_symbol_at_cursor() {
 }
 
 pub fn cancel_rename_symbol() {
+    Query::References.cancel();
     Query::Rename.cancel();
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = false;
+        s.editing_symbol = false;
         s.rename_symbol_error = None;
     });
 }
@@ -885,7 +991,7 @@ pub fn commit_rename_symbol() {
         &content,
         move |lsp, path, text| lsp.rename(path, text, TextPosition { line, column }, &proposed),
         move |result| {
-            if !show_rename_symbol_modal() || rename_symbol_new_name().trim() != new_name {
+            if !editing_symbol() || rename_symbol_new_name().trim() != new_name {
                 return;
             }
             match result {
@@ -917,36 +1023,155 @@ pub fn commit_rename_symbol() {
 }
 
 pub fn request_code_actions(range: TextRange) {
+    hide_signature();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
-    query_document(
+    let root = super::current_project_root();
+    let resource = full_path.components().any(|c| c.as_os_str() == "resources")
+        && !super::has_dirty_path(|p| p.starts_with(&root));
+    let native = full_path.ends_with("index.d.ts");
+    let candidate = native
+        || matches!(
+            full_path.extension().and_then(|e| e.to_str()),
+            Some("cpp" | "cc" | "cxx")
+        );
+    let buffers = candidate.then(|| {
+        state().with_untracked(|s| {
+            s.files
+                .iter()
+                .filter(|f| f.dirty)
+                .filter_map(|f| Some((f.full_path.clone(), f.content.as_ref()?.to_string())))
+                .collect()
+        })
+    });
+    request(
         Query::Actions,
+        app_services(),
         &full_path,
         &content,
-        move |lsp, path, text| lsp.code_actions(path, text, range),
-        move |result| {
-            state().update(|s| {
-                let actions = result.unwrap_or_default();
-                if actions.is_empty() {
-                    s.status_message = StatusText::Key("status.no_code_actions");
-                    s.show_code_actions_modal = false;
-                    s.code_actions.clear();
-                } else {
-                    s.status_message = StatusText::Custom(
-                        format!("{}: {}", nsh_core::t!("status.code_actions"), actions.len())
-                            .into(),
-                    );
-                    s.code_actions = actions;
-                    s.show_code_actions_modal = true;
+        move |services, path, text, _| {
+            let mut edit = None;
+            if let Some(buffers) = buffers {
+                match services.cpp.binding_edit(path, text, range.start, &buffers) {
+                    Ok(value) => edit = value,
+                    Err(err) => log::warn!("NAPI action unavailable: {err}"),
                 }
-            })
+            }
+            let actions = match services.lsp.code_actions(path, text, range) {
+                Err(err) if edit.is_some() => {
+                    log::warn!("Language server actions unavailable: {err}");
+                    Vec::new()
+                }
+                other => other?,
+            };
+            let unused = if resource {
+                services
+                    .project
+                    .unused_resources(&root)?
+                    .into_iter()
+                    .filter(|r| {
+                        r.file == path
+                            && (range.start.line..=range.end.line)
+                                .contains(&r.line.saturating_sub(1))
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            Ok((actions, edit, unused))
+        },
+        move |result| match result {
+            Ok((actions, edit, unused)) => publish_actions(actions, edit, unused, native),
+            Err(e) => super::set_status_custom(e.to_string()),
         },
     );
 }
 
-pub fn show_code_actions_modal() -> bool {
-    state().with(|s| s.show_code_actions_modal)
+fn publish_actions(
+    mut actions: Vec<CodeAction>,
+    edit: Option<BindingEdit>,
+    unused: Vec<UnusedResource>,
+    native: bool,
+) {
+    for action in &mut actions {
+        if action.kind.as_deref() == Some("quickfix.ohos.canIUse")
+            && let Some(test) = action.title.strip_prefix("Wrap with ")
+        {
+            action.title = format!("{} {test}", nsh_core::t!("migration.wrap"));
+        }
+        if action.kind.as_deref() == Some("quickfix.ohos.replace")
+            && let Some((old, new)) = action
+                .title
+                .strip_prefix("Replace ")
+                .and_then(|s| s.split_once(" with "))
+        {
+            action.title = format!("{} · {old} → {new}", nsh_core::t!("migration.replace"));
+        }
+        if action.kind.as_deref() == Some("quickfix.ohos.permission")
+            && let Some(permission) = action
+                .title
+                .strip_prefix("Complete reason and usedScene for ")
+        {
+            action.title = format!("{} · {permission}", nsh_core::t!("inspection.permission"));
+        }
+    }
+    // Insert before assigning resource indices. The shared popup preserves
+    // preferred quick-fix order, so Return can apply the binding directly.
+    if edit.is_some() {
+        let key = if native {
+            "menu.native_implementation"
+        } else {
+            "menu.native_declaration"
+        };
+        actions.insert(
+            0,
+            CodeAction {
+                title: nsh_core::t!(key).to_string(),
+                kind: Some("quickfix.napi".into()),
+                edit: None,
+                is_preferred: true,
+            },
+        );
+    }
+    let mut entries = Vec::new();
+    for row in unused {
+        entries.push((actions.len(), row.clone()));
+        actions.push(CodeAction {
+            title: format!(
+                "{} · {}.{}",
+                nsh_core::t!("inspection.remove_unused"),
+                row.kind,
+                row.name
+            ),
+            kind: Some("quickfix.ohos.unused".into()),
+            edit: None,
+            is_preferred: false,
+        });
+    }
+    super::inspection::report().update(|s| s.editor_actions = entries);
+    state().update(|s| {
+        s.binding_edit = edit;
+        if actions.is_empty() {
+            s.status_message = StatusText::Key("status.no_code_actions");
+            s.showing_actions = false;
+            s.code_actions.clear();
+        } else {
+            s.status_message = StatusText::Custom(
+                format!("{}: {}", nsh_core::t!("status.code_actions"), actions.len()).into(),
+            );
+            s.code_actions = actions;
+            s.showing_actions = true;
+        }
+    })
+}
+
+pub(crate) fn binding_history_available(redo: bool) -> bool {
+    history::binding_history_available(redo)
+}
+
+pub fn showing_actions() -> bool {
+    state().with(|s| s.showing_actions)
 }
 
 pub fn request_code_actions_at_cursor() {
@@ -963,17 +1188,65 @@ pub fn code_actions() -> Vec<CodeAction> {
 }
 
 pub fn close_code_actions() {
+    Query::Actions.cancel();
+    super::inspection::report().update(|s| s.editor_actions.clear());
     state().update(|s| {
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         s.code_actions.clear();
+        s.binding_edit = None;
     });
+}
+
+fn apply_binding(edit: open_deveco_core::BindingEdit) -> bool {
+    super::open_tab_by_path(&edit.file);
+    let change = state().with_untracked(|s| {
+        let index = s.active_file_index?;
+        let f = s.files.get(index)?;
+        let before = f.content.as_ref()?;
+        if f.full_path != edit.file || before.as_str() != edit.before {
+            return None;
+        }
+        Some(PluginBuffer {
+            index,
+            path: f.full_path.clone(),
+            before: before.clone(),
+            after: edit.after.into(),
+            was_dirty: f.dirty,
+            after_dirty: true,
+            was_open: true,
+        })
+    });
+    if !change.is_some_and(|buffer| apply_buffers(vec![buffer], Some(edit.cursor))) {
+        return false;
+    }
+    super::open_diagnostic_location(edit.file, edit.cursor.line + 1, edit.cursor.column + 1);
+    true
 }
 
 pub fn apply_code_action(index: usize) {
     let Some(action) = state().with(|s| s.code_actions.get(index).cloned()) else {
         return;
     };
+    if index == 0
+        && let Some(binding) = state().with_untracked(|s| s.binding_edit.clone())
+    {
+        close_code_actions();
+        if !apply_binding(binding) {
+            state().update(|s| s.status_message = StatusText::Key("status.binding_changed"));
+        }
+        return;
+    }
+    let row = super::inspection::report().with_untracked(|s| {
+        s.editor_actions
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, r)| r.clone())
+    });
     close_code_actions();
+    if let Some(row) = row {
+        super::inspection::prepare_cleanup(vec![row]);
+        return;
+    }
     let Some(edit) = action.edit else {
         state().update(|s| {
             s.status_message = StatusText::Custom(
@@ -1165,6 +1438,7 @@ pub(super) struct PluginBuffer {
 
 #[derive(Clone)]
 pub(super) struct PluginUndo {
+    binding_cursor: Option<TextPosition>,
     generation: u64,
     inventory: Option<i64>,
     root: PathBuf,
@@ -1259,12 +1533,28 @@ impl PluginUndo {
             root: s.project.root.clone(),
             generation: snapshot.generation,
             inventory: snapshot.inventory_revision,
+            binding_cursor: None,
             changes,
         })
     }
 
     /// No fallible work or external side effects between buffer assignments.
     fn commit(&self, s: &mut IdeState, undo: bool) {
+        if let Some(cursor) = self.binding_cursor
+            && s.active_file_index == Some(self.changes[0].index)
+        {
+            // The controlled editor records replacements as local edits. A binding
+            // transaction already owns this replacement, including its undo/redo.
+            s.binding_revision = s.binding_revision.wrapping_add(1);
+            let line = if undo {
+                cursor
+                    .line
+                    .min(self.changes[0].before.lines().count().saturating_sub(1) as u32)
+            } else {
+                cursor.line
+            };
+            s.pending_jump = Some((line, if undo { 0 } else { cursor.column }));
+        }
         for change in &self.changes {
             let file = &mut s.files[change.index];
             if undo {
@@ -1294,7 +1584,8 @@ impl PluginUndo {
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
         s.code_actions.clear();
-        s.show_code_actions_modal = false;
+        s.binding_edit = None;
+        s.showing_actions = false;
         let catalog = services.plugins.catalog();
         let mut secondary = Vec::new();
         for change in &self.changes {
@@ -1352,6 +1643,9 @@ impl PluginUndo {
 /// Publish local fixes as a single undo step. Leave unopened files in
 /// editor buffers for review without ever writing to disk.
 pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
+    apply_buffers(changes, None)
+}
+fn apply_buffers(changes: Vec<PluginBuffer>, binding_cursor: Option<TextPosition>) -> bool {
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let mut applied = false;
@@ -1372,6 +1666,7 @@ pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
             return;
         }
         let batch = PluginUndo {
+            binding_cursor,
             generation,
             root: s.project.root.clone(),
             inventory: None,

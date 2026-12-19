@@ -1,23 +1,26 @@
 //! Shelf entries live under the worktree's own Git metadata. They never
 //! participate in the shared stash reflog and do not change the index.
 use super::*;
+use open_deveco_core::path::canonicalize_clean;
 use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
 };
 
-fn read_file(file: &Path) -> CoreResult<String> {
+const MAX_MESSAGE_BYTES: usize = 1024;
+
+fn read_file(file: &Path, limit: usize) -> CoreResult<String> {
     if !file.symlink_metadata().map_err(io)?.is_file() {
         return Err(invalid("Select a regular file"));
     }
     let mut text = String::new();
     fs::File::open(file)
         .map_err(io)?
-        .take(MAX_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_string(&mut text)
         .map_err(io)?;
-    if text.len() > MAX_BYTES || text.contains('\0') {
+    if text.len() > limit || text.contains('\0') {
         return Err(invalid("Select UTF-8 text within the review limit"));
     }
     Ok(text)
@@ -32,7 +35,7 @@ fn create_file(file: &Path, data: &str) -> CoreResult<()> {
 }
 
 fn check_message(message: &str) -> CoreResult<()> {
-    if message.len() > 1024 || message.chars().any(char::is_control) {
+    if message.len() > MAX_MESSAGE_BYTES || message.chars().any(char::is_control) {
         return Err(invalid("Enter a short, single-line description"));
     }
     Ok(())
@@ -91,9 +94,13 @@ impl Repository<'_> {
                 return Err(invalid("Invalid shelf file"));
             }
             use std::io::BufRead;
-            std::io::BufReader::new(fs::File::open(file).map_err(io)?.take(1026))
-                .read_line(&mut title)
-                .map_err(io)?;
+            std::io::BufReader::new(
+                fs::File::open(file)
+                    .map_err(io)?
+                    .take(MAX_MESSAGE_BYTES as u64 + 2),
+            )
+            .read_line(&mut title)
+            .map_err(io)?;
             items.push(SavedChange {
                 id: id.into(),
                 title: title.trim_end().into(),
@@ -105,10 +112,15 @@ impl Repository<'_> {
 
     pub(super) fn saved_diff(&self, shelf: bool, id: &str) -> CoreResult<(String, String)> {
         if shelf {
-            let text = read_file(&self.shelf_path(id)?)?;
+            // The one-line title is shelf metadata, outside Git's patch budget.
+            let text = read_file(&self.shelf_path(id)?, MAX_BYTES + MAX_MESSAGE_BYTES + 1)?;
             let (title, patch) = text
                 .split_once('\n')
                 .ok_or_else(|| invalid("Invalid shelf entry"))?;
+            check_message(title)?;
+            if patch.len() > MAX_BYTES {
+                return Err(invalid("Patch exceeds review limit"));
+            }
             return Ok((title.into(), patch.into()));
         }
         let index = self
@@ -210,9 +222,16 @@ impl Repository<'_> {
         if !file.ends_with(".patch") && !file.ends_with(".diff") {
             return Err(invalid("Select a .patch or .diff file"));
         }
-        let relative = Path::new(file)
-            .strip_prefix(self.0)
-            .unwrap_or(Path::new(file))
+        let path = Path::new(file);
+        let relative = if path.is_absolute() {
+            let root = canonicalize_clean(self.0).map_err(io)?;
+            path.strip_prefix(self.0)
+                .or_else(|_| path.strip_prefix(root))
+                .map_err(|_| invalid("Select a patch file in the repository"))?
+        } else {
+            path
+        };
+        let relative = relative
             .to_str()
             .ok_or_else(|| invalid("Invalid patch file"))?
             .replace('\\', "/");
@@ -317,7 +336,7 @@ impl Repository<'_> {
             }
             Workflow::Apply(source) => {
                 let patch = match source {
-                    PatchSource::File(file) => read_file(&self.patch_path(file)?)?,
+                    PatchSource::File(file) => read_file(&self.patch_path(file)?, MAX_BYTES)?,
                     PatchSource::Clipboard(text) => text.clone(),
                 };
                 p.detail
@@ -446,7 +465,7 @@ impl Repository<'_> {
             }
             self.check_path(&c.path)?;
             let text = if only.is_some() {
-                read_file(&self.0.join(&c.path))?
+                read_file(&self.0.join(&c.path), MAX_BYTES)?
             } else {
                 self.git(&["cat-file", "blob", &format!(":{}", c.path)])?
             };

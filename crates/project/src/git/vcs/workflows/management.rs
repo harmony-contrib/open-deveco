@@ -1,6 +1,7 @@
 //! Remote configuration, tags and linked worktrees.
 use super::super::super::validate_clone_url;
 use super::*;
+use open_deveco_core::path::canonicalize_clean;
 
 fn public_url(url: &str) -> bool {
     let authority = url
@@ -56,6 +57,7 @@ impl Repository<'_> {
     }
 
     pub(super) fn worktrees(&self) -> CoreResult<Vec<Worktree>> {
+        let current = canonicalize_clean(self.0).map_err(io)?;
         let list = self.git(&["worktree", "list", "--porcelain", "-z"])?;
         list.split("\0\0")
             .filter(|r| !r.is_empty())
@@ -67,7 +69,7 @@ impl Repository<'_> {
                 let removable = i > 0
                     && get("locked").is_none()
                     && get("prunable").is_none()
-                    && Path::new(path) != self.0;
+                    && Path::new(path) != current;
                 Ok(Worktree {
                     path: path.to_owned(),
                     revision: revision.to_owned(),
@@ -143,9 +145,8 @@ impl Repository<'_> {
                 let dir = Path::new(path);
                 let parent = dir
                     .parent()
-                    .ok_or_else(|| invalid("Select a parent directory"))?
-                    .canonicalize()
-                    .map_err(io)?;
+                    .ok_or_else(|| invalid("Select a parent directory"))?;
+                let parent = canonicalize_clean(parent).map_err(io)?;
                 let name = dir
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -153,7 +154,7 @@ impl Repository<'_> {
                     .ok_or_else(|| invalid("Invalid worktree name"))?;
                 if !dir.is_absolute()
                     || parent.join(name) != dir
-                    || dir.starts_with(self.0)
+                    || dir.starts_with(canonicalize_clean(self.0).map_err(io)?)
                     || dir.try_exists().map_err(io)?
                     || parent.join(".git").exists()
                 {
@@ -183,7 +184,7 @@ impl Repository<'_> {
                     .find(|t| t.path == *path && t.removable)
                     .ok_or_else(|| invalid("Select a linked worktree"))?;
                 let root = repository_root(Path::new(path))?;
-                if root != Path::new(path)
+                if canonicalize_clean(&root).map_err(io)? != Path::new(path)
                     || self.0.starts_with(&root)
                     || !Repository(&root)
                         .git(&[
@@ -196,6 +197,12 @@ impl Repository<'_> {
                 {
                     return Err(invalid(
                         "Cannot remove a worktree containing edits, untracked or ignored files",
+                    ));
+                }
+                // Git deletes the linked worktree's private gitdir, including its IDE shelves.
+                if !Repository(&root).shelves()?.is_empty() {
+                    return Err(invalid(
+                        "Restore or drop shelved changes before removing this worktree",
                     ));
                 }
                 p.detail

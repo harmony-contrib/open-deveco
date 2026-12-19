@@ -144,15 +144,22 @@ fn shelf_stash_and_patch_roundtrip_preserve_unselected_paths() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "shelved edit");
         assert_eq!(snapshot(&repo, query), Snapshot::Changes(vec![]));
     }
+    let absolute = open_deveco_core::path::canonicalize_clean(&repo.0)
+        .unwrap()
+        .join("local.patch")
+        .to_str()
+        .unwrap()
+        .to_owned();
     apply(Workflow::Export {
         paths,
-        file: "local.patch".into(),
+        file: absolute.clone(),
     });
     let text = std::fs::read_to_string(repo.0.join("local.patch")).unwrap();
     assert!(!text.contains("independent edit"));
     for source in [
         PatchSource::Clipboard(text),
         PatchSource::File("local.patch".into()),
+        PatchSource::File(absolute),
     ] {
         repo.git(&["restore", "one"]);
         apply(Workflow::Apply(source));
@@ -167,6 +174,44 @@ fn shelf_stash_and_patch_roundtrip_preserve_unselected_paths() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn shelf_metadata_does_not_reduce_the_patch_review_limit() {
+    let repo = Repo::new("large-shelf");
+    commit(&repo, "one", "base");
+    let file = repo.0.join("one");
+    let edit = "x".repeat(MAX_BYTES - 512);
+    std::fs::write(&file, &edit).unwrap();
+    repo.apply(Operation::Workflow(Workflow::Shelve {
+        message: "m".repeat(1024),
+        paths: vec!["one".into()],
+    }));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "base");
+    let Snapshot::Changes(entries) = snapshot(&repo, Query::Shelves) else {
+        panic!()
+    };
+    let id = entries[0].id.clone();
+    let shelf = repo
+        .0
+        .join(".git/open-deveco-shelf")
+        .join(format!("{id}.patch"));
+    assert!(shelf.metadata().unwrap().len() > MAX_BYTES as u64);
+    repo.apply(Operation::Workflow(Workflow::Restore {
+        shelf: true,
+        id: id.clone(),
+        action: Restore::Pop,
+    }));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), edit);
+    let query = request(Operation::Query(Query::SavedDiff { shelf: true, id }));
+    for (title, patch) in [(1025, 1), (1, MAX_BYTES + 1)] {
+        std::fs::write(
+            &shelf,
+            format!("{}\n{}", "m".repeat(title), "x".repeat(patch)),
+        )
+        .unwrap();
+        assert!(execute(&repo.0, &query).is_err());
+    }
 }
 
 #[test]
@@ -293,20 +338,8 @@ fn manage_remotes_tags_reset_and_linked_worktrees() {
         name: "origin".into(),
     });
     assert_eq!(snapshot(&repo, Query::Remotes), Snapshot::Remotes(vec![]));
-    let sibling = repo
-        .0
-        .canonicalize()
-        .unwrap()
-        .with_extension("linked")
-        .to_str()
-        .unwrap()
-        .to_owned();
-    apply(Workflow::AddWorktree {
-        path: sibling.clone(),
-        from: "main".into(),
-        branch: Some("test".into()),
-    });
-    apply(Workflow::RemoveWorktree { path: sibling });
+    let path = add_linked_worktree(&repo);
+    apply(Workflow::RemoveWorktree { path });
     commit(&repo, "file", "second");
     for mode in [ResetMode::Soft, ResetMode::Mixed] {
         apply(Workflow::Reset {
@@ -368,4 +401,59 @@ fn remote_urls_do_not_leak_credentials_and_replay_rejects_stale_steps() {
     };
     commit(&repo, "third", "gamma");
     assert!(execute(&repo.0, &request(op)).is_err());
+}
+
+fn add_linked_worktree(repo: &Repo) -> String {
+    let sibling = open_deveco_core::path::canonicalize_clean(&repo.0)
+        .unwrap()
+        .with_extension("linked");
+    repo.apply(Operation::Workflow(Workflow::AddWorktree {
+        path: sibling.to_str().unwrap().into(),
+        from: "main".into(),
+        branch: Some("test".into()),
+    }));
+    let Snapshot::Worktrees(trees) = snapshot(repo, Query::Worktrees) else {
+        panic!()
+    };
+    let path = trees.into_iter().find(|t| t.removable).unwrap().path;
+    assert_eq!(std::path::Path::new(&path), sibling);
+    path
+}
+
+#[test]
+fn linked_worktree_removal_rechecks_private_shelves_at_confirmation() {
+    let repo = Repo::new("shelves");
+    commit(&repo, "file", "base");
+    let path = add_linked_worktree(&repo);
+    let linked = Repo((&path).into());
+    let Snapshot::Worktrees(trees) = snapshot(&linked, Query::Worktrees) else {
+        panic!()
+    };
+    assert!(trees.iter().all(|t| !t.removable));
+    let remove = Operation::Workflow(Workflow::RemoveWorktree { path });
+    let Response::Preview(preview) = repo.read(remove.clone()) else {
+        panic!()
+    };
+    let mut stale = request(remove.clone());
+    stale.confirmation = Some(preview);
+    let file = linked.0.join("file");
+    std::fs::write(&file, "only copy").unwrap();
+    linked.apply(Operation::Workflow(Workflow::Shelve {
+        paths: vec!["file".into()],
+        message: "keep".into(),
+    }));
+    assert!(execute(&repo.0, &request(remove.clone())).is_err());
+    assert!(execute(&repo.0, &stale).is_err());
+    let Snapshot::Changes(entries) = snapshot(&linked, Query::Shelves) else {
+        panic!()
+    };
+    linked.apply(Operation::Workflow(Workflow::Restore {
+        shelf: true,
+        id: entries[0].id.clone(),
+        action: Restore::Pop,
+    }));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "only copy");
+    commit(&linked, "file", "only copy");
+    repo.apply(remove);
+    assert!(!linked.0.exists());
 }
