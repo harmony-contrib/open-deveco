@@ -352,6 +352,28 @@ mod tests {
     }
 
     #[test]
+    fn selects_hvigor_and_node_from_the_sdk_installation_before_path() {
+        let base = tempfile::tempdir().unwrap();
+        let sdk = base.path().join("sdk");
+        std::fs::create_dir(&sdk).unwrap();
+        let tools = base.path().join("tools");
+        for file in ["hvigor/bin/hvigorw", "node/bin/node"] {
+            let path = tools.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, []).unwrap();
+        }
+        let found = detect_toolchain_with_sdk(Some(sdk.display().to_string()), None);
+        assert_eq!(
+            found.hvigorw_path.map(PathBuf::from),
+            Some(tools.join("hvigor/bin/hvigorw"))
+        );
+        assert_eq!(
+            found.node_path.map(PathBuf::from),
+            Some(tools.join("node/bin/node"))
+        );
+    }
+
+    #[test]
     fn detects_versioned_sdk_hdc_ndk_and_previewer_paths() {
         let root =
             std::env::temp_dir().join(format!("open_deveco_toolchain_{}", std::process::id()));

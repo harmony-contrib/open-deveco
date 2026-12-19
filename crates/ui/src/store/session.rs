@@ -167,6 +167,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         RightPanelTab::Inspector,
         RightPanelTab::Assistant,
         RightPanelTab::Database,
+        RightPanelTab::Obfuscation,
         RightPanelTab::DeviceFiles,
     ]
     .into_iter()

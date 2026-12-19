@@ -188,6 +188,7 @@ pub enum RightPanelTab {
     Assistant,
     Database,
     DeviceFiles,
+    Obfuscation,
     Previewer,
     Inspector,
 }
@@ -200,6 +201,7 @@ impl RightPanelTab {
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
+            Self::Obfuscation => "release.helper",
         }
     }
 

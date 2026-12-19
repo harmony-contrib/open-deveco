@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
 mod certificates;
-pub(crate) use certificates::certificate;
+pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;
 pub(crate) use config::module_target;
 mod vault;

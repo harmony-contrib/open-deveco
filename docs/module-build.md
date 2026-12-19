@@ -4,7 +4,7 @@
 
 ## 工具链
 
-在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。应用打包使用 Arkdown，依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Stage 预览路径仅用于 SDK 的 `PreviewBuild`。
+在设置的「SDK 与工具链」中配置 HarmonyOS SDK、Node.js 和 Arkdown。可通过 `npm install -g @ohos-rs/arkdown` 安装 CLI。macOS 从 Finder 启动时若无法解析命令，请为 Node.js 和 Arkdown 选择绝对路径。常规应用打包使用 Arkdown，带 ArkGuard 的发布向导使用 SDK Hvigor。依赖管理已内置。工具链中的 Rust 原生构建路径仅用于独立的 `ohpm-rs build`，Hvigor 路径用于 Stage 预览、测试和发布构建。
 
 ## 同步与依赖事务
 
@@ -65,7 +65,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 对于要求签名的 HAP、HSP 和 APP，构建器核对 Arkdown 已签名产物的签名者指纹，或使用 [hapsigner](../crates/build/src/signing.rs) 为未签名产物签名。写入正式文件前，`ApplicationVerifier` 检查签名块与内容摘要，构建器检查证书与 Profile 的有效期及签名者指纹。验签结果表示内容完整和证书匹配，设备信任策略与商店审核仍由对应平台决定。
 
-[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/build/src/signing/edit.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
+[配置读写](../crates/build/src/signing/config.rs) 使用 [JSON5 局部编辑](../crates/json5-edit/src/lib.rs) 保留注释、未改动的字段与模块结构。保存会检查读取时的版本，再解析修改结果并通过同目录临时文件替换。工程在其他编辑器中发生修改时需重新打开签名配置。
 
 [本地凭据](../crates/build/src/signing/vault.rs) 存放在用户数据目录下的 `open-deveco/signing`。新增或修改材料时，工程中的两个密码字段写为空字符串。凭据用 AES-256-GCM 加密，并绑定工程路径和材料标识。主密钥也保存在该用户目录，保护依赖系统用户权限。移动工程、换机或使用外部工具签名时需单独配置凭据。未编辑的旧配置保留原样。密钥库、凭据文件和主密钥应留在版本控制之外。
 
@@ -86,3 +86,13 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 ## 工程配置协作
 
 项目结构保存签名配置时通过 [JSON5 编辑器](module-json5-edit.md) 更新指定产品和签名项。工程向导使用同一编辑器追加模块。两个调用方分别校验写回前的原始内容，避免用过期文档覆盖新字段。
+
+## 多产品 Release 归档
+
+[发布任务](../crates/build/src/release/mod.rs)接收工程服务生成的产品和模块目标清单。先在工程结构中为每个产品绑定签名配置，提供发行证书及其签发链、对应密钥与包名匹配的已签名 release profile。密钥库口令由本地签名服务读取。已用 DevEco 专用格式加密的口令需要在签名配置中重新设置。验签检查签发关系、有效期、证书指纹、profile 和内容摘要，不提供应用市场信任或吊销状态判定。
+
+任务在各自的临时目录中准备源码与依赖，剥离根清单的签名配置，跳过旧输出和密钥库。请先完成依赖安装，确保依赖、构建脚本和资源可以在工程目录内独立解析。指向工程外的符号链接不受支持。通过 Hvigor 针对每个产品以 release 模式非增量执行 `assembleApp`。原工程的配置保持不变。独立 Rust 原生构建继续使用 `ohpm-rs`。
+
+[产物检查](../crates/build/src/release/package.rs)交叉核对 `pack.info`、内嵌模块清单、版本和包名，拒绝路径异常、缺包、重复权限和调试产物。存在 SDK 的 `PermissionDefinitions.json` 时，还按权限级别和 profile 中的 ACL 检查受限权限。签名服务分别签署 APP 与从中提取的独立 HAP/HSP 并验签。
+
+所有产品通过后，整批归档出现在 `build/releases/<批次>/<产品>/`。每个产品包含已签名的包，模块子目录保存本轮目标的 `nameCache.json` 和 `sourceMaps.map`。取消任务、缺少映射或校验失败均不会发布本批次。映射含有源码信息，应与分发用的安装包分开保管。

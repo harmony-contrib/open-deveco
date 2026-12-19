@@ -322,6 +322,29 @@ impl ProjectService for ProjectManager {
         PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
         Ok(())
     }
+    fn obfuscation(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read(root, module, file)
+    }
+    fn save_obfuscation(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::Obfuscation,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::save(self, root, draft)
+    }
+    fn release_plan(
+        &self,
+        root: &Path,
+        product: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan(root, product)
+    }
+
     fn project_structure(
         &self,
         root: &Path,

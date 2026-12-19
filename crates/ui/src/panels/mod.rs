@@ -4,7 +4,7 @@ mod analyzer;
 pub(crate) mod assistant;
 pub mod build_logs;
 pub mod debug;
-mod faultlog;
+pub(crate) mod faultlog;
 pub mod hilog;
 pub mod inspector;
 pub mod previewer;

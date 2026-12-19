@@ -160,3 +160,9 @@
 [示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
 
 克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。
+
+## ArkGuard 规则
+
+[混淆配置](../crates/project/src/scanner/obfuscation.rs)按模块读取 `build-profile.json5` 的 Release 变体，缺省时读取公共 `buildOption.arkOptions.obfuscation.ruleOptions`。保存只更新 `buildOptionSet` 中名为 `release` 的规则开关和文件列表，以及当前选中的规则文件。未指定规则路径时默认使用 `./obfuscation-rules.txt`。
+
+编辑器保留多个自定义规则文件，允许引用工程内的共享文本文件。保存使用清单和规则的版本摘要校验并记录本地历史。发布计划根据产品筛选模块目标，逐个校验规则，拒绝关闭混淆的指令或含糊的目标映射。

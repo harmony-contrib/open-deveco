@@ -160,6 +160,7 @@ fn shell() -> impl IntoElement {
         .child(windows::breakpoints::window())
         .child(windows::signing::structure())
         .child(windows::signing::wizard())
+        .child(windows::signing::release_window())
         .child(windows::signing::upload())
         .child(windows::resources::table_window())
         .child(windows::resources::layered_icon_window())

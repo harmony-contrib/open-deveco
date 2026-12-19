@@ -185,6 +185,7 @@ fn view_menu() -> Item {
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
+        RightPanelTab::Obfuscation,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -219,6 +220,12 @@ fn build_menu(busy: bool) -> Item {
             "signing.wizard",
             crate::windows::signing::open_wizard,
         ),
+        action_if(
+            !busy,
+            "release.title",
+            crate::windows::signing::open_release,
+        ),
+        action_if(!busy, "release.helper", crate::windows::signing::open_rules),
         action_if(
             !busy,
             "signing.upload",

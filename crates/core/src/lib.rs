@@ -22,8 +22,8 @@ mod health;
 pub mod model;
 #[cfg(feature = "ide")]
 pub use model::{
-    IdePreferences, ProjectOpening, ProjectStructureSnapshot, PullStrategy, SampleProject,
-    StructureModule, WelcomeSettings,
+    IdePreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
+    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
