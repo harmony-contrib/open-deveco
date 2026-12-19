@@ -187,14 +187,7 @@ pub(super) fn run(
     let argv = args(req, task.module.as_ref(), &task.name)?;
     // Use the regular artifact path for assemble tasks so signing and App
     // validation apply regardless of where the build was started.
-    let target = match (task.name.as_str(), &task.module) {
-        ("assembleApp", None) => Some(BuildTarget::App),
-        ("assembleHap", Some(_)) => Some(BuildTarget::Hap),
-        ("assembleHsp", Some(_)) => Some(BuildTarget::Hsp),
-        ("assembleHar", Some(_)) => Some(BuildTarget::Har),
-        _ => None,
-    };
-    if let Some(target) = target {
+    if let Some(target) = task.assembly_target() {
         let mut build = req.clone();
         if let Some((module, variant)) = &task.module
             && (module != &req.module_name || variant != &req.target_name)

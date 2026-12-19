@@ -9,6 +9,7 @@ mod emulator;
 mod files;
 pub mod hdc;
 pub mod hilog;
+mod inspection;
 pub mod inspector;
 mod launch;
 mod management;
@@ -55,6 +56,20 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn inspect_app(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::AppInspection>> {
+        inspection::connect(self.current_toolchain(), id, bundle)
+    }
+    fn network_log(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::NetworkLog>> {
+        inspection::network(self.current_toolchain(), id, bundle)
+    }
     fn record_device_profile(
         &self,
         t: &open_deveco_core::ProfileTarget,
@@ -245,6 +260,22 @@ impl DeviceService for DeviceManager {
 
     fn dump_ui_layout(&self, device_id: &str) -> CoreResult<Vec<UiInspectorNode>> {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
+    }
+
+    fn watch_ui_inspector(
+        &self,
+        device_id: &str,
+        pid: u32,
+        options: &dyn Fn() -> Option<open_deveco_core::InspectorOptions>,
+        present: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+    ) -> CoreResult<()> {
+        inspector::watch(&self.current_toolchain(), device_id, pid, options, present)
+    }
+    fn load_ui_snapshot(&self, path: &Path) -> CoreResult<UiInspectorSnapshot> {
+        inspector::load(path)
+    }
+    fn save_ui_snapshot(&self, path: &Path, snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
+        inspector::save(path, snapshot)
     }
 
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {

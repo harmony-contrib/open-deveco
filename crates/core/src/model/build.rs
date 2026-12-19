@@ -21,6 +21,19 @@ pub struct HvigorTask {
     pub description: String,
 }
 
+impl HvigorTask {
+    /// Package type used by the assembly task, if it goes through the build pipeline.
+    pub fn assembly_target(&self) -> Option<BuildTarget> {
+        match (self.name.as_str(), &self.module) {
+            ("assembleApp", None) => Some(BuildTarget::App),
+            ("assembleHap", Some(_)) => Some(BuildTarget::Hap),
+            ("assembleHsp", Some(_)) => Some(BuildTarget::Hsp),
+            ("assembleHar", Some(_)) => Some(BuildTarget::Har),
+            _ => None,
+        }
+    }
+}
+
 /// 构建目标类型。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildTarget {

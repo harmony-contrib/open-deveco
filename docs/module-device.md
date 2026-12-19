@@ -27,12 +27,16 @@
 
 ## 2. 协作者注意事项
 
+- **终端环境**。新会话从工具链设置读取 `OHOS_SDK_HOME`、`JAVA_HOME`、`CANGJIE_HOME`、`CARGO_HOME` 和 `OHOS_NDK_HOME`。终端设置可覆盖这些变量。已配置的 hdc、ohpm-rs、hvigorw、Node、Arkdown、CMake 和 clangd 所在目录，以及 Java、仓颉、Cargo 的 `bin` 目录，去重后排在自定义或继承的 `PATH` 之前。变量只设置在本地子进程上。
+- **设备会话**。选择 HDC Shell 时，服务解析 hdc 程序路径，分别传入 `-t`、设备标识和 `shell` 参数。会话绑定创建时选择的设备，切换设备不会重定向已有会话。
 - **终端生命周期**。Unix 从系统 Shell 列表和 `SHELL` 获取候选程序。Windows 检查 `COMSPEC`、命令提示符和 PowerShell。通过 `CommandBuilder::cwd` 设置工作目录，按网格尺寸创建与缩放 PTY。读取线程保留原始字节，退出后先返回剩余输出，再报告 EOF。关闭时从会话表移除，在后台终止并回收进程。
 
 - 选中设备上的故障记录时，`DeviceService::read_fault_log_full` 只接受故障目录中受支持的文件名，通过同一设备的 HDC 读取全文。摘要和全文共用文件名检查。
 - **工具链同步**：修改设置中的 `hdc_path` / `sdk_path` 后需调用 `DeviceService::configure_toolchain(&settings)` 才会即时切换 `hdc` 查找路径（`ui::store::save_toolchain_modal` 与 `desktop` 入口均已接入）。
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 与 `hdc::exec_hdc_shell` 已做统一检测拦截，同时对 `cat` 布局文件内容关闭正文关键字误判（防止 UI 文本包含 `"Error:"` 触发假失败）。
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
+- **实时布局检查**通过 [Inspector 通道](../crates/device/src/inspector/channel.rs)建立临时 HDC 转发，将本机回环端口连接至所选进程的 `arkchannel`。一个 WebSocket 会话按帧请求布局树与截屏，可按需接收 RS 节点、图层纹理、状态绑定和窗口事件。关闭检查面板或切换设备后停止请求并释放转发。首帧未能建立时回退到静态抓取。运行时未提供的属性不作估算。
+- **离线布局归档**由 [archive.rs](../crates/device/src/inspector/archive.rs) 读写。Open-DevEco 使用版本化 ZIP 容器保存 `layout.json`、可选的 `screen.png` 和 `layers/<序号>.png`，布局 JSON 保存图层与组件的对应关系。读取按固定文件名在内存中完成，限制解码像素、节点数量和解压数据大小，写入经临时文件替换目标。
 - **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
 - **测试命令**：`cargo test -p open-deveco-device`
@@ -92,3 +96,11 @@
 OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
 cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```
+
+## 调试应用的数据库与偏好设置
+
+[沙箱检查器](../crates/device/src/inspection/mod.rs)通过包管理器确认所选包为调试版本，文件访问只使用 HDC 的 `shell -b` 和 `file recv/send -b`。未挂载调试目录时，先启动应用。检查器会在 EL1 和 EL2 下查找 RDB、SQLite 格式的 KV 数据库及 XML Preferences，忽略辅助文件和不安全的路径。加密库和非 SQLite 存储需要对应的应用侧数据接口。
+
+打开数据库时复制主文件和 WAL 到私有临时目录，核对传输前后的文件标识、时间和大小。若应用在复制时写入，等写入结束后刷新。只读连接执行单条查询，拒绝修改、附加数据库和扩展加载。快照上限为 256 MiB，每页最多 100 行。刷新表格时重新拉取快照，关闭面板或断开连接时释放快照。
+
+偏好设置支持读取 XML 集合和编辑已有标量。保存时再次检查键、类型和旧值，在设备上尝试取得已有锁，核对摘要后原子替换文件。保存会修改调试应用的数据，应用内已有的缓存可能需要重新加载。对于频繁写入或无锁的应用，应使用应用自身的数据接口。

@@ -18,7 +18,7 @@
 
 ## 待补充的 Git 操作
 
-- 同步与远端。Open-DevEco 已有 Clone、Fetch、仅快进 Pull、Push。待补 Manage Remotes、Update Project 策略、非快进拉取流程及失败恢复。
+- 同步与远端。Open-DevEco 已有 Clone、Fetch、Pull 和 Push，支持仅快进、合并、变基和读取 Git 拉取配置。待补 Manage Remotes、Update Project 和失败恢复。
 - 历史写操作。待补 Cherry Pick、Rebase、Reset HEAD、按标签或指定修订检出、新建标签及 Worktrees。必须覆盖冲突、继续、中止和工作树保护。
 - 本地变更流转。待补 Stash、Unstash、Shelve、Shelf、创建补丁、从文件或剪贴板应用补丁。先预览文件和块，再确认写入。
 - 当前文件与快捷入口。已有文件历史、比较、暂存、提交和回滚。待补直接按分支或标签比较、VCS Operations Popup 及统一菜单的启用条件。

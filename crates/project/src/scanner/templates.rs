@@ -1,124 +1,174 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path};
 
-use open_deveco_core::{CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectTemplateKind};
+use open_deveco_core::{
+    CoreError, CoreResult, NewProjectConfig, ProjectInfo, ProjectInputError, ProjectModel,
+    ProjectTemplateKind,
+};
+use serde_json::json;
 
 use super::detect::detect_project;
 
-/// 根据模板配置在本地磁盘创建新的 HarmonyOS / OpenHarmony 工程骨架并返回解析后的 `ProjectInfo`。
 pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
-    let project_name = config.project_name.trim();
-    validate_project_name(project_name, &config.project_name)?;
-
-    let bundle_name = config.bundle_name.trim();
-    if !is_valid_bundle_name(bundle_name) {
-        return Err(CoreError::InvalidInput(format!(
-            "invalid bundle name (expected reverse-domain like 'com.example.app'): '{}'",
-            config.bundle_name
-        )));
+    with_entry(config, None)
+}
+pub(crate) fn with_entry(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+) -> CoreResult<ProjectInfo> {
+    if source.is_some_and(|s| {
+        s.trim().is_empty()
+            || s.len() > 128 * 1024
+            || config.template != ProjectTemplateKind::EmptyAbility
+            || config.options.model != ProjectModel::Stage
+    }) {
+        return Err(CoreError::InvalidInput("Invalid custom entry".into()));
     }
-
-    if config.parent_dir.as_os_str().is_empty() {
-        return Err(CoreError::InvalidInput(
-            "parent directory cannot be empty".to_owned(),
-        ));
-    }
-    if config.parent_dir.exists() && !config.parent_dir.is_dir() {
-        return Err(CoreError::InvalidInput(format!(
-            "parent path is not a directory: {}",
-            config.parent_dir.display()
-        )));
-    }
-
-    let target_dir = config.parent_dir.join(project_name);
-    if target_dir.exists() {
-        if !target_dir.is_dir() {
-            return Err(CoreError::InvalidInput(format!(
-                "target path already exists and is not a directory: {}",
-                target_dir.display()
-            )));
-        }
-        let mut entries = fs::read_dir(&target_dir).map_err(|err| {
-            CoreError::ProcessFailed(format!(
-                "cannot inspect target directory {}: {err}",
-                target_dir.display()
-            ))
+    validate(config)
+        .map_err(|field| CoreError::InvalidInput(format!("Invalid project setting: {field:?}")))?;
+    let root = config.parent_dir.join(
+        config
+            .options
+            .directory_name
+            .as_ref()
+            .unwrap_or(&config.project_name),
+    );
+    fs::create_dir_all(&config.parent_dir)
+        .and_then(|()| fs::create_dir(&root))
+        .map_err(|err| {
+            CoreError::ProcessFailed(format!("Could not create {}: {err}", root.display()))
         })?;
-        if entries.next().is_some() {
-            return Err(CoreError::InvalidInput(format!(
-                "target directory already exists and is not empty: {}",
-                target_dir.display()
-            )));
-        }
-    }
-
-    fs::create_dir_all(&target_dir).map_err(|err| {
-        CoreError::ProcessFailed(format!(
-            "failed to create project directory {}: {err}",
-            target_dir.display()
-        ))
-    })?;
-
-    scaffold_template_files(&target_dir, project_name, bundle_name, config.template)?;
-    detect_project(&target_dir)
+    scaffold_template_files(&root, config, source)?;
+    detect_project(&root)
 }
 
-fn validate_project_name(clean: &str, raw: &str) -> CoreResult<()> {
-    if clean.is_empty()
-        || clean == "."
-        || clean.contains("..")
-        || clean.contains('/')
-        || clean.contains('\\')
-        || clean.contains('\0')
-        || clean.chars().any(|c| c.is_control() || c == ':')
-    {
-        return Err(CoreError::InvalidInput(format!(
-            "invalid project name: '{raw}'"
-        )));
+fn version(text: &str) -> bool {
+    text.len() <= 32
+        && text
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn api(text: &str) -> Option<u32> {
+    let n = if let Some((release, suffix)) = text.split_once('(') {
+        if !version(release) {
+            return None;
+        }
+        suffix.strip_suffix(')')?
+    } else if text.contains('.') && version(text) {
+        let major = text.split('.').next()?.parse::<u32>().ok()?;
+        return (26..1000).contains(&major).then_some(major);
+    } else {
+        text
+    };
+    if n.len() > 3 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    let comps: Vec<_> = Path::new(clean).components().collect();
-    if comps.len() != 1 || !matches!(comps[0], Component::Normal(_)) {
-        return Err(CoreError::InvalidInput(format!(
-            "invalid project name: '{raw}'"
-        )));
+    n.parse().ok()
+}
+
+fn valid_identifier(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub(crate) fn validate(config: &NewProjectConfig) -> Result<(), ProjectInputError> {
+    use ProjectInputError::*;
+    let name = &config.project_name;
+    if name.is_empty()
+        || name.len() > 128
+        || name.trim() != name
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains("..")
+        || name
+            .chars()
+            .any(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ')))
+    {
+        return Err(Name);
+    }
+    if !(3..=128).contains(&config.bundle_name.len())
+        || !config.bundle_name.contains('.')
+        || !config.bundle_name.split('.').all(valid_identifier)
+    {
+        return Err(Bundle);
+    }
+    let dir = &config.parent_dir;
+    if dir.as_os_str().is_empty()
+        || dir.components().any(|c| c == Component::ParentDir)
+        || dir
+            .ancestors()
+            .find(|p| p.exists())
+            .is_some_and(|p| !p.is_dir())
+    {
+        return Err(Location);
+    }
+    let folder = config.options.directory_name.as_ref().unwrap_or(name);
+    if folder.is_empty()
+        || folder.contains(['/', '\\', ':'])
+        || folder.contains(char::is_control)
+        || !matches!(
+            Path::new(folder).components().next(),
+            Some(Component::Normal(_))
+        )
+    {
+        return Err(Location);
+    }
+    match dir.join(folder).symlink_metadata() {
+        Ok(_) => return Err(Occupied),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Location),
+        Err(_) => {}
+    }
+    let opts = &config.options;
+    if !valid_identifier(&opts.module_name)
+        || matches!(
+            opts.module_name.to_ascii_lowercase().as_str(),
+            "appscope"
+                | "native"
+                | "hvigor"
+                | "oh_modules"
+                | "node_modules"
+                | "build"
+                | "con"
+                | "prn"
+                | "aux"
+                | "nul"
+        )
+    {
+        return Err(Module);
+    }
+    let compile = api(&opts.compile_sdk).ok_or(Sdk)?;
+    let compatible = api(&opts.compatible_sdk).ok_or(Sdk)?;
+    if compatible < 4 || compatible > compile {
+        return Err(Sdk);
+    }
+    if (opts.model == ProjectModel::Fa
+        && (config.template != ProjectTemplateKind::EmptyAbility || compatible > 9))
+        || (opts.model == ProjectModel::Stage && compatible < 9)
+    {
+        return Err(Model);
+    }
+    if opts.device_types.is_empty()
+        || opts
+            .device_types
+            .iter()
+            .enumerate()
+            .any(|(i, d)| opts.device_types[..i].contains(d))
+    {
+        return Err(Devices);
+    }
+    if opts.node_version.as_deref().is_some_and(|v| !version(v))
+        || (config.template == ProjectTemplateKind::CangjieInterop
+            && !version(&opts.cangjie_version))
+        || (config.template == ProjectTemplateKind::NativeCpp
+            && !matches!(opts.cpp_std, 11 | 14 | 17 | 20 | 23))
+    {
+        return Err(Version);
     }
     Ok(())
 }
-
-fn is_valid_bundle_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 {
-        return false;
-    }
-    let segments: Vec<&str> = name.split('.').collect();
-    if segments.len() < 2 {
-        return false;
-    }
-    let Some((first, rest)) = segments.split_first() else {
-        return false;
-    };
-    let valid_first = !first.is_empty()
-        && first
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-        && first
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !valid_first {
-        return false;
-    }
-    rest.iter().all(|seg| {
-        !seg.is_empty()
-            && seg
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-            && seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    })
-}
-
 fn sanitize_crate_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
@@ -148,145 +198,219 @@ fn write_template_file(root: &Path, rel: &str, content: &str) -> CoreResult<()> 
             ))
         })?;
     }
-    fs::write(&full, content).map_err(|err| {
-        CoreError::ProcessFailed(format!("failed to write {}: {err}", full.display()))
-    })
+    fs::File::create_new(&full)
+        .and_then(|mut f| f.write_all(content.as_bytes()))
+        .map_err(|err| {
+            CoreError::ProcessFailed(format!("failed to write {}: {err}", full.display()))
+        })
 }
 
-fn json_quoted(raw: &str) -> String {
-    serde_json::to_string(raw).unwrap_or_else(|_| "\"app\"".to_owned())
+fn write_json(root: &Path, path: &str, value: serde_json::Value) -> CoreResult<()> {
+    write_template_file(root, path, &format!("{value:#}\n"))
 }
 
 fn scaffold_template_files(
     root: &Path,
-    project_name: &str,
-    bundle_name: &str,
-    template: ProjectTemplateKind,
+    config: &NewProjectConfig,
+    source: Option<&str>,
 ) -> CoreResult<()> {
-    let project_json = json_quoted(project_name);
-    let bundle_json = json_quoted(bundle_name);
-
-    write_template_file(
+    let opts = &config.options;
+    let project_name = &config.project_name;
+    let template = config.template;
+    let name = &opts.module_name;
+    let module = &root.join(name);
+    let devices: Vec<_> = opts.device_types.iter().map(|d| d.id()).collect();
+    let atomic = template == ProjectTemplateKind::AtomicService;
+    let widget = template == ProjectTemplateKind::ServiceWidget;
+    let fa = opts.model == ProjectModel::Fa;
+    let cpp = template == ProjectTemplateKind::NativeCpp;
+    if let Some(node) = &opts.node_version {
+        write_template_file(root, ".nvmrc", &format!("{node}\n"))?;
+    }
+    write_json(
         root,
         "oh-package.json5",
-        &format!(
-            "{{\n  \"modelVersion\": \"5.0.0\",\n  \"name\": {project_json},\n  \"version\": \"1.0.0\",\n  \"description\": \"Open-DevEco HarmonyOS project\",\n  \"dependencies\": {{}},\n  \"devDependencies\": {{\n    \"@ohos/hypium\": \"1.0.19\"\n  }}\n}}\n"
-        ),
+        json!({
+            "modelVersion":"5.0.0","name":project_name,"version":"1.0.0","description":"Open-DevEco HarmonyOS project",
+            "dependencies":{},"devDependencies":{"@ohos/hypium":"1.0.19"}
+        }),
     )?;
-
-    write_template_file(
+    write_json(
         root,
         "build-profile.json5",
-        "{\n  \"app\": {\n    \"signingConfigs\": [],\n    \"products\": [\n      {\n        \"name\": \"default\",\n        \"compatibleSdkVersion\": \"5.0.0(12)\",\n        \"runtimeOS\": \"HarmonyOS\"\n      }\n    ]\n  },\n  \"modules\": [\n    {\n      \"name\": \"entry\",\n      \"srcPath\": \"./entry\",\n      \"targets\": [\n        {\n          \"name\": \"default\",\n          \"applyToProducts\": [\n            \"default\"\n          ]\n        }\n      ]\n    }\n  ]\n}\n",
+        json!({
+            "app":{"signingConfigs":[],"products":[{"name":"default","compileSdkVersion":opts.compile_sdk,
+                "compatibleSdkVersion":opts.compatible_sdk,"runtimeOS":"HarmonyOS"}]},
+            "modules":[{"name":name,"srcPath":format!("./{name}"),"targets":[{"name":"default","applyToProducts":["default"]}]}]
+        }),
     )?;
-
-    let app_json = if template == ProjectTemplateKind::AtomicService {
-        format!(
-            "{{\n  \"app\": {{\n    \"bundleName\": {bundle_json},\n    \"bundleType\": \"atomicService\",\n    \"vendor\": \"example\",\n    \"versionCode\": 1000000,\n    \"versionName\": \"1.0.0\",\n    \"icon\": \"$media:app_icon\",\n    \"label\": \"$string:app_name\"\n  }}\n}}\n"
-        )
-    } else {
-        format!(
-            "{{\n  \"app\": {{\n    \"bundleName\": {bundle_json},\n    \"vendor\": \"example\",\n    \"versionCode\": 1000000,\n    \"versionName\": \"1.0.0\",\n    \"icon\": \"$media:app_icon\",\n    \"label\": \"$string:app_name\"\n  }}\n}}\n"
-        )
-    };
-    write_template_file(root, "AppScope/app.json5", &app_json)?;
+    let mut app = json!({"bundleName":config.bundle_name,"vendor":"example","versionCode":1000000,
+        "versionName":"1.0.0","icon":"$media:app_icon","label":"$string:app_name"});
+    if atomic {
+        app["bundleType"] = json!("atomicService");
+    }
+    write_json(root, "AppScope/app.json5", json!({"app":app}))?;
     write_template_file(
         root,
         "AppScope/resources/base/media/app_icon.svg",
         include_str!("../../../../assets/app-icon.svg"),
     )?;
-
-    write_template_file(
+    write_json(
         root,
         "AppScope/resources/base/element/string.json",
-        &format!(
-            "{{\n  \"string\": [\n    {{\n      \"name\": \"app_name\",\n      \"value\": {project_json}\n    }}\n  ]\n}}\n"
-        ),
+        json!({"string":[{"name":"app_name","value":project_name}]}),
     )?;
-
-    let entry_build_profile = if template == ProjectTemplateKind::NativeCpp {
-        "{\n  \"apiType\": \"stageMode\",\n  \"buildOption\": {\n    \"externalNativeOptions\": {\n      \"path\": \"./src/main/cpp/CMakeLists.txt\",\n      \"arguments\": \"\",\n      \"cppFlags\": \"\",\n      \"abiFilters\": [\"arm64-v8a\"]\n    }\n  },\n  \"targets\": [\n    {\n      \"name\": \"default\"\n    }\n  ]\n}\n"
-    } else {
-        "{\n  \"apiType\": \"stageMode\",\n  \"buildOption\": {},\n  \"targets\": [\n    {\n      \"name\": \"default\"\n    }\n  ]\n}\n"
-    };
-    write_template_file(root, "entry/build-profile.json5", entry_build_profile)?;
-
-    let entry_oh_package = if template == ProjectTemplateKind::NativeCpp {
-        "{\n  \"name\": \"entry\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Entry module with Native C++ NAPI\",\n  \"main\": \"\",\n  \"dependencies\": {\n    \"libentry.so\": \"file:./src/main/cpp/types/libentry\"\n  }\n}\n"
-    } else {
-        "{\n  \"name\": \"entry\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Entry module\",\n  \"main\": \"\",\n  \"dependencies\": {}\n}\n"
-    };
-    write_template_file(root, "entry/oh-package.json5", entry_oh_package)?;
+    let mut build = json!({});
+    let mut deps = json!({});
+    if cpp {
+        build["externalNativeOptions"] = json!({"path":"./src/main/cpp/CMakeLists.txt","arguments":"",
+            "cppFlags":format!("-std=c++{}",opts.cpp_std),"abiFilters":["arm64-v8a"]});
+        deps[format!("lib{name}.so")] = json!(format!("file:./src/main/cpp/types/lib{name}"));
+    }
+    write_json(
+        module,
+        "build-profile.json5",
+        json!({"apiType":if fa {"faMode"}else{"stageMode"},
+        "buildOption":build,"targets":[{"name":"default"}]}),
+    )?;
+    write_json(
+        module,
+        "oh-package.json5",
+        json!({"name":name,"version":"1.0.0","description":"Entry module","main":"","dependencies":deps}),
+    )?;
+    let greeting = opts.greeting.as_deref().unwrap_or("Hello World");
+    if fa {
+        write_json(
+            module,
+            "src/main/config.json",
+            json!({
+                "app":{"bundleName":config.bundle_name,"vendor":"example","version":{"code":1000000,"name":"1.0.0"},
+                    "apiVersion":{"compatible":api(&opts.compatible_sdk),"target":api(&opts.compile_sdk)}},
+                "deviceConfig":{},
+                "module":{"package":format!("{}.{name}",config.bundle_name),"deviceType":devices,
+                    "distro":{"moduleName":name,"moduleType":"entry","deliveryWithInstall":true},
+                    "abilities":[{"name":"MainAbility","srcLanguage":"js","type":"page","visible":true,
+                        "skills":[{"entities":["entity.system.home"],"actions":["action.system.home"]}]}],
+                    "js":[{"name":"default","pages":["pages/index/index"]}]}
+            }),
+        )?;
+        write_template_file(module, "src/main/js/default/app.js", "export default {};\n")?;
+        write_template_file(
+            module,
+            "src/main/js/default/pages/index/index.hml",
+            "<div><text>{{message}}</text></div>\n",
+        )?;
+        return write_template_file(
+            module,
+            "src/main/js/default/pages/index/index.js",
+            &format!(
+                "export default {{ data: {{ message: {} }} }};\n",
+                json!(greeting)
+            ),
+        );
+    }
 
     write_template_file(
-        root,
-        "entry/src/main/resources/base/element/string.json",
+        module,
+        "src/main/resources/base/element/string.json",
         "{\n  \"string\": [\n    {\n      \"name\": \"module_desc\",\n      \"value\": \"entry module\"\n    },\n    {\n      \"name\": \"EntryAbility_desc\",\n      \"value\": \"Main ability\"\n    },\n    {\n      \"name\": \"EntryAbility_label\",\n      \"value\": \"Main\"\n    }\n  ]\n}\n",
     )?;
 
     write_template_file(
-        root,
-        "entry/src/main/resources/base/element/color.json",
+        module,
+        "src/main/resources/base/element/color.json",
         "{\n  \"color\": [\n    {\n      \"name\": \"start_window_background\",\n      \"value\": \"#FFFFFF\"\n    }\n  ]\n}\n",
     )?;
 
     write_template_file(
-        root,
-        "entry/src/main/resources/base/profile/main_pages.json",
+        module,
+        "src/main/resources/base/profile/main_pages.json",
         "{\n  \"src\": [\n    \"pages/Index\"\n  ]\n}\n",
     )?;
 
     write_template_file(
-        root,
-        "entry/src/main/ets/entryability/EntryAbility.ets",
+        module,
+        "src/main/ets/entryability/EntryAbility.ets",
         "import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';\nimport { window } from '@kit.ArkUI';\n\nexport default class EntryAbility extends UIAbility {\n  onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {}\n\n  onWindowStageCreate(windowStage: window.WindowStage): void {\n    windowStage.loadContent('pages/Index');\n  }\n}\n",
     )?;
 
-    let module_json5 = if template == ProjectTemplateKind::AtomicService {
-        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": true,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"icon\": \"$media:app_icon\",\n        \"startWindowIcon\": \"$media:app_icon\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ],\n    \"extensionAbilities\": [\n      {\n        \"name\": \"EntryFormAbility\",\n        \"srcEntry\": \"./ets/entryformability/EntryFormAbility.ets\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"type\": \"form\",\n        \"metadata\": [\n          {\n            \"name\": \"ohos.extension.form\",\n            \"resource\": \"$profile:form_config\"\n          }\n        ]\n      }\n    ]\n  }\n}\n"
-    } else {
-        "{\n  \"module\": {\n    \"name\": \"entry\",\n    \"type\": \"entry\",\n    \"description\": \"$string:module_desc\",\n    \"mainElement\": \"EntryAbility\",\n    \"deviceTypes\": [\n      \"phone\",\n      \"tablet\"\n    ],\n    \"deliveryWithInstall\": true,\n    \"installationFree\": false,\n    \"pages\": \"$profile:main_pages\",\n    \"abilities\": [\n      {\n        \"name\": \"EntryAbility\",\n        \"srcEntry\": \"./ets/entryability/EntryAbility.ets\",\n        \"description\": \"$string:EntryAbility_desc\",\n        \"label\": \"$string:EntryAbility_label\",\n        \"icon\": \"$media:app_icon\",\n        \"startWindowIcon\": \"$media:app_icon\",\n        \"startWindowBackground\": \"$color:start_window_background\",\n        \"exported\": true\n      }\n    ]\n  }\n}\n"
-    };
-    write_template_file(root, "entry/src/main/module.json5", module_json5)?;
+    let mut descriptor = json!({
+        "name":name,"type":"entry","description":"$string:module_desc","mainElement":"EntryAbility",
+        "deviceTypes":devices,"deliveryWithInstall":true,"installationFree":atomic,"pages":"$profile:main_pages",
+        "abilities":[{"name":"EntryAbility","srcEntry":"./ets/entryability/EntryAbility.ets","description":"$string:EntryAbility_desc",
+            "label":"$string:EntryAbility_label","icon":"$media:app_icon","startWindowIcon":"$media:app_icon",
+            "startWindowBackground":"$color:start_window_background","exported":true,
+            "skills":[{"entities":["entity.system.home"],"actions":["ohos.want.action.home"]}]}]
+    });
+    if atomic || widget {
+        descriptor["extensionAbilities"] = json!([{"name":"EntryFormAbility","srcEntry":"./ets/entryformability/EntryFormAbility.ets",
+            "label":"$string:EntryAbility_label","description":"$string:EntryAbility_desc","type":"form",
+            "metadata":[{"name":"ohos.extension.form","resource":"$profile:form_config"}]}]);
+    }
+    write_json(
+        module,
+        "src/main/module.json5",
+        json!({"module":descriptor}),
+    )?;
 
     match template {
-        ProjectTemplateKind::EmptyAbility => {
+        ProjectTemplateKind::WebAbility => {
             write_template_file(
-                root,
-                "entry/src/main/ets/pages/Index.ets",
-                "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello HarmonyOS';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                module,
+                "src/main/resources/rawfile/index.html",
+                "<!doctype html><meta charset=\"UTF-8\"><title>ArkWeb</title><h1>Hello World</h1>\n",
+            )?;
+            write_template_file(
+                module,
+                "src/main/ets/pages/Index.ets",
+                "import { webview } from '@kit.ArkWeb';\n\n@Entry\n@Component\nstruct Index {\n  private controller: webview.WebviewController = new webview.WebviewController();\n\n  build() {\n    Web({ src: $rawfile('index.html'), controller: this.controller })\n  }\n}\n",
             )?;
         }
-        ProjectTemplateKind::AtomicService => {
+        ProjectTemplateKind::EmptyAbility => {
+            if let Some(entry) = source {
+                return write_template_file(module, "src/main/ets/pages/Index.ets", entry);
+            }
             write_template_file(
-                root,
-                "entry/src/main/resources/base/profile/form_config.json",
-                "{\n  \"forms\": [\n    {\n      \"name\": \"widget\",\n      \"description\": \"Atomic service card\",\n      \"src\": \"./ets/widget/pages/WidgetCard.ets\",\n      \"uiSyntax\": \"arkts\",\n      \"window\": {\n        \"designWidth\": 720,\n        \"autoDesignWidth\": true\n      },\n      \"colorMode\": \"auto\",\n      \"isDefault\": true,\n      \"updateEnabled\": false,\n      \"scheduledUpdateTime\": \"10:30\",\n      \"updateDuration\": 1,\n      \"defaultDimension\": \"2*2\",\n      \"supportDimensions\": [\"2*2\"]\n    }\n  ]\n}\n",
+                module,
+                "src/main/ets/pages/Index.ets",
+                &"@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello HarmonyOS';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("'Hello HarmonyOS'",&json!(greeting).to_string()),
+            )?;
+        }
+        ProjectTemplateKind::AtomicService | ProjectTemplateKind::ServiceWidget => {
+            write_template_file(
+                module,
+                "src/main/resources/base/profile/form_config.json",
+                &"{\n  \"forms\": [\n    {\n      \"name\": \"widget\",\n      \"description\": \"Atomic service card\",\n      \"src\": \"./ets/widget/pages/WidgetCard.ets\",\n      \"uiSyntax\": \"arkts\",\n      \"window\": {\n        \"designWidth\": 720,\n        \"autoDesignWidth\": true\n      },\n      \"colorMode\": \"auto\",\n      \"isDefault\": true,\n      \"updateEnabled\": false,\n      \"scheduledUpdateTime\": \"10:30\",\n      \"updateDuration\": 1,\n      \"defaultDimension\": \"2*2\",\n      \"supportDimensions\": [\"2*2\"]\n    }\n  ]\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
             )?;
             write_template_file(
-                root,
-                "entry/src/main/ets/entryformability/EntryFormAbility.ets",
+                module,
+                "src/main/ets/entryformability/EntryFormAbility.ets",
                 "import { formBindingData, FormExtensionAbility, formInfo } from '@kit.FormKit';\nimport { Want } from '@kit.AbilityKit';\n\nexport default class EntryFormAbility extends FormExtensionAbility {\n  onAddForm(_want: Want): formBindingData.FormBindingData {\n    return formBindingData.createFormBindingData({});\n  }\n\n  onUpdateForm(_formId: string): void {}\n\n  onRemoveForm(_formId: string): void {}\n\n  onAcquireFormState(_want: Want): formInfo.FormState {\n    return formInfo.FormState.READY;\n  }\n}\n",
             )?;
             write_template_file(
-                root,
-                "entry/src/main/ets/widget/pages/WidgetCard.ets",
-                "@Entry\n@Component\nstruct WidgetCard {\n  @State title: string = 'Atomic Service Card';\n\n  build() {\n    Column({ space: 8 }) {\n      Text(this.title)\n        .fontSize(16)\n        .fontWeight(FontWeight.Medium)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                module,
+                "src/main/ets/widget/pages/WidgetCard.ets",
+                &"@Entry\n@Component\nstruct WidgetCard {\n  @State title: string = 'Atomic Service Card';\n\n  build() {\n    Column({ space: 8 }) {\n      Text(this.title)\n        .fontSize(16)\n        .fontWeight(FontWeight.Medium)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
             )?;
             write_template_file(
-                root,
-                "entry/src/main/ets/pages/Index.ets",
-                "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Atomic Service Ready';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(22)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                module,
+                "src/main/ets/pages/Index.ets",
+                &"@Entry\n@Component\nstruct Index {\n  @State message: string = 'Atomic Service Ready';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(22)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("Atomic Service",if widget {"Service Widget"}else{"Atomic Service"}).replace("Atomic service card",if widget {"Service widget"}else{"Atomic service card"}),
             )?;
         }
         ProjectTemplateKind::NativeCpp => {
-            for (path, text) in native_sources("entry") {
-                write_template_file(root, &format!("entry/{path}"), &text)?;
+            for (path, text) in native_sources(name) {
+                let text = if path.ends_with("CMakeLists.txt") {
+                    text.replace("cmake_minimum_required(VERSION 3.16)",&format!("cmake_minimum_required(VERSION 3.16)\nset(CMAKE_CXX_STANDARD {})\nset(CMAKE_CXX_STANDARD_REQUIRED ON)",opts.cpp_std))
+                } else {
+                    text
+                };
+                write_template_file(module, &path, &text)?;
             }
             write_template_file(
-                root,
-                "entry/src/main/ets/pages/Index.ets",
-                "import testNapi from 'libentry.so';\n\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Native C++ NAPI';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n        .onClick(() => {\n          this.message = `2 + 3 = ${testNapi.add(2, 3)}`;\n        })\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                module,
+                "src/main/ets/pages/Index.ets",
+                &"import testNapi from 'libentry.so';\n\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Native C++ NAPI';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n        .onClick(() => {\n          this.message = `2 + 3 = ${testNapi.add(2, 3)}`;\n        })\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n".replace("libentry.so",&format!("lib{name}.so")),
             )?;
         }
         ProjectTemplateKind::RustNative => {
@@ -304,25 +428,25 @@ fn scaffold_template_files(
                 "use napi_derive_ohos::napi;\n\n#[napi]\npub fn add(left: i32, right: i32) -> i32 {\n    left + right\n}\n",
             )?;
             write_template_file(
-                root,
-                "entry/src/main/ets/pages/Index.ets",
+                module,
+                "src/main/ets/pages/Index.ets",
                 "// Build native/ with `ohpm-rs build` to generate the OpenHarmony .so library\n@Entry\n@Component\nstruct Index {\n  @State message: string = 'Rust OHOS Native';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
             )?;
         }
         ProjectTemplateKind::CangjieInterop => {
             write_template_file(
-                root,
-                "entry/src/main/cangjie/cjpm.toml",
-                "[package]\n  cjc-version = \"0.53.13\"\n  name = \"ohos_app_cangjie_entry\"\n  version = \"1.0.0\"\n  output-type = \"dynamic\"\n\n[dependencies]\n",
+                module,
+                "src/main/cangjie/cjpm.toml",
+                &"[package]\n  cjc-version = \"0.53.13\"\n  name = \"ohos_app_cangjie_entry\"\n  version = \"1.0.0\"\n  output-type = \"dynamic\"\n\n[dependencies]\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")).replace("0.53.13",&opts.cangjie_version),
             )?;
             write_template_file(
-                root,
-                "entry/src/main/cangjie/main.cj",
-                "package ohos_app_cangjie_entry\n\nimport ohos.ark_interop.*\n\n@Interop[ArkTS]\npublic func addFromCangjie(a: Int32, b: Int32): Int32 {\n    return a + b\n}\n",
+                module,
+                "src/main/cangjie/main.cj",
+                &"package ohos_app_cangjie_entry\n\nimport ohos.ark_interop.*\n\n@Interop[ArkTS]\npublic func addFromCangjie(a: Int32, b: Int32): Int32 {\n    return a + b\n}\n".replace("ohos_app_cangjie_entry",&format!("ohos_app_cangjie_{name}")),
             )?;
             write_template_file(
-                root,
-                "entry/src/main/ets/pages/Index.ets",
+                module,
+                "src/main/ets/pages/Index.ets",
                 "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Cangjie @Interop Ready';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
             )?;
         }
@@ -338,4 +462,159 @@ pub(crate) fn native_sources(name: &str) -> Vec<(String, String)> {
         ("src/main/cpp/types/libentry/index.d.ts", "export const add: (a: number, b: number) => number;\n"),
         ("src/main/cpp/types/libentry/oh-package.json5", "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n"),
     ].into_iter().map(|(path,text)| (path.replace("entry", name), text.replace("entry", name))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::detect::project_template_hint;
+    use open_deveco_core::{ProjectDevice, ProjectOptions};
+
+    #[test]
+    fn custom_modules_round_trip_sdk_targets_and_generator_options() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("default/openharmony/ets")).unwrap();
+        fs::write(
+            dir.path()
+                .join("default/openharmony/ets/oh-uni-package.json"),
+            r#"{"apiVersion":"26"}"#,
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join("API12")).unwrap();
+        let hms = dir
+            .path()
+            .join("default/hms/ets/build-tools/ts-checker-hooks");
+        fs::create_dir_all(&hms).unwrap();
+        fs::write(
+            hms.join("sdkApiVersionMap.json"),
+            r#"{"24":["6.1.1(24)"],"26.0.0":["26.0.0"]}"#,
+        )
+        .unwrap();
+        let versions = crate::toolchain::project_sdk_versions(dir.path());
+        assert_eq!(
+            versions
+                .iter()
+                .map(|v| (v.version.as_str(), v.installed))
+                .collect::<Vec<_>>(),
+            [("26.0.0", true), ("6.1.1(24)", false), ("5.0.0(12)", true)]
+        );
+        for template in ProjectTemplateKind::ALL {
+            let config = NewProjectConfig {
+                parent_dir: dir.path().into(),
+                project_name: template.id().into(),
+                bundle_name: "org.example.studio".into(),
+                template,
+                options: ProjectOptions {
+                    module_name: "studio".into(),
+                    compile_sdk: "26".into(),
+                    compatible_sdk: "12".into(),
+                    device_types: vec![ProjectDevice::Tablet, ProjectDevice::TwoInOne],
+                    cpp_std: 20,
+                    node_version: Some("22.1.0".into()),
+                    cangjie_version: "1.0.0".into(),
+                    greeting: Some("Hello \"world\"".into()),
+                    ..Default::default()
+                },
+            };
+            let p = create_project(&config).unwrap();
+            assert_eq!(p.modules[0].name, "studio");
+            let profile: serde_json::Value =
+                serde_json::from_slice(&fs::read(p.root.join("build-profile.json5")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                profile["app"]["products"][0]["compatibleSdkVersion"].as_str(),
+                Some("12")
+            );
+            assert_eq!(p.modules[0].device_types, ["tablet", "2in1"]);
+            assert_eq!(p.products[0].compile_sdk_version.as_deref(), Some("26"));
+            assert_eq!(p.products[0].compatible_sdk_version.as_deref(), Some("12"));
+            assert_eq!(project_template_hint(&p.root), Some(template));
+            assert_eq!(validate(&config), Err(ProjectInputError::Occupied));
+            let read = |path: &str| fs::read_to_string(p.root.join(path)).unwrap();
+            assert_eq!(read(".nvmrc"), "22.1.0\n");
+            match template {
+                ProjectTemplateKind::NativeCpp => {
+                    assert!(
+                        read("studio/src/main/cpp/CMakeLists.txt")
+                            .contains("CMAKE_CXX_STANDARD 20")
+                    );
+                    assert!(read("studio/oh-package.json5").contains("libstudio.so"));
+                }
+                ProjectTemplateKind::CangjieInterop => assert!(
+                    read("studio/src/main/cangjie/cjpm.toml").contains("cjc-version = \"1.0.0\"")
+                ),
+                ProjectTemplateKind::EmptyAbility => assert!(
+                    read("studio/src/main/ets/pages/Index.ets").contains(r#"Hello \"world\""#)
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_model_and_invalid_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = NewProjectConfig {
+            parent_dir: dir.path().into(),
+            project_name: "Classic".into(),
+            bundle_name: "com.example.classic".into(),
+            template: ProjectTemplateKind::EmptyAbility,
+            options: ProjectOptions {
+                model: ProjectModel::Fa,
+                ..Default::default()
+            },
+        };
+        assert_eq!(validate(&c), Err(ProjectInputError::Model));
+        c.options.compatible_sdk = "8".into();
+        c.options.module_name = "../escape".into();
+        assert_eq!(validate(&c), Err(ProjectInputError::Module));
+        c.options.module_name = "legacy".into();
+        c.options.compile_sdk = "7".into();
+        assert_eq!(validate(&c), Err(ProjectInputError::Sdk));
+        c.options.compile_sdk = "9".into();
+        c.options.device_types.clear();
+        assert_eq!(validate(&c), Err(ProjectInputError::Devices));
+        assert!(!dir.path().join("Classic").exists());
+        c.options.device_types.push(ProjectDevice::Phone);
+        for unsafe_path in ["..", "a/b", "a\\b", "/absolute", ""] {
+            c.options.directory_name = Some(unsafe_path.into());
+            assert_eq!(validate(&c), Err(ProjectInputError::Location));
+        }
+        c.options.directory_name = Some("ClassicFolder".into());
+        let info = create_project(&c).unwrap();
+        assert!(info.root.ends_with("ClassicFolder"));
+        assert_eq!(info.name, "Classic");
+        assert_eq!(info.modules[0].device_types, ["phone"]);
+        assert_eq!(info.modules[0].abilities, ["MainAbility"]);
+        assert!(info.root.join("legacy/src/main/config.json").is_file());
+        assert!(!info.root.join("legacy/src/main/module.json5").exists());
+    }
+
+    #[test]
+    fn custom_template_keeps_the_entry_inside_the_generated_module() {
+        let parent = tempfile::tempdir().unwrap();
+        let mut cfg = NewProjectConfig {
+            project_name: "Atlas".into(),
+            parent_dir: parent.path().to_owned(),
+            template: ProjectTemplateKind::EmptyAbility,
+            bundle_name: "org.example.atlas".into(),
+            options: ProjectOptions {
+                module_name: "studio".into(),
+                ..ProjectOptions::default()
+            },
+        };
+        let entry = "@Entry\n@Component\nstruct Index { build(){ Text('Atlas') } }";
+        cfg.options.model = ProjectModel::Fa;
+        cfg.options.compatible_sdk = "9".into();
+        assert!(with_entry(&cfg, Some(entry)).is_err());
+        assert!(!cfg.parent_dir.join(&cfg.project_name).exists());
+        cfg.options.model = ProjectModel::Stage;
+        cfg.options.compatible_sdk = cfg.options.compile_sdk.clone();
+        let info = with_entry(&cfg, Some(entry)).unwrap();
+        assert_eq!(
+            fs::read_to_string(info.root.join("studio/src/main/ets/pages/Index.ets")).unwrap(),
+            entry
+        );
+        assert!(with_entry(&cfg, Some("replacement")).is_err());
+    }
 }

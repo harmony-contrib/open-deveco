@@ -11,6 +11,7 @@ mod hvigor;
 mod ohpm_rs;
 mod paccheck;
 pub mod parser;
+mod release;
 mod reload;
 mod runner;
 mod service;

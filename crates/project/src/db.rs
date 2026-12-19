@@ -1,7 +1,8 @@
 //! SQLite 本地工程记录持久化存储（记录用户打开与导入的项目列表）。
 
+use open_deveco_core::path::{normalize_workspace_path, to_posix_rel_path};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use open_deveco_core::{
@@ -14,10 +15,9 @@ const MAX_LOCAL_HISTORY_PER_FILE: usize = 50;
 
 /// 计算默认 SQLite 数据库文件路径（跨平台位于本地应用数据目录）。
 pub fn default_db_path() -> PathBuf {
-    let base = dirs::data_local_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("open-deveco").join("open-deveco.db")
+    open_deveco_core::AppPaths::discover()
+        .data_dir
+        .join("open-deveco.db")
 }
 
 /// 封装项目历史记录 SQLite 数据库连接与初始化。
@@ -73,12 +73,15 @@ impl ProjectDb {
                 ON local_history (workspace_root, file_path, timestamp_ms DESC, id DESC);",
         )
         .map_err(|err| CoreError::Internal(format!("failed to init sqlite schema: {err}")))?;
+        migrate_workspace_keys(&conn).map_err(|err| {
+            CoreError::Internal(format!("failed to migrate workspace paths: {err}"))
+        })?;
         Ok(conn)
     }
 
     pub fn upsert_project(&self, project: &ProjectInfo) -> CoreResult<()> {
         let conn = self.open_conn()?;
-        let root_str = project.root.to_string_lossy().to_string();
+        let root_str = normalize_workspace_key(&project.root);
         let now_ms = current_epoch_ms();
         conn.execute(
             "INSERT INTO recent_projects (root_path, name, bundle_name, last_opened_ms)
@@ -131,19 +134,10 @@ impl ProjectDb {
 
     pub fn remove_recent_project(&self, root: &Path) -> CoreResult<()> {
         let conn = self.open_conn()?;
-        let raw_str = root.to_string_lossy().to_string();
-        if let Ok(canon) = fs::canonicalize(root) {
-            let canon_str = canon.to_string_lossy().to_string();
-            conn.execute(
-                "DELETE FROM recent_projects WHERE root_path = ?1 OR root_path = ?2",
-                params![raw_str, canon_str],
-            )
-        } else {
-            conn.execute(
-                "DELETE FROM recent_projects WHERE root_path = ?1",
-                params![raw_str],
-            )
-        }
+        conn.execute(
+            "DELETE FROM recent_projects WHERE root_path = ?1 OR root_path = ?2",
+            params![root.to_string_lossy(), normalize_workspace_key(root)],
+        )
         .map_err(|err| CoreError::Internal(format!("failed to remove recent project: {err}")))?;
         Ok(())
     }
@@ -188,6 +182,10 @@ impl ProjectDb {
                 "toolchain.hdc_path" => settings.hdc_path = clean,
                 "toolchain.node_path" => settings.node_path = clean,
                 "toolchain.java_home" => settings.java_home = clean,
+                "toolchain.cargo_home" => settings.cargo_home = clean,
+                "toolchain.cangjie_home" => settings.cangjie_home = clean,
+                "toolchain.cmake" => settings.cmake = clean,
+                "toolchain.clangd" => settings.clangd = clean,
                 "toolchain.ndk_path" => settings.ndk_path = clean,
                 "toolchain.previewer_path" => settings.previewer_path = clean,
                 _ => {}
@@ -213,6 +211,10 @@ impl ProjectDb {
             ("toolchain.hdc_path", &settings.hdc_path),
             ("toolchain.node_path", &settings.node_path),
             ("toolchain.java_home", &settings.java_home),
+            ("toolchain.cargo_home", &settings.cargo_home),
+            ("toolchain.cangjie_home", &settings.cangjie_home),
+            ("toolchain.cmake", &settings.cmake),
+            ("toolchain.clangd", &settings.clangd),
             ("toolchain.ndk_path", &settings.ndk_path),
             ("toolchain.previewer_path", &settings.previewer_path),
         ];
@@ -290,7 +292,7 @@ impl ProjectDb {
     }
 
     pub fn load_run_configurations(&self, root: &Path) -> CoreResult<Option<RunConfigurations>> {
-        let key = format!("run.configurations:{}", root.display());
+        let key = format!("run.configurations:{}", normalize_workspace_key(root));
         let Some(raw) = self.load_setting(&key)? else {
             let file = root.join(".run/open-deveco.json");
             if !file.is_file() {
@@ -324,7 +326,7 @@ impl ProjectDb {
         profiles.validate()?;
         let data =
             serde_json::to_string(profiles).map_err(|e| CoreError::Internal(e.to_string()))?;
-        let key = format!("run.configurations:{}", root.display());
+        let key = format!("run.configurations:{}", normalize_workspace_key(root));
         let previous = self
             .load_setting(&key)?
             .map(|raw| serde_json::from_str::<RunConfigurations>(&raw))
@@ -332,6 +334,24 @@ impl ProjectDb {
             .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
         save_shared(root, profiles, previous.as_ref())?;
         self.save_setting(&key, Some(&data))
+    }
+
+    pub(crate) fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        let Some(text) = self.load_setting("ide.preferences")? else {
+            return Ok(Default::default());
+        };
+        let prefs = serde_json::from_str(&text)
+            .map_err(|e| CoreError::InvalidInput(format!("Invalid IDE preferences: {e}")))?;
+        validate_preferences(&prefs)?;
+        Ok(prefs)
+    }
+    pub(crate) fn save_preferences(
+        &self,
+        prefs: &open_deveco_core::IdePreferences,
+    ) -> CoreResult<()> {
+        validate_preferences(prefs)?;
+        let json = serde_json::to_string(prefs).map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.save_setting("ide.preferences", Some(&json))
     }
 
     pub(crate) fn load_keymap(&self) -> CoreResult<KeymapSettings> {
@@ -511,44 +531,66 @@ impl ProjectDb {
     }
 }
 
-fn normalize_workspace_key(workspace_root: &Path) -> String {
-    fs::canonicalize(workspace_root)
-        .unwrap_or_else(|_| workspace_root.to_path_buf())
-        .to_string_lossy()
-        .to_string()
+fn normalize_workspace_key(root: &Path) -> String {
+    normalize_workspace_path(root).display().to_string()
 }
 
 fn normalize_history_rel_path(relative_path: &str) -> CoreResult<String> {
-    let trimmed = relative_path.trim();
-    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err(CoreError::InvalidInput(format!(
-            "invalid relative history file path: '{relative_path}'"
-        )));
+    to_posix_rel_path(Path::new(""), Path::new(relative_path.trim()))
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            CoreError::InvalidInput(format!(
+                "invalid relative history file path: '{relative_path}'"
+            ))
+        })
+}
+
+// Migrate before the first lookup. A canonical row can already exist: retain
+// the most recent project metadata and all snapshots, including their IDs.
+fn migrate_workspace_keys(conn: &Connection) -> rusqlite::Result<()> {
+    if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? >= 1 {
+        return Ok(());
     }
-    let normalized = trimmed.replace('\\', "/");
-    let mut parts = Vec::new();
-    for comp in Path::new(&normalized).components() {
-        match comp {
-            Component::Normal(seg) => {
-                let s = seg.to_string_lossy();
-                if !s.is_empty() {
-                    parts.push(s.to_string());
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(CoreError::InvalidInput(format!(
-                    "unsafe history file path outside workspace: '{relative_path}'"
-                )));
-            }
+    let tx = conn.unchecked_transaction()?;
+    let roots = tx
+        .prepare(
+            "SELECT root_path FROM recent_projects
+        UNION SELECT workspace_root FROM workspace_sessions
+        UNION SELECT workspace_root FROM local_history
+        UNION SELECT substr(key, length('run.configurations:')+1) FROM settings
+            WHERE key GLOB 'run.configurations:*'",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for old in roots {
+        let key = normalize_workspace_key(Path::new(&old));
+        if old == key {
+            continue;
         }
+        tx.execute(
+            "INSERT INTO recent_projects
+            SELECT ?2, name, bundle_name, last_opened_ms FROM recent_projects WHERE root_path=?1
+            ON CONFLICT(root_path) DO UPDATE SET name=excluded.name,
+                bundle_name=excluded.bundle_name,last_opened_ms=excluded.last_opened_ms
+            WHERE excluded.last_opened_ms > recent_projects.last_opened_ms",
+            params![old, key],
+        )?;
+        tx.execute(
+            "DELETE FROM recent_projects WHERE root_path=?1",
+            params![old],
+        )?;
+        tx.execute(
+            "UPDATE local_history SET workspace_root=?2 WHERE workspace_root=?1",
+            params![old, key],
+        )?;
+        tx.execute(
+            "UPDATE OR IGNORE workspace_sessions SET workspace_root=?2 WHERE workspace_root=?1",
+            params![old, key],
+        )?;
+        tx.execute("UPDATE OR IGNORE settings SET key='run.configurations:'||?2 WHERE key='run.configurations:'||?1",params![old,key])?;
     }
-    if parts.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "file path cannot be empty".to_owned(),
-        ));
-    }
-    Ok(parts.join("/"))
+    tx.pragma_update(None, "user_version", 1)?;
+    tx.commit()
 }
 
 fn current_epoch_ms() -> i64 {
@@ -560,6 +602,34 @@ fn current_epoch_ms() -> i64 {
 
 fn profile_io(e: std::io::Error) -> CoreError {
     CoreError::Internal(format!(".run/open-deveco.json: {e}"))
+}
+
+fn validate_preferences(p: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+    if !(6..=96).contains(&p.font_size)
+        || !(80..=300).contains(&p.line_height_percent)
+        || !(1..=16).contains(&p.tab_width)
+    {
+        return Err(CoreError::InvalidInput("Invalid editor dimensions".into()));
+    }
+    if p.terminal_env.iter().any(|(k, v)| {
+        k.is_empty()
+            || k.starts_with(|c: char| c.is_ascii_digit())
+            || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || v.contains(['\0', '\n', '\r'])
+    }) {
+        return Err(CoreError::InvalidInput(
+            "Invalid terminal environment".into(),
+        ));
+    }
+    if !p.git.is_empty() && p.git != "git" && !Path::new(&p.git).is_absolute() {
+        return Err(CoreError::InvalidInput(
+            "Expected an absolute Git executable path".into(),
+        ));
+    }
+    if !p.http_proxy.is_empty() && ureq::Proxy::new(&p.http_proxy).is_err() {
+        return Err(CoreError::InvalidInput("Invalid proxy URL".into()));
+    }
+    Ok(())
 }
 
 fn save_shared(
@@ -608,4 +678,46 @@ fn save_shared(
     temp.write_all(&data).map_err(profile_io)?;
     temp.persist(file).map_err(|e| profile_io(e.error))?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_aliases_without_losing_snapshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        let link = tmp.path().join("另一个入口");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let db = ProjectDb::new(real.join("legacy.db"));
+        let conn = db.open_conn().unwrap();
+        for (root, name, time) in [(&real, "old", 1), (&link, "new", 2)] {
+            conn.execute(
+                "INSERT INTO recent_projects VALUES (?1,?2,NULL,?3)",
+                params![root.to_str(), name, time],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO local_history (workspace_root,file_path,timestamp_ms,content) VALUES (?1,'src/a.ets',?2,?3)",params![root.to_str(),time,name]).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 0).unwrap();
+        drop(conn);
+        let items = db.list_recent().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "new");
+        assert_eq!(items[0].root, real);
+        db.save_local_history(&link, r"src\a.ets", "latest", None)
+            .unwrap();
+        let history = db.list_local_history(&real, "src/a.ets").unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|v| v.content.as_str())
+                .collect::<Vec<_>>(),
+            ["latest", "new", "old"]
+        );
+        db.remove_recent_project(&link).unwrap();
+        assert!(db.list_recent().unwrap().is_empty());
+        assert_eq!(db.list_local_history(&link, "src/a.ets").unwrap().len(), 3);
+    }
 }

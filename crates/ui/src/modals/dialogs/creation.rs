@@ -1,0 +1,378 @@
+//! Shared state for the template gallery and project configuration page.
+use super::*;
+use crate::controls::{config_menu, labeled_checkbox, menu_action, primary_button};
+use open_deveco_core::{
+    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
+    ProjectTemplateMeta,
+};
+use std::path::Path;
+
+mod gallery;
+mod settings;
+
+#[derive(Clone)]
+struct Draft {
+    config: NewProjectConfig,
+    selected: ProjectTemplateMeta,
+    additional: Vec<ProjectTemplateMeta>,
+    sdk: Vec<ProjectSdkVersion>,
+    missing: Vec<&'static str>,
+    error: Option<String>,
+    location: Option<String>,
+    sdk_open: bool,
+    bundle_linked: bool,
+}
+
+fn builtin(kind: ProjectTemplateKind) -> ProjectTemplateMeta {
+    use ProjectTemplateKind::*;
+    let (title, details) = match kind {
+        EmptyAbility => ("modals.tpl_empty", "wizard.empty"),
+        AtomicService => ("modals.tpl_atomic", "wizard.atomic"),
+        NativeCpp => ("modals.tpl_cpp", "wizard.cpp"),
+        RustNative => ("modals.tpl_rust", "wizard.rust"),
+        CangjieInterop => ("modals.tpl_cj", "wizard.cj"),
+        WebAbility => ("wizard.tpl_web", "wizard.web"),
+        ServiceWidget => ("wizard.tpl_widget", "wizard.widget"),
+    };
+    ProjectTemplateMeta {
+        id: kind.id().into(),
+        name: nsh_core::t!(title),
+        description: nsh_core::t!(details),
+        template: kind,
+        devices: ProjectDevice::ALL.to_vec(),
+        source: String::new(),
+        greeting: None,
+    }
+}
+
+// User catalogs always identify an absolute file path or HTTPS URL. Installed
+// plugin templates use the contributing plugin's own namespace.
+const PLUGIN_SOURCE: &str = "plugin:";
+
+fn plugin_preset(ext: &open_deveco_core::plugin::Extension) -> Option<ProjectTemplateMeta> {
+    let template = ext.project_template()?;
+    Some(ProjectTemplateMeta {
+        id: ext.id.clone(),
+        name: template.title,
+        source: format!("{PLUGIN_SOURCE}{}", ext.plugin_id),
+        ..builtin(ProjectTemplateKind::EmptyAbility)
+    })
+}
+
+fn supports_fa(preset: &ProjectTemplateMeta) -> bool {
+    preset.template == ProjectTemplateKind::EmptyAbility
+        && !preset.source.starts_with(PLUGIN_SOURCE)
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        let kind = ProjectTemplateKind::EmptyAbility;
+        Self {
+            config: NewProjectConfig {
+                project_name: "MyApplication".into(),
+                bundle_name: "com.example.myapplication".into(),
+                parent_dir: default_projects_dir().into(),
+                template: kind,
+                options: ProjectOptions::default(),
+            },
+            selected: builtin(kind),
+            additional: vec![],
+            sdk: vec![],
+            missing: vec![],
+            error: None,
+            location: None,
+            sdk_open: false,
+            bundle_linked: true,
+        }
+    }
+}
+
+impl Draft {
+    fn initialize() -> Self {
+        let mut d = Self::default();
+        let service = app_services().project;
+        let tools = store::current_toolchain();
+        let detected = service.detect_toolchain_settings().unwrap_or_default();
+        if let Some(path) = tools.sdk_path.or(detected.sdk_path) {
+            d.sdk = service.project_sdk_versions(Path::new(&path));
+        }
+        for v in store::sdk_installed() {
+            let raw = v.api_version.to_ascii_lowercase();
+            if let Ok(api) = raw.trim_start_matches("api").parse::<u32>()
+                && (4..1000).contains(&api)
+            {
+                if let Some(current) = d.sdk.iter_mut().find(|v| v.api == api) {
+                    current.installed = true;
+                } else {
+                    d.sdk.push(ProjectSdkVersion {
+                        api,
+                        installed: true,
+                        version: if api == 12 {
+                            "5.0.0(12)".into()
+                        } else {
+                            api.to_string()
+                        },
+                    });
+                }
+            }
+        }
+        d.sdk.sort_unstable_by_key(|v| std::cmp::Reverse(v.api));
+        if let Some(target) = d.sdk.iter().find(|v| v.installed) {
+            d.config.options.compile_sdk = target.version.clone();
+            let first = d
+                .sdk
+                .iter()
+                .find(|v| v.api < target.api && v.api >= 9 && !v.installed)
+                .unwrap_or(target);
+            d.config.options.compatible_sdk = first.version.clone();
+        } else {
+            d.missing.push("SDK");
+            d.sdk.push(ProjectSdkVersion {
+                api: 12,
+                version: d.config.options.compile_sdk.clone(),
+                installed: false,
+            });
+        }
+        if tools.node_path.or(detected.node_path).is_none() {
+            d.missing.push("Node.js");
+        }
+        if tools.ohpm_path.or(detected.ohpm_path).is_none() {
+            d.missing.push("ohpm-rs");
+        }
+        d
+    }
+
+    fn select(&mut self, preset: ProjectTemplateMeta) {
+        self.config.template = preset.template;
+        let options = &mut self.config.options;
+        if !supports_fa(&preset) {
+            if options.model == ProjectModel::Fa {
+                options.compatible_sdk = options.compile_sdk.clone();
+            }
+            options.model = ProjectModel::Stage;
+        }
+        options.greeting = preset.greeting.clone();
+        options.device_types.retain(|d| preset.devices.contains(d));
+        if options.device_types.is_empty() {
+            options.device_types.push(preset.devices[0]);
+        }
+        self.selected = preset;
+        self.error = None;
+    }
+
+    fn issue(&self) -> Option<&'static str> {
+        use ProjectInputError::*;
+        Some(
+            match app_services().project.project_input_error(&self.config)? {
+                Name => "wizard.invalid_name",
+                Bundle => "wizard.invalid_bundle",
+                Location => "wizard.invalid_location",
+                Occupied => "wizard.occupied",
+                Module => "wizard.invalid_module",
+                Sdk => "wizard.invalid_sdk",
+                Devices => "wizard.invalid_devices",
+                Model => "wizard.invalid_model",
+                Version => "wizard.invalid_version",
+            },
+        )
+    }
+}
+
+fn draft() -> Signal<Draft> {
+    crate::projects::local::<Draft>()
+}
+
+fn edit(f: impl FnOnce(&mut NewProjectConfig)) {
+    draft().update(|s| {
+        s.error = None;
+        f(&mut s.config);
+    });
+}
+
+fn set_directory(dir: String) {
+    draft().update(|s| {
+        s.error = None;
+        s.config.parent_dir = PathBuf::from(dir);
+        s.location = None;
+        s.config.options.directory_name = None;
+    });
+}
+
+fn set_location(raw: &str) {
+    draft().update(|s| {
+        let path = open_deveco_core::path::expand_user_input_path(raw);
+        s.error = None;
+        s.location = Some(raw.to_owned());
+        s.config.parent_dir = path
+            .parent()
+            .filter(|p| p.is_absolute())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        s.config.options.directory_name = Some(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+        );
+    });
+}
+
+fn submit() {
+    let d = draft().get_untracked();
+    if d.sdk_open || d.issue().is_some() {
+        return;
+    }
+    let services = app_services();
+    let result = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
+        // Recheck availability after settings changes or plugin revocation.
+        let template = services
+            .plugins
+            .catalog()
+            .extensions
+            .iter()
+            .find(|ext| ext.plugin_id == owner && ext.id == d.selected.id)
+            .and_then(|ext| ext.project_template());
+        let Some(template) = template else {
+            draft().update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable")));
+            return;
+        };
+        services
+            .project
+            .create_project_with_entry(&d.config, &template.index)
+    } else {
+        services.project.create_project(&d.config)
+    };
+    match result {
+        Ok(info) => {
+            store::close_new_project_modal();
+            store::import_and_open_project(info.root);
+        }
+        Err(e) => draft().update(|s| s.error = Some(e.to_string())),
+    }
+}
+
+fn content() -> impl IntoElement {
+    crate::modals::dismiss_on_escape(store::close_new_project_modal);
+    let state = draft();
+    state.set(Draft::initialize());
+    let configure = signal(false);
+    let help = signal(false);
+    let query = signal(String::new());
+    let matches = computed(move || {
+        let term = query.get().trim().to_lowercase();
+        state.with(|s| {
+            ProjectTemplateKind::ALL
+                .into_iter()
+                .map(builtin)
+                .chain(
+                    crate::plugins::catalog()
+                        .extensions
+                        .iter()
+                        .filter_map(plugin_preset),
+                )
+                .chain(s.additional.iter().cloned())
+                .filter(|meta| {
+                    meta.atomic() == s.selected.atomic()
+                        && (term.is_empty()
+                            || meta.name.to_lowercase().contains(&term)
+                            || meta.id.to_lowercase().contains(&term))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let invalid = move || state.with(|s| s.issue().is_some());
+    dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .px(px(32.))
+                .py_4()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(move || {
+                        if configure.get() {
+                            tr("modals.configure_project")()
+                        } else {
+                            tr("modals.choose_template")()
+                        }
+                    })
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(|| theme().foreground),
+                )
+                .child(when(
+                    move || help.get(),
+                    || {
+                        text(tr("wizard.help"))
+                            .text_size(px(13.))
+                            .text_color(|| theme().muted_foreground)
+                    },
+                ))
+                .child(
+                    when(move || configure.get(), settings::form).otherwise(move || {
+                        crate::controls::viewport::horizontal(
+                            584.,
+                            gallery::gallery(query, matches),
+                        )
+                    }),
+                ),
+        )
+        .child(
+            dialog_footer()
+                .child(icon_button(
+                    Lucide::Info,
+                    tr("wizard.help_title"),
+                    move || help.get(),
+                    move || help.update(|v| *v = !*v),
+                ))
+                .child(view().flex_1())
+                .child(
+                    secondary_button(tr("modals.cancel"), store::close_new_project_modal)
+                        .min_w(px(80.)),
+                )
+                .child(
+                    secondary_button(tr("modals.previous"), move || configure.set(false))
+                        .min_w(px(80.))
+                        .disabled(move || !configure.get())
+                        .style_when(move || !configure.get(), |s| s.opacity(0.48)),
+                )
+                .child(
+                    when(
+                        move || configure.get(),
+                        move || {
+                            primary_button(tr("wizard.finish"), submit)
+                                .test_id("wizard-finish")
+                                .min_w(px(80.))
+                                .disabled(invalid)
+                                .style_when(invalid, |s| s.opacity(0.48))
+                        },
+                    )
+                    .otherwise(move || {
+                        primary_button(tr("modals.next"), move || configure.set(true))
+                            .test_id("wizard-next")
+                            .min_w(px(80.))
+                            .disabled(move || matches.with(Vec::is_empty))
+                            .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48))
+                    }),
+                ),
+        )
+}
+
+pub fn new_project_modal() -> impl IntoElement {
+    crate::windows::tool_window(
+        "open-deveco-new-project",
+        nsh_core::desktop::WindowKind::Dialog,
+        (996., 663.),
+        tr_string("modals.new_project_title"),
+        store::show_new_project_modal,
+        |open| {
+            if !open {
+                store::close_new_project_modal()
+            }
+        },
+        content,
+    )
+}

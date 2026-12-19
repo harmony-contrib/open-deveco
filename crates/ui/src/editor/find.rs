@@ -21,16 +21,17 @@ struct Find {
     focus: u64,
 }
 fn state() -> Signal<Find> {
-    global::<Find>()
+    crate::projects::local::<Find>()
 }
 
 pub(crate) fn open(replace: bool) {
-    let target =
-        if global::<EditorTarget>().get() == EditorTarget::Split && store::split_mode().is_some() {
-            EditorTarget::Split
-        } else {
-            EditorTarget::Primary
-        };
+    let target = if crate::projects::local::<EditorTarget>().get() == EditorTarget::Split
+        && store::split_mode().is_some()
+    {
+        EditorTarget::Split
+    } else {
+        EditorTarget::Primary
+    };
     if target == EditorTarget::Primary
         && (!plugins::source_open() || store::active_file_index().is_none())
     {
@@ -47,37 +48,44 @@ pub(crate) fn open(replace: bool) {
         }
     });
 }
-// The focused macOS editor normally consumes Ctrl+H as Backspace and
-// Ctrl+F as cursor movement. Leave other controls' own bindings alone.
-pub(super) fn source_focus() -> Signal<bool> {
+// The native editor claims several search and navigation keys (for
+// example Ctrl+H as Backspace on macOS). Override only while it has focus.
+pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
-    if nsh_core::element::apple_keys() {
-        effect(move || {
-            if focused.get() {
-                for (action, key, stroke) in crate::workbench::bindings() {
-                    if !["ctrl+h", "ctrl+f"]
-                        .iter()
-                        .any(|k| nsh_core::keymap::Keystroke::parse_with(k, true) == Ok(stroke))
-                    {
-                        continue;
-                    }
-                    nsh_core::element::on_key_with(
-                        &key,
-                        nsh_core::element::KeyOptions {
-                            when: nsh_core::keymap::When::Always,
-                            over_focused: nsh_core::keymap::OverFocused::Always,
-                            ..Default::default()
-                        },
-                        move |_| {
-                            if !crate::modals::is_open() && (action.enabled)() {
-                                (action.run)()
-                            }
-                        },
-                    );
-                }
+    let scripts = computed(store::source::available);
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for (action, key, _) in crate::workbench::bindings() {
+            let source_binding = target == EditorTarget::Primary
+                && nsh_core::element::apple_keys()
+                && match (action.id, key.as_str()) {
+                    ("source.this", "ctrl+t") => scripts.get(),
+                    ("source.show_api", "alt+a") | ("source.types", "ctrl+h") => true,
+                    _ => false,
+                };
+            if !(source_binding
+                || action.id.starts_with("navigation.")
+                || matches!(action.id, "lookup.find" | "lookup.replace"))
+            {
+                continue;
             }
-        });
-    }
+            nsh_core::element::on_key_with(
+                &key,
+                nsh_core::element::KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    over_focused: nsh_core::keymap::OverFocused::Always,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !crate::modals::is_open() && (action.enabled)() {
+                        (action.run)()
+                    }
+                },
+            );
+        }
+    });
     focused
 }
 
@@ -86,7 +94,7 @@ pub(super) fn query(target: EditorTarget) -> Option<EditorSearch> {
 }
 pub(super) fn result(target: EditorTarget, r: &EditorSearchResult) {
     if state().with_untracked(|s| s.target == Some(target)) {
-        global::<EditorSearchResult>().set(r.clone());
+        crate::projects::local::<EditorSearchResult>().set(r.clone());
     }
 }
 fn act(task: impl FnOnce(&EditorApi)) {
@@ -101,12 +109,20 @@ fn previous() {
     act(|a| a.run(EditorCommand::FindPrevious))
 }
 fn replace(all: bool) {
+    if state()
+        .with_untracked(|s| s.target)
+        .is_some_and(|target| crate::store::format::locked(target == EditorTarget::Split))
+    {
+        return;
+    }
     let value = state().with_untracked(|s| s.value.clone());
     act(|api| {
         if all {
             api.replace_all(value);
         } else {
-            if global::<EditorSearchResult>().with_untracked(|r| r.current.is_none()) {
+            if crate::projects::local::<EditorSearchResult>()
+                .with_untracked(|r| r.current.is_none())
+            {
                 api.run(EditorCommand::FindNext);
             }
             api.replace(value);
@@ -116,7 +132,7 @@ fn replace(all: bool) {
 fn close() {
     let target = state().with_untracked(|s| s.target);
     state().update(|s| s.target = None);
-    global::<EditorSearchResult>().set(Default::default());
+    crate::projects::local::<EditorSearchResult>().set(Default::default());
     if let Some(t) = target {
         t.focus_source();
     }
@@ -133,8 +149,9 @@ fn row() -> View {
 pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
     when(
         move || state().with(|s| s.target == Some(target)),
-        || {
+        move || {
             let field = element_ref();
+            crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
             section.on_focus_in(move || editing.set(true));
@@ -152,8 +169,9 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                     crate::bind_main_shortcut("shift+enter", previous);
                 }
             });
-            let empty = || global::<EditorSearchResult>().with(|s| s.count == 0);
+            let empty = || crate::projects::local::<EditorSearchResult>().with(|s| s.count == 0);
             let show = || state().with(|s| s.replace);
+            let locked = move || crate::store::format::locked(target == EditorTarget::Split);
             view()
                 .element_ref(&section)
                 .flex_col()
@@ -168,15 +186,22 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                 .border_color(|| theme().border)
                 .child(
                     row()
-                        .child(icon_button(
-                            Lucide::Replace,
-                            tr("lookup.replace"),
-                            show,
-                            || state().update(|s| s.replace = !s.replace),
-                        ))
+                        .child(dynamic(move || {
+                            icon_button(
+                                if show() {
+                                    Lucide::ChevronUp
+                                } else {
+                                    Lucide::ChevronDown
+                                },
+                                tr("lookup.replace"),
+                                show,
+                                || state().update(|s| s.replace = !s.replace),
+                            )
+                        }))
                         .child(
                             text_field()
                                 .test_id("find.query")
+                                .max_w(px(380.))
                                 .element_ref(&field)
                                 .auto_focus(true)
                                 .min_w(px(0.))
@@ -187,15 +212,6 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                     state().update(|s| s.search.query = v.to_owned().into())
                                 })
                                 .on_submit(|_: &str| next()),
-                        )
-                        .child(
-                            text(|| {
-                                global::<EditorSearchResult>().with(|s| {
-                                    format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
-                                })
-                            })
-                            .text_size(px(11.))
-                            .text_color(|| theme().muted_foreground),
                         )
                         .child(icon_button(
                             Lucide::CaseSensitive,
@@ -222,6 +238,15 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                             .test_id("find.regex"),
                         )
                         .child(
+                            text(|| {
+                                crate::projects::local::<EditorSearchResult>().with(|s| {
+                                    format!("{} / {}", s.current.map_or(0, |i| i + 1), s.count)
+                                })
+                            })
+                            .text_size(px(11.))
+                            .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
                             icon_button(Lucide::ArrowUp, tr("lookup.prev"), || false, previous)
                                 .disabled(empty)
                                 .test_id("find.prev"),
@@ -231,6 +256,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                                 .disabled(empty)
                                 .test_id("find.next"),
                         )
+                        .child(view().flex_1().max_w(relative(0.35)))
                         .child(
                             icon_button(Lucide::X, tr("modals.close"), || false, close)
                                 .test_id("find.close"),
@@ -242,6 +268,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         .child(
                             text_field()
                                 .test_id("find.value")
+                                .max_w(px(380.))
                                 .min_w(px(0.))
                                 .flex_1()
                                 .placeholder(tr_string("lookup.replace"))
@@ -251,20 +278,20 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
                         )
                         .child(
                             secondary_button(tr("lookup.replace"), || replace(false))
-                                .disabled(empty)
+                                .disabled(move || empty() || locked())
                                 .test_id("find.one"),
                         )
                         .child(
                             secondary_button(tr("lookup.all"), || replace(true))
-                                .disabled(empty)
+                                .disabled(move || empty() || locked())
                                 .test_id("find.all"),
                         )
                 }))
                 .child(when(
-                    || global::<EditorSearchResult>().with(|r| r.error.is_some()),
+                    || crate::projects::local::<EditorSearchResult>().with(|r| r.error.is_some()),
                     || {
                         text(|| {
-                            global::<EditorSearchResult>()
+                            crate::projects::local::<EditorSearchResult>()
                                 .with(|r| r.error.clone().unwrap_or_default())
                         })
                         .truncate()
@@ -307,7 +334,7 @@ mod tests {
         app.press("id:find.prev")?;
         app.wait_for("3 / 3")?;
         app.press("id:find.close")?;
-        app.press_key("ctrl+h")?;
+        app.press_key("mod+r")?;
         app.type_text("id:find.value", "cat")?;
         app.press("id:find.one")?;
         app.wait_for("Buffer fox fox cat")?;

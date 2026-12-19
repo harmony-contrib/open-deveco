@@ -110,32 +110,13 @@ pub(crate) fn resolve_executable(
     names: &[&str],
     extra_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
-    if let Some(path_str) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(path_str);
-        if p.is_file() {
-            return Some(p);
-        }
+    use open_deveco_core::path::{expand_user_input_path, resolve_executable as find};
+    if let Some(raw) = explicit.filter(|v| !v.trim().is_empty()) {
+        return find(&expand_user_input_path(raw), extra_dirs);
     }
-
-    for dir in extra_dirs {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    names
+        .iter()
+        .find_map(|name| find(Path::new(name), extra_dirs))
 }
 
 pub(crate) fn run_streaming_command(
@@ -330,6 +311,23 @@ pub(super) const HVIGOR_LOCAL_SIGNING_REQUIRED: &str =
     "[sign] Hvigor cannot decode the local signing credentials";
 
 fn redact(mut line: String, secrets: &[String]) -> String {
+    // Hvigor emits SGR even when piped. Normalize it before checking for
+    // credentials, so a color transition cannot split a sensitive word.
+    if line.contains("\x1b[") {
+        let mut fields = line.split("\x1b[");
+        let mut plain = String::from(fields.next().unwrap_or_default());
+        for field in fields {
+            let suffix =
+                field.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'));
+            if let Some(rest) = suffix.strip_prefix('m') {
+                plain.push_str(rest);
+            } else {
+                plain.push_str("\x1b[");
+                plain.push_str(field);
+            }
+        }
+        line = plain;
+    }
     // Classify before redaction. Never retain any part of a credential-bearing line.
     if line.trim().starts_with("error: Sign failed: signing configuration error: encrypted signing password is shorter than 32 hexadecimal characters") {
         return LOCAL_SIGNING_REQUIRED.into();
@@ -345,6 +343,18 @@ fn redact(mut line: String, secrets: &[String]) -> String {
         line = line.replace(secret, "[redacted]")
     }
     line
+}
+
+#[test]
+fn normalizes_hvigor_colors_before_credential_filtering() {
+    assert_eq!(
+        redact("> hvigor \x1b[32mFinished\x1b[39m".into(), &[]),
+        "> hvigor Finished"
+    );
+    assert_eq!(
+        redact("storePass\x1b[1;31mword=hidden".into(), &[]),
+        "[sign] [redacted]"
+    );
 }
 
 /// A private protocol separate from the live build streams. Never expose the
