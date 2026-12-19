@@ -192,3 +192,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+### 应用检查
+
+[检查接口](../crates/core/src/inspection.rs)以设备和调试包为作用域。`DeviceService::inspect_app` 返回 `AppInspection`，数据库查询通过独立的 `SandboxDatabase` 快照完成。偏好设置修改需携带原始 `PreferencesEntry`。`ProfilerService::inspect_network` 将设备提供的 `NetworkLog` 转换为仅包含请求详情的 `NetworkCapture`。

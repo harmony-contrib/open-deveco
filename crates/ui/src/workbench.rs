@@ -97,6 +97,7 @@ actions! {
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;

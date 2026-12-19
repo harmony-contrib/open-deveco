@@ -92,3 +92,11 @@
 OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
 cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```
+
+## 调试应用的数据库与偏好设置
+
+[沙箱检查器](../crates/device/src/inspection/mod.rs)通过包管理器确认所选包为调试版本，文件访问只使用 HDC 的 `shell -b` 和 `file recv/send -b`。未挂载调试目录时，先启动应用。检查器会在 EL1 和 EL2 下查找 RDB、SQLite 格式的 KV 数据库及 XML Preferences，忽略辅助文件和不安全的路径。加密库和非 SQLite 存储需要对应的应用侧数据接口。
+
+打开数据库时复制主文件和 WAL 到私有临时目录，核对传输前后的文件标识、时间和大小。若应用在复制时写入，等写入结束后刷新。只读连接执行单条查询，拒绝修改、附加数据库和扩展加载。快照上限为 256 MiB，每页最多 100 行。刷新表格时重新拉取快照，关闭面板或断开连接时释放快照。
+
+偏好设置支持读取 XML 集合和编辑已有标量。保存时再次检查键、类型和旧值，在设备上尝试取得已有锁，核对摘要后原子替换文件。保存会修改调试应用的数据，应用内已有的缓存可能需要重新加载。对于频繁写入或无锁的应用，应使用应用自身的数据接口。

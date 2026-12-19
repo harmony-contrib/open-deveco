@@ -200,6 +200,7 @@ impl RightPanelTab {
             Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
+            Self::Database => Lucide::Database,
             Self::Inspector => Lucide::ScanEye,
         }
     }
@@ -337,6 +338,7 @@ mod tests {
             .chain(
                 [
                     RightPanelTab::Assistant,
+                    RightPanelTab::Database,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Inspector,

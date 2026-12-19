@@ -184,6 +184,7 @@ impl BottomTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     Assistant,
+    Database,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -193,6 +194,7 @@ impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Assistant => "ai.title",
+            Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
