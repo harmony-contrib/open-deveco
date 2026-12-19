@@ -24,10 +24,17 @@ fn source(node: &UiInspectorNode, root: &Path) -> Option<QualitySource> {
     let column = fields.next()?.parse::<usize>().ok()?.max(1);
     let line = fields.next()?.parse::<usize>().ok()?.max(1);
     let source = Path::new(fields.next()?);
+    // Device traces can record the ordinary drive path while the local
+    // canonical project root uses the Windows verbatim prefix.
+    let source = if source.is_absolute() && !source.starts_with(root) {
+        let workspace = open_deveco_core::path::canonicalize_clean(root).ok()?;
+        source.strip_prefix(workspace).ok()?
+    } else {
+        source
+    };
     if source
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
-        || (source.is_absolute() && !source.starts_with(root))
     {
         return None;
     }
@@ -238,6 +245,11 @@ mod tests {
         let location = source(&node, &root).unwrap();
         assert_eq!(location.path, Path::new("Page.ets"));
         assert_eq!((location.line, location.column), (4, 2));
+        let workspace = open_deveco_core::path::normalize_workspace_path(&root);
+        for dir in [&workspace, &root] {
+            node.attributes[2].1 = format!("{}:4:2", dir.join("Page.ets").display());
+            assert_eq!(source(&node, &root).unwrap(), location);
+        }
         assert!(source(&node, Path::new("")).is_none());
         node.attributes[2].1 = "../Page.ets:4:2".into();
         assert!(source(&node, &root).is_none());

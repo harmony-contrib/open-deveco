@@ -38,7 +38,7 @@
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
-| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、7 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
+| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、7 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[远端、历史、储藏与补丁操作](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
 | [module-build.md](./module-build.md) | `open-deveco-build` | 构建执行、诊断与耗时分析、包体检查、产物检索及纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
@@ -46,13 +46,14 @@
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
 | [module-harmonyos.md](./module-harmonyos.md) | `open-deveco-harmonyos` | ArkUI 宿主、离线编辑与工程挂载 | 实验性 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
-| [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 工程检查、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
+| [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 结构化重构、层级导航、离线 API 检索、ArkTS 与 NAPI 检查、Git 增量诊断、SARIF 报告、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
 | [module-toolchain.md](./module-toolchain.md) | `open-deveco-toolchain` | 公共进程执行、取消、诊断定位和文件发现 | 已集成 |
-| [module-cj.md](./module-cj.md) | `open-deveco-cj` | cjpm 构建、测试、清理、互操作识别与 cjfmt | 已集成 |
+| [module-interop.md](./module-interop.md) | `open-deveco-interop` | NAPI、Rust 和仓颉导出符号与声明位置 | 已集成 |
+| [module-cj.md](./module-cj.md) | `open-deveco-cj` | cjpm 构建、测试、清理、互操作包同步与 cjfmt | 已集成 |
 | [module-rs.md](./module-rs.md) | `open-deveco-rs` | ohpm-rs 原生构建、NAPI 产物与 rustfmt | 已集成 |
-| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 构建、编译数据库与 clang-format | 已集成 |
+| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 多架构构建、NAPI 绑定、CTest 与 clang-format | 已集成 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
-| [module-preview.md](./module-preview.md) | `open-deveco-preview` | SDK 实时帧、交互、设备切换、保存重载与结构化预览 | 可用 |
+| [module-preview.md](./module-preview.md) | `open-deveco-preview` | SDK 实时帧、多设备预览、局部热更新、独立字号、API Mock 与日志 | 可用 |
 | [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | ArkTS 与原生 CPU 采样、内存与堆快照对比、HiTrace 帧与启动分析、网络速率及 FaultLog 摘要 | 可用 |
 
 ---

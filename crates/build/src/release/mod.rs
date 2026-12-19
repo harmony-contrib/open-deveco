@@ -1,0 +1,239 @@
+//! Assemble with SDK ArkGuard, verify the distribution identity and publish
+//! the entire batch only after all products have passed inspection.
+mod package;
+mod staging;
+
+use crate::{
+    BuildRunner,
+    runner::{push_stream_line, resolve_executable, toolchain_env_and_paths},
+    signing::release_profile,
+};
+use open_deveco_core::{
+    CoreError, CoreResult, ReleaseArchive, ReleasePlan, SigningConfig, SigningProvider,
+    ToolchainSettings,
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
+
+fn invalid(reason: impl ToString) -> CoreError {
+    CoreError::InvalidInput(reason.to_string())
+}
+fn io(e: impl ToString) -> CoreError {
+    CoreError::ProcessFailed(e.to_string())
+}
+
+fn identifier(name: &str) -> CoreResult<()> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.starts_with('-')
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-".contains(c))
+    {
+        return Err(invalid("Invalid release product, target or module name"));
+    }
+    Ok(())
+}
+
+struct Identity {
+    config: SigningConfig,
+    bundle: String,
+    fingerprint: String,
+    profile: Value,
+}
+
+fn hvigor(tools: &ToolchainSettings) -> CoreResult<PathBuf> {
+    let (_, mut dirs) = toolchain_env_and_paths(tools);
+    if let Some(home) = tools
+        .sdk_path
+        .as_ref()
+        .and_then(|sdk| Path::new(sdk).parent())
+    {
+        dirs.push(home.join("tools/hvigor/bin"));
+    }
+    resolve_executable(
+        tools.hvigorw_path.as_deref(),
+        if cfg!(windows) {
+            &["hvigorw.bat", "hvigorw.cmd"]
+        } else {
+            &["hvigorw"]
+        },
+        &dirs,
+    )
+    .ok_or_else(|| invalid("Configure Hvigor in Settings"))
+}
+
+fn arguments(product: &str) -> Vec<String> {
+    vec![
+        "--mode".into(),
+        "project".into(),
+        "-p".into(),
+        format!("product={product}"),
+        "-p".into(),
+        "buildMode=release".into(),
+        "--no-incremental".into(),
+        "--no-daemon".into(),
+        "assembleApp".into(),
+    ]
+}
+
+impl BuildRunner {
+    fn release_active(&self) -> CoreResult<()> {
+        if self.cancel_flag.load(Ordering::SeqCst) {
+            return Err(io("Release cancelled"));
+        }
+        Ok(())
+    }
+
+    fn identity(&self, root: &Path, plan: &ReleasePlan) -> CoreResult<Identity> {
+        identifier(&plan.product)?;
+        let mut names = BTreeSet::new();
+        for module in &plan.modules {
+            identifier(&module.name)?;
+            identifier(&module.target)?;
+            if !module.directory.starts_with(root)
+                || module.directory.canonicalize().map_err(io)? != module.directory
+                || !names.insert(&module.name)
+            {
+                return Err(invalid("Invalid release module"));
+            }
+        }
+        if names.is_empty() {
+            return Err(invalid("No release modules"));
+        }
+        let settings = self.settings(root)?;
+        let product = settings
+            .products
+            .iter()
+            .find(|p| p.name == plan.product)
+            .ok_or_else(|| invalid("Unknown product"))?;
+        let config = self.product_config(root, &plan.product)?;
+        let (cert, profile) = release_profile(&config, &product.bundle)?;
+        let alias = config
+            .key_alias
+            .as_deref()
+            .ok_or_else(|| invalid("Missing key alias"))?;
+        if let Some(remote) = alias.strip_prefix("agc:") {
+            let chain = self
+                .remote()
+                .ok_or_else(|| invalid("Missing AGC signer"))?
+                .certificates(remote)?;
+            if chain.is_empty() {
+                return Err(invalid("Missing distribution key"));
+            }
+        } else {
+            let store = config
+                .store_file
+                .as_ref()
+                .ok_or_else(|| invalid("Missing keystore"))?;
+            let password = config.store_password.as_deref().unwrap_or_default();
+            let key = hapsigner::SigningKey::from_keystore(
+                &fs::read(store).map_err(io)?,
+                password,
+                alias,
+                config.key_password.as_deref().unwrap_or(password),
+            )
+            .map_err(|_| invalid("Check the keystore, alias and passwords in Signing Configs"))?;
+            if key.cert_chain.is_empty() {
+                return Err(invalid("Missing signing key certificate"));
+            }
+        }
+        Ok(Identity {
+            config,
+            bundle: product.bundle.clone(),
+            fingerprint: cert.sha256,
+            profile,
+        })
+    }
+
+    pub(super) fn publish_local(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        plans: &[ReleasePlan],
+    ) -> CoreResult<Vec<ReleaseArchive>> {
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        let root = root.canonicalize().map_err(io)?;
+        let products: BTreeSet<_> = plans.iter().map(|p| &p.product).collect();
+        if products.is_empty() || products.len() != plans.len() {
+            return Err(invalid("Select distinct products"));
+        }
+        let identities = plans
+            .iter()
+            .map(|plan| {
+                self.identity(&root, plan)
+                    .map_err(|e| invalid(format!("{}: {e}", plan.product)))
+            })
+            .collect::<CoreResult<Vec<_>>>()?;
+        let program = hvigor(tools)?;
+        let mut tools = tools.clone();
+        if let Some(home) = program.ancestors().nth(3) {
+            let node = home
+                .join("node/bin")
+                .join(if cfg!(windows) { "node.exe" } else { "node" });
+            if tools.node_path.is_none() && node.is_file() {
+                tools.node_path = Some(node.to_string_lossy().into())
+            }
+            let sdk = home.parent().unwrap_or(home).join("sdk");
+            if tools.sdk_path.is_none() && sdk.is_dir() {
+                tools.sdk_path = Some(sdk.to_string_lossy().into())
+            }
+        }
+        let archive = staging::archive_root(&root)?;
+        let batch = tempfile::tempdir_in(&archive).map_err(io)?;
+        let destination = archive.join(uuid::Uuid::new_v4().to_string());
+        let mut reports = vec![];
+        for (plan, identity) in plans.iter().zip(identities) {
+            self.release_active()?;
+            let work = tempfile::tempdir().map_err(io)?;
+            let source = work.path().join(
+                root.file_name()
+                    .ok_or_else(|| invalid("Missing project name"))?,
+            );
+            staging::project(self, &root, &source)?;
+            let result = self.execute(
+                &source,
+                &tools,
+                vec![(program.clone(), arguments(&plan.product))],
+                &[],
+            )?;
+            self.release_active()?;
+            if !result.success {
+                return Err(io(format!(
+                    "{}: Hvigor assembleApp failed. See Build output",
+                    plan.product
+                )));
+            }
+            let dir = batch.path().join(&plan.product);
+            fs::create_dir(&dir).map_err(io)?;
+            let permissions = package::collect(self, &source, &dir, plan, &identity, &tools)?;
+            for module in &plan.modules {
+                self.release_active()?;
+                let relative = module.directory.strip_prefix(&root).map_err(invalid)?;
+                staging::maps(&source.join(relative), &dir, &plan.product, module)?;
+            }
+            reports.push(ReleaseArchive {
+                directory: destination.join(&plan.product),
+                product: plan.product.clone(),
+                bundle: identity.bundle,
+                permissions,
+                modules: plan.modules.iter().map(|m| m.name.clone()).collect(),
+            });
+        }
+        self.release_active()?;
+        fs::rename(batch.path(), &destination).map_err(io)?;
+        push_stream_line(
+            &self.stream_output,
+            format!("[release] {}", destination.display()),
+        );
+        Ok(reports)
+    }
+}
+
+#[cfg(test)]
+mod tests;

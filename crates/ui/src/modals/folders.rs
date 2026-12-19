@@ -26,7 +26,7 @@ struct Browser {
 }
 
 fn browser() -> Signal<Browser> {
-    global::<Browser>()
+    crate::projects::local::<Browser>()
 }
 
 pub(crate) fn is_open() -> bool {

@@ -56,3 +56,9 @@
 ```bash
 cargo test -p open-deveco-profiler
 ```
+
+## 应用请求分析
+
+[请求分析器](../crates/profiler/src/network.rs)经设备服务为所选调试包的主进程建立独立 HiLog 流。它解析应用已经输出的单行 HTTP 或 HTTPS 诊断记录，不更改设备代理、证书或 TLS 配置。设备吞吐量监控与应用请求录制分别启停。
+
+事件使用 JSON 字段 `url`、`method`、`status`、`durationMs` 和可选的 `startTime`（毫秒）。缺少开始时间时从 HiLog 时间和耗时推算。请求与响应详情可以通过 `requestHeaders`、`requestBody`、`responseHeaders`、`responseBody` 传入，也可以使用嵌套的 `request` 和 `response` 对象。应用应在生成日志前移除敏感数据。解析器额外隐藏常见认证字段，无法恢复已被系统隐藏、截断或未上报的内容。

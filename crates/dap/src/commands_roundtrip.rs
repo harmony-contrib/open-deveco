@@ -1,0 +1,263 @@
+//! Exercise the same request/response and asynchronous stop path as lldb-dap.
+use crate::{
+    DapManager,
+    dap_client::{read_dap_frame, write_dap_frame},
+};
+use open_deveco_core::{
+    DapService, DebugCommand as Command, DebugResponse as Reply, DebugSessionConfig, WatchAccess,
+};
+use serde_json::json;
+use std::{
+    io::BufReader,
+    net::TcpListener,
+    thread,
+    time::{Duration, Instant},
+};
+#[test]
+fn step_targets_native_views_and_data_breakpoints_use_the_selected_stop() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut stepped = false;
+        let mut watched = false;
+        while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+            let args = &req["arguments"];
+            let command = req["command"].as_str().unwrap();
+            let body = match command {
+                "initialize" => {
+                    json!({"supportsReadMemoryRequest":true,"supportsDisassembleRequest":true,"supportsStepInTargetsRequest":true,"supportsDataBreakpoints":true})
+                }
+                "attach" => {
+                    write_dap_frame(&mut stream,&json!({"type":"event","event":"stopped","body":{"threadId":2,"reason":"breakpoint"}})).unwrap();
+                    json!({})
+                }
+                "threads" => json!({"threads":[{"id":2,"name":"main"}]}),
+                "stackTrace" => {
+                    json!({"stackFrames":[{"id":4,"line":3,"column":1,"name":"add","instructionPointerReference":"0x100"}]})
+                }
+                "scopes" => json!({"scopes":[{"name":"Registers","variablesReference":20}]}),
+                "variables" => {
+                    json!({"variables":[{"name":"pc","value":"0x100","variablesReference":0}]})
+                }
+                "readMemory" => {
+                    assert_eq!(args["count"], 2);
+                    json!({"address":"0x100","data":"AQI="})
+                }
+                "disassemble" => {
+                    assert_eq!(args["instructionCount"], 1);
+                    json!({"instructions":[{"address":"0x100","instruction":"ret"}]})
+                }
+                "dataBreakpointInfo" => {
+                    assert_eq!(args["variablesReference"], 20);
+                    json!({"dataId":"byte","accessTypes":["write"]})
+                }
+                "setDataBreakpoints" => {
+                    if watched {
+                        assert_eq!(args["breakpoints"], json!([]));
+                        json!({"breakpoints":[]})
+                    } else {
+                        watched = true;
+                        assert_eq!(
+                            args["breakpoints"],
+                            json!([{"dataId":"byte","accessType":"write"}])
+                        );
+                        json!({"breakpoints":[{"verified":true}]})
+                    }
+                }
+                "stepInTargets" => {
+                    assert_eq!(args["frameId"], 4);
+                    json!({"targets":[{"id":3,"label":"add"},{"id":5,"label":"multiply"}]})
+                }
+                "stepIn" => {
+                    assert_eq!(args["targetId"], 5);
+                    assert_eq!(args["threadId"], 2);
+                    stepped = true;
+                    json!({})
+                }
+                "disconnect" => json!({}),
+                other => panic!("unexpected request: {other}"),
+            };
+            write_dap_frame(&mut stream,&json!({"type":"response","success":true,"request_seq":req["seq"],"command":command,"body":body})).unwrap();
+            if command == "disconnect" {
+                break;
+            }
+        }
+        assert!(stepped && watched);
+    });
+    let dap = DapManager::new();
+    let h = dap
+        .connect_dap_tcp(
+            &address,
+            DebugSessionConfig {
+                enable_native_lldb: true,
+                pid: Some(9),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let id = &h.session_id;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let snapshot = loop {
+        let s = dap.snapshot(id).unwrap();
+        if s.selected_frame_id == Some(4) {
+            break s;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    };
+    let address = snapshot.frames[0].instruction_pointer.clone().unwrap();
+    let send = |cmd| dap.debug_command(id, snapshot.revision, cmd).unwrap();
+    assert!(
+        dap.debug_command(id, snapshot.revision + 1, Command::StepTargets)
+            .is_err()
+    );
+    assert_eq!(
+        send(Command::ReadMemory {
+            address: address.clone(),
+            offset: 0,
+            count: 2
+        }),
+        Reply::Memory {
+            address: address.clone(),
+            bytes: vec![1, 2],
+            unreadable: 0
+        }
+    );
+    assert_eq!(
+        send(Command::Disassemble {
+            address: address.clone(),
+            offset: 0,
+            count: 1
+        }),
+        Reply::Instructions(vec![(address, "ret".into())])
+    );
+    assert_eq!(
+        send(Command::Watch {
+            parent: 20,
+            name: "pc".into(),
+            access: WatchAccess::Write
+        }),
+        Reply::Done
+    );
+    assert_eq!(dap.snapshot(id).unwrap().data_breakpoints.len(), 1);
+    send(Command::RemoveWatch("byte".into()));
+    assert!(dap.snapshot(id).unwrap().data_breakpoints.is_empty());
+    assert!(matches!(send(Command::StepTargets),Reply::StepTargets(t) if t.len()==2));
+    send(Command::StepInto(5));
+    dap.stop_session(&h).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn legacy_lldb_core_uses_numeric_command_arguments_and_keeps_the_faulting_thread() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        while let Some(req) = read_dap_frame(&mut reader).unwrap() {
+            let cmd = req["command"].as_str().unwrap();
+            let args = &req["arguments"];
+            let body = match cmd {
+                "initialize" | "disconnect" => json!({}),
+                "attach" => {
+                    for thread_id in [11, 12] {
+                        let stop = json!({"type":"event","event":"stopped","body":{"threadId":thread_id,"reason":"exception","preserveFocusHint":thread_id==12}});
+                        write_dap_frame(&mut stream, &stop).unwrap();
+                    }
+                    json!({})
+                }
+                "threads" => json!({"threads":[{"id":11,"name":"main"},{"id":12,"name":"worker"}]}),
+                "stackTrace" => {
+                    assert_eq!(args["threadId"], 11);
+                    json!({"stackFrames":[{"id":7,"name":"start","line":1,"column":1}]})
+                }
+                "scopes" => json!({"scopes":[]}),
+                "evaluate" => {
+                    assert_eq!(args["frameId"], 7);
+                    let reply = match args["expression"].as_str().unwrap() {
+                        "$pc" => "4194304",
+                        "\x60memory read --format x --size 1 --count 2 0x40000f" => {
+                            "0x0040000f: 0xaa 0xbb\n"
+                        }
+                        "\x60target list" => {
+                            "* target #1: <none> ( arch=aarch64-*-linux, platform=host )\n"
+                        }
+                        "\x60disassemble --start-address 0x400004 --count 1" => {
+                            "->  0x400004: ret\n"
+                        }
+                        other => panic!("Unexpected LLDB expression {other}"),
+                    };
+                    json!({"result":reply,"variablesReference":0})
+                }
+                other => panic!("Unexpected DAP command {other}"),
+            };
+            let response = json!({"type":"response","success":true,"request_seq":req["seq"],"command":cmd,"body":body});
+            write_dap_frame(&mut stream, &response).unwrap();
+            if cmd == "disconnect" {
+                break;
+            }
+        }
+    });
+    let dap = DapManager::new();
+    let h = dap
+        .connect_dap_tcp(
+            &address,
+            DebugSessionConfig {
+                enable_native_lldb: true,
+                core_dump: Some(std::env::current_exe().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let id = &h.session_id;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let s = loop {
+        let s = dap.snapshot(id).unwrap();
+        if s.selected_frame_id == Some(7) {
+            break s;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(s.offline);
+    assert_eq!(s.active_thread_id, Some(11));
+    assert_eq!(s.frames[0].instruction_pointer.as_deref(), Some("0x400000"));
+    assert!(dap.set_variable(id, 2, "x", "1").is_err());
+    assert!(dap.continue_execution(id).is_err());
+    let cmd = |c| dap.debug_command(id, s.revision, c);
+    assert!(
+        cmd(Command::ReadMemory {
+            address: "0x400000;continue".into(),
+            offset: 0,
+            count: 2
+        })
+        .is_err()
+    );
+    assert_eq!(
+        cmd(Command::ReadMemory {
+            address: "0x400000".into(),
+            offset: 15,
+            count: 2
+        })
+        .unwrap(),
+        Reply::Memory {
+            address: "0x40000f".into(),
+            bytes: vec![170, 187],
+            unreadable: 0
+        }
+    );
+    assert_eq!(
+        cmd(Command::Disassemble {
+            address: "4194304".into(),
+            offset: 1,
+            count: 1
+        })
+        .unwrap(),
+        Reply::Instructions(vec![("0x400004".into(), "ret".into())])
+    );
+    dap.stop_session(&h).unwrap();
+    server.join().unwrap();
+}

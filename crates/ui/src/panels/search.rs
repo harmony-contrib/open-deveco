@@ -37,7 +37,7 @@ struct Search {
     focus: u64,
 }
 fn state() -> Signal<Search> {
-    global::<Search>()
+    crate::projects::local::<Search>()
 }
 fn reset(root: PathBuf) {
     state().update(|s| {
@@ -238,6 +238,7 @@ fn blocked() -> bool {
 }
 fn header() -> View {
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     let serial = computed(|| state().with(|s| s.focus));
     effect(move || {
         if serial.get() > 0 {
@@ -257,14 +258,19 @@ fn header() -> View {
         .child(
             row()
                 .child(
-                    icon_button(Lucide::Replace, tr("lookup.files"), replacing, || {
-                        state().update(|s| {
-                            s.job += 1;
-                            s.busy = false;
-                            s.replacing = !s.replacing;
-                            s.preview = None
-                        })
-                    })
+                    crate::controls::command_button(
+                        Lucide::Replace,
+                        "lookup.files",
+                        replacing,
+                        || {
+                            state().update(|s| {
+                                s.job += 1;
+                                s.busy = false;
+                                s.replacing = !s.replacing;
+                                s.preview = None
+                            })
+                        },
+                    )
                     .disabled(locked)
                     .test_id("search.mode"),
                 )
@@ -431,7 +437,7 @@ fn summary(matches: usize, files: usize) -> SharedString {
     )
     .into()
 }
-fn results(s: &Search) -> View {
+fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
     let mut list = view().w_full().min_w(px(0.)).flex_col().gap_1().p_2();
     if let Some(n) = s.changed {
         list = list.child(
@@ -524,47 +530,48 @@ fn results(s: &Search) -> View {
                 .text_color(|| theme().muted_foreground),
         );
     }
+    let mut rank = 0;
     for (path, hits) in groups {
         let folded = s.folded.contains(path);
         let id = path.to_owned();
         list = list.child(
-            button()
-                .w_full()
-                .h(px(26.))
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .rounded(px(4.))
-                .hover(|v| v.bg(|| theme().sidebar_accent))
-                .on_press(move || {
-                    state().update(|s| {
-                        if !s.folded.remove(&id) {
-                            s.folded.insert(id.clone());
-                        }
-                    })
+            rows.group(rank, !folded, move || {
+                state().update(|s| {
+                    if !s.folded.remove(&id) {
+                        s.folded.insert(id.clone());
+                    }
                 })
-                .child(lucide_icon(
-                    if folded {
-                        Lucide::ChevronRight
-                    } else {
-                        Lucide::ChevronDown
-                    },
-                    13.,
-                    || color(theme().muted_foreground),
-                ))
-                .child(
-                    text(SharedString::from(path.to_owned()))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .flex_1(),
-                )
-                .child(
-                    text(hits.len().to_string())
-                        .text_size(px(11.))
-                        .text_color(|| theme().muted_foreground),
-                ),
+            })
+            .w_full()
+            .h(px(26.))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .rounded(px(4.))
+            .hover(|v| v.bg(|| theme().sidebar_accent))
+            .child(lucide_icon(
+                if folded {
+                    Lucide::ChevronRight
+                } else {
+                    Lucide::ChevronDown
+                },
+                13.,
+                || color(theme().muted_foreground),
+            ))
+            .child(
+                text(SharedString::from(path.to_owned()))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .flex_1(),
+            )
+            .child(
+                text(hits.len().to_string())
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground),
+            ),
         );
+        rank += 1;
         if folded {
             continue;
         }
@@ -572,8 +579,10 @@ fn results(s: &Search) -> View {
             let file = hit.full_path.clone();
             let (line, col) = (hit.line, hit.column);
             let loc = format!("{path}:{line}:{col}");
+            let at = rank;
+            rank += 1;
             let mut item = row().pl_3().child(
-                button()
+                rows.leaf(move || at, 1)
                     .accessibility_label(SharedString::from(loc))
                     .flex_1()
                     .min_w(px(0.))
@@ -598,9 +607,9 @@ fn results(s: &Search) -> View {
             );
             if s.replacing {
                 let choice = hit.clone();
-                item = item.child(icon_button(
+                item = item.child(crate::controls::command_button(
                     Lucide::Replace,
-                    tr("lookup.replace"),
+                    "lookup.replace",
                     || false,
                     move || preview(Some(choice.clone())),
                 ));
@@ -612,6 +621,7 @@ fn results(s: &Search) -> View {
 }
 
 pub fn search_panel_body() -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     effect(|| {
         let root = store::current_project_root();
         if state().with_untracked(|s| s.root.as_ref() != Some(&root)) {
@@ -630,7 +640,7 @@ pub fn search_panel_body() -> impl IntoElement {
             scroll()
                 .flex_1()
                 .min_h(px(0.))
-                .child(dynamic(|| state().with(results))),
+                .child(dynamic(move || state().with(|s| results(s, rows)))),
         )
 }
 
@@ -691,6 +701,7 @@ mod tests {
         }
         fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: "SearchTest".to_owned(),
                 root: root.to_path_buf(),
                 bundle_name: None,
@@ -1061,6 +1072,12 @@ mod tests {
 
         let path = "entry/src/main/ets/pages/Index.ets";
         app.press(path)?;
+        app.wait_for_gone("Text('Hello Harmony')", std::time::Duration::from_secs(1))?;
+        app.press_key("right")?;
+        app.wait_for("Text('Hello Harmony')")?;
+        app.press_key("down")?;
+        app.press_key("left")?;
+        app.press_key("left")?;
         app.wait_for_gone("Text('Hello Harmony')", std::time::Duration::from_secs(1))?;
         app.press(path)?;
         app.wait_for("Text('Hello Harmony')")?;

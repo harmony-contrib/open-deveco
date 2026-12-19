@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use open_deveco_core::*;
 
@@ -17,6 +18,11 @@ pub fn clear_output_logs() {
 
 pub fn device_summary() -> SharedString {
     state().with(|s| {
+        if let Some(targets) = &s.run_devices
+            && targets.len() > 1
+        {
+            return format!("{} ({})", nsh_core::t!("debugger.devices"), targets.len()).into();
+        }
         s.devices
             .iter()
             .find(|dev| Some(&dev.id) == s.selected_device_id.as_ref())
@@ -134,8 +140,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
         BuildTask::Rebuild => "rebuild",
         BuildTask::Clean => "clean",
     };
+    let job = execution::Job::new(Activity::Build(task));
+    let cancel = job.token();
     state().update(|s| {
-        s.job = Some(execution::Job::new(Activity::Build(task)));
+        s.job = Some(job);
         // A rebuild can replace the HAP or the symbol table backing this deployment.
         if task != BuildTask::HotReload {
             s.reload = None;
@@ -170,7 +178,12 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let report = services.build.run_build(&req).map_err(|e| e.to_string());
+        let report = services
+            .project
+            .validate_syscap(&req, cancel.flag())
+            .and_then(|_| cancel.check())
+            .and_then(|_| services.build.run_build(&req))
+            .map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Build,
             report,
@@ -188,6 +201,7 @@ pub fn trigger_run() {
 /// 轮询后台构建流、HiLog 流、DAP 调试快照与异步任务完成状态（UI 线程定时调用）。
 pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
+    poll_reload();
     super::testing::poll();
     native::poll();
     super::ai::poll();
@@ -202,7 +216,8 @@ pub fn poll_runtime_streams() {
 
     let mut disconnected = false;
     let finished = {
-        let mut guard = build_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = build_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(outcome) => {
@@ -222,21 +237,25 @@ pub fn poll_runtime_streams() {
     };
 
     let cancelled = cancelling();
+    let mut completed = false;
     if let Some(outcome) = &finished {
         let success = !cancelled
             && outcome.report.as_ref().is_ok_and(|report| report.success)
             && !matches!(outcome.deploy_note, Some(Err(_)));
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
+        completed = success
+            && !failed
+            && (!matches!(outcome.kind, BuildJobKind::Run { .. })
+                || matches!(outcome.deploy_note, Some(Ok(_))));
         crate::plugins::build_finished(success, failed);
         if outcome.report.is_ok() {
             native::prepare(true);
         }
     }
     let ohpm_search_done = {
-        let mut guard = ohpm_search_rx_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let inbox = ohpm_search_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -258,7 +277,8 @@ pub fn poll_runtime_streams() {
     };
 
     let ohpm_op_done = {
-        let mut guard = ohpm_op_rx_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = ohpm_op_rx_slot();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rx) = guard.as_ref() {
             match rx.try_recv() {
                 Ok(out) => {
@@ -289,6 +309,7 @@ pub fn poll_runtime_streams() {
             }
             s.job = None;
             s.status_message = StatusText::Key("status.task_lost");
+            notices::job(false, false, s.status_message.resolve());
             push_log(s, nsh_core::t!("status.task_lost"));
         });
     }
@@ -416,6 +437,7 @@ pub fn poll_runtime_streams() {
                     s.ohpm_selected_module = 0;
                 }
             }
+            let succeeded = op_out.report.as_ref().is_ok_and(|r| r.success);
             let msg = if cancelled {
                 nsh_core::t!("status.task_stopped")
             } else {
@@ -433,6 +455,7 @@ pub fn poll_runtime_streams() {
                     ),
                 }
             };
+            notices::job(succeeded, cancelled, msg.clone().into());
             s.ohpm_notice = Some(msg.clone().into());
             s.status_message = StatusText::Custom(msg.clone().into());
             push_log(s, msg);
@@ -444,6 +467,7 @@ pub fn poll_runtime_streams() {
                     super::debug::release(snapshot.session_id);
                 }
                 s.status_message = StatusText::Key("status.task_stopped");
+                notices::job(false, true, s.status_message.resolve());
                 push_log(s, nsh_core::t!("status.task_stopped"));
                 return;
             }
@@ -513,6 +537,8 @@ pub fn poll_runtime_streams() {
                             bundle_name,
                             ability_name,
                             request,
+                            launch_pid,
+                            profile,
                         } => match outcome.deploy_note {
                             Some(Ok(msg)) => {
                                 s.reload = rep
@@ -522,7 +548,10 @@ pub fn poll_runtime_streams() {
                                         device_id: device_id.clone(),
                                         request,
                                         bundle: bundle_name.clone(),
-                                        debug: false,
+                                        session: None,
+                                        launch_pid,
+                                        profile,
+                                        pending: None,
                                         installed: a.output_path,
                                     });
                                 s.status_message = StatusText::Custom(msg.clone().into());
@@ -557,6 +586,8 @@ pub fn poll_runtime_streams() {
                             bundle_name,
                             ability_name,
                             request,
+                            launch_pid,
+                            profile,
                         } => {
                             if outcome.started_hilog {
                                 s.hilog_running = true;
@@ -574,7 +605,10 @@ pub fn poll_runtime_streams() {
                                             device_id,
                                             request,
                                             bundle: bundle_name.clone(),
-                                            debug: true,
+                                            session: Some(snap.session_id.clone()),
+                                            launch_pid,
+                                            profile,
+                                            pending: None,
                                             installed: a.output_path,
                                         });
                                     for line in &snap.console_lines {
@@ -637,6 +671,7 @@ pub fn poll_runtime_streams() {
                     push_log(s, format!("[build] Error: {err}"));
                 }
             }
+            notices::job(completed, false, s.status_message.resolve());
         }
     });
 
@@ -647,7 +682,7 @@ pub fn poll_runtime_streams() {
 
 pub fn trigger_preview() {
     state().update(|s| {
-        s.show_right_panel = true;
+        s.open_right();
         s.active_right_tab = RightPanelTab::Previewer;
         s.preview_revision = s.preview_revision.wrapping_add(1);
     });
@@ -666,11 +701,6 @@ pub fn set_status_custom(msg: impl Into<SharedString>) {
     state().update(|s| {
         s.status_message = StatusText::Custom(msg);
     });
-}
-
-pub fn push_workspace_log(line: impl Into<String>) {
-    let line = line.into();
-    state().update(|s| push_log(s, line));
 }
 
 pub fn diagnostics_counts() -> (usize, usize) {
@@ -702,35 +732,96 @@ pub(super) struct ReloadTarget {
     request: BuildRequest,
     bundle: String,
     installed: PathBuf,
-    debug: bool,
+    session: Option<String>,
+    launch_pid: Option<u32>,
+    profile: String,
+    pending: Option<Instant>,
+}
+
+impl ReloadTarget {
+    fn active(&self, s: &IdeState) -> bool {
+        let profile = configurations::active(s);
+        s.project.root == self.request.workspace_root
+            && s.selected_device_id.as_ref() == Some(&self.device_id)
+            && self.profile == profile.name
+            && profile.product_name == self.request.product_name
+            && profile.module_name == self.request.module_name
+            && profile.target_name == self.request.target_name
+            && profile.build_mode == BuildMode::Debug
+            && profile.target == BuildTarget::Hap
+            && profile.build_backend.unwrap_or(s.toolchain.build_backend)
+                == self.request.toolchain.build_backend
+            && configurations::active_bundle(s) == self.bundle
+            && self.session.as_deref() == s.live_session_id()
+    }
+    fn source(&self, path: &std::path::Path) -> bool {
+        let module = self
+            .request
+            .module_root
+            .clone()
+            .unwrap_or_else(|| self.request.workspace_root.join(&self.request.module_name));
+        path.starts_with(module.join("src/main/ets"))
+            && !path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+            && matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("ets" | "ts" | "js")
+            )
+    }
+}
+
+pub(super) fn saved(s: &mut IdeState, path: &std::path::Path) {
+    if configurations::active(s).auto_apply
+        && s.reload
+            .as_ref()
+            .is_some_and(|d| d.launch_pid.is_some() && d.active(s) && d.source(path))
+        && let Some(target) = s.reload.as_mut()
+    {
+        target.pending = Some(Instant::now());
+    }
+}
+
+// Coalesce saves during a build. Only one signed HQF may be in flight. The
+// existing runtime pump drives the queue, so closing a window drops its work.
+fn poll_reload() {
+    let due = state().with_untracked(|s| {
+        let d = s.reload.as_ref()?;
+        let saved = d.pending?;
+        if !d.active(s) || !configurations::active(s).auto_apply {
+            return Some(false);
+        }
+        (s.activity().is_none()
+            && saved.elapsed() >= Duration::from_millis(250)
+            && !s.files.iter().any(|f| f.dirty))
+        .then_some(true)
+    });
+    match due {
+        Some(true) => apply(true),
+        Some(false) => state().update(|s| {
+            if let Some(d) = s.reload.as_mut() {
+                d.pending = None
+            }
+        }),
+        None => (),
+    }
 }
 
 pub(crate) fn can_reload() -> bool {
-    state().with(|s| {
-        s.activity().is_none()
-            && s.reload.as_ref().is_some_and(|d| {
-                let profile = configurations::active(s);
-                s.project.root == d.request.workspace_root
-                    && s.selected_device_id.as_ref() == Some(&d.device_id)
-                    && profile.product_name == d.request.product_name
-                    && profile.module_name == d.request.module_name
-                    && profile.target_name == d.request.target_name
-                    && profile.build_mode == BuildMode::Debug
-                    && profile.target == BuildTarget::Hap
-                    && configurations::active_bundle(s) == d.bundle
-                    && (!d.debug || s.live_session_id().is_some())
-            })
-    })
+    state().with(|s| s.activity().is_none() && s.reload.as_ref().is_some_and(|d| d.active(s)))
 }
 
 pub(crate) fn apply_changes() {
+    apply(false)
+}
+
+fn apply(automatic: bool) {
     if !can_reload() {
         return;
     }
-    let Some(deploy) = state().with_untracked(|s| s.reload.clone()) else {
-        return;
-    };
-    if state().with_untracked(|s| s.active_file_index.is_some_and(|i| s.files[i].dirty)) {
+    if !automatic
+        && state().with_untracked(|s| s.active_file_index.is_some_and(|i| s.files[i].dirty))
+    {
         save_active_file();
     }
     if state().with_untracked(|s| s.files.iter().any(|f| f.dirty)) {
@@ -739,62 +830,260 @@ pub(crate) fn apply_changes() {
         });
         return;
     }
+    let Some(deploy) = state().with_untracked(|s| s.reload.clone()) else {
+        return;
+    };
     let job = execution::Job::new(Activity::Build(BuildTask::HotReload));
     let cancel = job.token();
+    let started = deploy.pending.unwrap_or_else(Instant::now);
     state().update(|s| {
+        if let Some(d) = s.reload.as_mut() {
+            d.pending = None
+        }
         s.job = Some(job);
         s.status_message = StatusText::Key("debugger.applying");
     });
-    let session = deploy.debug.then(live_session_id).flatten();
     let services = app_services();
     crate::plugins::app_owner().run(move || {
         spawn(async move {
-            let outcome = blocking(move || {
-                let req = &deploy.request;
+            let build = deploy.clone();
+            let prepared = blocking(move || {
+                let req = &build.request;
                 services.device.configure_toolchain(&req.toolchain);
                 let pid = services
                     .device
-                    .resolve_pid(&deploy.device_id, &deploy.bundle)?
+                    .resolve_pid(&build.device_id, &build.bundle)?
                     .ok_or_else(|| CoreError::ProcessFailed("No running target".into()))?;
-                cancel.check()?;
-                let patch = services.build.build_patch(req, &deploy.installed)?;
-                if services
-                    .device
-                    .resolve_pid(&deploy.device_id, &deploy.bundle)?
-                    != Some(pid)
-                {
+                if build.launch_pid.is_some_and(|launch| launch != pid) {
                     return Err(CoreError::ProcessFailed(
-                        "Target changed during build".into(),
+                        "Target changed since launch".into(),
                     ));
                 }
                 cancel.check()?;
-                services
-                    .device
-                    .apply_patch(&deploy.device_id, &patch.package)?;
-                if let (Some(id), Some(map)) = (session, patch.source_map) {
-                    services.dap.update_source_map(&id, &map)?;
+                services.project.validate_syscap(req, cancel.flag())?;
+                cancel.check()?;
+                let patch = services.build.build_patch(req, &build.installed)?;
+                cancel.check()?;
+                Ok((pid, patch, cancel))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|res| res.map_err(|e| e.to_string()));
+            let outcome = match prepared {
+                Err(error) => Err(error),
+                Ok(_)
+                    if !state().with_untracked(|s| {
+                        s.reload.is_some()
+                            && deploy.active(s)
+                            && (!automatic || configurations::active(s).auto_apply)
+                    }) =>
+                {
+                    Err(nsh_core::t!("hvigor.changed"))
                 }
-                Ok::<(), CoreError>(())
+                Ok((pid, patch, cancel)) => {
+                    let services = app_services();
+                    blocking(move || {
+                        if services
+                            .device
+                            .resolve_pid(&deploy.device_id, &deploy.bundle)?
+                            != Some(pid)
+                        {
+                            return Err(CoreError::ProcessFailed(
+                                "Target changed during build".into(),
+                            ));
+                        }
+                        cancel.check()?;
+                        services
+                            .device
+                            .apply_patch(&deploy.device_id, &patch.package)?;
+                        if let (Some(id), Some(map)) = (deploy.session, patch.source_map) {
+                            services.dap.update_source_map(&id, &map)?;
+                        }
+                        Ok::<(), CoreError>(())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|v| v.map_err(|e| e.to_string()))
+                }
+            };
+            state().update(|s| {
+                s.job = None;
+                let message = outcome
+                    .map(|()| nsh_core::t!("debugger.applied"))
+                    .unwrap_or_else(|error| error);
+                let text = format!("{message} ({} ms)", started.elapsed().as_millis());
+                push_log(s, format!("[quickfix] {text}"));
+                s.debug_console_logs.push(text.clone().into());
+                s.status_message = StatusText::DebugNotice(text.into());
+            });
+        });
+    });
+}
+
+pub(crate) fn release_modules() -> Vec<ModuleInfo> {
+    state().with(|s| s.project.modules.clone())
+}
+
+// A release may contain several products with distinct API levels and
+// module directories. Check the complete batch before the first build.
+fn validate_release_modules(
+    root: &std::path::Path,
+    tools: &ToolchainSettings,
+    plans: &[ReleasePlan],
+    mut validate: impl FnMut(&BuildRequest) -> CoreResult<()>,
+) -> CoreResult<()> {
+    for plan in plans {
+        for module in &plan.modules {
+            validate(&BuildRequest {
+                workspace_root: root.to_owned(),
+                module_root: Some(module.directory.clone()),
+                module_name: module.name.clone(),
+                product_name: plan.product.clone(),
+                target_name: module.target.clone(),
+                target: Some(BuildTarget::App),
+                build_mode: BuildMode::Release,
+                toolchain: tools.clone(),
+                ..Default::default()
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Share Build output, activity tracking and cancellation with normal tasks.
+pub(crate) fn release_products(
+    products: Vec<String>,
+    done: impl FnOnce(Result<Vec<ReleaseArchive>, String>) + 'static,
+) {
+    if build_busy() || has_dirty_path(|_| true) {
+        done(Err(nsh_core::t!("release.save_first")));
+        return;
+    }
+    let root = current_project_root();
+    let tools = current_toolchain();
+    let services = app_services();
+    let job = execution::Job::new(Activity::Build(BuildTask::Build));
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::BuildOutput;
+        s.status_message = StatusText::Key("release.running");
+        push_log(s, format!("[release] {}", products.join(", ")));
+    });
+    crate::plugins::app_owner().run(move || {
+        spawn(async move {
+            let result = blocking(move || {
+                let plans = products
+                    .iter()
+                    .map(|p| services.project.release_plan(&root, p))
+                    .collect::<CoreResult<Vec<_>>>()?;
+                validate_release_modules(&root, &tools, &plans, |request| {
+                    cancel.check()?;
+                    services.project.validate_syscap(request, cancel.flag())
+                })?;
+                cancel.check()?;
+                services.build.release(&root, &tools, &plans)
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|v| v.map_err(|e| e.to_string()));
             state().update(|s| {
                 s.job = None;
-                s.status_message = match outcome {
-                    Ok(()) => {
-                        let text = nsh_core::t!("debugger.applied");
-                        push_log(s, text.clone());
-                        s.debug_console_logs.push(text.clone().into());
-                        StatusText::DebugNotice(text.into())
-                    }
+                s.status_message = match &result {
+                    Ok(_) => StatusText::Key("release.success"),
                     Err(e) => {
-                        push_log(s, format!("[quickfix] {e}"));
-                        s.debug_console_logs.push(e.clone().into());
-                        StatusText::DebugNotice(e.into())
+                        push_log(s, e.clone());
+                        StatusText::DebugNotice(e.clone().into())
                     }
-                };
+                }
             });
+            done(result);
         });
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_preflight_checks_each_product_and_stops_on_invalid_module() {
+        let root = std::path::Path::new("workspace");
+        let tools = ToolchainSettings {
+            sdk_path: Some("sdk".into()),
+            ..Default::default()
+        };
+        let plans = ["default", "watch", "other"].map(|product| ReleasePlan {
+            product: product.into(),
+            modules: ["entry", "shared"]
+                .map(|name| ReleaseModule {
+                    name: name.into(),
+                    directory: root.join("modules").join(name),
+                    target: format!("{name}-{product}"),
+                })
+                .into(),
+        });
+        let mut seen = Vec::new();
+        let result = validate_release_modules(root, &tools, &plans, |req| {
+            assert_eq!(req.workspace_root, root);
+            assert_eq!(req.toolchain, tools);
+            assert_eq!(req.build_mode, BuildMode::Release);
+            assert_eq!(req.target, Some(BuildTarget::App));
+            assert_eq!(
+                req.module_root,
+                Some(root.join("modules").join(&req.module_name))
+            );
+            seen.push(req.target_name.clone());
+            if req.product_name == "watch" && req.module_name == "shared" {
+                return Err(CoreError::InvalidInput("invalid SysCap".into()));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            seen,
+            [
+                "entry-default",
+                "shared-default",
+                "entry-watch",
+                "shared-watch"
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    #[test]
+    fn only_saved_sources_in_the_running_module_qualify() {
+        let target = ReloadTarget {
+            request: BuildRequest {
+                workspace_root: "demo".into(),
+                module_name: "entry".into(),
+                module_root: Some("demo/apps/mobile".into()),
+                ..Default::default()
+            },
+            profile: "entry".into(),
+            bundle: "org.demo".into(),
+            device_id: "test".into(),
+            installed: "demo.hap".into(),
+            session: None,
+            launch_pid: Some(1),
+            pending: None,
+        };
+        assert!(target.source("demo/apps/mobile/src/main/ets/pages/Index.ets".as_ref()));
+        for file in [
+            "demo/entry/src/main/ets/Index.ets",
+            "demo/apps/mobile/src/main/ets/../Index.ets",
+            "demo/apps/mobile/src/main/ets/module.json5",
+            "demo/apps/mobile/build/out.ts",
+        ] {
+            assert!(!target.source(file.as_ref()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod workflow_tests;

@@ -35,6 +35,8 @@
 - **工具链同步**：修改设置中的 `hdc_path` / `sdk_path` 后需调用 `DeviceService::configure_toolchain(&settings)` 才会即时切换 `hdc` 查找路径（`ui::store::save_toolchain_modal` 与 `desktop` 入口均已接入）。
 - **`hdc` 失败识别**：许多 `hdc` 子命令即使失败也会返回退出码 0 并在 stdout 打印 `[Fail]` / `Failure` / `error:`；`hdc::check_hdc_output_error` 与 `hdc::exec_hdc_shell` 已做统一检测拦截，同时对 `cat` 布局文件内容关闭正文关键字误判（防止 UI 文本包含 `"Error:"` 触发假失败）。
 - **Inspector 与 FaultLog 安全限制**：`inspector.rs` 自研迭代栈式 JSON 解析器避免递归爆栈，限制最大 JSON 嵌套深度（2048）与节点树深度（128）；FaultLog 拉取按 `ls -1t` 倒序筛选 `jscrash` / `cppcrash` / `appfreeze` / `syswarning` 并截断摘要字节上限（4096B / 40 行）。
+- **实时布局检查**通过 [Inspector 通道](../crates/device/src/inspector/channel.rs)建立临时 HDC 转发，将本机回环端口连接至所选进程的 `arkchannel`。一个 WebSocket 会话按帧请求布局树与截屏，可按需接收 RS 节点、图层纹理、状态绑定和窗口事件。关闭检查面板或切换设备后停止请求并释放转发。首帧未能建立时回退到静态抓取。运行时未提供的属性不作估算。
+- **离线布局归档**由 [archive.rs](../crates/device/src/inspector/archive.rs) 读写。Open-DevEco 使用版本化 ZIP 容器保存 `layout.json`、可选的 `screen.png` 和 `layers/<序号>.png`，布局 JSON 保存图层与组件的对应关系。读取按固定文件名在内存中完成，限制解码像素、节点数量和解压数据大小，写入经临时文件替换目标。
 - **Inspector 快照与截屏**：`DeviceService::capture_ui_inspector` 在一次抓取中先执行 `uitest dumpLayout` 获取布局树，再执行 `snapshot_display -f /data/local/tmp/opendeveco_screen_<uuid>.jpeg` 并用 `hdc file recv` 拉回临时目录，经 `image` 解码后统一编码为 PNG 存入 `UiInspectorSnapshot::screenshot_png`，同时记录屏幕像素宽高与抓取时间；无论成功失败都会清理设备端临时截图文件。`[bounds]` 字符串由 `UiRect::parse` 解析为 `left/top/right/bottom`，`hit_test_ui_nodes` 按可见节点深度返回最内层命中索引。
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
 - **测试命令**：`cargo test -p open-deveco-device`
@@ -69,6 +71,8 @@
 
 `push_file` 要求本地文件存在、设备路径为绝对路径。`exec_shell` 只接受独立的字面量参数。`start_lldb_server` 为每个会话创建独立的临时目录，上传调试服务并将其绑定在设备回环地址，使用就绪管道确认监听。停止时核对服务进程的可执行文件路径，清理该会话的文件。应用签名、设备调试策略和端口权限仍由目标系统检查，失败时返回错误并释放已创建的资源。
 
+签名配置申请调试证书时，`signing_udid` 通过所选设备的 `bm get -u` 获取唯一 UDID。无法识别或结果不唯一时停止申请。设备连接序列号不参与注册。
+
 ## 3. 应用 HQF
 
 `DeviceService::apply_patch` 接收设备 ID 与本地 HQF 路径。HDC 将文件发往该设备的独立临时路径，再执行 `bm quickfix -a -f`。设备返回成功后才报告应用完成，失败路径同样尝试清理远端文件。补丁的构建和签名由[构建服务](module-build.md)负责。
@@ -98,3 +102,11 @@
 OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
 cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```
+
+## 调试应用的数据库与偏好设置
+
+[沙箱检查器](../crates/device/src/inspection/mod.rs)通过包管理器确认所选包为调试版本，文件访问只使用 HDC 的 `shell -b` 和 `file recv/send -b`。未挂载调试目录时，先启动应用。检查器会在 EL1 和 EL2 下查找 RDB、SQLite 格式的 KV 数据库及 XML Preferences，忽略辅助文件和不安全的路径。加密库和非 SQLite 存储需要对应的应用侧数据接口。
+
+打开数据库时复制主文件和 WAL 到私有临时目录，核对传输前后的文件标识、时间和大小。若应用在复制时写入，等写入结束后刷新。只读连接执行单条查询，拒绝修改、附加数据库和扩展加载。快照上限为 256 MiB，每页最多 100 行。刷新表格时重新拉取快照，关闭面板或断开连接时释放快照。
+
+偏好设置支持读取 XML 集合和编辑已有标量。保存时再次检查键、类型和旧值，在设备上尝试取得已有锁，核对摘要后原子替换文件。保存会修改调试应用的数据，应用内已有的缓存可能需要重新加载。对于频繁写入或无锁的应用，应使用应用自身的数据接口。
