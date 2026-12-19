@@ -48,6 +48,21 @@ impl DeviceService for Devices {
     }
 }
 impl EmulatorService for Devices {
+    fn capabilities(&self, id: &str) -> CoreResult<open_deveco_core::EmulatorCapabilities> {
+        assert_eq!(id, "device");
+        Ok(open_deveco_core::EmulatorCapabilities {
+            battery: true,
+            network: true,
+            keys: vec![open_deveco_core::EmulatorKey::Power],
+            snapshot: open_deveco_core::EmulatorSnapshot::Saved,
+            ..Default::default()
+        })
+    }
+    fn control(&self, id: &str, command: open_deveco_core::EmulatorControl) -> CoreResult<()> {
+        assert_eq!(id, "device");
+        assert_eq!(command, open_deveco_core::EmulatorControl::SetBattery(75));
+        Ok(())
+    }
     fn execute(&self, cmd: Command) -> CoreResult<()> {
         let mut scan = self.0.lock().unwrap();
         match cmd {
@@ -156,6 +171,33 @@ fn wizard_validates_fields_and_selects_a_ready_device_after_closing() -> Result<
     app.wait_for("Manager")?;
     app.press("Manager")?;
     app.wait_for("Running")?;
+    app.press("id:extended.open")?;
+    app.wait_for("id:extended.power")?;
+    app.press("id:extended.gps")?;
+    app.wait_for("The current image does not support this control.")?;
+    app.press("id:extended.battery")?;
+    app.wait_for("id:extended.level")?;
+    app.press("id:extended.level")?;
+    app.wait_for("Applied")?;
+    app.press("id:extended.snapshots")?;
+    app.wait_for("id:extended.load")?;
+    app.press("id:extended.load")?;
+    app.wait_for("id:extended.restore")?;
+    app.press("Cancel")?;
+    app.wait_for_gone("id:extended.restore", Duration::from_secs(1))?;
+    app.set_viewport(Size::new(px(600.), px(375.)))?;
+    app.press("id:extended.network")?;
+    app.wait_for("id:extended.online")?;
+    app.press("id:extended.snapshots")?;
+    app.press("id:extended.load")?;
+    app.wait_for("id:extended.restore")?;
+    app.press("Cancel")?;
+    app.press("id:extended.close")?;
+    app.wait_for_gone("id:extended.snapshots", Duration::from_secs(1))?;
+    app.press("id:extended.open")?;
+    app.wait_for("id:extended.power")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:extended.snapshots", Duration::from_secs(1))?;
     app.press("id:emulator.new")?;
     app.wait_for("Phone")?;
     app.press_key("escape")?;

@@ -1,4 +1,5 @@
 //! Device manager presentation state. Background operations survive closing the tool window.
+pub(crate) mod controls;
 use crate::services::app_services;
 use nsh_core::prelude::*;
 use open_deveco_core::{
@@ -18,6 +19,7 @@ pub(crate) enum Page {
     Wipe,
     Delete,
     RemoveImage,
+    Controls,
     Log,
 }
 impl Page {
@@ -29,6 +31,7 @@ impl Page {
             Self::Wipe => "emulator.wipe",
             Self::Delete => "emulator.delete",
             Self::RemoveImage => "emulator.remove_image",
+            Self::Controls => "extended.title",
             Self::Log => "emulator.logs",
             Self::List => "emulator.local",
         }
@@ -220,6 +223,7 @@ fn dimensions(kind: &str) -> [String; 5] {
         "2in1" => (1920, 1080),
         "tablet" => (1600, 1200),
         "foldable" => (1200, 1200),
+        "wearable" => (466, 466),
         _ => (720, 1280),
     };
     [4, 4096, 6, w, h].map(|v| v.to_string())
@@ -295,6 +299,7 @@ pub(crate) fn details() {
                 "2in1" => "2in1",
                 "tablet" => "Tablet",
                 "foldable" => "Foldable",
+                "wearable" => "Wearable",
                 _ => "Phone",
             };
             loop {
@@ -343,6 +348,9 @@ pub(crate) fn action(d: EmulatorInstance, page: Page) {
             .unwrap_or_default();
         s.log.clear();
     });
+    if page == Page::Controls {
+        controls::open();
+    }
     if page == Page::Log {
         load_log();
     }

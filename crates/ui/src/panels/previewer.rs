@@ -251,6 +251,24 @@ pub fn previewer_body() -> impl IntoElement {
         let active = store::active_file_snapshot();
         untracked(|| panel.sync(root, revision, toolchain, active));
     });
+    let viewport = computed(store::emulator::controls::screen);
+    effect(move || {
+        if let Some((width, height)) = viewport.get() {
+            untracked(|| {
+                panel.target.update(|t| {
+                    t.profile.width = width;
+                    t.profile.height = height;
+                    t.profile.landscape = width > height;
+                });
+                if !panel.paused.get_untracked()
+                    && panel.live.get_untracked()
+                    && panel.snapshot.with_untracked(Option::is_some)
+                {
+                    panel.launch(true);
+                }
+            })
+        }
+    });
     let _poll = set_interval(Duration::from_millis(33), move || panel.poll());
     let service = app_services().preview;
     nsh_core::element::desktop::on_app_quit(|| async {

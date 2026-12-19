@@ -529,6 +529,12 @@ fn hit_test_canvas(x: i32, y: i32) -> Option<usize> {
 
 /// 渲染右侧辅助栏「Inspector」面板（截屏画布 + 可折叠组件树 + 盒模型检查器）。
 pub fn inspector_body() -> impl IntoElement {
+    let screen = computed(store::emulator::controls::screen);
+    effect(move || {
+        if screen.get().is_some() {
+            untracked(trigger_inspector_capture);
+        }
+    });
     poll_inspector_channel();
     poll_source_lookup();
     let _poll = set_interval(Duration::from_millis(80), || {

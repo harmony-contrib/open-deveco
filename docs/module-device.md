@@ -71,6 +71,20 @@
 
 从工具栏设备菜单打开「设备管理器 → 本地模拟器」。在右下角选择「新建模拟器」，依次选择硬件、已安装的系统镜像和设备参数。未安装时可先下载。可选机型取决于对应架构的镜像，当前内置目录提供 Phone 与 2in1。启动时需要可用的 HDC 和对应架构的 QEMU。工具栏的设备菜单也可以直接启动已有实例。
 
+### 扩展控制
+
+在「本地模拟器」中点击运行中实例旁的滑杆按钮，或从工具栏的设备菜单进入「扩展控制」。只有当前 IDE 启动且已就绪的实例接受命令。停止实例会结束轨迹回放并断开该会话的控制通道。能力取决于提供方、设备类型、系统 API 和可用命令。面板会标出当前镜像不支持的项目。
+
+- [DevEco 适配器](../crates/device/src/emulator/controls/scenario.rs)读取外部 `Emulator -help` 的公开选项。传感器数值控制取已安装工具支持的参数与其 `sensorList.json` 对应 API 和机型的交集。可用操作包括光照、步数、心率、摇一摇、旋转和不同折叠形态。步行与静止预设分别将步数设为 1000 和 0。
+- 支持位置注入的实例可以输入经纬度、可选海拔，或导入 [GPX 轨迹](../crates/device/src/emulator/controls/gpx.rs)。按文档顺序读取 `trkpt` 和 `rtept`，支持 `ele`。文件上限 4 MiB，一次最多 1000 个点。1 倍速每秒发送一个点，可选 2、4、8 倍速及循环。可以暂停、继续或停止，手动设置位置也会结束回放。
+- [QEMU 控制通道](../crates/device/src/emulator/qmp.rs)由本机 QEMU 进程连接 IDE 临时绑定的回环端口。网络开关、音量键和电源键经 QMP 发送。断开虚拟网络可能影响 HDC，仍可通过 QMP 重新接通。电池调试、超级省电及导航键依赖镜像的 `BatteryService`、`power-shell` 和 `uitest` 接口。缺少定位注入接口的镜像不能设置位置或播放轨迹。
+
+#### 快照与快速启动
+
+安装 `qemu-img` 后，QEMU 实例使用 [qcow2 差分磁盘](../crates/device/src/emulator/snapshots.rs)保存运行时变更。已有实例以原始磁盘作为基础，差分数据位于实例的 `data/snapshots/` 中。此后仍需保留基础磁盘和 `qemu-img`。清空用户数据会同时移除该实例的快照。
+
+「保存快照」将当前内存和磁盘状态写入一个固定槽位，替换此前的快照。「加载快照」确认后会丢弃自保存以来的变更。打开「快速启动」后，普通启动会恢复该快照。冷启动会跳过恢复。硬件配置、加速器、镜像或 QEMU 版本变化可能导致快照失效，需要在冷启动后重新保存。
+
 ### 目录与镜像
 
 - 默认目录为平台本地数据目录下的 `open-deveco/emulator`，可用绝对路径 `OPEN_DEVECO_EMULATOR_HOME` 指定。停止所有托管实例后可以在窗口底部更换目录。选择结果写入原默认目录的 `location.json`。原目录的数据保留，切回即可使用。
@@ -81,14 +95,15 @@
 ### 实例与生命周期
 
 1. QEMU 设备配置保存在 `devices/<UUID>/device.json`。每台设备都有独立的 `data/`。克隆复制硬件配置，首次启动生成独立磁盘。停止后可修改配置，数据盘仅允许扩容。清空用户数据会移除实例的可写磁盘，保留配置与基础镜像。
-2. 启动时查找 `qemu-system-aarch64` 或 `qemu-system-x86_64`，按宿主架构和支持情况选择 HVF、KVM、WHPX 或 TCG。QEMU 每次都从内核启动并保留用户数据，不提供内存快照恢复。DevEco 的普通启动与冷启动分别使用 `snapshot` 与 `coldboot`。
+2. 启动时查找 `qemu-system-aarch64` 或 `qemu-system-x86_64`，按宿主架构和支持情况选择 HVF、KVM、WHPX 或 TCG。QEMU 默认从内核启动并保留用户数据，启用快速启动后可恢复兼容的快照。DevEco 的普通启动与冷启动分别使用 `snapshot` 与 `coldboot`。
 3. 为每个进程分配回环地址上的空闲端口，执行 `hdc tconn`，并以 `hdc list targets -v` 显示在线为就绪条件。等待超过 180 秒会终止进程并报告错误。启动日志位于 `logs/<ID>.log`，界面显示末尾 64 KiB。停止、重启和 IDE 退出只处理本次托管的进程，不终止用户的 HDC 服务。
 
 ### 可选集成测试
 
-以下测试分别需要已安装的同架构 Phone 镜像、QEMU 与 HDC，以及对上游校验文件的网络访问。第一条命令在临时目录启动独立实例，`OPEN_DEVECO_QEMU_HEADLESS` 关闭 QEMU 图形输出。
+前两条命令在临时目录创建独立实例。需要同架构的 Phone 或 2in1 镜像、QEMU 和 HDC，快照测试还需要 `qemu-img`。设置 `OHOS_QEMU_PREFIX` 可限定镜像目录，`OPEN_DEVECO_QEMU_HEADLESS` 关闭 QEMU 图形输出。最后一条命令需要访问上游校验文件。
 
 ```sh
 OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_boot_and_hdc -- --ignored --nocapture
+OPEN_DEVECO_QEMU_HEADLESS=1 cargo test -p open-deveco-device local_checkpoint_boot -- --ignored --nocapture
 cargo test -p open-deveco-device published_catalog_has_digests -- --ignored
 ```
