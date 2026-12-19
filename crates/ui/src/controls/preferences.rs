@@ -9,10 +9,10 @@ use open_deveco_core::LogRecordLevel;
 pub(crate) fn language_choices() -> impl IntoElement {
     let mut lang_buttons = view().flex_row().flex_wrap().items_center().gap_2();
     for lang in LanguageOption::ALL {
-        let selected = move || store::ui_language() == lang;
+        let selected = move || store::draft_language() == lang;
         lang_buttons = lang_buttons.child(
             scope_chip(lang.native_name(), selected, move || {
-                store::set_ui_language(lang)
+                store::choose_language(lang)
             })
             .h(px(30.0))
             .px_3(),
@@ -29,9 +29,9 @@ pub(crate) fn log_choices() -> impl IntoElement {
         (LogRecordLevel::Warning, "welcome.log_warning"),
         (LogRecordLevel::Info, "welcome.log_info"),
     ] {
-        let selected = move || store::log_level() == lvl;
+        let selected = move || store::draft_log() == lvl;
         log_buttons = log_buttons.child(
-            scope_chip(tr(label_key), selected, move || store::set_log_level(lvl))
+            scope_chip(tr(label_key), selected, move || store::choose_log(lvl))
                 .h(px(30.0))
                 .px_3(),
         );

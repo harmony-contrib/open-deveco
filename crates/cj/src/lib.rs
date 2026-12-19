@@ -3,6 +3,7 @@
 //! 负责探测 `CANGJIE_HOME`、`cjc`、`cjpm`、`cjfmt` 与 `LSPServer`，
 //! 识别工程内 `cjpm.toml`、`*.cj` 及 HarmonyOS `@Interop` 互操作工程骨架。
 
+mod bindings;
 use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
 use open_deveco_toolchain as tools;
 use std::env;
@@ -25,6 +26,9 @@ impl CangjieManager {
     }
 
     pub fn cangjie_home(toolchain: &ToolchainSettings) -> Option<PathBuf> {
+        if let Some(dir) = &toolchain.cangjie_home {
+            return Some(PathBuf::from(dir));
+        }
         if let Some(sdk) = toolchain
             .sdk_path
             .as_deref()
@@ -184,6 +188,7 @@ impl LanguageToolchainService for CangjieManager {
         }
         let mut cmd = Command::new(cjpm(job.toolchain)?);
         cmd.arg(match action {
+            LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
             LanguageBuildAction::Build => "build",
             LanguageBuildAction::Clean => "clean",
             LanguageBuildAction::Test => "test",
@@ -212,6 +217,13 @@ impl LanguageToolchainService for CangjieManager {
             });
         }
         Ok(report)
+    }
+
+    fn generate_bindings(
+        &self,
+        job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        bindings::generate(self, job)
     }
 
     fn detect_bindings(&self, root: &Path) -> CoreResult<Vec<PathBuf>> {

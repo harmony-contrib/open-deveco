@@ -252,6 +252,10 @@ impl LspClient {
                     "completion": { "completionItem": { "snippetSupport": true } },
                     "hover": { "contentFormat": ["plaintext", "markdown"] },
                     "definition": { "linkSupport": false },
+                    "implementation": { "linkSupport": false },
+                    "typeDefinition": { "linkSupport": false },
+                    "callHierarchy": { "dynamicRegistration": false },
+                    "typeHierarchy": { "dynamicRegistration": false },
                     "references": {},
                     "rename": {},
                     "codeAction": {

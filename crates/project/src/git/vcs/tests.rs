@@ -399,6 +399,13 @@ fn local_remote_sync_rechecks_tip_and_uses_upstream_branch() {
     let Response::Preview(preview) = repo.read(Operation::Pull) else {
         panic!()
     };
+    let mut changed = request(Operation::Pull);
+    changed.confirmation = Some(preview.clone());
+    let options = crate::git::Options {
+        pull: open_deveco_core::PullStrategy::Merge,
+        ..Default::default()
+    };
+    assert!(crate::git::scoped(options, || execute(&repo.0, &changed)).is_err());
     std::fs::write(other.0.join("note"), "2").unwrap();
     other.git(&["commit", "-am", "second"]);
     other.git(&["push", "origin", "main"]);
@@ -408,6 +415,33 @@ fn local_remote_sync_rechecks_tip_and_uses_upstream_branch() {
     assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "1");
     repo.apply(Operation::Pull);
     assert_eq!(std::fs::read_to_string(repo.0.join("note")).unwrap(), "2");
+    for mode in [
+        open_deveco_core::PullStrategy::Rebase,
+        open_deveco_core::PullStrategy::Merge,
+    ] {
+        let message = format!("{mode:?}");
+        std::fs::write(repo.0.join("local"), &message).unwrap();
+        repo.git(&["add", "local"]);
+        repo.git(&["commit", "-m", &message]);
+        std::fs::write(other.0.join("note"), &message).unwrap();
+        other.git(&["commit", "-am", &message]);
+        other.git(&["push", "origin", "main"]);
+        crate::git::scoped(
+            crate::git::Options {
+                pull: mode,
+                ..Default::default()
+            },
+            || repo.apply(Operation::Pull),
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("note")).unwrap(),
+            message
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("local")).unwrap(),
+            message
+        );
+    }
 }
 
 #[test]
@@ -670,4 +704,36 @@ fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
     assert_eq!(me(), ["merged", "base"]);
     repo.git(&["config", "user.email", "a@example.invalid"]);
     assert_eq!(me(), ["second", "other", "outside", "first"]);
+}
+
+#[test]
+fn lint_scope_uses_net_worktree_lines_and_preserves_index() {
+    let repo = Repo::new("lint-lines");
+    let write = |name: &str, text: &str| std::fs::write(repo.0.join(name), text).unwrap();
+    write("a b.ets", "one\ntwo\nthree\nfour\n");
+    write("deleted.ts", "gone\n");
+    write("trim.ts", "keep\ngone\n");
+    write("moved.cpp", "one\ntwo\nthree\n");
+    assert_eq!(lint_changes(&repo.0).unwrap().len(), 4);
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-m", "Initial files"]);
+    repo.git(&["mv", "moved.cpp", "new.cpp"]);
+    write("new.cpp", "one\nTWO\nthree\n");
+    write("a b.ets", "ONE\ntwo\nthree\nfour\n");
+    repo.git(&["add", "a b.ets"]);
+    write("a b.ets", "ONE\ntwo\nTHREE\nfour\n");
+    write("trim.ts", "keep\n");
+    std::fs::remove_file(repo.0.join("deleted.ts")).unwrap();
+    write("new.ts", "a\nb\n");
+    write("ignored.txt", "plain");
+    let index = std::fs::read(repo.0.join(".git/index")).unwrap();
+    let changes = lint_changes(&repo.0).unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].relative_path, Path::new("a b.ets"));
+    assert_eq!(changes[0].lines, vec![0..1, 2..3]);
+    assert_eq!(changes[1].relative_path, Path::new("new.cpp"));
+    assert_eq!(changes[1].lines.as_slice(), std::slice::from_ref(&(1..2)));
+    assert_eq!(changes[2].source, "a\nb\n");
+    assert_eq!(changes[2].lines.as_slice(), std::slice::from_ref(&(0..2)));
+    assert_eq!(std::fs::read(repo.0.join(".git/index")).unwrap(), index);
 }

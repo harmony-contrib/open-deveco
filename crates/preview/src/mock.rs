@@ -1,6 +1,7 @@
 //! Hvigor owns module binding. Validate the project mock map before
 //! compilation, then check the map used by the actual SDK runtime.
 use crate::{project::Project, protocol::invalid};
+use open_deveco_core::path::canonicalize_clean;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -266,8 +267,8 @@ fn replace_file(path: &Path, data: &str) -> io::Result<()> {
 }
 
 pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let entry = entry.canonicalize()?;
+    let root = canonicalize_clean(root)?;
+    let entry = canonicalize_clean(entry)?;
     let module = entry
         .ancestors()
         .take_while(|d| d.starts_with(&root))
@@ -295,21 +296,39 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
     let mut next = current.clone();
     let mut files = vec![];
     for (name, clauses) in libraries {
-        if next.get(name).is_some() {
-            continue;
-        }
         let relative = format!("src/mock/{}.mock.ets", name.trim_end_matches(".so"));
         let stub_path = module.join(&relative);
+        if let Some(mapping) = current.get(name) {
+            let source = mapping["source"]
+                .as_str()
+                .ok_or_else(|| invalid(format!("missing mock source: {name}")))?;
+            let mapped = module.join(source);
+            inside(module, &mapped)?;
+            if mapped.is_file() {
+                continue;
+            }
+            // Only regenerate our conventional stub. A custom mapping is
+            // user-owned and must never choose a new file for us to write.
+            if mapped != stub_path {
+                return Err(invalid(format!("missing mock: {}", mapped.display())));
+            }
+        } else {
+            next[name] = json!({"source":relative});
+        }
         inside(module, &stub_path)?;
         if !stub_path.try_exists()? {
             files.push((stub_path, stub(module, name, &clauses, &source)));
+        } else if !stub_path.is_file() {
+            return Err(invalid(format!("invalid mock: {}", stub_path.display())));
         }
-        next[name] = json!({"source":relative});
     }
-    if current == next {
+    if current == next && files.is_empty() {
         return Ok(path);
     }
-    let data = open_deveco_json5_edit::patch(&text, &current, &next).map_err(invalid)?;
+    let data = (current != next)
+        .then(|| open_deveco_json5_edit::patch(&text, &current, &next))
+        .transpose()
+        .map_err(invalid)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let mut created = vec![];
     let result = (|| {
@@ -317,13 +336,18 @@ pub(super) fn create(root: &Path, entry: &Path) -> io::Result<PathBuf> {
             write_new(&file, &content)?;
             created.push(file);
         }
-        if !path.try_exists()? {
-            return write_new(&path, &data);
+        if let Some(data) = &data
+            && !path.try_exists()?
+        {
+            return write_new(&path, data);
         }
         if fs::read_to_string(&path)? != text {
             return Err(invalid("mock configuration changed"));
         }
-        replace_file(&path, &data)
+        if let Some(data) = data {
+            replace_file(&path, &data)?;
+        }
+        Ok(())
     })();
     if let Err(e) = result {
         for file in created {
@@ -357,6 +381,39 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert_eq!(result["@ohos:deviceInfo"], "src/mock/kit.mock");
         assert_eq!(result["@ohos:battery"], "src/mock/kit.mock");
+    }
+
+    #[test]
+    fn regenerate_missing_default_stub_without_rewriting_custom_mappings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path();
+        fs::create_dir_all(module.join("src/main")).unwrap();
+        fs::create_dir_all(module.join("src/mock")).unwrap();
+        fs::write(module.join("src/main/module.json5"), "{}").unwrap();
+        let file = module.join("src/main/Page.ets");
+        fs::write(&file, "import { sum } from 'libentry.so'").unwrap();
+        let mapping = module.join("src/mock/mock-config.json5");
+        let stub = module.join("src/mock/libentry.mock.ets");
+        let original =
+            "{ // keep\n 'libentry.so': {source:'src/mock/libentry.mock.ets', extra:true}}";
+        fs::write(&mapping, original).unwrap();
+        let written = create(module, &file).unwrap();
+        let workspace = open_deveco_core::path::normalize_workspace_path(module);
+        assert_eq!(written, workspace.join("src/mock/mock-config.json5"));
+        assert!(fs::read_to_string(&stub).unwrap().contains("function sum"));
+        assert_eq!(fs::read_to_string(&mapping).unwrap(), original);
+
+        fs::remove_file(&stub).unwrap();
+        let custom = original.replace("libentry.mock.ets", "handmade.ets");
+        fs::write(&mapping, &custom).unwrap();
+        let handmade = module.join("src/mock/handmade.ets");
+        assert!(create(module, &file).is_err());
+        assert!(!stub.exists() && !handmade.exists());
+        fs::write(&handmade, "custom").unwrap();
+        create(module, &file).unwrap();
+        assert_eq!(fs::read_to_string(handmade).unwrap(), "custom");
+        assert!(!stub.exists());
+        assert_eq!(fs::read_to_string(mapping).unwrap(), custom);
     }
 
     #[test]

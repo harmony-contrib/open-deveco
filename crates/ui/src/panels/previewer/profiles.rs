@@ -3,6 +3,7 @@
 use super::*;
 use crate::controls::{option_checkbox, primary_button, secondary_button};
 use nsh_base::{SliderValue, slider};
+use std::path::Path;
 
 pub(super) fn grid(panel: Panel, width: Signal<f32>, height: Signal<f32>) -> impl IntoElement {
     dynamic(move || {
@@ -95,14 +96,32 @@ pub(super) fn font_slider(panel: Panel) -> impl IntoElement {
         )
 }
 
+fn affects_mock_generation(entry: &Path, path: &Path) -> bool {
+    // The preview service reads the saved page and N-API declarations, then
+    // updates the owning Stage module's mapping and creates missing stubs.
+    path == entry
+        || entry.ancestors().any(|dir| {
+            path.strip_prefix(dir).is_ok_and(|relative| {
+                relative.starts_with("src/mock") || relative.starts_with("src/main/cpp/types")
+            })
+        })
+}
+
 pub(super) fn create_mocks(panel: Panel) {
     if let Some(source) = panel.source.get_untracked() {
+        if store::has_dirty_path(|path| affects_mock_generation(&source.entry, path)) {
+            let message = nsh_core::t!("scaffold.save_first");
+            panel.output.append(0, message.clone());
+            panel.output.visible.set(true);
+            store::set_status_custom(message);
+            return;
+        }
         match app_services()
             .preview
             .create_preview_mocks(&source.root, &source.entry)
         {
             Ok(path) => {
-                store::refresh_workspace_tree();
+                store::files_written(std::slice::from_ref(&path));
                 store::open_diagnostic_location(path, 1, 1);
                 if !panel.paused.get_untracked() {
                     panel.launch(false);
@@ -574,6 +593,36 @@ fn list(panel: Panel) -> impl IntoElement {
             }
             content = content.child(line);
         }
+        for d in open_deveco_core::NewWidgetConfig::DIMENSIONS {
+            let (width, height) = widget_viewport(d);
+            let mut card = builtin(PreviewDevice::Phone);
+            card.profile.width = width;
+            card.profile.height = height;
+            card.profile.dpi = 320;
+            card.profile.landscape = width > height;
+            content = content.child(
+                button()
+                    .w_full()
+                    .h(px(29.))
+                    .px_1()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .hover(|s| s.bg(|| theme().accent))
+                    .disabled(move || multi && n == 4)
+                    .disabled_style(|s| s.opacity(0.45))
+                    .on_press(move || select(panel, &card))
+                    .child(lucide_icon(Lucide::LayoutGrid, 14., || {
+                        color(theme().muted_foreground)
+                    }))
+                    .child(
+                        text(move || format!("{} · {d}", tr("widget.title")()))
+                            .text_size(px(13.))
+                            .truncate()
+                            .text_color(|| theme().foreground),
+                    ),
+            );
+        }
         content.child(secondary_button(tr("profiles.new"), move || {
             panel.draft.set(Some(Draft::new(None)))
         }))
@@ -643,6 +692,26 @@ pub(super) fn manager(panel: Panel, room: Signal<f32>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mock_generation_protects_unsaved_inputs_in_the_previewed_module() {
+        let entry = Path::new("project/entry/src/main/ets/pages/Index.ets");
+        assert!(affects_mock_generation(entry, entry));
+        for path in [
+            "project/entry/src/mock/mock-config.json5",
+            "project/entry/src/mock/libdemo.mock.ets",
+            "project/entry/src/main/cpp/types/libdemo/index.d.ts",
+        ] {
+            assert!(affects_mock_generation(entry, Path::new(path)), "{path}");
+        }
+        for path in [
+            "project/entry/src/main/ets/pages/Other.ets",
+            "project/entry/src/mock-extra/notes.txt",
+            "project/feature/src/mock/mock-config.json5",
+        ] {
+            assert!(!affects_mock_generation(entry, Path::new(path)), "{path}");
+        }
+    }
+
     #[test]
     fn profile_size_rotation_and_bezel_are_validated() {
         let mut draft = Draft::new(None);

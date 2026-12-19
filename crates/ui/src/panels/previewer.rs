@@ -615,13 +615,9 @@ fn page_label(panel: Panel) -> SharedString {
         let Some(s) = source else {
             return SharedString::default();
         };
-        let path = s
-            .entry
-            .strip_prefix(&s.root)
-            .unwrap_or(&s.entry)
-            .with_extension("")
-            .to_string_lossy()
-            .replace('\\', "/");
+        let entry = s.entry.with_extension("");
+        let path = open_deveco_core::path::to_posix_rel_path(&s.root, &entry)
+            .unwrap_or_else(|| open_deveco_core::path::display_path(&entry));
         if let Some((module, route)) = path.split_once("/src/main/ets/") {
             let name = module.rsplit('/').next().unwrap_or(module);
             let target = panel.target.get();
@@ -634,6 +630,18 @@ fn page_label(panel: Panel) -> SharedString {
             path.into()
         }
     })
+}
+
+// Sizes are display presets in physical pixels at 2x. HarmonyOS names
+// dimensions by row count first, then column count.
+fn widget_viewport(dimension: &str) -> (u32, u32) {
+    match dimension {
+        "1*2" => (328, 152),
+        "2*4" => (696, 328),
+        "4*4" => (696, 696),
+        "6*4" => (696, 1064),
+        _ => (328, 328),
+    }
 }
 
 fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
@@ -677,7 +685,10 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                         config_menu(
                             Lucide::Layers,
                             move || page_label(panel),
-                            move || px((room.get() - 230.).max(42.)),
+                            move || {
+                                px((room.get() - if room.get() < 348. { 150. } else { 258. })
+                                    .max(60.))
+                            },
                             targets
                                 .into_iter()
                                 .map(|t| {
@@ -751,7 +762,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
             },
         ))
         .child(when(
-            move || room.get() >= 300.,
+            move || room.get() >= 348.,
             move || {
                 icon_button(
                     Lucide::SquareDashed,
@@ -761,39 +772,63 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                 )
             },
         ))
-        .child(icon_button(
-            Lucide::ZoomOut,
-            tr("panels.preview_minus"),
-            || false,
-            move || zoom(0.8),
-        ))
-        .child(icon_button(
-            Lucide::ZoomIn,
-            tr("panels.preview_plus"),
-            || false,
-            move || zoom(1.25),
-        ))
-        .child(icon_button(
-            Lucide::Scan,
-            tr("panels.preview_fit"),
-            || false,
-            move || panel.zoom.set(0.),
-        ))
         .child(
-            button()
-                .accessibility_label(tr("panels.preview_actual"))
-                .h(px(26.))
-                .w(px(26.))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || panel.zoom.set(1. / pixel_ratio()))
-                .child(
-                    text("1:1")
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
-                ),
+            when(
+                move || room.get() < 348.,
+                move || {
+                    icon_menu(Lucide::ZoomIn, "panels.preview_plus", 26.)
+                        .child(menu_action(tr("panels.preview_plus"), move || zoom(1.25)))
+                        .child(menu_action(tr("panels.preview_minus"), move || zoom(0.8)))
+                        .child(menu_action(tr("panels.preview_fit"), move || {
+                            panel.zoom.set(0.)
+                        }))
+                        .child(menu_action(tr("panels.preview_actual"), move || {
+                            panel.zoom.set(1. / pixel_ratio())
+                        }))
+                        .child(menu_action(tr("panels.preview_mask"), move || {
+                            panel.mask.update(|v| *v = !*v)
+                        }))
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .flex_row()
+                    .gap_0p5()
+                    .child(icon_button(
+                        Lucide::ZoomOut,
+                        tr("panels.preview_minus"),
+                        || false,
+                        move || zoom(0.8),
+                    ))
+                    .child(icon_button(
+                        Lucide::ZoomIn,
+                        tr("panels.preview_plus"),
+                        || false,
+                        move || zoom(1.25),
+                    ))
+                    .child(icon_button(
+                        Lucide::Scan,
+                        tr("panels.preview_fit"),
+                        || false,
+                        move || panel.zoom.set(0.),
+                    ))
+                    .child(
+                        button()
+                            .accessibility_label(tr("panels.preview_actual"))
+                            .h(px(26.))
+                            .w(px(26.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .on_press(move || panel.zoom.set(1. / pixel_ratio()))
+                            .child(
+                                text("1:1")
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+            }),
         )
 }
 
@@ -802,6 +837,12 @@ fn device_label(panel: Panel) -> SharedString {
         return name.into();
     }
     panel.target.with(|t| {
+        if let Some(size) = open_deveco_core::NewWidgetConfig::DIMENSIONS
+            .into_iter()
+            .find(|d| widget_viewport(d) == (t.profile.width, t.profile.height))
+        {
+            return format!("{} · {size}", tr("widget.title")()).into();
+        }
         tr(DEVICES
             .iter()
             .find(|(d, _)| *d == t.profile.device)

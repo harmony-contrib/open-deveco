@@ -1,6 +1,6 @@
 //! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::controls::{
     badge_pill, empty_state_card, icon_button, lucide_icon, modal_backdrop, modal_shell,
     primary_icon_button, scope_chip, secondary_button, secondary_icon_button, text_field,
 };
-use crate::i18n::{LanguageOption, tr, tr_string};
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::services::app_services;
 use crate::store;
@@ -26,36 +26,10 @@ fn default_projects_dir() -> String {
     if let Some(dir) = app_services().project.project_directory() {
         return dir.display().to_string();
     }
-    let base = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("OpenDevEcoProjects").display().to_string()
-}
-
-fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-            .filter(|parent| parent.is_dir())
-            .map(Path::to_path_buf)
-    }
-}
-
-fn pick_confirm_label() -> &'static str {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "选择",
-        LanguageOption::ZhTw => "選擇",
-        LanguageOption::En => "Select",
-        LanguageOption::Ru => "Выбрать",
-    }
+    open_deveco_core::AppPaths::discover()
+        .default_projects_dir
+        .display()
+        .to_string()
 }
 
 fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
@@ -63,12 +37,12 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
         super::folders::choose(PathBuf::from(initial_value), Some(on_picked));
         return;
     }
-    let confirm_label = pick_confirm_label();
+    let confirm_label = nsh_core::t!("interaction.pick_confirm_label");
     spawn(async move {
         let mut dialog = OpenDialog::folders()
             .title(title_text)
             .button_label(confirm_label);
-        if let Some(start_dir) = resolve_initial_directory(&initial_value) {
+        if let Some(start_dir) = app_services().project.picker_directory(&initial_value) {
             dialog = dialog.directory(start_dir);
         }
         match pick_paths(dialog).await {
@@ -79,6 +53,7 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
             }
             Ok(None) => {}
             Err(err) => {
+                store::notices::picker_error(&err);
                 log::warn!("Folder picker dialog unavailable: {err}");
             }
         }
@@ -179,98 +154,8 @@ fn diff_layout_toggle_bar(
         )
 }
 
-// ── 1. 新建项目弹窗 ──────────────────────────────────────────────────────────
-
-#[derive(Clone)]
-struct NewProjectModalState {
-    project_name: String,
-    bundle_name: String,
-    parent_dir: String,
-    template: ProjectTemplateKind,
-    custom: Option<(String, String)>,
-    error: Option<SharedString>,
-}
-
-impl Default for NewProjectModalState {
-    fn default() -> Self {
-        Self {
-            project_name: "HarmonyApp".to_owned(),
-            bundle_name: "com.example.harmonyapp".to_owned(),
-            parent_dir: default_projects_dir(),
-            custom: None,
-            template: ProjectTemplateKind::EmptyAbility,
-            error: None,
-        }
-    }
-}
-
-fn new_project_state() -> Signal<NewProjectModalState> {
-    global::<NewProjectModalState>()
-}
-
-fn set_new_project_parent_dir(dir: String) {
-    new_project_state().update(|s| {
-        s.parent_dir = dir;
-        s.error = None;
-    });
-}
-
-fn close_new_project() {
-    new_project_state().update(|s| s.error = None);
-    store::close_new_project_modal();
-}
-
-fn submit_new_project() {
-    let snap = new_project_state().get_untracked();
-    let project_name = snap.project_name.trim().to_owned();
-    let bundle_name = snap.bundle_name.trim().to_owned();
-    let parent_dir = snap.parent_dir.trim().to_owned();
-
-    if project_name.is_empty() {
-        new_project_state().update(|s| {
-            s.error = Some(nsh_core::t!("status.err_empty_name").into());
-        });
-        return;
-    }
-
-    let config = NewProjectConfig {
-        parent_dir: PathBuf::from(&parent_dir),
-        project_name,
-        bundle_name,
-        template: snap.template,
-    };
-
-    let services = app_services();
-    let result = if let Some((id, _)) = snap.custom {
-        let template = services
-            .plugins
-            .catalog()
-            .extensions
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| e.project_template());
-        let Some(template) = template else {
-            new_project_state()
-                .update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable").into()));
-            return;
-        };
-        services
-            .project
-            .create_project_with_entry(&config, &template.index)
-    } else {
-        services.project.create_project(&config)
-    };
-    match result {
-        Ok(info) => {
-            new_project_state().update(|s| s.error = None);
-            store::close_new_project_modal();
-            store::import_and_open_project(info.root);
-        }
-        Err(err) => {
-            new_project_state().update(|s| s.error = Some(err.to_string().into()));
-        }
-    }
-}
+mod creation;
+pub use creation::new_project_modal;
 
 pub(crate) fn dialog_surface(icon: Lucide, key: &'static str) -> View {
     view()
@@ -301,479 +186,30 @@ pub(crate) fn dialog_footer() -> View {
 }
 
 pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
+    let narrow = signal(false);
     view()
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 420.))
         .w_full()
         .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_3()
+        .style_when(move || narrow.get(), |s| s.flex_col().items_start().gap_1())
         .child(
             text(tr(key))
                 .w(px(146.))
+                .style_when(move || narrow.get(), |s| s.w_full())
                 .flex_shrink_0()
                 .text_size(px(13.5))
                 .text_color(|| theme().foreground),
         )
-        .child(view().flex_1().min_w(px(0.)).child(input))
-}
-
-fn template_label(kind: ProjectTemplateKind) -> &'static str {
-    use ProjectTemplateKind::*;
-    match kind {
-        EmptyAbility => "modals.tpl_empty",
-        AtomicService => "modals.tpl_atomic",
-        NativeCpp => "modals.tpl_cpp",
-        RustNative => "modals.tpl_rust",
-        CangjieInterop => "modals.tpl_cj",
-    }
-}
-
-fn template_preview(kind: ProjectTemplateKind, large: bool) -> impl IntoElement {
-    let (width, height) = if large { (158., 240.) } else { (102., 128.) };
-    view()
-        .w(px(width))
-        .h(px(height))
-        .flex_col()
-        .rounded(px(5.))
-        .overflow_hidden()
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().background)
-        .child(
-            view()
-                .w_full()
-                .h(px(16.))
-                .px_2()
-                .justify_center()
-                .bg(|| theme().primary)
-                .child(
-                    view()
-                        .w(px(28.))
-                        .h(px(3.))
-                        .bg(|| theme().primary_foreground),
-                ),
-        )
-        .child(
-            view()
-                .w_full()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(crate::controls::semantic_icon(
-                    crate::icons::project_icon(Some(kind)),
-                    if large { 36. } else { 26. },
-                )),
-        )
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Choice {
-    kind: ProjectTemplateKind,
-    custom: Option<(String, String)>,
-}
-impl Choice {
-    fn current() -> Self {
-        new_project_state().with(|s| Self {
-            kind: s.template,
-            custom: s.custom.clone(),
-        })
-    }
-    fn select(&self) {
-        new_project_state().update(|s| {
-            s.template = self.kind;
-            s.custom = self.custom.clone()
-        })
-    }
-    fn label(&self) -> SharedString {
-        self.custom
-            .as_ref()
-            .map(|(_, title)| title.clone().into())
-            .unwrap_or_else(|| tr(template_label(self.kind))())
-    }
-}
-fn template_card(choice: Choice) -> impl IntoElement {
-    let kind = choice.kind;
-    let pressed = choice.clone();
-    let observed = choice.clone();
-    let selected = computed(move || Choice::current() == observed);
-    let selected = move || selected.get();
-    button()
-        .selected(selected)
-        .on_press(move || pressed.select())
-        .w(relative(0.32))
-        .min_w(px(0.))
-        .flex_col()
-        .items_center()
-        .gap_1p5()
-        .py_1()
-        .rounded(|| theme().radius)
-        .hover(|s| s.bg(|| theme().accent))
-        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-        .child(
-            view()
-                .p_2()
-                .rounded(px(5.))
-                .border_2()
-                .border_color(move || {
-                    if selected() {
-                        theme().ring
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .child(template_preview(kind, false)),
-        )
-        .child(
-            text(move || choice.label())
-                .max_w(relative(1.))
-                .text_center()
-                .text_size(px(13.))
-                .text_color(|| theme().foreground),
-        )
-}
-
-fn choose_template(query: Signal<String>, matches: Memo<Vec<Choice>>) -> impl IntoElement {
-    let mut categories = view()
-        .w(relative(0.24))
-        .min_w(px(142.))
-        .pr_3()
-        .h_full()
-        .flex_col()
-        .border_r_1()
-        .border_color(|| theme().border);
-    for (key, atomic) in [("modals.application", false), ("modals.atomic", true)] {
-        let selected = move || {
-            new_project_state()
-                .with(|s| (s.template == ProjectTemplateKind::AtomicService) == atomic)
-        };
-        categories = categories.child(
-            button()
-                .selected(selected)
-                .w_full()
-                .h(px(36.))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_start()
-                .rounded(px(4.))
-                .on_press(move || {
-                    query.set(String::new());
-                    if !selected() {
-                        new_project_state().update(|s| {
-                            s.custom = None;
-                            s.template = if atomic {
-                                ProjectTemplateKind::AtomicService
-                            } else {
-                                ProjectTemplateKind::EmptyAbility
-                            }
-                        });
-                    }
-                })
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if selected() {
-                            theme().primary
-                        } else {
-                            theme().accent
-                        }
-                    })
-                })
-                .child(text(tr(key)).text_size(px(14.)).text_color(move || {
-                    if selected() {
-                        theme().primary_foreground
-                    } else {
-                        theme().foreground
-                    }
-                })),
-        );
-    }
-    view()
-        .w_full()
-        .flex_1()
-        .min_h(px(0.))
-        .flex_row()
-        .gap_5()
-        .child(categories)
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.))
-                .h_full()
-                .flex_col()
-                .gap_2()
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(crate::controls::tool_title(
-                            Lucide::LayoutGrid,
-                            tr("modals.template_label"),
-                        ))
-                        .child(
-                            crate::controls::field_frame()
-                                .w(px(200.))
-                                .child(lucide_icon(Lucide::Search, 15., || {
-                                    color(theme().muted_foreground)
-                                }))
-                                .child(
-                                    crate::controls::inline_input()
-                                        .flex_1()
-                                        .value(move || query.get())
-                                        .placeholder(tr_string("modals.template_search"))
-                                        .on_change(move |v: &str| {
-                                            query.set(v.to_owned());
-                                            let filtered = matches.get();
-                                            if let Some(first) = filtered.first()
-                                                && !filtered.contains(&Choice::current())
-                                            {
-                                                first.select();
-                                            }
-                                        }),
-                                ),
-                        ),
-                )
-                .child(
-                    scroll().flex_1().min_h(px(0.)).w_full().child(
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(each(
-                                move || matches.get(),
-                                |choice| (choice.kind.id(), choice.custom.clone()),
-                                |item, _| template_card(item.get_untracked()),
-                            ))
-                            .child(when(
-                                move || matches.with(Vec::is_empty),
-                                || {
-                                    text(tr("settings.no_results"))
-                                        .p_3()
-                                        .text_color(|| theme().muted_foreground)
-                                },
-                            )),
-                    ),
-                ),
+                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                .child(input),
         )
-}
-
-fn configure_project() -> impl IntoElement {
-    let draft = new_project_state();
-    let kind = draft.get_untracked().template;
-    let project = styled_modal_input(
-        move || draft.with(|s| s.project_name.clone()),
-        move |v| {
-            draft.update(|s| {
-                s.project_name = v.to_owned();
-                s.error = None;
-            })
-        },
-        |_| submit_new_project(),
-        "modals.project_name",
-    )
-    .auto_focus(true);
-    let bundle = styled_modal_input(
-        move || draft.with(|s| s.bundle_name.clone()),
-        move |v| {
-            draft.update(|s| {
-                s.bundle_name = v.to_owned();
-                s.error = None;
-            })
-        },
-        |_| submit_new_project(),
-        "modals.bundle_name",
-    );
-    let location = styled_modal_input(
-        move || draft.with(|s| s.parent_dir.clone()),
-        |v| set_new_project_parent_dir(v.to_owned()),
-        |_| submit_new_project(),
-        "modals.location",
-    )
-    .flex_1();
-    let browse = secondary_icon_button(Lucide::FolderOpen, tr("modals.browse"), move || {
-        open_folder_picker(
-            nsh_core::t!("modals.location"),
-            draft.with_untracked(|s| s.parent_dir.clone()),
-            set_new_project_parent_dir,
-        );
-    });
-    let path = move || {
-        draft.with(|s| {
-            PathBuf::from(s.parent_dir.trim())
-                .join(s.project_name.trim())
-                .display()
-                .to_string()
-        })
-    };
-    scroll().w_full().flex_1().min_h(px(0.)).child(
-        view()
-            .w_full()
-            .flex_row()
-            .gap_5()
-            .child(
-                view()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex_col()
-                    .gap_3()
-                    .child(form_row("modals.project_name", project))
-                    .child(form_row("modals.bundle_name", bundle))
-                    .child(form_row(
-                        "modals.location",
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(location)
-                            .child(browse),
-                    ))
-                    .child(
-                        text(path)
-                            .w_full()
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
-                    )
-                    .child(when(
-                        move || draft.with(|s| s.error.is_some()),
-                        move || {
-                            text(move || draft.with(|s| s.error.clone()).unwrap_or_default())
-                                .w_full()
-                                .text_size(px(13.))
-                                .text_color(|| theme().destructive)
-                        },
-                    )),
-            )
-            .child(
-                view()
-                    .w(px(180.))
-                    .items_center()
-                    .flex_col()
-                    .gap_3()
-                    .child(template_preview(kind, true))
-                    .child(
-                        text(move || Choice::current().label())
-                            .text_center()
-                            .text_size(px(13.))
-                            .text_color(|| theme().foreground),
-                    ),
-            ),
-    )
-}
-
-fn new_project_content() -> impl IntoElement {
-    crate::modals::dismiss_on_escape(close_new_project);
-    let configure = signal(false);
-    let query = signal(String::new());
-    let matches = computed(move || {
-        let term = query.get().trim().to_lowercase();
-        let atomic = new_project_state().with(|s| s.template == ProjectTemplateKind::AtomicService);
-        let mut options = ProjectTemplateKind::ALL
-            .into_iter()
-            .filter(|kind| (*kind == ProjectTemplateKind::AtomicService) == atomic)
-            .map(|kind| Choice { kind, custom: None })
-            .collect::<Vec<_>>();
-        if !atomic {
-            for ext in &crate::plugins::catalog().extensions {
-                if let Some(template) = ext.project_template() {
-                    options.push(Choice {
-                        kind: ProjectTemplateKind::EmptyAbility,
-                        custom: Some((ext.id.clone(), template.title)),
-                    })
-                }
-            }
-        }
-        options.retain(|item| {
-            term.is_empty()
-                || item.label().to_lowercase().contains(&term)
-                || item
-                    .custom
-                    .as_ref()
-                    .map(|c| c.0.as_str())
-                    .unwrap_or_else(|| item.kind.id())
-                    .contains(&term)
-        });
-        options
-    });
-    dialog_surface(Lucide::FolderPlus, "modals.new_project_title")
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .px_6()
-                .py_4()
-                .flex_col()
-                .gap_3()
-                .child(
-                    text(move || {
-                        if configure.get() {
-                            tr("modals.configure_project")()
-                        } else {
-                            tr("modals.choose_template")()
-                        }
-                    })
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(|| theme().foreground),
-                )
-                .child(
-                    when(move || configure.get(), configure_project)
-                        .otherwise(move || choose_template(query, matches)),
-                ),
-        )
-        .child(
-            dialog_footer()
-                .child(secondary_button(tr("modals.cancel"), close_new_project).min_w(px(80.)))
-                .child(
-                    secondary_button(tr("modals.previous"), move || configure.set(false))
-                        .min_w(px(80.))
-                        .disabled(move || !configure.get())
-                        .style_when(move || !configure.get(), |s| s.opacity(0.48)),
-                )
-                .child(
-                    when(
-                        move || configure.get(),
-                        || {
-                            crate::controls::primary_button(tr("modals.create"), submit_new_project)
-                                .min_w(px(80.))
-                        },
-                    )
-                    .otherwise(move || {
-                        crate::controls::primary_button(tr("modals.next"), move || {
-                            configure.set(true)
-                        })
-                        .min_w(px(80.))
-                        .disabled(move || matches.with(Vec::is_empty))
-                        .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48))
-                    }),
-                ),
-        )
-}
-
-pub fn new_project_modal() -> impl IntoElement {
-    crate::windows::tool_window(
-        "open-deveco-new-project",
-        nsh_core::desktop::WindowKind::Dialog,
-        (940., 626.),
-        tr_string("modals.new_project_title"),
-        store::show_new_project_modal,
-        |open| {
-            if !open {
-                close_new_project()
-            }
-        },
-        new_project_content,
-    )
 }
 
 // ── 2. 克隆 Git 仓库弹窗 ─────────────────────────────────────────────────────
@@ -807,10 +243,13 @@ struct CloneOutcome {
     result: Result<(), String>,
 }
 
-static PENDING_CLONE_RX: Mutex<Option<(u64, Receiver<CloneOutcome>)>> = Mutex::new(None);
+type CloneInbox = std::rc::Rc<Mutex<Option<(u64, Receiver<CloneOutcome>)>>>;
+fn clone_inbox() -> CloneInbox {
+    crate::projects::local::<CloneInbox>().get_untracked()
+}
 
 fn clone_state() -> Signal<CloneRepoModalState> {
-    global::<CloneRepoModalState>()
+    crate::projects::local::<CloneRepoModalState>()
 }
 
 fn set_clone_parent_dir(dir: String) {
@@ -867,11 +306,11 @@ fn resolve_clone_target(
         }
         manual.to_owned()
     };
-    Ok(PathBuf::from(parent).join(resolved_name))
+    Ok(open_deveco_core::path::expand_user_input_path(parent).join(resolved_name))
 }
 
 fn close_clone_repo() {
-    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *clone_inbox().lock().unwrap_or_else(|e| e.into_inner()) = None;
     clone_state().update(|s| {
         s.job_id = s.job_id.wrapping_add(1);
         s.busy = false;
@@ -916,7 +355,7 @@ fn start_clone_repo() {
 
     let services = app_services();
     let (tx, rx) = mpsc::channel();
-    *PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
+    *clone_inbox().lock().unwrap_or_else(|e| e.into_inner()) = Some((next_job, rx));
     std::thread::spawn(move || {
         let result = services
             .project
@@ -932,7 +371,8 @@ fn start_clone_repo() {
 
 fn poll_clone_repo_result() {
     let outcome = {
-        let mut guard = PENDING_CLONE_RX.lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = clone_inbox();
+        let mut guard = inbox.lock().unwrap_or_else(|e| e.into_inner());
         let Some((rx_job, rx)) = guard.as_ref() else {
             return;
         };
@@ -1048,10 +488,8 @@ fn clone_content() -> impl IntoElement {
             } else {
                 s.dir_name.trim().to_owned()
             };
-            PathBuf::from(s.parent_dir.trim())
-                .join(dir)
-                .display()
-                .to_string()
+            let path = open_deveco_core::path::expand_user_input_path(&s.parent_dir).join(dir);
+            open_deveco_core::path::display_path(&path)
         })
     };
     dialog_surface(Lucide::FolderGit2, "modals.clone_title")
@@ -1075,10 +513,15 @@ fn clone_content() -> impl IntoElement {
                     ))
                     .child(form_row("modals.clone_dir_name", dir))
                     .child(
-                        text(path)
+                        view()
                             .w_full()
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
+                            .tooltip(nsh_base::tooltip().child(text(path)))
+                            .child(
+                                text(move || open_deveco_core::path::elide_middle(&path(), 72))
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
                     )
                     .child(when(
                         move || draft.with(|s| s.error.is_some()),
@@ -1152,7 +595,7 @@ impl Default for LocalHistoryModalState {
 }
 
 fn local_history_state() -> Signal<LocalHistoryModalState> {
-    global::<LocalHistoryModalState>()
+    crate::projects::local::<LocalHistoryModalState>()
 }
 
 fn load_local_history_for(idx: usize, action: String) {
@@ -1296,7 +739,7 @@ pub fn local_history_modal() -> impl IntoElement {
             });
 
             cleanup(|| {
-                if let Some(sig) = try_global::<LocalHistoryModalState>() {
+                if let Some(sig) = crate::projects::try_local::<LocalHistoryModalState>() {
                     sig.update(|s| s.loaded_key = None);
                 }
             });
@@ -2070,7 +1513,7 @@ mod tests {
     #[component]
     fn ModalsHarness() -> impl IntoElement {
         crate::theme::apply_ide_theme();
-        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::i18n::init_i18n(crate::LanguageOption::ZhCn);
         view()
             .relative()
             .w_full()
@@ -2148,7 +1591,7 @@ mod tests {
         // 1. New project modal
         app.wait_for("__open_new_project")?;
         app.press("__open_new_project")?;
-        app.wait_for("新建 HarmonyOS / OpenHarmony 项目")?;
+        app.wait_for("创建项目")?;
         app.wait_for("Empty Ability (ArkTS)")?;
         app.wait_for("仓颉互操作 (Cangjie @Interop)")?;
         app.press("元服务")?;
@@ -2171,15 +1614,29 @@ mod tests {
             "new project browse should request folder picker"
         );
 
-        app.press("创建")?;
+        app.press("id:wizard-compatible")?;
+        app.press_key("end")?;
+        app.press_key("enter")?;
+        app.wait_for("配置项目")?;
+        assert!(state.lock().unwrap().created.is_empty());
+        app.press("Tablet")?;
+        app.press("完成")?;
         app.wait_until("project created", Duration::from_secs(2), |_| {
             !state.lock().unwrap().created.is_empty()
         })?;
         {
             let guard = state.lock().unwrap();
-            assert_eq!(guard.created[0].project_name, "HarmonyApp");
-            assert_eq!(guard.created[0].bundle_name, "com.example.harmonyapp");
+            assert_eq!(guard.created[0].project_name, "MyApplication");
+            assert_eq!(guard.created[0].bundle_name, "com.example.myapplication");
             assert_eq!(guard.created[0].template, ProjectTemplateKind::RustNative);
+            assert_eq!(guard.created[0].options.module_name, "entry");
+            assert_eq!(
+                guard.created[0].options.device_types,
+                [
+                    open_deveco_core::ProjectDevice::Phone,
+                    open_deveco_core::ProjectDevice::Tablet
+                ]
+            );
         }
 
         // 2. Clone repo modal (success path)

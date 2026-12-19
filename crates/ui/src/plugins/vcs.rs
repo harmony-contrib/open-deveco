@@ -1,9 +1,11 @@
 //! Shared workbench for native Git, project context actions and plugin providers.
 //! A write always opens a host-owned confirmation before it can be applied.
+mod branches;
 mod menus;
 mod panel;
 mod repositories;
-pub(crate) use menus::{branch_menu, compare, file_menu};
+pub(crate) use branches::{branch_menu, status_menu};
+pub(crate) use menus::{compare, file_menu};
 pub(crate) use panel::{change_color, toolbar};
 pub(crate) mod graph;
 pub(crate) mod merge;
@@ -49,17 +51,17 @@ struct Draft {
 struct Messages(std::collections::BTreeMap<PathBuf, String>);
 
 pub(crate) fn reset_workspace() {
-    global::<Messages>().set(Messages::default());
+    crate::projects::local::<Messages>().set(Messages::default());
     reset_repository(None);
 }
 
 // Draft messages belong to one repository. Never restore an old amend flag,
 // single-file selection or pending write when switching back to it.
 pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
-    let cache = global::<Messages>();
-    let draft = global::<Draft>();
+    let cache = crate::projects::local::<Messages>();
+    let draft = crate::projects::local::<Draft>();
     if next.is_some() {
-        let previous = global::<Window>().get_untracked();
+        let previous = crate::projects::local::<Window>().get_untracked();
         if let Some(root) = previous.root
             && previous.provider.is_some_and(|p| p.id.is_empty())
         {
@@ -79,7 +81,7 @@ pub(crate) fn reset_repository(next: Option<&std::path::Path>) {
         message,
         ..Default::default()
     });
-    global::<Window>().update(|w| {
+    crate::projects::local::<Window>().update(|w| {
         *w = Window {
             serial: w.serial + 1,
             ..Window::default()
@@ -95,7 +97,7 @@ pub(crate) fn open() {
 
 pub(crate) fn commit_available() -> bool {
     store::git::selected().is_some()
-        || global::<Window>()
+        || crate::projects::local::<Window>()
             .with(|w| current(w) && w.provider.as_ref().is_some_and(|p| !p.id.is_empty()))
 }
 
@@ -108,7 +110,7 @@ pub(crate) fn toggle() {
 }
 
 pub(crate) fn writing() -> bool {
-    global::<Window>()
+    crate::projects::local::<Window>()
         .with_untracked(|w| w.busy && w.operation.as_ref().is_some_and(Operation::writes))
 }
 
@@ -127,7 +129,7 @@ fn current(window: &Window) -> bool {
 }
 
 pub(crate) fn live_status(answer: Result<Response, String>) {
-    let signal = global::<Window>();
+    let signal = crate::projects::local::<Window>();
     if !signal.with_untracked(|w| {
         current(w) && !w.busy && w.provider.as_ref().is_some_and(|p| p.id.is_empty())
     }) {
@@ -169,7 +171,7 @@ fn begin(provider: Provider, operation: Operation) {
     let Some(root) = target(&provider) else {
         return;
     };
-    let window = global::<Window>().get_untracked();
+    let window = crate::projects::local::<Window>().get_untracked();
     if current(&window) && window.busy && window.operation.as_ref().is_some_and(Operation::writes) {
         return;
     }
@@ -179,9 +181,9 @@ fn begin(provider: Provider, operation: Operation) {
             .as_ref()
             .is_some_and(|p| p.id == provider.id);
     if !same && (window.provider.is_some() || !provider.id.is_empty()) {
-        global::<Draft>().set(Draft::default());
+        crate::projects::local::<Draft>().set(Draft::default());
     }
-    global::<Window>().set(Window {
+    crate::projects::local::<Window>().set(Window {
         changes: if same { window.changes } else { Arc::default() },
         collapsed: if same {
             window.collapsed
@@ -230,7 +232,7 @@ fn run(operation: Operation) {
 }
 
 fn back() {
-    if global::<Window>()
+    if crate::projects::local::<Window>()
         .with_untracked(|w| matches!(w.operation, Some(Operation::SaveResolution { .. })))
     {
         close_detail();
@@ -240,7 +242,8 @@ fn back() {
 }
 
 fn confirm() {
-    let Some(result) = global::<Window>().with_untracked(|w| w.result.clone()) else {
+    let Some(result) = crate::projects::local::<Window>().with_untracked(|w| w.result.clone())
+    else {
         return;
     };
     if let Response::Preview(preview) = result.as_ref() {
@@ -249,7 +252,7 @@ fn confirm() {
 }
 
 fn submit(operation: Operation, intent: Intent) {
-    let window = global::<Window>().get_untracked();
+    let window = crate::projects::local::<Window>().get_untracked();
     let Some(root) = window.root else {
         return;
     };
@@ -290,7 +293,8 @@ fn submit(operation: Operation, intent: Intent) {
             })
         })
     {
-        global::<Window>().update(|w| w.error = Some(nsh_core::t!("vcs.save_first")));
+        crate::projects::local::<Window>()
+            .update(|w| w.error = Some(nsh_core::t!("vcs.save_first")));
         return;
     }
     let serial = window.serial + 1;
@@ -301,7 +305,7 @@ fn submit(operation: Operation, intent: Intent) {
         git: None,
         confirmation,
     };
-    global::<Window>().update(|w| {
+    crate::projects::local::<Window>().update(|w| {
         w.serial = serial;
         if !matches!(
             operation,
@@ -346,7 +350,7 @@ fn submit(operation: Operation, intent: Intent) {
                     store::git::refresh();
                 }
             }
-            if !global::<Window>().with_untracked(|w| w.serial == serial) {
+            if !crate::projects::local::<Window>().with_untracked(|w| w.serial == serial) {
                 return;
             }
             // Fetch the exact stages before offering a whole-file choice.
@@ -357,12 +361,12 @@ fn submit(operation: Operation, intent: Intent) {
                 Ok(Response::MergeEditor(doc)),
             ) = (intent, &operation, &result)
             {
-                global::<Window>().update(|w| w.busy = false);
+                crate::projects::local::<Window>().update(|w| w.busy = false);
                 merge::load(doc);
                 run(side.resolution(path.clone(), doc.clone()));
                 return;
             }
-            global::<Window>().update(|w| {
+            crate::projects::local::<Window>().update(|w| {
                 w.busy = false;
                 match result {
                     Ok(Response::Applied { .. }) => {}
@@ -386,11 +390,23 @@ fn submit(operation: Operation, intent: Intent) {
                             w.sidebar = w.result.clone();
                         }
                     }
-                    Err(message) => w.error = Some(message),
+                    Err(message) => {
+                        store::notices::post(
+                            store::notices::Level::Error,
+                            message.clone(),
+                            Some(store::notices::Action::Git),
+                        );
+                        w.error = Some(message);
+                    }
                 }
             });
             if applied {
-                global::<Draft>().update(|d| match operation {
+                store::notices::post(
+                    store::notices::Level::Success,
+                    nsh_core::t!("vcs.applied"),
+                    Some(store::notices::Action::Git),
+                );
+                crate::projects::local::<Draft>().update(|d| match operation {
                     Operation::Commit { .. }
                     | Operation::CommitFile { .. }
                     | Operation::Amend { .. } => {
@@ -400,9 +416,10 @@ fn submit(operation: Operation, intent: Intent) {
                     Operation::CreateBranch { .. } => d.branch.clear(),
                     _ => (),
                 });
-                global::<Window>().update(|w| w.only = None);
+                crate::projects::local::<Window>().update(|w| w.only = None);
                 run(Operation::Status);
-                global::<Window>().update(|w| w.notice = Some(nsh_core::t!("vcs.applied")));
+                crate::projects::local::<Window>()
+                    .update(|w| w.notice = Some(nsh_core::t!("vcs.applied")));
             }
         },
     );
@@ -459,7 +476,7 @@ pub(crate) fn file_actions(action: &ToolAction, change: &VcsChange) -> AnyElemen
 pub(crate) fn has_detail() -> bool {
     store::show_left_sidebar()
         && store::active_left_tab() == store::LeftToolTab::Git
-        && global::<Window>().with(|w| {
+        && crate::projects::local::<Window>().with(|w| {
             current(w)
                 && matches!(
                     w.result.as_deref(),
@@ -475,7 +492,7 @@ pub(crate) fn has_detail() -> bool {
 }
 
 fn close_detail() {
-    global::<Window>().update(|w| {
+    crate::projects::local::<Window>().update(|w| {
         if let Some(Operation::SaveResolution { path, original, .. }) = &w.operation {
             w.result = Some(Arc::new(Response::MergeEditor(original.clone())));
             w.operation = Some(Operation::MergeEditor { path: path.clone() });
@@ -500,12 +517,12 @@ fn close_detail() {
 }
 
 pub(crate) fn detail() -> AnyElement {
-    dynamic(|| panel::detail(&global::<Window>().get())).into_element()
+    dynamic(|| panel::detail(&crate::projects::local::<Window>().get())).into_element()
 }
 
 pub(crate) fn sidebar() -> AnyElement {
     dynamic(|| {
-        let w = global::<Window>().get();
+        let w = crate::projects::local::<Window>().get();
         if w.provider.as_ref().is_none_or(|p| p.id.is_empty()) && store::git::selected().is_none() {
             return repositories::empty();
         }

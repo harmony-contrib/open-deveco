@@ -16,6 +16,44 @@ pub(crate) mod vcs;
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
+// Git requests run synchronously within the project service. Scope the
+// executable and strategy to this call, including nested review commands.
+#[derive(Clone, Default)]
+pub(super) struct Options {
+    binary: String,
+    proxy: String,
+    pull: open_deveco_core::PullStrategy,
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitOptions")
+            .field("pull", &self.pull)
+            .finish_non_exhaustive()
+    }
+}
+impl From<&open_deveco_core::IdePreferences> for Options {
+    fn from(p: &open_deveco_core::IdePreferences) -> Self {
+        Self {
+            binary: p.git.clone(),
+            proxy: p.http_proxy.clone(),
+            pull: p.pull,
+        }
+    }
+}
+
+thread_local! {static OPTIONS:std::cell::RefCell<Options>=std::cell::RefCell::default();}
+pub(super) fn scoped<T>(options: Options, run: impl FnOnce() -> T) -> T {
+    struct Reset(Options);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPTIONS.set(std::mem::take(&mut self.0));
+        }
+    }
+    let _guard = Reset(OPTIONS.replace(options));
+    run()
+}
+
 struct GitOutput {
     exit_code: Option<i32>,
     stdout: String,
@@ -72,10 +110,36 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_cancellable(cwd, args, timeout, limit, input, None)
+}
+
+fn run_cancellable<I, S>(
+    cwd: Option<&Path>,
+    args: I,
+    timeout: Duration,
+    limit: Option<usize>,
+    input: Option<&str>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> CoreResult<GitOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     if cfg!(target_env = "ohos") {
         return Err(CoreError::NotImplemented("git CLI"));
     }
-    let mut cmd = Command::new("git");
+    let mut cmd = OPTIONS.with_borrow(|options| {
+        let mut cmd = Command::new(if options.binary.is_empty() {
+            "git"
+        } else {
+            &options.binary
+        });
+        if !options.proxy.is_empty() {
+            cmd.env("https_proxy", &options.proxy)
+                .env("http_proxy", &options.proxy);
+        }
+        cmd
+    });
     if limit.is_some() {
         // Never let the IDE's own environment redirect a user-selected
         // index mutation to an unrelated worktree or inject pathspecs.
@@ -154,9 +218,14 @@ where
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
             Ok(None) => {
-                if started.elapsed() >= timeout {
+                let cancelled =
+                    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+                if cancelled || started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if cancelled {
+                        return Err(CoreError::ProcessFailed("Import cancelled".into()));
+                    }
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
                     return Err(CoreError::ProcessFailed(format!(
@@ -651,9 +720,92 @@ pub fn git_rollback_file(workspace_root: &Path, relative_path: &str) -> CoreResu
     Ok(())
 }
 
+pub(super) fn clone_sample(
+    repository: &str,
+    relative: &str,
+    into: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> CoreResult<()> {
+    let execute = |dir: Option<&Path>, args: &[&str]| -> CoreResult<()> {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(CoreError::ProcessFailed("Import cancelled".into()));
+        }
+        let result = run_cancellable(
+            dir,
+            args,
+            GIT_CLONE_TIMEOUT,
+            Some(1024 * 1024),
+            None,
+            Some(cancel),
+        )?;
+        if !result.success() {
+            return Err(CoreError::ProcessFailed(result.err_summary()));
+        }
+        Ok(())
+    };
+    let target = into
+        .to_str()
+        .ok_or_else(|| CoreError::InvalidInput("Non-UTF-8 destination".into()))?;
+    let url = format!("https://github.com/{repository}.git");
+    execute(
+        None,
+        &[
+            "clone",
+            "--no-tags",
+            "--depth=1",
+            "--filter=blob:none",
+            "--no-checkout",
+            "--",
+            &url,
+            target,
+        ],
+    )?;
+    if !relative.is_empty() {
+        execute(
+            Some(into),
+            &["sparse-checkout", "set", "--cone", "--", relative],
+        )?;
+    }
+    execute(Some(into), &["checkout", "--quiet", "HEAD"])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_git_settings_follow_the_shared_profile() {
+        use crate::ProjectManager;
+        use open_deveco_core::{IdePreferences, ProjectService, PullStrategy};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = |name: &str| ProjectManager::with_db_path(tmp.path().join(name));
+        let first = manager("shared.db");
+        let second = manager("shared.db");
+        let independent = manager("other.db");
+        let read = |pm: &ProjectManager| {
+            pm.with_git(|| Ok(OPTIONS.with_borrow(Clone::clone)))
+                .unwrap()
+        };
+        assert!(read(&second).binary.is_empty());
+        assert!(read(&independent).binary.is_empty());
+        let prefs = IdePreferences {
+            git: tmp.path().join("custom-git").to_string_lossy().into_owned(),
+            http_proxy: "http://localhost:8080".into(),
+            pull: PullStrategy::Rebase,
+            ..Default::default()
+        };
+        first.save_preferences(&prefs).unwrap();
+        let current = read(&second);
+        assert_eq!(current.binary, prefs.git);
+        assert_eq!(current.proxy, prefs.http_proxy);
+        assert_eq!(current.pull, prefs.pull);
+        assert!(read(&independent).binary.is_empty());
+        assert_eq!(read(&first).binary, prefs.git);
+        second.save_preferences(&IdePreferences::default()).unwrap();
+        assert!(read(&first).binary.is_empty());
+    }
 
     #[test]
     fn validates_clone_urls_and_commit_refs() {

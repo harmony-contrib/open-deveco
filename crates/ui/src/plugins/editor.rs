@@ -44,7 +44,7 @@ struct Editors([EditorState; 2]);
 impl EditorTarget {
     pub(crate) fn mount(self) -> ComponentRef<Editor> {
         let handle = component_ref::<Editor>();
-        global::<Editors>().update(|editors| {
+        crate::projects::local::<Editors>().update(|editors| {
             let state = &mut editors.0[self as usize];
             state.handle = Some(handle);
             state.has_selection = false;
@@ -60,11 +60,11 @@ impl EditorTarget {
     }
 
     pub(crate) fn focused(self) {
-        global::<Self>().set(self);
+        crate::projects::local::<Self>().set(self);
     }
 
     pub(crate) fn changed(self, selections: Option<&[EditorSelection]>) {
-        global::<Editors>().update(|editors| {
+        crate::projects::local::<Editors>().update(|editors| {
             let state = &mut editors.0[self as usize];
             state.revision += 1;
             if let Some(selections) = selections {
@@ -81,7 +81,7 @@ impl EditorTarget {
     }
 
     pub(crate) fn api(self) -> Option<(u64, Rc<EditorApi>)> {
-        global::<Editors>().with_untracked(|editors| {
+        crate::projects::local::<Editors>().with_untracked(|editors| {
             let editor = &editors.0[self as usize];
             Some((editor.revision, editor.handle?.api()?))
         })
@@ -193,7 +193,7 @@ impl EditGuard {
 impl Target {
     /// Keep the last editor target while the palette or toolbar has focus.
     pub(super) fn focused() -> Self {
-        let focused = global::<EditorTarget>().get();
+        let focused = crate::projects::local::<EditorTarget>().get();
         if focused == EditorTarget::Split && store::split_mode().is_some() {
             Self::Editor(EditorTarget::Split)
         } else {
@@ -205,7 +205,8 @@ impl Target {
         let (name, is_dir, selected, editable) = match self {
             Self::Editor(editor) => {
                 let file = editor.index().and_then(store::plugin_file);
-                let selected = global::<Editors>().with(|e| e.0[*editor as usize].has_selection);
+                let selected = crate::projects::local::<Editors>()
+                    .with(|e| e.0[*editor as usize].has_selection);
                 let open = file.is_some();
                 let primary = *editor == EditorTarget::Primary;
                 (
@@ -298,6 +299,22 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     } else {
         Vec::new()
     };
+    if editor == EditorTarget::Primary {
+        if store::source::available() {
+            items.push(MenuItem::submenu(
+                nsh_core::t!("menu.refactor"),
+                crate::app_menu::source_actions(false, true),
+            ));
+            items.push(MenuItem::submenu(
+                nsh_core::t!("source.generate"),
+                crate::app_menu::source_actions(true, true),
+            ));
+        }
+        items.push(MenuItem::submenu(
+            nsh_core::t!("menu.navigate"),
+            crate::app_menu::navigation_actions(true),
+        ));
+    }
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
     }

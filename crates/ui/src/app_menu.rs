@@ -66,6 +66,7 @@ fn application() -> Item {
 fn file(workspace: bool, document: bool) -> Item {
     let mut new = vec![
         action("menu.new_project", store::open_new_project_modal),
+        action("samples.title", crate::welcome::samples::open),
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
     if workspace {
@@ -75,6 +76,12 @@ fn file(workspace: bool, document: bool) -> Item {
                 .into_iter()
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
+        new.push(menu(
+            "widget.title",
+            crate::windows::scaffold::Kind::WIDGETS
+                .into_iter()
+                .map(|kind| action(kind.key(), move || kind.open(None))),
+        ));
         new.extend([
             Item::separator(),
             action("explorer.new_file", || {
@@ -127,6 +134,10 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
+            action(
+                "navigation.next_match",
+                crate::editor::navigation::select_next,
+            ),
             action("lookup.find", || crate::editor::find::open(false)),
             action("lookup.replace", || crate::editor::find::open(true)),
             action("menu.find_in_files", crate::workspace::find_in_files),
@@ -156,23 +167,28 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Inspector,
         BottomTab::Profiler,
         BottomTab::Problems,
+        BottomTab::CodeLinter,
         BottomTab::References,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_bottom_stripe_tab(tab)
         }));
     }
+    items.push(action("migration.title", store::migration::open));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::Notifications,
         RightPanelTab::Assistant,
+        RightPanelTab::Database,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
+        RightPanelTab::Obfuscation,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -207,6 +223,12 @@ fn build_menu(busy: bool) -> Item {
             "signing.wizard",
             crate::windows::signing::open_wizard,
         ),
+        action_if(
+            !busy,
+            "release.title",
+            crate::windows::signing::open_release,
+        ),
+        action_if(!busy, "release.helper", crate::windows::signing::open_rules),
         action_if(
             !busy,
             "signing.upload",
@@ -249,6 +271,33 @@ fn build_menu(busy: bool) -> Item {
     menu("menu.build", items)
 }
 
+pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
+    use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
+    let commands = if generate { GENERATE } else { REFACTOR };
+    let mut items: Vec<_> = commands
+        .iter()
+        .map(|&(action, key, _)| action_if(available, key, move || start(action)))
+        .collect();
+    if !generate {
+        items.insert(0, action_if(available, "source.this", || picker(false)));
+        items.push(action_if(available, "source.move", move_active));
+        items.push(action_if(can_undo(), "source.undo", undo));
+    }
+    items
+}
+pub(crate) fn navigation_actions(document: bool) -> Vec<Item> {
+    use store::source::navigation::*;
+    let mut items: Vec<_> = NAVIGATION
+        .iter()
+        .map(|&(key, op)| action_if(document, key, move || go(op)))
+        .collect();
+    items.push(action_if(
+        document,
+        "source.show_api",
+        store::source::reference::open,
+    ));
+    items
+}
 fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     let mut refactorings = vec![
         action_if(
@@ -262,6 +311,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             }
         }),
     ];
+    refactorings.extend(source_actions(
+        false,
+        document && store::source::available(),
+    ));
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }
@@ -276,6 +329,28 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.navigate",
             [
+                action_if(
+                    store::navigation::can_back(),
+                    "navigation.back",
+                    store::navigation::back,
+                ),
+                action_if(
+                    store::navigation::can_forward(),
+                    "navigation.forward",
+                    store::navigation::forward,
+                ),
+                action_if(document, "navigation.goto", crate::editor::navigation::open),
+                action_if(
+                    document,
+                    "navigation.mark",
+                    store::navigation::toggle_bookmark,
+                ),
+                action_if(
+                    store::navigation::has_marks(),
+                    "navigation.next",
+                    store::navigation::next_bookmark,
+                ),
+                menu("source.hierarchy", navigation_actions(document)),
                 action("workbench.everywhere", plugins::open_everywhere),
                 action("workbench.commands", plugins::open_palette),
                 action_if(
@@ -298,6 +373,24 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
+                menu(
+                    "inspection.linter",
+                    [
+                        action("inspection.full", store::inspection::linter::full),
+                        action_if(
+                            store::inspection::linter::git_available(),
+                            "inspection.incremental",
+                            store::inspection::linter::incremental,
+                        ),
+                        action("inspection.generate", store::inspection::linter::generate),
+                        Item::separator(),
+                        action("inspection.import", store::inspection::linter::import),
+                    ],
+                ),
+                menu(
+                    "source.generate",
+                    source_actions(true, document && store::source::available()),
+                ),
                 action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
@@ -431,7 +524,13 @@ pub(crate) fn install() {
         (
             // NSH applies a locale change after the settings event. Track
             // the language used by t! so menu titles update in that frame.
-            (nsh_core::element::locale(), crate::workbench::settings()),
+            (
+                nsh_core::element::locale(),
+                crate::workbench::settings(),
+                store::navigation::can_back(),
+                store::navigation::can_forward(),
+                store::navigation::has_marks(),
+            ),
             workspace,
             workspace && store::active_file_index().is_some(),
             (
@@ -448,13 +547,20 @@ pub(crate) fn install() {
             store::split_mode().is_some(),
             (store::selected_module_label(), profiles::sign_action()),
             store::native::projects(),
-            workspace && store::refactor::available(),
+            (
+                workspace && store::refactor::available(),
+                workspace && store::source::available(),
+                workspace && store::source::can_undo(),
+            ),
             workspace && plugins::vcs::commit_available(),
             store::other_recent_projects(),
             crate::modals::is_open(),
         )
     });
     effect(move || {
+        if !crate::projects::active() {
+            return;
+        }
         let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
@@ -466,7 +572,7 @@ pub(crate) fn install() {
             ];
             if workspace {
                 bar.extend(
-                    workspace_menus(document, busy.0.is_some(), refactor)
+                    workspace_menus(document, busy.0.is_some(), refactor.0)
                         .map(|item| item.disabled(blocked)),
                 );
             }
@@ -479,6 +585,9 @@ pub(crate) fn install() {
             ];
             if workspace {
                 tools.extend([
+                    action("migration.title", store::migration::open),
+                    action("source.docs", store::source::reference::open_export),
+                    action("source.api", store::source::reference::open),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
@@ -498,7 +607,7 @@ pub(crate) fn install() {
                     "menu.help",
                     [
                         action("welcome.learn", crate::welcome::show_learn),
-                        action("welcome.diagnose", crate::welcome::show_diagnostics),
+                        action("health.title", crate::welcome::show_diagnostics),
                     ],
                 )
                 .disabled(blocked),

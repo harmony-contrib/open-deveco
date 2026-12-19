@@ -131,6 +131,15 @@ impl BuildService for BuildRunner {
         parser::history(root)
     }
 
+    fn release(
+        &self,
+        root: &Path,
+        tools: &ToolchainSettings,
+        plans: &[open_deveco_core::ReleasePlan],
+    ) -> CoreResult<Vec<open_deveco_core::ReleaseArchive>> {
+        self.publish_local(root, tools, plans)
+    }
+
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         Some(self)
     }

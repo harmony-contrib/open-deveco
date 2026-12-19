@@ -181,6 +181,11 @@ pub(super) fn deploy(debug: bool) {
         None
     };
     if let Some(key) = error {
+        notices::post(
+            notices::Level::Warning,
+            nsh_core::t!(key),
+            Some(notices::Action::Toolchain),
+        );
         state().update(|s| {
             s.status_message = StatusText::Key(key);
             push_log(s, nsh_core::t!(key));
@@ -194,6 +199,11 @@ pub(super) fn deploy(debug: bool) {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
             Err(error) => {
+                notices::post(
+                    notices::Level::Error,
+                    error.clone(),
+                    Some(notices::Action::Output),
+                );
                 state().update(|s| {
                     s.status_message = StatusText::DebugNotice(error.clone().into());
                     push_log(s, error);
@@ -260,6 +270,8 @@ pub(super) fn deploy(debug: bool) {
                 }
             }
             for (index, request) in requests.into_iter().enumerate() {
+                cancel.check()?;
+                services.project.validate_syscap(&request, cancel.flag())?;
                 cancel.check()?;
                 let result = if index == 0 && reloadable {
                     services.build.run_reloadable(&request)?
@@ -572,7 +584,8 @@ fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + '
     let Some(sid) = live_session_id() else {
         return;
     };
-    let jobs = global::<std::rc::Rc<std::cell::RefCell<Queue>>>().with_untracked(Clone::clone);
+    let jobs = crate::projects::local::<std::rc::Rc<std::cell::RefCell<Queue>>>()
+        .with_untracked(Clone::clone);
     let running = jobs.borrow().running;
     {
         let mut q = jobs.borrow_mut();

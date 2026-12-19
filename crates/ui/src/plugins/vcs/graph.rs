@@ -55,17 +55,17 @@ impl Log {
 struct Filter(String, bool, bool);
 
 pub(super) fn reset() {
-    global::<Log>().update(|s| {
+    crate::projects::local::<Log>().update(|s| {
         *s = Log {
             serial: s.serial + 1,
             request: s.request + 1,
             ..Log::default()
         }
     });
-    global::<Filter>().set(Filter::default());
+    crate::projects::local::<Filter>().set(Filter::default());
     filters::close();
-    global::<references::Folders>().set(Default::default());
-    global::<references::Search>().set(Default::default());
+    crate::projects::local::<references::Folders>().set(Default::default());
+    crate::projects::local::<references::Search>().set(Default::default());
 }
 
 pub(crate) fn visible() -> bool {
@@ -85,11 +85,11 @@ pub(crate) fn open(path: Option<String>) {
     if store::git::selected().is_none() {
         return;
     }
-    let state = global::<Log>();
+    let state = crate::projects::local::<Log>();
     let old = state.get_untracked();
     if old.root != store::git::root() {
-        global::<references::Folders>().set(Default::default());
-        global::<references::Search>().set(Default::default());
+        crate::projects::local::<references::Folders>().set(Default::default());
+        crate::projects::local::<references::Search>().set(Default::default());
     }
     state.set(Log {
         root: store::git::root(),
@@ -107,21 +107,21 @@ pub(crate) fn open(path: Option<String>) {
         path,
         ..Default::default()
     });
-    global::<Filter>().set(Filter::default());
+    crate::projects::local::<Filter>().set(Filter::default());
     filters::close();
     load(false);
 }
 
 pub(crate) fn refresh_if_open() {
     if visible() && store::git::selected().is_some() {
-        if global::<Log>().with_untracked(|s| s.root != store::git::root()) {
+        if crate::projects::local::<Log>().with_untracked(|s| s.root != store::git::root()) {
             open(None);
         } else {
             let refs = store::git::references();
-            if global::<Log>()
+            if crate::projects::local::<Log>()
                 .with_untracked(|s| s.branch.as_ref().is_some_and(|r| !refs.contains(r)))
             {
-                global::<Log>().update(|s| s.filter_by(None));
+                crate::projects::local::<Log>().update(|s| s.filter_by(None));
             }
             load(false);
         }
@@ -155,7 +155,7 @@ fn read(root: PathBuf, op: Operation, complete: impl FnOnce(Result<Response, Str
 }
 
 fn load(append: bool) {
-    let signal = global::<Log>();
+    let signal = crate::projects::local::<Log>();
     let state = signal.get_untracked();
     let serial = state.serial + 1;
     signal.update(|s| {
@@ -195,7 +195,7 @@ fn load(append: bool) {
 }
 
 fn select(root: PathBuf, id: String) {
-    let signal = global::<Log>();
+    let signal = crate::projects::local::<Log>();
     let state = signal.get_untracked();
     let request = state.request + 1;
     let same = state.selected_root == root;
@@ -318,8 +318,8 @@ impl Lanes {
 }
 
 fn commits() -> AnyElement {
-    let state = global::<Log>().get();
-    let Filter(search, regex, case) = global::<Filter>().get();
+    let state = crate::projects::local::<Log>().get();
+    let Filter(search, regex, case) = crate::projects::local::<Filter>().get();
     let search = search.trim();
     let pattern = if regex {
         search.to_owned()
@@ -468,7 +468,7 @@ fn commits() -> AnyElement {
 }
 
 fn files() -> AnyElement {
-    let s = global::<Log>().get();
+    let s = crate::projects::local::<Log>().get();
     let Some(id) = s.selected else {
         return view().into_element();
     };
@@ -508,11 +508,14 @@ fn files() -> AnyElement {
                 tr("vcs.compare_base"),
                 move || current,
                 move || {
-                    global::<Log>()
+                    crate::projects::local::<Log>()
                         .update(|s| s.compare = if current { None } else { s.selected.clone() });
-                    if let Some(id) = global::<Log>().with_untracked(|s| s.selected.clone()) {
+                    if let Some(id) =
+                        crate::projects::local::<Log>().with_untracked(|s| s.selected.clone())
+                    {
                         select(
-                            global::<Log>().with_untracked(|s| s.selected_root.clone()),
+                            crate::projects::local::<Log>()
+                                .with_untracked(|s| s.selected_root.clone()),
                             id,
                         );
                     }
@@ -625,7 +628,7 @@ pub(crate) fn panel() -> AnyElement {
 }
 
 fn workbench() -> AnyElement {
-    let filter = global::<Filter>();
+    let filter = crate::projects::local::<Filter>();
     let creating = signal(false);
     let bar = crate::panels::tool_header()
         .child(crate::panels::panel_title(store::BottomTab::Git).pr_2())
@@ -687,9 +690,9 @@ fn workbench() -> AnyElement {
             "vcs.push",
             Operation::Push,
         ))
-        .child(icon_button(
+        .child(crate::controls::command_button(
             Lucide::RefreshCw,
-            tr("explorer.refresh"),
+            "explorer.refresh",
             || false,
             || {
                 store::git::rescan();
