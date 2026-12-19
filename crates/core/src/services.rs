@@ -26,6 +26,14 @@ pub trait LspService: Send + Sync {
     /// Warm enabled native servers for detected project manifests. After a
     /// CMake/Hvigor build, reload the compilation database and live buffers.
     fn prepare_native(&self, _root: &Path, _languages: &[LanguageId], _reload_cpp: bool) {}
+    /// Compile an IDL or Taihe source using the selected SDK and return generated files.
+    fn generate_interfaces(
+        &self,
+        _file: &Path,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("IDL/Taihe"))
+    }
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()>;
     fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
         self.open_document(path, language, content)
@@ -1325,6 +1333,16 @@ pub trait LanguageToolchainService: Send + Sync {
     }
     fn detect_bindings(&self, _root: &Path) -> CoreResult<Vec<PathBuf>> {
         Ok(Vec::new())
+    }
+    /// Return the missing counterpart under the caret without writing a file.
+    fn binding_edit(
+        &self,
+        _file: &Path,
+        _text: &str,
+        _cursor: TextPosition,
+        _buffers: &std::collections::BTreeMap<PathBuf, String>,
+    ) -> CoreResult<Option<crate::BindingEdit>> {
+        Ok(None)
     }
     fn generate_bindings(
         &self,

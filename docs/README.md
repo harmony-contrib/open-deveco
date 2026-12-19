@@ -48,9 +48,10 @@
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 工程检查、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
 | [module-toolchain.md](./module-toolchain.md) | `open-deveco-toolchain` | 公共进程执行、取消、诊断定位和文件发现 | 已集成 |
-| [module-cj.md](./module-cj.md) | `open-deveco-cj` | cjpm 构建、测试、清理、互操作识别与 cjfmt | 已集成 |
+| [module-interop.md](./module-interop.md) | `open-deveco-interop` | NAPI、Rust 和仓颉导出符号与声明位置 | 已集成 |
+| [module-cj.md](./module-cj.md) | `open-deveco-cj` | cjpm 构建、测试、清理、互操作包同步与 cjfmt | 已集成 |
 | [module-rs.md](./module-rs.md) | `open-deveco-rs` | ohpm-rs 原生构建、NAPI 产物与 rustfmt | 已集成 |
-| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 构建、编译数据库与 clang-format | 已集成 |
+| [module-cpp.md](./module-cpp.md) | `open-deveco-cpp` | CMake 多架构构建、NAPI 绑定、CTest 与 clang-format | 已集成 |
 | [module-dap.md](./module-dap.md) | `open-deveco-dap` | 标准 DAP（`arkts-dap` / `lldb-dap`）与内置 ArkJS CDP WebSocket 调试会话引擎 | 核心可用 |
 | [module-preview.md](./module-preview.md) | `open-deveco-preview` | SDK 实时帧、交互、设备切换、保存重载与结构化预览 | 可用 |
 | [module-profiler.md](./module-profiler.md) | `open-deveco-profiler` | ArkTS 与原生 CPU 采样、内存与堆快照对比、HiTrace 帧与启动分析、网络速率及 FaultLog 摘要 | 可用 |

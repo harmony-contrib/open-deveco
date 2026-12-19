@@ -326,7 +326,11 @@ pub fn editor_pane() -> impl IntoElement {
                                         )
                                         .otherwise(|| {
                                             plugins::editor_workspace(super::manifest::workspace(
-                                                primary_editor_view(),
+                                                each(
+                                                    store::primary_document,
+                                                    Clone::clone,
+                                                    |_, _| primary_editor_view(),
+                                                ),
                                             ))
                                         }),
                                     ),
@@ -480,6 +484,32 @@ fn primary_editor_view() -> impl IntoElement {
     let source = computed(store::active_content);
     let focused = super::find::source_focus();
     reveal_on_keyboard(EditorTarget::Primary, focused);
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for (key, redo) in [("mod+z", false), ("mod+shift+z", true), ("mod+y", true)] {
+            if store::binding_history_available(redo) {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        over_focused: nsh_core::keymap::OverFocused::Always,
+                        ..Default::default()
+                    },
+                    move |_| {
+                        if !crate::modals::is_open() {
+                            if redo {
+                                store::redo_plugin_workspace_edit();
+                            } else {
+                                store::undo_plugin_workspace_edit();
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    });
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -541,6 +571,7 @@ fn primary_editor_view() -> impl IntoElement {
         )
         .child(
             editor()
+                .auto_focus(store::focus_binding())
                 .test_id("workspace-editor")
                 .font_family(|| {
                     store::editor_pref(|p| {

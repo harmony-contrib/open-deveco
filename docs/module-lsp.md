@@ -226,3 +226,12 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 - 设备集合取自模块清单或 `syscap.json`。检查每个有本地定义的设备及自定义能力增删项，报告缺少所需能力的设备。未知设备缺少比较依据时不推断缺失。
 - 使用 **Alt+Enter** 为可独立包裹的表达式添加匹配的 `canIUse` 分支，或按声明中的建议替换同一接收者上的名称。需要更换对象或调用方式时保留迁移提示。保护条件不会消除权限要求或让编译 SDK 支持未来的 API。
 - 原生检查解析包含的 SDK 头文件和直接调用，并读取 NDK 的库与头文件能力映射。安装对应的两个版本时可比较能力变化。宏展开、间接调用和复杂重导出仍需人工核对。
+
+## 原生导航与接口编译
+
+[原生互操作符号](module-interop.md)支持从 ArkTS 跳转至对应实现，以及从实现反查用法。
+
+保存 `.idl` 或 `.taihe` 后，右键单击项目树中的文件或在命令面板选择“生成接口代码”。SDK 可指向包含 `default/openharmony` 的根目录或 OpenHarmony 目录。输出位于源文件旁的 `build/generated/<文件名>/`，重新生成会替换该目录，请将自行编写的实现放在其他位置。编译失败时保留上次成功结果，定位信息进入问题面板。
+
+- IDL 通过 `toolchains/idl` 分别生成 TypeScript 接口和 C++ Stub、Proxy。
+- Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 为独立函数生成 ArkTS 声明，支持基础数值、布尔、字符串、数组和可选类型。自定义类型、注解和类接口需要对应 SDK 的完整语言后端。

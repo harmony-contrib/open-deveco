@@ -309,3 +309,12 @@ pub struct ApiMigrationReport {
     pub files: usize,
     pub findings: Vec<SysCapDiagnostic>,
 }
+
+/// A reversible, single-buffer native binding suggestion. Positions use UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingEdit {
+    pub file: PathBuf,
+    pub before: String,
+    pub after: String,
+    pub cursor: TextPosition,
+}

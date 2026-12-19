@@ -24,6 +24,14 @@ impl LspService for LspManager {
         self.configure_backends(Some(workspace_root), toolchain);
     }
 
+    fn generate_interfaces(
+        &self,
+        file: &Path,
+        job: &mut open_deveco_core::LanguageBuildRequest<'_>,
+    ) -> CoreResult<open_deveco_core::LanguageBuildReport> {
+        crate::interfaces::generate(file, job)
+    }
+
     fn prepare_native(&self, root: &Path, languages: &[LanguageId], reload_cpp: bool) {
         self.prepare_backends(root, languages, reload_cpp);
     }
@@ -281,6 +289,13 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Option<LocationLink>> {
+        if let Some(target) = self
+            .native_links(path, content, pos, None)
+            .into_iter()
+            .next()
+        {
+            return Ok(Some(target));
+        }
         let route = self.dispatch(path, content);
         let result = route.first(
             Method::Definition,
@@ -307,7 +322,8 @@ impl LspService for LspManager {
         include_declaration: bool,
     ) -> CoreResult<Vec<LocationLink>> {
         let route = self.dispatch(path, content);
-        route.merge(
+        let mut links = self.native_links(path, content, pos, Some(include_declaration));
+        let local = route.merge(
             Method::References,
             |_, c| c.references(path, pos, include_declaration),
             |d| d.references(pos, include_declaration),
@@ -333,7 +349,16 @@ impl LspService for LspManager {
                     v.range.end.column,
                 )
             },
-        )
+        )?;
+        for item in local {
+            if !links
+                .iter()
+                .any(|l| l.file == item.file && l.range.start == item.range.start)
+            {
+                links.push(item)
+            }
+        }
+        Ok(links)
     }
 
     fn rename(

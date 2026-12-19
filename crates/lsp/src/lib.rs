@@ -10,6 +10,8 @@ pub mod oxc_engine;
 
 mod dispatch;
 mod inspection;
+mod interfaces;
+mod interop;
 mod manager;
 mod migration;
 mod oxk;

@@ -62,8 +62,8 @@ mod inspection;
 pub use inspection::*;
 #[cfg(feature = "ide")]
 pub use model::{
-    AbilityKind, ApiMigrationReport, ApiMigrationRequest, BuildArtifact, BuildMode, BuildReport,
-    BuildRequest, BuildTarget, BuildTask, CertificateInfo, CodeAction, CompletionItem,
+    AbilityKind, ApiMigrationReport, ApiMigrationRequest, BindingEdit, BuildArtifact, BuildMode,
+    BuildReport, BuildRequest, BuildTarget, BuildTask, CertificateInfo, CodeAction, CompletionItem,
     CompletionKind, DebugBackendKind, DebugScope, DebugSessionConfig, DebugSessionHandle,
     DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable,
     DebuggerType, Deployment, DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput,

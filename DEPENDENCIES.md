@@ -125,7 +125,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **SDK 下载与版本管理** | 自研 Rust `sdk_manager`（`ureq` 3 + `sha2` + `zip` + `tar` + `flate2`）参考 `ohosvscode/sdk-downloader` | 自研 / `ohosvscode` | 本地多 API 版本/组件扫描、华为云镜像版本目录与 `.sha256` 探测（兼容自定义 JSON 清单）、Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 整包与嵌套组件防路径穿越安全解压、卸载与工具链回填 | **已集成**（`crates/project/src/sdk_manager.rs` + `crates/ui` SDK Manager 页签）；HarmonyOS NEXT 闭源 SDK 仅支持指向本机已有 DevEco Studio SDK 目录 |
 | **构建任务编排** | @ohos-rs/arkdown | richerfu/arkdown | 通过 CLI 独立进程执行 check、build 和 clean | 已集成 |
-| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
+| **原生互操作** | [open-deveco-interop](docs/module-interop.md)、regex 1、tempfile 3 | 工作区 / crates.io | 复用现有依赖解析导出符号和暂存生成结果。IDL 和 Taihe 通过外部 SDK 进程执行 | 已集成 |
+| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 与 CMake 适配器将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Arkdown 内部自动调用） | SDK 自带二进制 |
 | **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Arkdown 内部调用） | SDK 自带二进制 |
 | **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，`hapsigner` crate 已集成） | `harmony-contrib` | 使用 `.p12` / `.jks` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.app` 执行 V2/V3 签名与 `fs-verity` 代码签名，生成本地调试证书和签名 Profile，通过 `ExternalSigner` 调度远端签名 | **已集成至 `crates/build`**（零 JRE 依赖） |

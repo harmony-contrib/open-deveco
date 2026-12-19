@@ -102,6 +102,9 @@ pub(crate) fn progress_label() -> SharedString {
             Some(Activity::Run) => "status.run_progress",
             Some(Activity::Debug) => "status.debug_progress",
             Some(Activity::Build(BuildTask::HotReload)) => "run_config.hot_reload",
+            Some(Activity::Native(LanguageBuildAction::GenerateBindings)) => {
+                "menu.generate_bindings"
+            }
             Some(Activity::Native(LanguageBuildAction::Test)) => "menu.native_test",
             Some(
                 Activity::Build(BuildTask::Clean) | Activity::Native(LanguageBuildAction::Clean),

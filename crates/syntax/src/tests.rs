@@ -29,6 +29,11 @@ fn every_bundled_parser_loads_without_a_language_server() {
         ("main.c", "int main() { return 0; }"),
         ("main.cpp", "class Test {};"),
         (
+            "IExample.idl",
+            "interface OHOS.IExample { int Run([in] int value); }",
+        ),
+        ("math.taihe", "function sum(x: i32): i32;"),
+        (
             "hello.cj",
             "@Interop[ArkTS] public func greet(): String { return \"世界\" }",
         ),
