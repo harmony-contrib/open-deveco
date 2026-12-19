@@ -39,7 +39,7 @@
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
 | [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
-| [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
+| [module-build.md](./module-build.md) | `open-deveco-build` | 构建执行、诊断与耗时分析、包体检查、产物检索及纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 无线连接、文件与应用管理、截屏与投屏控制、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局与截屏快照抓取、bounds 解析与 Hit-Test、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |

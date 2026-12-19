@@ -37,7 +37,8 @@
 
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
-| **`zip`** | zip-rs (MIT) | 读取 HQF 目录并检查 ArkTS 字节码 | 复用 hapsigner 依赖版本，关闭默认功能 |
+| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体 | 复用 hapsigner 依赖版本，按需启用 deflate-flate2 |
+| **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |

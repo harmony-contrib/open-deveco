@@ -44,7 +44,7 @@ fn open_search(replace: bool) {
 pub fn workspace_shell() -> impl IntoElement {
     store::git::watch();
     crate::plugins::bind_shortcuts();
-    let shift = signal(crate::workbench::DoubleShift::default());
+    let shift = global::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
@@ -263,6 +263,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("run_config.rebuild"), store::rebuild)
                     .disabled(store::build_busy)
                     .into_element(),
+                menu_divider().into_element(),
+                menu_action(tr("analysis.build"), store::analysis::show).into_element(),
+                menu_action(tr("analysis.package"), store::analysis::choose_package).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("run_config.debug"), || {
                     profiles::set_mode(BuildMode::Debug)

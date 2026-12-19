@@ -448,6 +448,9 @@ pub fn poll_runtime_streams() {
             }
             match outcome.report {
                 Ok(rep) => {
+                    if !matches!(outcome.kind, BuildJobKind::Sync) {
+                        s.analysis.record(&rep);
+                    }
                     s.diagnostics = rep.diagnostics;
                     match outcome.kind {
                         BuildJobKind::Sync => {

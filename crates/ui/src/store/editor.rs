@@ -328,6 +328,17 @@ pub fn select_file(index: usize) {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
+            if analysis::is_package(&entry.full_path) {
+                if !s.open_tabs.contains(&index) {
+                    s.open_tabs.push(index);
+                }
+                s.active_file_index = Some(index);
+                s.outline.clear();
+                s.folding_ranges.clear();
+                s.pending_jump = None;
+                super::project::reveal_active_ancestors(s);
+                return;
+            }
             if entry.content.is_none()
                 || (!s.open_tabs.contains(&index)
                     && !entry.dirty
@@ -555,6 +566,13 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
 }
 
 pub fn split_tab(index: usize, dir: SplitDirection) {
+    if state().with_untracked(|s| {
+        s.files
+            .get(index)
+            .is_some_and(|f| analysis::is_package(&f.full_path))
+    }) {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let (display_name, rel_path) = {
@@ -790,7 +808,7 @@ pub fn update_active_content(next: SharedString) {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
-            if file.content.as_ref() == Some(&next) {
+            if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
                 return;
             }
             file.content = Some(next.clone());
@@ -846,6 +864,12 @@ pub fn save_active_file() {
         let Some(idx) = s.active_file_index else {
             return;
         };
+        if s.files
+            .get(idx)
+            .is_none_or(|file| analysis::is_package(&file.full_path))
+        {
+            return;
+        }
         let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -1021,7 +1045,9 @@ pub fn open_tab_by_path(full_path: &Path) {
                     == canon
         })
     });
-    if let Some(idx) = idx_opt {
+    if analysis::is_package(full_path) {
+        analysis::open_package(full_path.to_path_buf());
+    } else if let Some(idx) = idx_opt {
         select_file(idx);
     } else {
         open_diagnostic_location(full_path.to_path_buf(), 1, 1);
