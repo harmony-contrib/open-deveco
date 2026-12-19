@@ -141,6 +141,7 @@ fn insert_profile(project: &ProjectInfo, profiles: &mut RunConfigurations, name:
 fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
     let services = app_services();
     let primary = result.project.root == current_project_root();
+    let previous = configurations::active_product();
     let mut save = None;
     state().update(|s| {
         if primary {
@@ -176,6 +177,7 @@ fn integrate(result: ScaffoldResult, new_module: Option<&str>) {
             }
         }
     });
+    super::migration::product_changed(&previous);
     project::refresh_workspace_tree_inner("[project] Created project sources");
     if primary && new_module.is_some() {
         refresh_ohpm_modules();

@@ -86,6 +86,7 @@ impl LspManager {
                 ));
                 continue;
             }
+            diagnostics.extend(self.compatibility(path, &text, None).0);
             if self.dispatch(path, &text).script() {
                 diagnostics.extend(inspect(path, kind, &text, &policy, true).diagnostics);
             }

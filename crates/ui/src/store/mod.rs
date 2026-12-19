@@ -33,6 +33,7 @@ pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
+pub(crate) mod migration;
 pub(crate) mod native;
 pub(crate) mod navigation;
 pub(crate) mod notices;
@@ -145,11 +146,12 @@ pub enum BottomTab {
     References,
     Git,
     Reports,
+    ApiChange,
     Tests,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
@@ -161,6 +163,7 @@ impl BottomTab {
         Self::References,
         Self::Git,
         Self::Reports,
+        Self::ApiChange,
     ];
 
     pub fn i18n_key(self) -> &'static str {
@@ -174,6 +177,7 @@ impl BottomTab {
             Self::Terminal => "tabs.terminal",
             Self::References => "tabs.references",
             Self::Git => "vcs.git",
+            Self::ApiChange => "migration.title",
             Self::Reports => "plugin_tools.results",
             Self::Tests => "testing.title",
         }

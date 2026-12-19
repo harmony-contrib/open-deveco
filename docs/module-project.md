@@ -172,3 +172,9 @@
 [混淆配置](../crates/project/src/scanner/obfuscation.rs)按模块读取 `build-profile.json5` 的 Release 变体，缺省时读取公共 `buildOption.arkOptions.obfuscation.ruleOptions`。保存只更新 `buildOptionSet` 中名为 `release` 的规则开关和文件列表，以及当前选中的规则文件。未指定规则路径时默认使用 `./obfuscation-rules.txt`。
 
 编辑器保留多个自定义规则文件，允许引用工程内的共享文本文件。保存使用清单和规则的版本摘要校验并记录本地历史。发布计划根据产品筛选模块目标，逐个校验规则，拒绝关闭混淆的指令或含糊的目标映射。
+
+## 系统能力预检
+
+桌面端构建、运行、调试和生成热补丁前通过 `ProjectService::validate_syscap` 检查目标模块根目录及 `src/main` 中的 `syscap.json`、`rpcid.json` 和 `rpcid.sc`。清理任务跳过预检。产品可覆盖应用级编译与兼容版本。批量发布时，先按各产品的实际模块路径和目标逐项预检，全部通过后才开始构建。
+
+工程服务检查系统能力配置，将生产环境的能力增删项和 API 等级转换为 RPCID 输入。配置的本地 SDK 提供 `syscap_tool` 时，在临时目录中执行编码和解码，已有二进制仅做解码。工具错误、超时和取消会中止当前流程。未安装该工具时只进行本地配置检查，最终产物仍由构建工具生成。

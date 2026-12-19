@@ -34,6 +34,20 @@ pub trait LspService: Send + Sync {
         Ok(())
     }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
+    /// Set the product for API compatibility checks in the configured workspace.
+    fn set_workspace_product(&self, _workspace_root: &Path, _product: &str) {}
+    /// Selectable API levels and display names from installed SDK metadata.
+    fn api_versions(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    /// Compare the selected modules across SDK levels, preserving source locations.
+    fn api_migration(
+        &self,
+        _request: &crate::ApiMigrationRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::ApiMigrationReport> {
+        Err(crate::CoreError::NotImplemented("API Change Assistant"))
+    }
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
     /// Inspect scripts under this root, including open editor snapshots.
     fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
@@ -155,6 +169,14 @@ pub trait LspService: Send + Sync {
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Validate module SysCap/RPCID inputs before launching a build.
+    fn validate_syscap(
+        &self,
+        _request: &BuildRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
     /// Hosts without reliable native folder selection can provide a default project directory.
     fn project_directory(&self) -> Option<&Path> {

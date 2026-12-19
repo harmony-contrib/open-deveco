@@ -40,6 +40,8 @@ struct BuildProfileJson5 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BuildProfileApp {
+    compile_sdk_version: Option<Value>,
+    compatible_sdk_version: Option<Value>,
     products: Option<Vec<BuildProfileProduct>>,
     build_mode_set: Option<Vec<BuildProfileTarget>>,
 }
@@ -180,10 +182,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
                 compile_sdk_version: product
                     .compile_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compile_sdk_version.as_ref())
                     .and_then(json_value_as_string),
                 compatible_sdk_version: product
                     .compatible_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compatible_sdk_version.as_ref())
                     .and_then(json_value_as_string),
             });
         }
@@ -191,6 +195,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if products.is_empty() {
         products.push(ProductInfo {
             name: "default".into(),
+            compile_sdk_version: app
+                .and_then(|a| a.compile_sdk_version.as_ref())
+                .and_then(json_value_as_string),
+            compatible_sdk_version: app
+                .and_then(|a| a.compatible_sdk_version.as_ref())
+                .and_then(json_value_as_string),
             ..Default::default()
         });
     }

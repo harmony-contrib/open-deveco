@@ -350,6 +350,7 @@ fn persist_toolchain(close: bool) {
     let prefs = draft_pref(Clone::clone);
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
+    let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
     let persist = || -> open_deveco_core::CoreResult<()> {
         if prefs != preferences() {
             services.project.save_preferences(&prefs)?;
@@ -408,6 +409,9 @@ fn persist_toolchain(close: bool) {
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
             sync_settings();
+            if sdk_changed {
+                super::migration::inputs_changed();
+            }
             if tools_changed {
                 native::prepare(false);
                 refresh_devices();
@@ -427,6 +431,16 @@ fn persist_toolchain(close: bool) {
 }
 
 pub(crate) fn sync_settings() {
+    sync_windows(false);
+}
+
+// SDK Manager may have installed new content under an unchanged root.
+pub(super) fn sync_sdk() {
+    super::migration::inputs_changed();
+    sync_windows(true);
+}
+
+fn sync_windows(reload_sdk: bool) {
     let (lang, level, prefs, tools) = state().with_untracked(|s| {
         (
             s.ui_language,
@@ -436,7 +450,8 @@ pub(crate) fn sync_settings() {
         )
     });
     crate::projects::other_windows(|| {
-        let changed = state().with_untracked(|s| s.toolchain != tools);
+        let (changed, sdk_changed) = state()
+            .with_untracked(|s| (s.toolchain != tools, s.toolchain.sdk_path != tools.sdk_path));
         state().update(|s| {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
@@ -449,12 +464,15 @@ pub(crate) fn sync_settings() {
             s.log_level = level;
             s.toolchain = tools.clone();
         });
-        if changed {
+        if changed || reload_sdk {
             let services = app_services();
             services.device.configure_toolchain(&tools);
             services
                 .lsp
                 .configure_workspace(&super::current_project_root(), &tools);
+        }
+        if sdk_changed || reload_sdk {
+            super::migration::inputs_changed();
         }
     })
 }

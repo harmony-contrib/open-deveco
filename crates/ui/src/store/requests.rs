@@ -24,6 +24,9 @@ pub(super) enum Query {
     GitSplit,
     Lint,
     Inspection,
+    Migration,
+    MigrationVersions,
+    MigrationProfile,
     FixDocument,
     Format,
     Completion,
@@ -58,6 +61,9 @@ impl Query {
 #[derive(Clone, Default)]
 pub(super) struct Ticket(Arc<AtomicBool>);
 impl Ticket {
+    pub(super) fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
     pub(super) fn cancelled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }

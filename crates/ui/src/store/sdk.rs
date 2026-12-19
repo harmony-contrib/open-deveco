@@ -396,7 +396,7 @@ pub fn project_missing_sdk_notice(
     )
 }
 
-fn extract_api_number(raw: &str) -> Option<String> {
+pub(super) fn extract_api_number(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.split('(').nth(1) {
         let digits: String = inner.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -446,6 +446,7 @@ pub fn set_active_sdk_version(api_version: String) {
             .into(),
         );
     });
+    super::settings::sync_sdk();
 }
 
 fn api_level(api_version: &str) -> u32 {
@@ -526,6 +527,7 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
         s.toolchain = toolchain.clone();
         s.toolchain_draft = toolchain;
     });
+    super::settings::sync_sdk();
 }
 
 /// 由 UI 定时轮询调用：处理 SDK 后台任务的进度与完成事件。

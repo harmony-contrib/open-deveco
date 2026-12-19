@@ -8100,6 +8100,7 @@ dependencies = [
  "oxc_parser 0.159.0",
  "oxc_semantic 0.159.0",
  "oxc_span 0.159.0",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

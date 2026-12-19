@@ -1060,6 +1060,7 @@ pub fn save_active_file() {
 }
 
 pub(super) fn write_active_file() {
+    let mut profile = false;
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.active_file_index else {
@@ -1097,6 +1098,7 @@ pub(super) fn write_active_file() {
                 if let Some(history) = s.plugin_undo.as_mut() {
                     history.saved(&full_path, &snapshot);
                 }
+                profile = full_path == s.project.root.join("build-profile.json5");
                 log::info!("Saved active file {}", rel_path);
                 crate::plugins::saved(&full_path);
                 let _ = services.project.save_local_history(
@@ -1125,6 +1127,9 @@ pub(super) fn write_active_file() {
     });
     super::testing::saved();
     super::inspection::changed();
+    if profile {
+        super::migration::profile_changed();
+    }
 }
 
 /// Accept only an unambiguous source already indexed by the open project.

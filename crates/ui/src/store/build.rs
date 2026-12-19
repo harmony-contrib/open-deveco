@@ -134,8 +134,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
         BuildTask::Rebuild => "rebuild",
         BuildTask::Clean => "clean",
     };
+    let job = execution::Job::new(Activity::Build(task));
+    let cancel = job.token();
     state().update(|s| {
-        s.job = Some(execution::Job::new(Activity::Build(task)));
+        s.job = Some(job);
         // A rebuild can replace the HAP or the symbol table backing this deployment.
         if task != BuildTask::HotReload {
             s.reload = None;
@@ -170,7 +172,12 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let report = services.build.run_build(&req).map_err(|e| e.to_string());
+        let report = services
+            .project
+            .validate_syscap(&req, cancel.flag())
+            .and_then(|_| cancel.check())
+            .and_then(|_| services.build.run_build(&req))
+            .map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Build,
             report,
@@ -768,6 +775,8 @@ pub(crate) fn apply_changes() {
                     .resolve_pid(&deploy.device_id, &deploy.bundle)?
                     .ok_or_else(|| CoreError::ProcessFailed("No running target".into()))?;
                 cancel.check()?;
+                services.project.validate_syscap(req, cancel.flag())?;
+                cancel.check()?;
                 let patch = services.build.build_patch(req, &deploy.installed)?;
                 if services
                     .device
@@ -814,6 +823,32 @@ pub(crate) fn release_modules() -> Vec<ModuleInfo> {
     state().with(|s| s.project.modules.clone())
 }
 
+// A release may contain several products with distinct API levels and
+// module directories. Check the complete batch before the first build.
+fn validate_release_modules(
+    root: &std::path::Path,
+    tools: &ToolchainSettings,
+    plans: &[ReleasePlan],
+    mut validate: impl FnMut(&BuildRequest) -> CoreResult<()>,
+) -> CoreResult<()> {
+    for plan in plans {
+        for module in &plan.modules {
+            validate(&BuildRequest {
+                workspace_root: root.to_owned(),
+                module_root: Some(module.directory.clone()),
+                module_name: module.name.clone(),
+                product_name: plan.product.clone(),
+                target_name: module.target.clone(),
+                target: Some(BuildTarget::App),
+                build_mode: BuildMode::Release,
+                toolchain: tools.clone(),
+                ..Default::default()
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Share Build output, activity tracking and cancellation with normal tasks.
 pub(crate) fn release_products(
     products: Vec<String>,
@@ -842,6 +877,10 @@ pub(crate) fn release_products(
                     .iter()
                     .map(|p| services.project.release_plan(&root, p))
                     .collect::<CoreResult<Vec<_>>>()?;
+                validate_release_modules(&root, &tools, &plans, |request| {
+                    cancel.check()?;
+                    services.project.validate_syscap(request, cancel.flag())
+                })?;
                 cancel.check()?;
                 services.build.release(&root, &tools, &plans)
             })
@@ -861,4 +900,54 @@ pub(crate) fn release_products(
             done(result);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_preflight_checks_each_product_and_stops_on_invalid_module() {
+        let root = std::path::Path::new("workspace");
+        let tools = ToolchainSettings {
+            sdk_path: Some("sdk".into()),
+            ..Default::default()
+        };
+        let plans = ["default", "watch", "other"].map(|product| ReleasePlan {
+            product: product.into(),
+            modules: ["entry", "shared"]
+                .map(|name| ReleaseModule {
+                    name: name.into(),
+                    directory: root.join("modules").join(name),
+                    target: format!("{name}-{product}"),
+                })
+                .into(),
+        });
+        let mut seen = Vec::new();
+        let result = validate_release_modules(root, &tools, &plans, |req| {
+            assert_eq!(req.workspace_root, root);
+            assert_eq!(req.toolchain, tools);
+            assert_eq!(req.build_mode, BuildMode::Release);
+            assert_eq!(req.target, Some(BuildTarget::App));
+            assert_eq!(
+                req.module_root,
+                Some(root.join("modules").join(&req.module_name))
+            );
+            seen.push(req.target_name.clone());
+            if req.product_name == "watch" && req.module_name == "shared" {
+                return Err(CoreError::InvalidInput("invalid SysCap".into()));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            seen,
+            [
+                "entry-default",
+                "shared-default",
+                "entry-watch",
+                "shared-watch"
+            ]
+        );
+    }
 }

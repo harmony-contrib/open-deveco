@@ -10,6 +10,7 @@ mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod syscap;
 mod toolchain;
 mod watcher;
 
@@ -99,6 +100,14 @@ impl ProjectManager {
 impl ProjectService for ProjectManager {
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
+    }
+
+    fn validate_syscap(
+        &self,
+        request: &open_deveco_core::BuildRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        syscap::preflight(request, cancel)
     }
 
     fn project_directory(&self) -> Option<&Path> {

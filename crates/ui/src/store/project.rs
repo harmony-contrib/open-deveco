@@ -292,6 +292,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    super::migration::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let session = services
@@ -361,6 +362,9 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         Ok(None) => (defaults(), None),
         Err(e) => (defaults(), Some(e)),
     };
+    services
+        .lsp
+        .set_workspace_product(&project.root, &profiles.items[profiles.active].product_name);
 
     let resources = services
         .project
@@ -772,6 +776,7 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    super::migration::reset();
     super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
@@ -927,6 +932,7 @@ pub fn poll_workspace_fs_changes() {
         bump_preview_revision();
     }
     if services.project.take_workspace_changed() {
+        super::migration::profile_changed();
         refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {
@@ -1003,10 +1009,12 @@ pub(crate) fn dirty_structure_files() -> bool {
 
 pub(crate) fn refresh_structure(project: ProjectInfo) {
     let services = app_services();
+    if project.root != current_project_root() {
+        return;
+    }
+    let previous = configurations::active_product();
+    let old = super::migration::active_levels();
     state().update(|s| {
-        if project.root != s.project.root {
-            return;
-        }
         if s.profiles == configurations::defaults(&s.project) {
             s.profiles = configurations::defaults(&project);
         }
@@ -1035,6 +1043,7 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
         }
         refresh_active_lsp_analysis(&services, s);
     });
+    super::migration::structure_saved(&previous, old);
     refresh_ohpm_modules();
 }
 

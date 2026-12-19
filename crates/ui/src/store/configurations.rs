@@ -239,7 +239,9 @@ pub(super) fn persist(profiles: RunConfigurations) -> bool {
         });
         return false;
     }
+    let previous = active_product();
     state().update(|s| s.profiles = profiles);
+    super::migration::product_changed(&previous);
     super::check_current_project_sdk();
     true
 }
