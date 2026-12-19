@@ -35,6 +35,7 @@ use nsh_core::{
 pub use i18n::LanguageOption;
 pub use icons::APP_ICON_SVG;
 pub use services::{WorkspaceShellState, inspect_shell_state, set_app_services};
+pub use store::mcp::set_mcp_factory;
 pub use store::{AppScreen, BottomTab, FileEntry, LeftToolTab, RightPanelTab, WelcomeTab};
 
 /// NSH 原生模块注册入口（供桌面宿主或 `nsh` CLI 打包使用）。
@@ -169,6 +170,7 @@ fn shell() -> impl IntoElement {
             .child(windows::ohpm_window())
             .child(windows::device_window())
             .child(windows::settings_window())
+            .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())
             .child(windows::scaffold::module_window())
             .child(windows::scaffold::source_window())

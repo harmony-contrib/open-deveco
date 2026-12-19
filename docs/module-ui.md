@@ -346,3 +346,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 在已有模块下选择「新建 → Worker」。填写名称后按回车或点击「完成」，向导会同时注册编译路径。扩展 Ability、InsightIntent 和 AppStartup 启动任务需要 Entry 或 Feature 模块。扩展类型可从下拉列表切换，已填写的自定义名称和目录会保留。意图需绑定同一模块中符合执行模式的 Ability，无参数时填写 `[]`。注册配置有未保存编辑时请先保存。
 
 选择「导航 → 下一个 Lite 组件关联文件」可在同一目录中按 HML、CSS、JS、TS 的顺序切换同名文件，跳过缺少的文件。使用「转到定义」可以从 HML 事件或数据绑定跳到脚本声明，也能在 HML 的类名、ID 和 CSS 选择器间双向跳转。
+
+## [MCP 服务端](module-mcp.md)
+
+在设置中搜索「MCP Server」，可按项目启用回环访问、调整开放工具、复制客户端配置和查阅最近调用。取消设置丢弃草稿，应用更改时更新服务。授权窗口关闭或按 Escape 时拒绝请求。

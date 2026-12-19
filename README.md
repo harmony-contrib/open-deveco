@@ -52,6 +52,8 @@
 
 内置 ArkTS、C/C++、Rust 和仓颉语言服务可在插件页分别停用，高亮独立运行。API 1.5 支持给已有语言追加补全、诊断和代码操作，也可用只读语法树实现行内命令。API 1.6 新增节点编辑和跨文件重构、测试覆盖率及 Git 提供方。安装新版 [Demo Tools](examples/plugins/demo-tools/extension.toml) 后可通过「代码 → 插件重构」预览修改。新增权限需要重新授权。详见[能力与限制](docs/phase-7-platform.md)。
 
+可在「设置 → 工具 → MCP 服务器」向本机客户端开放工程工具。服务默认关闭，配置和授权方式见 [MCP Server](docs/module-mcp.md)。
+
 [AI 助手](docs/module-ai.md)默认关闭。可从右侧工具栏配置本机模型或 OpenAI 兼容端点，附加选中代码、解释问题和预览建议修改。
 
 在「文件 → 设置… → 插件」选择本地插件目录。也可从欢迎页点击「插件」，或按 `Mod+,` 打开设置。可先安装无需编译的 [Sea Glass 主题](examples/plugins/sea-glass)，也可以按[插件作者指南](docs/module-plugin-sdk.md)运行 [Demo Tools](examples/plugins/demo-tools)，体验自定义语言、工程索引、跨文件重命名、可编辑视图、测试树、主题、图标和右键操作。各项验收步骤及限制见[本地插件能力验收](docs/phase-7-platform.md#本地插件能力验收)。详见[插件宿主](docs/module-plugin.md)与[扩展协议](docs/module-core.md#4-插件协议)。
@@ -113,7 +115,8 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 21 个独立模块
+└── crates/                       # 按功能域隔离的 23 个独立模块
+    ├── mcp/                      # 工程级 MCP 服务端、工具授权与审计
     ├── ai/                       # 可选的流式 AI 助手与 MCP 工具客户端
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主

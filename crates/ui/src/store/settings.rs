@@ -50,6 +50,9 @@ pub fn set_log_level(level: LogRecordLevel) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
+    Tools,
+    Mcp,
+    Exposed,
     Assistant,
     Appearance,
     Keymap,
@@ -169,8 +172,10 @@ pub(crate) fn preference_error() -> Option<SharedString> {
     state().with(|s| s.preference_error.clone())
 }
 pub(crate) fn settings_changed() -> bool {
-    pending()
-        .with(|p| p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some())
+    mcp::changed()
+        || pending().with(|p| {
+            p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some()
+        })
         || state().with(|s| s.pref_draft != s.preferences || s.toolchain_draft != s.toolchain)
 }
 
@@ -181,6 +186,7 @@ pub fn toolchain_changed() -> bool {
 pub fn close_settings_modal() {
     pending().set(Pending::default());
     state().update(|s| {
+        mcp::discard(s);
         s.show_settings_modal = false;
         s.preference_error = None;
         s.pref_draft = s.preferences.clone();
@@ -381,7 +387,7 @@ fn persist_toolchain(close: bool) {
                 .set_theme(theme.as_deref())
                 .map_err(open_deveco_core::CoreError::InvalidInput)?;
         }
-        Ok(())
+        mcp::apply()
     };
     match persist() {
         Ok(()) => {

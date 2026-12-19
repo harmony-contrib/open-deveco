@@ -246,3 +246,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `ProjectService` 的 `add_worker`、`add_insight_intent` 和 `add_startup_task` 分别接收 `NewWorkerConfig`、`NewInsightIntentConfig` 和 `NewStartupTaskConfig`，返回包含主文件、已变更文件和新工程快照的 `ScaffoldResult`。扩展能力通过 `AbilityKind::Extension(ExtensionAbilityTemplateKind)` 传入 `add_ability`。
 
 `ProjectInfo.arkui_x` 记录可选的桥接目录、配置及 Android、iOS 子目录。普通工程使用 `None`。`LanguageId::Hml` 和 `LanguageId::Css` 供工程扫描、编辑器和语言服务共享。
+
+## [MCP 服务端](module-mcp.md)
+
+`mcp::Service` 负责列出客户端和工具、启动单个工作区的服务。`mcp::Session` 在 IDE 和协议工作线程之间传递快照、一次性审批和调用摘要。服务端凭据不进入共享设置模型。

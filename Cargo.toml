@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/ai",
+    "crates/mcp",
     "crates/ui",
     "crates/lsp",
     "crates/syntax",
@@ -39,6 +40,8 @@ open-deveco-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 open-deveco-plugin = { path = "crates/plugin", version = "0.1.0" }
 open-deveco-core = { path = "crates/core", version = "0.1.0", default-features = false }
 open-deveco-ai = { path = "crates/ai" }
+open-deveco-mcp = { path = "crates/mcp" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 open-deveco-log = { path = "crates/log" }
 open-deveco-ui = { path = "crates/ui", default-features = false }
 open-deveco-lsp = { path = "crates/lsp" }

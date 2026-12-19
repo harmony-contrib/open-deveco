@@ -894,8 +894,32 @@ pub(crate) fn labeled_checkbox(
     checked: impl Fn() -> bool + Clone + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
+    state_checkbox(
+        label,
+        move || {
+            if checked() {
+                nsh_core::Checked::True
+            } else {
+                nsh_core::Checked::False
+            }
+        },
+        || false,
+        set,
+    )
+}
+
+pub(crate) fn state_checkbox(
+    label: impl Fn() -> SharedString + Clone + 'static,
+    checked: impl Fn() -> nsh_core::Checked + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    use nsh_core::Checked;
+    let status = computed(checked);
     nsh_base::checkbox()
-        .checked(checked.clone())
+        .checked(move || status.get() == Checked::True)
+        .indeterminate(move || status.get() == Checked::Mixed)
+        .disabled(disabled)
         .accessibility_label(label.clone())
         .on_change(move |value: &bool| set(*value))
         .flex_row()
@@ -908,10 +932,26 @@ pub(crate) fn labeled_checkbox(
                 .items_center()
                 .justify_center()
         })
-        .indicator_class("border-input checked:bg-primary checked:border-primary")
-        .indicator(when(checked, || {
-            lucide_icon(Lucide::Check, 13., || color(theme().primary_foreground))
-        }))
+        .indicator_class(concat!(
+            "border-input checked:bg-primary checked:border-primary ",
+            "indeterminate:bg-primary indeterminate:border-primary"
+        ))
+        .indicator(when(
+            move || status.get() != Checked::False,
+            move || {
+                lucide_icon(
+                    move || {
+                        if status.get() == Checked::Mixed {
+                            Lucide::Minus
+                        } else {
+                            Lucide::Check
+                        }
+                    },
+                    13.,
+                    || color(theme().primary_foreground),
+                )
+            },
+        ))
         .child(
             text(label)
                 .text_size(px(13.))

@@ -1,6 +1,6 @@
 # Open-DevEco 开发计划与路线图（Development Plan）
 
-> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 21 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
+> 本文档基于已敲定的 **NSH（`nsh-core` + `nsh-base`）+ `nsh-platform-gpui`（GPUI 统一桌面渲染后端）** 界面框架与 [AGENTS.md](./AGENTS.md) 的多模块严格隔离架构（当前 Workspace 含 23 个产品 Crate 和 1 个插件示例）制定，指导推进至完整对标 DevEco Studio 的开源鸿蒙 IDE。
 
 ---
 
@@ -88,7 +88,7 @@
 | 调试与测试 | [调试器](docs/module-dap.md)支持 ArkTS 会话 [#6](https://github.com/harmony-contrib/open-deveco/issues/6) 和 Native 附加调试 [#16](https://github.com/harmony-contrib/open-deveco/issues/16)。[Hypium](docs/module-test.md)支持用例树、执行、失败重跑与覆盖率 [#8](https://github.com/harmony-contrib/open-deveco/issues/8)，以及统一调用栈、内存调试与设备测试扩展 [#80](https://github.com/harmony-contrib/open-deveco/issues/80) | 执行控制及预览器调试 [#92](https://github.com/harmony-contrib/open-deveco/issues/92) |
 | 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19)，AppAnalyzer 本地应用体检和 RenderService 绘制区域分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) | GPU 硬件计数器和底层绘制指令重放 |
 | 版本控制 | [Git 工作流](docs/module-project.md)支持变更树、暂存提交、分支管理与行内标记 [#11](https://github.com/harmony-contrib/open-deveco/issues/11)，以及非快进更新、变基、拣选、搁置、补丁和提交检查 [#82](https://github.com/harmony-contrib/open-deveco/issues/82) | 独立变更列表、跨仓库联合操作及二进制冲突处理 |
-| 平台扩展 | [本地插件平台](docs/phase-7-platform.md)提供 Rust SDK、Wasm 宿主和权限控制 [#50](https://github.com/harmony-contrib/open-deveco/issues/50)。[AI 助手](docs/module-ai.md)支持手动调用 MCP 工具 [#23](https://github.com/harmony-contrib/open-deveco/issues/23) | IDE 作为 MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84)、插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) |
+| 平台扩展 | [本地插件平台](docs/phase-7-platform.md)提供 Rust SDK、Wasm 宿主和权限控制 [#50](https://github.com/harmony-contrib/open-deveco/issues/50)。[AI 助手](docs/module-ai.md)支持手动调用 MCP 工具 [#23](https://github.com/harmony-contrib/open-deveco/issues/23)。[MCP 服务端](docs/module-mcp.md)提供本地工具与逐次授权 [#84](https://github.com/harmony-contrib/open-deveco/issues/84) | 插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) |
 | 宿主与交付 | [桌面宿主](docs/module-desktop.md)覆盖 Windows、macOS 和 Linux。[CI](.github/workflows/ci.yml)和[发布流程](.github/workflows/release.yml)支持三端测试与打包 [#21](https://github.com/harmony-contrib/open-deveco/issues/21)。[鸿蒙宿主](docs/module-harmonyos.md)提供 ArkUI 工作区 [#24](https://github.com/harmony-contrib/open-deveco/issues/24)。应用目录和 URI 由统一的路径服务处理 [#44](https://github.com/harmony-contrib/open-deveco/issues/44) | 更新与诊断包 [#95](https://github.com/harmony-contrib/open-deveco/issues/95) |
 
 ---
@@ -181,7 +181,8 @@
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
 - [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动、API Reference 和 ArkTSDoc 导出。
-- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。扩展能力由插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) 和 IDE MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84) 跟踪。
+- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。扩展能力由插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) 跟踪。
+- [x] [#84](https://github.com/harmony-contrib/open-deveco/issues/84) [MCP 服务端](docs/module-mcp.md)支持 stdio、回环 HTTP、工程工具、调用审计和执行授权。
 - [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。
 
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
