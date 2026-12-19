@@ -8,9 +8,13 @@
 
 ## 工作区代码检查
 
-`LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
+`LspService` 为工程检查提供以下可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
 
-- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本、C/C++ 源码和模块清单。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn lint_changes(&self, root: &Path, changes: &[LintChange]) -> CoreResult<Vec<Diagnostic>>` 仅检查快照中的文件，按变更行筛选诊断。
+- `fn generate_lint_config(&self, root: &Path) -> CoreResult<PathBuf>` 创建配置，已存在时返回错误。
+- `fn export_lint(&self, root: &Path, rows: &[Diagnostic], format: LintFormat) -> CoreResult<String>` 生成报告文本。`LintFormat` 支持 `Sarif`、`Checkstyle`、`Junit` 和 `Html`。
+- `fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>>` 将报告中的本地位置映射到工程文件。
 - `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
 
 ## 工作台设置和会话
@@ -152,6 +156,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 - `ProjectService::git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>>` 返回去重的工作树根目录。内置 Git 访问这些根目录，插件授权范围仍限于主工程。
 - `ProjectService::git_init(&self, folder: &Path) -> CoreResult<()>` 在指定目录初始化空仓库。
 - `ProjectService::take_git_changed(&self) -> bool` 消费索引和引用变化。默认返回 `false`。
+- `ProjectService::git_lint_changes(&self, root: &Path) -> CoreResult<Vec<LintChange>>` 返回 Git 工作树中相对 HEAD 的源码快照。`LintChange` 包含仓库相对路径 `relative_path: PathBuf`、已保存的文本 `source: String` 和从零开始、左闭右开的变更范围 `lines: Vec<Range<u32>>`。
 - `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
 - 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。
 

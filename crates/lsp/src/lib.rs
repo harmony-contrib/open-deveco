@@ -14,6 +14,7 @@ mod manager;
 mod oxk;
 mod plugin;
 mod registry;
+mod reports;
 mod service;
 
 pub use manager::LspManager;

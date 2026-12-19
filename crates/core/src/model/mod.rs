@@ -40,9 +40,9 @@ pub use event::{
 };
 pub use lsp::{
     CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
-    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight,
-    SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceSymbol,
+    FoldingRange, HoverInfo, InlayHint, LanguageId, LintChange, LintFormat, LocationLink,
+    ParameterInfo, PluginHighlight, SignatureHelp, SignatureInfo, TextEdit, TextPosition,
+    TextRange, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,

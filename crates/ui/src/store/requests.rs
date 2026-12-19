@@ -22,6 +22,7 @@ pub(super) enum Query {
     GitSplit,
     Lint,
     Inspection,
+    CodeLinter,
     FixDocument,
     Format,
     Completion,

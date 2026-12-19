@@ -158,6 +158,7 @@ fn view_menu() -> Item {
         BottomTab::HiLog,
         BottomTab::Profiler,
         BottomTab::Problems,
+        BottomTab::CodeLinter,
         BottomTab::References,
     ] {
         items.push(action(tab.i18n_key(), move || {
@@ -294,6 +295,20 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
+                menu(
+                    "inspection.linter",
+                    [
+                        action("inspection.full", store::inspection::linter::full),
+                        action_if(
+                            store::inspection::linter::git_available(),
+                            "inspection.incremental",
+                            store::inspection::linter::incremental,
+                        ),
+                        action("inspection.generate", store::inspection::linter::generate),
+                        Item::separator(),
+                        action("inspection.import", store::inspection::linter::import),
+                    ],
+                ),
                 action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),

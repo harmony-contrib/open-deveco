@@ -73,6 +73,10 @@ actions! {
     "menu.code" {
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
         "menu.code_lint", "", "", document, store::trigger_lint;
+        "inspection.full", "", "", always, store::inspection::linter::full;
+        "inspection.incremental", "", "", store::inspection::linter::git_available, store::inspection::linter::incremental;
+        "inspection.generate", "", "", always, store::inspection::linter::generate;
+        "inspection.import", "", "", always, store::inspection::linter::import;
         "inspection.inspect", "", "", always, store::inspection::start;
         "inspection.fix", "", "", document, store::inspection::fix_current;
         "modals.code_actions_title", "alt+enter", "mod+.", document, store::request_code_actions_at_cursor;
@@ -94,6 +98,7 @@ actions! {
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
+        "inspection.linter", "", "", always, || store::select_bottom_stripe_tab(BottomTab::CodeLinter);
         "tabs.problems", "", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;

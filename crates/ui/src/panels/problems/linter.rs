@@ -1,0 +1,462 @@
+//! Code Linter shares file grouping and navigation with Problems but never runs fixes.
+use super::*;
+use crate::{
+    controls::{icon_menu, labeled_checkbox, menu_action, top_menu},
+    store::inspection::linter::{self, Scope, results},
+};
+use open_deveco_core::LintFormat;
+
+#[derive(Clone, PartialEq, Default)]
+struct Options {
+    hidden: [bool; 3],
+    scene: Option<String>,
+    case_sensitive: bool,
+    whole_word: bool,
+}
+
+fn scene(row: &Diagnostic) -> &str {
+    let code = row.code.as_deref().unwrap_or_default();
+    if let Some((group, _)) = code.split_once('/') {
+        return group;
+    }
+    if code.starts_with("arkui-") {
+        "@arkui"
+    } else if code.starts_with("arkts-") {
+        "@arkts"
+    } else {
+        "—"
+    }
+}
+
+fn index(row: &Diagnostic) -> usize {
+    match row.severity {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+        _ => 2,
+    }
+}
+
+impl Options {
+    fn matches(&self, d: &Diagnostic, query: &str) -> bool {
+        if self.hidden[index(d)] || self.scene.as_ref().is_some_and(|s| s != scene(d)) {
+            return false;
+        }
+        let query = query.trim();
+        if query.is_empty() {
+            return true;
+        }
+        let contains = |value: &str, query: &str| {
+            if !self.whole_word {
+                return value.contains(query);
+            }
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            value.match_indices(query).any(|(i, _)| {
+                !value[..i].ends_with(word) && !value[i + query.len()..].starts_with(word)
+            })
+        };
+        [d.code.as_deref().unwrap_or_default(), &d.message]
+            .into_iter()
+            .any(|s| {
+                if self.case_sensitive {
+                    contains(s, query)
+                } else {
+                    contains(&s.to_lowercase(), &query.to_lowercase())
+                }
+            })
+    }
+}
+
+fn report_menu() -> impl IntoElement {
+    let enabled =
+        || results().with(|r| !r.busy && r.items.as_ref().is_some_and(|rows| !rows.is_empty()));
+    dynamic(move || {
+        if !enabled() {
+            return icon_button(Lucide::Download, tr("inspection.export"), || false, || {})
+                .disabled(true)
+                .into_element();
+        }
+        icon_menu(Lucide::Download, "inspection.export", 26.)
+            .children(
+                [
+                    ("SARIF 2.1.0", Some(LintFormat::Sarif)),
+                    ("HTML", Some(LintFormat::Html)),
+                    ("Checkstyle XML", Some(LintFormat::Checkstyle)),
+                    ("JUnit XML", Some(LintFormat::Junit)),
+                    ("JSON", None),
+                ]
+                .into_iter()
+                .map(|(name, format)| {
+                    menu_action(name, move || linter::export(format)).into_element()
+                }),
+            )
+            .into_element()
+    })
+}
+
+fn action(icon: Lucide, key: &'static str, run: fn()) -> nsh_base::ButtonElement {
+    icon_button(icon, tr(key), || false, run)
+        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .test_id(key)
+}
+
+fn scene_menu(options: Signal<Options>) -> impl IntoElement {
+    dynamic(move || {
+        let mut counts = BTreeMap::new();
+        results().with(|r| {
+            if let Some(rows) = &r.items {
+                for d in rows.iter() {
+                    *counts.entry(scene(d).to_owned()).or_insert(0usize) += 1;
+                }
+            }
+        });
+        let mut items = vec![
+            menu_action(tr("inspection.all_scenes"), move || {
+                options.update(|s| s.scene = None)
+            })
+            .into_element(),
+        ];
+        for (key, n) in counts {
+            items.push(
+                menu_action(format!("{key}  ({n})"), move || {
+                    options.update(|s| s.scene = Some(key.clone()))
+                })
+                .into_element(),
+            );
+        }
+        top_menu(
+            move || {
+                SharedString::from(format!(
+                    "{}  ▾",
+                    options
+                        .with(|s| s.scene.clone())
+                        .unwrap_or_else(|| nsh_core::t!("inspection.scene").to_string())
+                ))
+            },
+            items,
+        )
+    })
+}
+
+fn filters(filter: Signal<Filter>, options: Signal<Options>) -> View {
+    let mut bar = row()
+        .w_full()
+        .flex_wrap()
+        .px_2()
+        .py_1()
+        .gap_2()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            text(|| {
+                format!(
+                    "{} ({})",
+                    nsh_core::t!("inspection.defects"),
+                    results().with(|s| s.items.as_ref().map_or(0, |r| r.len()))
+                )
+            })
+            .text_size(px(12.))
+            .text_color(|| theme().foreground),
+        );
+    for (i, key) in [
+        "inspection.errors",
+        "inspection.warnings",
+        "inspection.suggestions",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bar = bar.child(labeled_checkbox(
+            move || {
+                format!(
+                    "{}  {}",
+                    nsh_core::t!(key),
+                    results().with(|r| r
+                        .items
+                        .as_ref()
+                        .map_or(0, |rs| rs.iter().filter(|d| index(d) == i).count()))
+                )
+                .into()
+            },
+            move || options.with(|o| !o.hidden[i]),
+            move |on| options.update(|o| o.hidden[i] = !on),
+        ));
+    }
+    bar.child(scene_menu(options))
+        .child(view().flex_1())
+        .child(
+            text_field()
+                .w(px(204.))
+                .h(px(26.))
+                .placeholder(tr_string("inspection.search"))
+                .value(move || filter.with(|f| f.rule.clone()))
+                .on_change(move |s: &str| filter.update(|f| f.rule = s.to_owned()))
+                .test_id("linter.search"),
+        )
+        .child(toggle(
+            "W",
+            "inspection.words",
+            move || options.with(|o| o.whole_word),
+            move || options.update(|o| o.whole_word = !o.whole_word),
+        ))
+        .child(toggle(
+            "Cc",
+            "inspection.case",
+            move || options.with(|o| o.case_sensitive),
+            move || options.update(|o| o.case_sensitive = !o.case_sensitive),
+        ))
+        .child(
+            icon_button(
+                Lucide::X,
+                tr("inspection.clear"),
+                || false,
+                move || {
+                    filter.set(Filter::default());
+                    options.set(Options::default());
+                },
+            )
+            .test_id("linter.clear"),
+        )
+}
+
+fn toggle(
+    name: &'static str,
+    key: &'static str,
+    on: impl Fn() -> bool + 'static,
+    tap: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .h(px(24.))
+        .px_1()
+        .rounded(px(4.))
+        .items_center()
+        .justify_center()
+        .style_when(on, |s| s.bg(|| theme().accent))
+        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .test_id(key)
+        .on_press(tap)
+        .child(
+            text(name)
+                .text_size(px(12.))
+                .text_color(|| theme().foreground),
+        )
+}
+
+fn findings(filter: Signal<Filter>, options: Signal<Options>) -> View {
+    let r = results().get();
+    let opts = options.get();
+    let f = filter.get();
+    let mut groups = BTreeMap::new();
+    if let Some(rows) = &r.items {
+        for d in rows.iter().filter(|d| opts.matches(d, &f.rule)) {
+            groups.entry(&d.file).or_insert_with(Vec::new).push(d);
+        }
+    }
+    let mut body = view().w_full().flex_col().py_1();
+    if groups.is_empty() {
+        let key = if r.busy {
+            "inspection.running"
+        } else if r.items.is_none() {
+            "inspection.start"
+        } else if r.items.as_ref().is_some_and(|items| items.is_empty()) {
+            "inspection.none"
+        } else {
+            "inspection.empty"
+        };
+        return body.items_center().pt_4().child(
+            text(r.error.unwrap_or_else(|| nsh_core::t!(key).to_string()))
+                .text_size(px(13.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    for (file, group) in groups {
+        let closed = f.collapsed.contains(file);
+        body = body.child(file_header(
+            file.clone(),
+            group.len(),
+            closed,
+            filter,
+            false,
+        ));
+        if !closed {
+            for d in group {
+                body = body.child(issue(d, true));
+            }
+        }
+    }
+    body
+}
+
+fn description() -> View {
+    let mut body = view().w_full().flex_col().p_3().gap_2();
+    if let Some(d) = results().with(|s| s.selected.clone()) {
+        body = body
+            .child(
+                text(d.code.unwrap_or_default())
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(d.message)
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+            )
+            .child(
+                text(format!(
+                    "{}:{}:{}",
+                    d.file
+                        .strip_prefix(store::current_project_root())
+                        .unwrap_or(&d.file)
+                        .display(),
+                    d.line,
+                    d.column
+                ))
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+            );
+    }
+    body
+}
+
+pub(crate) fn panel() -> impl IntoElement {
+    let filter = signal(Filter::default());
+    let opts = signal(Options::default());
+    let busy = || results().with(|s| s.busy);
+    view()
+        .size_full()
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            crate::panels::panel_toolbar()
+                .child(
+                    row()
+                        .child(crate::panels::panel_title(store::BottomTab::CodeLinter))
+                        .child(
+                            text(|| {
+                                results().with(|r| match &r.scope {
+                                    Scope::Full => nsh_core::t!("inspection.full").to_string(),
+                                    Scope::Incremental => {
+                                        nsh_core::t!("inspection.incremental").to_string()
+                                    }
+                                    Scope::Sarif(path) => path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                })
+                            })
+                            .text_size(px(12.))
+                            .truncate()
+                            .max_w(px(240.))
+                            .text_color(|| theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    row()
+                        .child(action(Lucide::Play, "inspection.full", linter::full).disabled(busy))
+                        .child(
+                            action(
+                                Lucide::GitBranch,
+                                "inspection.incremental",
+                                linter::incremental,
+                            )
+                            .disabled(move || busy() || !linter::git_available()),
+                        )
+                        .child(
+                            action(Lucide::Settings, "inspection.generate", linter::generate)
+                                .disabled(busy),
+                        )
+                        .child(
+                            action(Lucide::Upload, "inspection.import", linter::import)
+                                .disabled(busy),
+                        )
+                        .child(crate::panels::hide_tool()),
+                ),
+        )
+        .child(filters(filter, opts))
+        .child(
+            view()
+                .flex_row()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.))
+                .child(
+                    view()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .items_center()
+                        .w(px(30.))
+                        .py_1()
+                        .gap_1()
+                        .border_r_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            action(Lucide::Square, "inspection.stop", linter::stop)
+                                .disabled(move || !busy()),
+                        )
+                        .child(
+                            action(Lucide::RefreshCw, "inspection.rerun", linter::rerun)
+                                .disabled(busy),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ChevronsUpDown,
+                                tr("inspection.expand"),
+                                || false,
+                                move || filter.update(|f| f.collapsed.clear()),
+                            )
+                            .tooltip(nsh_base::tooltip().child(text(tr("inspection.expand")))),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::ChevronsDownUp,
+                                tr("inspection.collapse"),
+                                || false,
+                                move || {
+                                    filter.update(|f| {
+                                        f.collapsed = results().with(|s| {
+                                            s.items
+                                                .iter()
+                                                .flat_map(|v| v.iter().map(|d| d.file.clone()))
+                                                .collect()
+                                        })
+                                    })
+                                },
+                            )
+                            .tooltip(nsh_base::tooltip().child(text(tr("inspection.collapse")))),
+                        )
+                        .child(report_menu()),
+                )
+                .child(
+                    scroll()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .child(dynamic(move || findings(filter, opts))),
+                )
+                .child(
+                    view()
+                        .flex_col()
+                        .h_full()
+                        .w(relative(0.39))
+                        .min_w(px(0.))
+                        .border_l_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            text(tr("inspection.description"))
+                                .px_2()
+                                .py_2()
+                                .text_size(px(12.5))
+                                .text_color(|| theme().foreground)
+                                .border_b_1()
+                                .border_color(|| theme().border),
+                        )
+                        .child(
+                            scroll()
+                                .flex_1()
+                                .w_full()
+                                .min_h(px(0.))
+                                .child(dynamic(description)),
+                        ),
+                ),
+        )
+}

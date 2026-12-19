@@ -86,6 +86,28 @@ impl LspService for LspManager {
         self.inspect_scripts(root)
     }
 
+    fn lint_changes(
+        &self,
+        root: &Path,
+        changes: &[open_deveco_core::LintChange],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        self.incremental(root, changes)
+    }
+    fn generate_lint_config(&self, root: &Path) -> CoreResult<std::path::PathBuf> {
+        crate::inspection::generate(root)
+    }
+    fn export_lint(
+        &self,
+        root: &Path,
+        rows: &[Diagnostic],
+        format: open_deveco_core::LintFormat,
+    ) -> CoreResult<String> {
+        crate::reports::export(root, rows, format)
+    }
+    fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>> {
+        crate::reports::import(root, text)
+    }
+
     fn fix_document(
         &self,
         path: &Path,
@@ -96,7 +118,11 @@ impl LspService for LspManager {
 
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>> {
         let route = self.dispatch(path, content);
-        let policy = route.script().then(|| self.policy_for(path)).transpose()?;
+        let policy = (route.script()
+            || route.kind == LanguageId::Cpp
+            || path.file_name().is_some_and(|name| name == "module.json5"))
+        .then(|| self.policy_for(path))
+        .transpose()?;
         let authoritative = std::cell::Cell::new(false);
         route.merge(
             Method::Diagnostics,
@@ -114,13 +140,22 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_json5_with(
-                    path,
-                    content,
-                    &self.resources_snapshot(),
-                    self.workspace_root_snapshot().as_deref(),
-                    self.sdk_root_snapshot().as_deref(),
-                ),
+                LanguageId::Json5 => {
+                    let mut rows = json5_validator::lint_json5_with(
+                        path,
+                        content,
+                        &self.resources_snapshot(),
+                        self.workspace_root_snapshot().as_deref(),
+                        self.sdk_root_snapshot().as_deref(),
+                    );
+                    if let Some(p) = &policy {
+                        rows.extend(
+                            oxc_engine::lint::inspect(path, route.kind, content, p, false)
+                                .diagnostics,
+                        );
+                    }
+                    rows
+                }
                 kind => policy
                     .as_ref()
                     .map(|p| {
