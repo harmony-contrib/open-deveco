@@ -8,12 +8,11 @@ use crate::{
 use nsh_base::{button, theme};
 use nsh_core::keymap::Key;
 
+fn settings() -> KeymapSettings {
+    crate::store::draft_keymap()
+}
 fn save(prefs: KeymapSettings) -> Result<(), String> {
-    app_services()
-        .project
-        .save_keymap(&prefs)
-        .map_err(|err| err.to_string())?;
-    global::<Preferences>().set(Preferences(prefs));
+    crate::store::choose_keymap(prefs);
     Ok(())
 }
 

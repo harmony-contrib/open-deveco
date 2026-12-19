@@ -1,7 +1,8 @@
 //! Read-only, cancellable environment checks. Never execute a project wrapper.
 use open_deveco_core::{
     CheckGroup as Group, CoreError, CoreResult, EnvironmentCheck as Check,
-    EnvironmentReport as Report, HealthAction as Action, HealthStatus as Status, ToolchainSettings,
+    EnvironmentReport as Report, HealthAction as Action, HealthStatus as Status, IdePreferences,
+    ToolchainSettings,
 };
 use std::{
     env, fs,
@@ -352,8 +353,60 @@ fn sdk_check(sdk: &Path) -> Check {
     )
 }
 
+fn diagnostic_proxy<'a>(explicit: Option<&'a str>, prefs: &'a IdePreferences) -> Option<&'a str> {
+    explicit
+        .into_iter()
+        .chain([prefs.http_proxy.as_str()])
+        .map(str::trim)
+        .find(|p| !p.is_empty())
+}
+
+fn language_bin(home: Option<&str>, key: &str) -> Option<PathBuf> {
+    home.map(PathBuf::from)
+        .or_else(|| env::var_os(key).map(PathBuf::from))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("bin"))
+}
+
+// Keep the per-directory order used by the Rust backend. A later PATH
+// entry named ohpm-rs must not shadow an earlier directory's ohpmrs.
+fn rust_dirs(
+    cargo: Option<PathBuf>,
+    path: &std::ffi::OsStr,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    cargo
+        .into_iter()
+        .chain(env::split_paths(path))
+        .chain(home.map(|dir| dir.join(".cargo/bin")))
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
+fn rust_bin(dirs: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
+    dirs.iter().find_map(|dir| {
+        names
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|p| p.is_file())
+    })
+}
+
+fn native_builder(path: Option<&str>, dirs: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(path) = path.map(str::trim).map(Path::new)
+        && matches!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some("ohpm-rs" | "ohpmrs")
+        )
+    {
+        return (path.is_absolute() && path.is_file()).then(|| path.to_owned());
+    }
+    rust_bin(dirs, &["ohpm-rs", "ohpm-rs.exe", "ohpmrs", "ohpmrs.exe"])
+}
+
 pub(super) fn check(
     settings: &ToolchainSettings,
+    prefs: &IdePreferences,
     registry: Option<&str>,
     proxy: Option<&str>,
     cancel: &AtomicBool,
@@ -387,6 +440,11 @@ pub(super) fn check(
         })
         .or_else(|| detected.java_home.map(PathBuf::from));
     let path = env::var_os("PATH").unwrap_or_default();
+    let rust = rust_dirs(
+        language_bin(settings.cargo_home.as_deref(), "CARGO_HOME"),
+        &path,
+        env::home_dir(),
+    );
     let path = env::join_paths(
         node.parent()
             .filter(|p| p.is_absolute())
@@ -403,78 +461,96 @@ pub(super) fn check(
     };
     let mut checks = system(&r);
     cancelled(cancel)?;
-    checks.extend(network(registry, proxy));
+    checks.extend(network(registry, diagnostic_proxy(proxy, prefs)));
     let ndk = settings
         .ndk_path
         .as_ref()
         .map(PathBuf::from)
         .or_else(|| dirs.first().map(|p| p.join("native")));
-    let cargo_home = dirs::home_dir().map(|p| p.join(".cargo/bin"));
     for (name, command, arg, group) in [
-        ("Git", PathBuf::from("git"), "--version", Group::Tools),
-        ("Node.js", node, "-v", Group::Tools),
+        (
+            "Git",
+            Some(tool(Some(&prefs.git), None, "git")),
+            "--version",
+            Group::Tools,
+        ),
+        ("Node.js", Some(node), "-v", Group::Tools),
         (
             "OHPM",
-            tool(None, bundled("tools/ohpm/bin"), "ohpm"),
+            Some(tool(None, bundled("tools/ohpm/bin"), "ohpm")),
             "-v",
             Group::Tools,
         ),
         (
             "Hvigor",
-            tool(
+            Some(tool(
                 settings.hvigorw_path.as_deref(),
                 bundled("tools/hvigor/bin"),
                 "hvigorw",
-            ),
+            )),
             "--version",
             Group::Tools,
         ),
         (
             "HDC",
-            tool(
+            Some(tool(
                 settings.hdc_path.as_deref(),
                 dirs.first().map(|p| p.join("toolchains")),
                 "hdc",
-            ),
+            )),
             "-v",
             Group::Tools,
         ),
         (
             "JDK",
-            named(r.java.as_ref().map(|p| p.join("bin")).as_deref(), "java"),
+            Some(named(
+                r.java.as_ref().map(|p| p.join("bin")).as_deref(),
+                "java",
+            )),
             "-version",
             Group::Tools,
         ),
         (
             "Cangjie",
-            tool(
+            Some(tool(
                 None,
-                env::var_os("CANGJIE_HOME").map(|p| PathBuf::from(p).join("bin")),
+                language_bin(settings.cangjie_home.as_deref(), "CANGJIE_HOME"),
                 "cjc",
-            ),
+            )),
             "-v",
             Group::Languages,
         ),
         (
             "Rust",
-            tool(None, cargo_home.clone(), "rustc"),
+            rust_bin(
+                &rust,
+                if cfg!(windows) {
+                    &["rustc.exe", "rustc"]
+                } else {
+                    &["rustc"]
+                },
+            ),
             "--version",
             Group::Languages,
         ),
         (
             "ohpm-rs",
-            tool(settings.ohpm_path.as_deref(), cargo_home, "ohpm-rs"),
+            native_builder(settings.ohpm_path.as_deref(), &rust),
             "--version",
             Group::Languages,
         ),
         (
             "NDK",
-            named(ndk.map(|d| d.join("llvm/bin")).as_deref(), "clang"),
+            Some(named(ndk.map(|d| d.join("llvm/bin")).as_deref(), "clang")),
             "--version",
             Group::Languages,
         ),
     ] {
         cancelled(cancel)?;
+        let Some(command) = command else {
+            checks.push(row(group, name, Status::Missing, "", Action::Toolchains));
+            continue;
+        };
         let (status, detail) = match r.run(&command, &[arg]) {
             Ok(s) => match version(&s) {
                 Some(v) => (Status::Passed, v),
@@ -624,8 +700,84 @@ mod tests {
         assert!(check.detail.contains("API 14") && check.detail.contains("native/sysroot"));
     }
     #[test]
+    fn diagnostics_honor_explicit_tools_and_proxy_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        assert_eq!(language_bin(Some(home), "CARGO_HOME"), Some(bin.clone()));
+        assert_eq!(language_bin(Some(home), "CANGJIE_HOME"), Some(bin.clone()));
+        let git = bin.join("git-custom");
+        let prefs = IdePreferences {
+            git: git.to_string_lossy().into_owned(),
+            http_proxy: "http://ide.invalid:8080".into(),
+            ..Default::default()
+        };
+        assert_eq!(tool(Some(&prefs.git), None, "git"), git);
+        assert_eq!(
+            diagnostic_proxy(Some(" http://sdk.invalid "), &prefs),
+            Some("http://sdk.invalid")
+        );
+        assert_eq!(
+            diagnostic_proxy(Some(" "), &prefs),
+            Some(prefs.http_proxy.as_str())
+        );
+        assert_eq!(diagnostic_proxy(None, &Default::default()), None);
+    }
+
+    #[test]
+    fn native_diagnostics_follow_the_builder_search_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_owned();
+        let cargo = home.join("custom/bin");
+        let path = home.join("path");
+        let fallback = home.join(".cargo/bin");
+        for dir in [&cargo, &path, &fallback] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let dirs = rust_dirs(
+            Some(cargo.clone()),
+            &env::join_paths([Path::new("."), path.as_path()]).unwrap(),
+            Some(home.clone()),
+        );
+        let install = |dir: &Path, name: &str| {
+            let mut file = dir.join(name);
+            if cfg!(windows) {
+                file.set_extension("exe");
+            }
+            fs::write(&file, "").unwrap();
+            file
+        };
+        let ohpm = install(&cargo, "ohpm");
+        assert_eq!(native_builder(ohpm.to_str(), &dirs), None);
+        let default = install(&fallback, "ohpm-rs");
+        assert_eq!(native_builder(None, &dirs), Some(default));
+        let alias = install(&path, "ohpmrs");
+        assert_eq!(native_builder(ohpm.to_str(), &dirs), Some(alias));
+        let configured = install(&cargo, "ohpm-rs");
+        assert_eq!(native_builder(None, &dirs), Some(configured));
+        let explicit = install(&home, "ohpmrs");
+        let setting = format!("  {}  ", explicit.display());
+        assert_eq!(
+            native_builder(Some(&setting), &dirs),
+            Some(explicit.clone())
+        );
+        fs::remove_file(explicit).unwrap();
+        assert_eq!(native_builder(Some(&setting), &dirs), None);
+    }
+
+    #[test]
     fn cancelled_scan_launches_no_probes() {
-        assert!(check(&Default::default(), None, None, &AtomicBool::new(true)).is_err());
+        assert!(
+            check(
+                &Default::default(),
+                &Default::default(),
+                None,
+                None,
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
     }
     #[test]
     fn checks_the_configured_registry_without_including_its_url_in_the_report() {

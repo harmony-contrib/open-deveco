@@ -153,6 +153,8 @@ pub fn secondary_icon_button(
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
 pub(crate) fn inline_input() -> Input {
     input()
+        // Native text inputs consume editing keys before the workspace sees them.
+        .on_key_press(|_: &str| crate::workbench::cancel_shift_tap())
         .min_w(px(0.0))
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))

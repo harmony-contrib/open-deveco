@@ -58,13 +58,13 @@ fn Harness() -> impl IntoElement {
         .size_full()
         .flex_col()
         .child(
-            button()
+            nsh_base::button()
                 .test_id("show")
                 .on_press(|| store::select_bottom_stripe_tab(store::BottomTab::Terminal))
                 .child(text("Toggle")),
         )
         .child(
-            button()
+            nsh_base::button()
                 .test_id("restart")
                 .on_press(terminal::restart)
                 .child(text("Restart")),
@@ -133,5 +133,74 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
     app.press("id:terminal-close-1")?;
     app.wait_for_gone("id:terminal-tab-1", Duration::from_secs(1))?;
     assert_eq!(TRACE.lock().unwrap().closed, [1, 2, 3]);
+
+    app.press("id:show")?;
+    app.wait_for("id:terminal-tab-3")?;
+    app.right_click("id:terminal-tab-3")?;
+    app.press("Rename Session")?;
+    app.wait_for("id:terminal-rename")?;
+    app.type_text("id:terminal-rename", "Build logs")?;
+    app.press_key("enter")?;
+    app.wait_for("Build logs")?;
+    app.right_click("id:terminal-tab-3")?;
+    app.press("Split Right")?;
+    app.wait_for("id:terminal-surface-4")?;
+    app.wait_until("two equal columns", Duration::from_secs(2), |_| {
+        let trace = TRACE.lock().unwrap();
+        trace.sizes.len() == 5 && trace.sizes[3].0.abs_diff(trace.sizes[4].0) <= 1
+    })?;
+    let left = TRACE.lock().unwrap().sizes[3].0;
+    app.drag(
+        "id:terminal-divider-4",
+        nsh_core::geometry::Point {
+            x: px(100.),
+            y: px(0.),
+        },
+        Default::default(),
+    )?;
+    app.wait_until("divider resized both PTYs", Duration::from_secs(2), |_| {
+        let trace = TRACE.lock().unwrap();
+        trace.sizes[3].0 > left && trace.sizes[4].0 < left
+    })?;
+    app.right_click("id:terminal-tab-3")?;
+    app.press("Split Down")?;
+    app.wait_for("id:terminal-surface-5")?;
+    app.wait_until("stack in right column", Duration::from_secs(2), |_| {
+        let trace = TRACE.lock().unwrap();
+        trace.sizes.len() == 6
+            && trace.sizes[3].1 > trace.sizes[4].1
+            && trace.sizes[4].1.abs_diff(trace.sizes[5].1) <= 1
+    })?;
+    // A size notification can arrive while the context menu still owns
+    // keyboard focus. Exercise the shortcut from the actual terminal.
+    app.wait_for_gone("Split Down", Duration::from_secs(1))?;
+    app.press("id:terminal-tab-3")?;
+    app.press_key("enter")?;
+    app.wait_until("input in the lower pane", Duration::from_secs(1), |_| {
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 6 && data == b"\r")
+    })?;
+    app.press_key("ctrl+w")?;
+    app.wait_for_gone("id:terminal-surface-5", Duration::from_secs(1))?;
+    app.press_key("enter")?;
+    assert!(
+        TRACE
+            .lock()
+            .unwrap()
+            .input
+            .iter()
+            .any(|(id, data)| *id == 5 && data == b"\r")
+    );
+    app.press_key("ctrl+w")?;
+    app.wait_for_gone("id:terminal-surface-4", Duration::from_secs(1))?;
+    app.press_key("ctrl+w")?;
+    app.wait_for_gone("id:terminal-tab-3", Duration::from_secs(1))?;
+    let trace = TRACE.lock().unwrap();
+    assert_eq!(trace.closed, [1, 2, 3, 6, 5, 4]);
+    assert_eq!(trace.sizes.len(), 6);
     Ok(())
 }

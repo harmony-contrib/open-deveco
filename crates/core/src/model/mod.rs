@@ -1,3 +1,5 @@
+mod manifest;
+pub use manifest::*;
 mod search;
 pub use search::*;
 mod testing;
@@ -11,10 +13,14 @@ mod debug;
 mod device;
 mod emulator;
 pub use emulator::*;
+mod creation;
 mod event;
 mod lsp;
+mod preferences;
 mod preview;
+pub use preferences::*;
 mod project;
+pub use creation::*;
 pub use preview::{
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
     PreviewRequest, PreviewTarget, PreviewUpdate,

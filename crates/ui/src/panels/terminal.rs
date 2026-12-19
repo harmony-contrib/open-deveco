@@ -1,9 +1,11 @@
 //! Bottom dock for interactive Ghostty terminals.
+mod grid;
+mod links;
 mod session;
 
 use std::{rc::Rc, sync::Arc};
 
-use nsh_base::{button, theme, tooltip};
+use nsh_base::{theme, tooltip};
 use nsh_core::{LineHeight, prelude::*};
 use nsh_ghostty::{GhosttyTerminal, GhosttyTerminalApi};
 use open_deveco_core::TerminalService;
@@ -18,7 +20,7 @@ use crate::{
     services::app_services,
     store::{
         self,
-        terminal::{self, Tab},
+        terminal::{self, Direction, Tab},
     },
 };
 
@@ -61,6 +63,13 @@ impl Dock {
     fn select_all(self) {
         if let Some(api) = self.api() {
             api.select_all();
+        }
+    }
+
+    fn clear_scrollback(self) {
+        if let Some(api) = self.api() {
+            api.clear_scrollback();
+            api.focus();
         }
     }
 
@@ -111,11 +120,7 @@ fn dock(service: Arc<dyn TerminalService>) -> impl IntoElement {
             move || visible.get() && dock.searching.get(),
             move || find_bar(dock),
         ))
-        .child(each(
-            terminal::tabs,
-            |tab| (tab.id, tab.generation),
-            move |item, _| session::pane(item.get_untracked(), dock, service.clone()),
-        ))
+        .child(grid::grid(dock, service))
 }
 
 fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
@@ -127,22 +132,16 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
             anchor.reveal(Default::default());
         }
     });
-    let shell = tab
-        .shell
-        .as_deref()
-        .and_then(|s| s.file_stem())
-        .map(|s| s.to_string_lossy().into_owned());
-    let label = move || {
-        let title = shell
-            .clone()
-            .unwrap_or_else(|| nsh_core::t!("terminal.local"));
-        if tab.number == 1 {
-            title
-        } else {
-            format!("{title} ({})", tab.number)
-        }
+    let label = move || terminal::label(id);
+    let full_path = tab
+        .device
+        .clone()
+        .unwrap_or_else(|| tab.cwd.display().to_string());
+    let renaming = signal(false);
+    let rename = move || {
+        terminal::select(id);
+        renaming.set(true);
     };
-    let full_path = tab.cwd.display().to_string();
     let tab_view = view()
         .element_ref(&anchor)
         .relative()
@@ -154,10 +153,18 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
         .gap_1()
         .hover(|s| s.bg(|| theme().accent))
         .child(
-            button()
+            view()
+                .role(AccessibilityRole::Button)
                 .test_id(&format!("terminal-tab-{id}"))
-                .selected(move || selected.get())
-                .on_press(move || {
+                .accessibility_state(move || AccessibilityState {
+                    selected: selected.get(),
+                    ..Default::default()
+                })
+                .on_press(move |ev: &PressEvent| {
+                    if ev.clicks == 2 {
+                        rename();
+                        return;
+                    }
                     if selected.get() {
                         if let Some(api) = dock.api() {
                             api.focus();
@@ -193,6 +200,53 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
                 .h(px(18.)),
         )
         .child(when(
+            move || renaming.get(),
+            move || {
+                let field = element_ref();
+                let title = untracked(label);
+                let end = title.encode_utf16().count() as u32;
+                field.on_focus_in(move || field.set_selection(0, end));
+                nsh_base::popover()
+                    .default_open(true)
+                    .anchor(anchor)
+                    .placement(Placement::Top)
+                    .on_close(move || renaming.set(false))
+                    .popup_style(|s| {
+                        s.p_2()
+                            .rounded_md()
+                            .bg(|| theme().popover)
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .shadow_md()
+                    })
+                    .trigger(view().absolute().w(px(1.)).h(px(1.)))
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .w(px(210.))
+                            .child(text(tr("terminal.session_name")).text_size(px(12.)))
+                            .child(
+                                field_frame().child(
+                                    inline_input()
+                                        .test_id("terminal-rename")
+                                        .element_ref(&field)
+                                        .flex_1()
+                                        .default_value(title)
+                                        .auto_focus(true)
+                                        .on_submit(move |v: &str| {
+                                            terminal::rename(id, v);
+                                            renaming.set(false);
+                                            if let Some(api) = dock.api() {
+                                                api.focus();
+                                            }
+                                        }),
+                                ),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
             move || selected.get(),
             move || {
                 view()
@@ -215,6 +269,17 @@ fn session_tab(tab: Tab, dock: Dock) -> impl IntoElement {
         tab_view,
         [
             menu_action(tr("terminal.new"), terminal::new_session).into_element(),
+            menu_action(tr("terminal.rename"), rename).into_element(),
+            menu_action(tr("terminal.split_right"), move || {
+                terminal::select(id);
+                terminal::split(Direction::Right);
+            })
+            .into_element(),
+            menu_action(tr("terminal.split_down"), move || {
+                terminal::select(id);
+                terminal::split(Direction::Down);
+            })
+            .into_element(),
             menu_action(tr("explorer.restart_terminal"), move || {
                 terminal::select(id);
                 terminal::restart();
@@ -241,11 +306,27 @@ fn dropdown(icon: Lucide, label: &'static str, items: Vec<AnyElement>) -> impl I
 }
 
 fn presets(service: &dyn TerminalService) -> impl IntoElement + use<> {
-    let mut items = vec![menu_action(tr("terminal.local"), terminal::new_session).into_element()];
+    let mut items = Vec::new();
     for shell in service.shells() {
-        let label = shell.display().to_string();
+        let label = shell
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         items.push(menu_action(label, move || terminal::open_shell(shell.clone())).into_element());
     }
+    items.push(menu_divider().into_element());
+    items.push(
+        menu_action(tr("terminal.hdc"), terminal::open_device)
+            .disabled(|| store::selected_device_id().is_none())
+            .into_element(),
+    );
+    items.push(
+        menu_action(tr("settings.title"), || {
+            store::select_settings_page(store::SettingsPage::Terminal)
+        })
+        .into_element(),
+    );
     dropdown(Lucide::ChevronDown, "terminal.presets", items)
 }
 
@@ -254,6 +335,16 @@ fn options(dock: Dock) -> impl IntoElement {
         Lucide::EllipsisVertical,
         "terminal.options",
         vec![
+            menu_action(tr("terminal.split_right"), || {
+                terminal::split(Direction::Right)
+            })
+            .into_element(),
+            menu_action(tr("terminal.split_down"), || {
+                terminal::split(Direction::Down)
+            })
+            .into_element(),
+            menu_action(tr("terminal.close_pane"), terminal::close_pane).into_element(),
+            menu_divider().into_element(),
             menu_action(tr("terminal.find"), move || dock.searching.set(true)).into_element(),
             menu_action(tr("terminal.copy"), move || dock.copy()).into_element(),
             menu_action(tr("terminal.paste"), move || dock.paste()).into_element(),
@@ -266,13 +357,7 @@ fn options(dock: Dock) -> impl IntoElement {
                 }
             })
             .into_element(),
-            menu_action(tr("terminal.clear"), move || {
-                if let Some(api) = dock.api() {
-                    api.clear_scrollback();
-                    api.focus();
-                }
-            })
-            .into_element(),
+            menu_action(tr("terminal.clear"), move || dock.clear_scrollback()).into_element(),
             menu_divider().into_element(),
             menu_action(tr("explorer.restart_terminal"), terminal::restart).into_element(),
             menu_action(
@@ -332,6 +417,12 @@ fn toolbar(dock: Dock, service: Arc<dyn TerminalService>) -> impl IntoElement {
                 .items_center()
                 .flex_shrink_0()
                 .style_when(move || !show_actions(), |s| s.opacity(0.))
+                .child(action(Lucide::Search, "terminal.find", move || {
+                    dock.searching.set(true)
+                }))
+                .child(action(Lucide::Eraser, "terminal.clear", move || {
+                    dock.clear_scrollback()
+                }))
                 .child(options(dock))
                 .child(
                     action(Lucide::Minus, "terminal.hide", store::toggle_bottom_panel)

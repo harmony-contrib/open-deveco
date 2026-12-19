@@ -322,12 +322,30 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
 }
 
 pub fn select_file(index: usize) {
+    select(index, true);
+}
+
+pub(super) fn select(index: usize, record: bool) {
+    if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let (full_path, rel_path, language, loaded_text) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
+            if analysis::is_package(&entry.full_path) {
+                if !s.open_tabs.contains(&index) {
+                    s.open_tabs.push(index);
+                }
+                s.active_file_index = Some(index);
+                s.outline.clear();
+                s.folding_ranges.clear();
+                s.pending_jump = None;
+                super::project::reveal_active_ancestors(s);
+                return;
+            }
             if entry.content.is_none()
                 || (!s.open_tabs.contains(&index)
                     && !entry.dirty
@@ -361,6 +379,13 @@ pub fn select_file(index: usize) {
             s.open_tabs.push(index);
         }
         if s.active_file_index != Some(index) {
+            if record {
+                super::navigation::remember(s);
+            }
+            // Replacing the NSH buffer reports a new selection. It belongs
+            // to this switch and must not push another entry at line one.
+            s.navigation.arriving = true;
+            s.pending_jump = None;
             s.editor_cursor_line = 1;
             s.editor_cursor_col = 1;
         }
@@ -409,6 +434,9 @@ fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous:
 }
 
 pub fn close_tab(index: usize) {
+    if active_file_index() == Some(index) && !crate::editor::manifest::apply_if_open() {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         if let Some(file) = s.files.get_mut(index) {
@@ -555,6 +583,13 @@ pub fn copy_tab_path(index: usize, kind: CopyPathKind) {
 }
 
 pub fn split_tab(index: usize, dir: SplitDirection) {
+    if state().with_untracked(|s| {
+        s.files
+            .get(index)
+            .is_some_and(|f| analysis::is_package(&f.full_path))
+    }) {
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let (display_name, rel_path) = {
@@ -650,8 +685,9 @@ pub fn open_in_terminal(index: usize) {
                 .to_owned(),
         )
     });
-    if let Some(dir) = dir {
-        terminal::open(dir);
+    if let Some(_dir) = dir {
+        #[cfg(feature = "terminal")]
+        terminal::open(_dir);
         state().update(|s| {
             s.show_bottom_panel = true;
             s.active_bottom_tab = BottomTab::Terminal;
@@ -738,6 +774,10 @@ pub fn commit_rename_tab() {
         let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
 
         if let Some(entry) = s.files.get_mut(idx) {
+            s.navigation.rename(&entry.full_path, &new_full_path);
+            if let Some(format) = s.formats.remove(&entry.full_path) {
+                s.formats.insert(new_full_path.clone(), format);
+            }
             entry.full_path = new_full_path;
             entry.path = new_rel.clone();
             entry.display_name = new_name.clone().into();
@@ -786,16 +826,23 @@ pub fn update_active_content(next: SharedString) {
         let Some(idx) = s.active_file_index else {
             return;
         };
-        let (full_path, language) = {
+        let (full_path, language, next) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
-            if file.content.as_ref() == Some(&next) {
+            let next = super::format::encode(&s.formats, file, next);
+            if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
                 return;
             }
+            super::navigation::edited(
+                &mut s.navigation,
+                &file.full_path,
+                file.content.as_deref().unwrap_or(""),
+                &next,
+            );
             file.content = Some(next.clone());
             file.dirty = true;
-            (file.full_path.clone(), file.language)
+            (file.full_path.clone(), file.language, next)
         };
         if s.plugin_undo
             .as_ref()
@@ -816,8 +863,17 @@ pub fn update_split_content(next: SharedString) {
     state().update(|s| {
         if let Some(idx) = s.split_file_index
             && let Some(file) = s.files.get_mut(idx)
-            && file.content.as_ref() != Some(&next)
         {
+            let next = super::format::encode(&s.formats, file, next);
+            if file.content.as_ref() == Some(&next) {
+                return;
+            }
+            super::navigation::edited(
+                &mut s.navigation,
+                &file.full_path,
+                file.content.as_deref().unwrap_or(""),
+                &next,
+            );
             if s.plugin_undo
                 .as_ref()
                 .is_some_and(|undo| undo.contains(&file.full_path))
@@ -841,11 +897,33 @@ pub fn update_split_content(next: SharedString) {
 }
 
 pub fn save_active_file() {
+    if !crate::editor::manifest::apply_if_open() {
+        return;
+    }
+    if state().with_untracked(|s| {
+        s.preferences.format_on_save
+            && s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|f| f.dirty)
+    }) {
+        super::lsp::format_and_save();
+    } else {
+        write_active_file();
+    }
+}
+
+pub(super) fn write_active_file() {
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.active_file_index else {
             return;
         };
+        if s.files
+            .get(idx)
+            .is_none_or(|file| analysis::is_package(&file.full_path))
+        {
+            return;
+        }
         let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -937,10 +1015,11 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             })
     });
     if let Some(idx) = existing {
-        select_file(idx);
+        state().update(super::navigation::remember);
+        select(idx, false);
         state().update(|s| {
             if s.active_file_index == Some(idx) {
-                s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+                super::navigation::request(s, line, column);
                 s.status_message =
                     StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
             }
@@ -972,9 +1051,10 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
                 dirty: false,
                 pinned: false,
             });
+            super::navigation::remember(s);
             s.open_tabs.push(idx);
             s.active_file_index = Some(idx);
-            s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+            super::navigation::request(s, line, column);
             let _ = services.lsp.open_document(&file, language, &text);
             refresh_active_lsp_analysis(&services, s);
             s.status_message =
@@ -1021,7 +1101,9 @@ pub fn open_tab_by_path(full_path: &Path) {
                     == canon
         })
     });
-    if let Some(idx) = idx_opt {
+    if analysis::is_package(full_path) {
+        analysis::open_package(full_path.to_path_buf());
+    } else if let Some(idx) = idx_opt {
         select_file(idx);
     } else {
         open_diagnostic_location(full_path.to_path_buf(), 1, 1);
@@ -1099,6 +1181,7 @@ pub fn editor_cursor_pos() -> (u32, u32) {
 
 pub fn set_editor_cursor_pos(line1: u32, col1: u32) {
     state().update(|s| {
+        super::navigation::moved(s, line1);
         s.editor_cursor_line = line1.max(1);
         s.editor_cursor_col = col1.max(1);
     });

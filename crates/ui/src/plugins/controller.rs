@@ -86,7 +86,7 @@ pub(super) fn workbench() -> Arc<Workbench> {
     global::<Host>().with(|host| host.workbench.clone())
 }
 
-fn refresh_catalog() -> Arc<Catalog> {
+pub(crate) fn refresh_catalog() -> Arc<Catalog> {
     let next = global::<Host>().with_untracked(|host| host.service.catalog());
     if catalog().generation == next.generation {
         return next;

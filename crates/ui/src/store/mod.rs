@@ -8,16 +8,18 @@ use std::sync::{Mutex, OnceLock};
 use nsh_core::prelude::*;
 use open_deveco_core::{
     BuildReport, CodeAction, DebugSessionSnapshot, DeviceInfo, DeviceState, Diagnostic,
-    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, LanguageId, LocationLink,
-    LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol,
-    ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations, SdkDownloadProgress,
-    SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint, ToolchainSettings,
-    WorkspaceSymbol,
+    DiagnosticSeverity, FoldingRange, HiLogEntry, HiLogLevel, IdePreferences, LanguageId,
+    LocationLink, LogRecordLevel, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
+    OutlineSymbol, ProjectInfo, RecentProjectRecord, ResourceEntry, RunConfigurations,
+    SdkDownloadProgress, SdkInstalledVersion, SdkPackageInfo, SignatureHelp, SourceBreakpoint,
+    ToolchainSettings, WorkspaceSymbol,
 };
 
 use crate::i18n::LanguageOption;
 use crate::services::app_services;
 
+pub(crate) mod ai;
+pub(crate) mod analysis;
 mod build;
 pub(crate) mod configurations;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
@@ -26,11 +28,13 @@ mod device;
 mod editor;
 pub(crate) mod emulator;
 mod execution;
+pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod native;
+pub(crate) mod navigation;
 mod ohpm;
 mod plugin;
 mod project;
@@ -39,6 +43,7 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+#[cfg(feature = "terminal")]
 pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
@@ -178,6 +183,8 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Assistant,
+    Database,
     DeviceFiles,
     Previewer,
     Inspector,
@@ -186,6 +193,8 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Assistant => "ai.title",
+            Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
@@ -298,6 +307,9 @@ pub(super) struct IdeState {
     resources: Vec<ResourceEntry>,
     outline: Vec<OutlineSymbol>,
     toolchain: ToolchainSettings,
+    preferences: IdePreferences,
+    pref_draft: IdePreferences,
+    preference_error: Option<SharedString>,
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
     settings_page: SettingsPage,
@@ -330,11 +342,14 @@ pub(super) struct IdeState {
     hilog_filter: String,
     job: Option<execution::Job>,
     status_message: StatusText,
+    analysis: analysis::History,
     output_logs: Vec<SharedString>,
     native_projects: Vec<native::NativeProject>,
     native_job: Option<native::Job>,
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
+    navigation: navigation::Navigation,
+    formats: format::Formats,
     pending_jump: Option<(u32, u32)>,
     reload: Option<build::ReloadTarget>,
     watches: Vec<String>,
@@ -474,6 +489,10 @@ impl Default for IdeState {
             }
         };
 
+        let preferences = services.project.load_preferences().unwrap_or_else(|e| {
+            notice = Some(e.to_string().into());
+            IdePreferences::default()
+        });
         let mut toolchain = services
             .project
             .load_toolchain_settings()
@@ -578,6 +597,9 @@ impl Default for IdeState {
             rename_error: None,
             resources: Vec::new(),
             outline: Vec::new(),
+            pref_draft: preferences.clone(),
+            preferences,
+            preference_error: None,
             toolchain_draft: toolchain.clone(),
             toolchain,
             show_settings_modal: false,
@@ -611,11 +633,14 @@ impl Default for IdeState {
             hilog_filter: String::new(),
             job: None,
             status_message: StatusText::Key("status.ready"),
+            analysis: Default::default(),
             output_logs,
             native_projects: Vec::new(),
             native_job: None,
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
+            navigation: Default::default(),
+            formats: Default::default(),
             pending_jump: None,
             reload: None,
             watches: Vec::new(),

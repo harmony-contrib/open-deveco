@@ -1,8 +1,9 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
 mod navigation;
+mod options;
 use std::path::{Path, PathBuf};
 
-use nsh_base::theme;
+use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
 use nsh_core::desktop::WindowKind;
 use nsh_core::file_dialog::OpenDialog;
@@ -284,7 +285,7 @@ pub fn settings_window() -> impl IntoElement {
     tool_window(
         "open-deveco-preferences",
         WindowKind::Dialog,
-        (940.0, 708.0),
+        (980.0, 750.0),
         tr_string("settings.title"),
         store::show_settings_modal,
         store::set_settings_window_open,
@@ -293,6 +294,7 @@ pub fn settings_window() -> impl IntoElement {
 }
 
 fn settings_window_content() -> impl IntoElement {
+    let query = signal(String::new());
     crate::modals::dismiss_on_escape(store::close_settings_modal);
     view()
         .flex_1()
@@ -310,44 +312,83 @@ fn settings_window_content() -> impl IntoElement {
             None,
         ))
         .child(
-            view()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .flex_row()
-                .child(navigation::sidebar())
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h_full()
-                        .flex_col()
-                        .child(navigation::heading())
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Appearance,
-                            || page(appearance()),
-                        ))
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Keymap,
-                            crate::workbench::settings_page,
-                        ))
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Plugins,
-                            || page(crate::plugins::settings_plugins()),
-                        ))
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Toolchains,
-                            || page(toolchains()),
-                        ))
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Sdk,
-                            || page(sdk_manager()),
-                        ))
-                        .child(when(
-                            || store::settings_page() == SettingsPage::Logging,
-                            || page(logging()),
-                        )),
-                ),
+            view().flex_1().min_h(px(0.)).w_full().child(
+                h_resizable()
+                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                    .child(
+                        resizable_panel()
+                            .fixed(true)
+                            .size(px(280.))
+                            .size_range(px(190.)..px(440.))
+                            .child(navigation::sidebar(query)),
+                    )
+                    .child(
+                        resizable_panel().min_size(px(380.)).child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h_full()
+                                .flex_col()
+                                .child(navigation::heading())
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Appearance,
+                                    || page(appearance()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Keymap,
+                                    crate::workbench::settings_page,
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Plugins,
+                                    || page(crate::plugins::settings_plugins()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Assistant,
+                                    || page(crate::panels::assistant::settings()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Toolchains,
+                                    || page(toolchains()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Sdk,
+                                    || page(sdk_manager()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Logging,
+                                    || page(logging()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Editor,
+                                    move || page(options::controls(SettingsPage::Editor, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Font,
+                                    move || page(options::controls(SettingsPage::Font, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Git,
+                                    move || page(options::controls(SettingsPage::Git, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Terminal,
+                                    move || page(options::controls(SettingsPage::Terminal, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Languages,
+                                    move || page(options::controls(SettingsPage::Languages, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Network,
+                                    move || page(options::controls(SettingsPage::Network, query)),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Build,
+                                    move || page(options::controls(SettingsPage::Build, query)),
+                                )),
+                        ),
+                    ),
+            ),
         )
         .child(settings_footer())
 }
@@ -711,7 +752,7 @@ fn sdk_progress_banner() -> impl IntoElement {
                         .child(
                             text(move || {
                                 let Some(p) = store::sdk_progress() else {
-                                    return SharedString::from(nsh_core::t!("status.sdk_busy"));
+                                    return SharedString::from(nsh_core::t!("modals.sdk_busy"));
                                 };
                                 let stage = match p.stage {
                                     open_deveco_core::SdkDownloadStage::Queued => "queued",
@@ -1025,10 +1066,6 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
 }
 
 fn settings_footer() -> impl IntoElement {
-    let show_save = || {
-        store::settings_page() == SettingsPage::Toolchains
-            || (store::settings_page() != SettingsPage::Sdk && store::toolchain_changed())
-    };
     view()
         .w_full()
         .flex_shrink_0()
@@ -1042,14 +1079,16 @@ fn settings_footer() -> impl IntoElement {
         .bg(|| theme().sidebar)
         .child(
             text(move || {
-                if store::settings_page() == SettingsPage::Toolchains {
+                if let Some(message) = store::preference_error() {
+                    message
+                } else if store::settings_page() == SettingsPage::Toolchains {
                     footer_hint_text()
                 } else if store::settings_page() == SettingsPage::Sdk {
                     tr("settings.sdk_immediate")()
                 } else if store::toolchain_changed() {
                     tr("settings.unsaved")()
                 } else {
-                    tr("settings.immediate")()
+                    SharedString::default()
                 }
             })
             .flex_1()
@@ -1058,29 +1097,14 @@ fn settings_footer() -> impl IntoElement {
             .text_size(px(12.0))
             .text_color(|| theme().muted_foreground),
         )
-        .child(when(show_save, || {
-            view()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(
-                    secondary_button(tr("modals.cancel"), store::close_settings_modal)
-                        .min_w(px(72.)),
-                )
-                .child(
-                    secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
-                        .min_w(px(72.))
-                        .disabled(|| !store::toolchain_changed())
-                        .style_when(|| !store::toolchain_changed(), |s| s.opacity(0.48)),
-                )
-                .child(
-                    primary_button(tr("settings.save"), store::save_toolchain_modal).min_w(px(72.)),
-                )
-        }))
-        .child(when(
-            move || !show_save(),
-            || primary_button(tr("modals.close"), store::close_settings_modal).min_w(px(72.)),
-        ))
+        .child(secondary_button(tr("modals.cancel"), store::close_settings_modal).min_w(px(72.)))
+        .child(
+            secondary_button(tr("settings.apply"), store::apply_toolchain_draft)
+                .min_w(px(72.))
+                .disabled(|| !store::settings_changed())
+                .style_when(|| !store::settings_changed(), |s| s.opacity(0.48)),
+        )
+        .child(primary_button(tr("prefs.ok"), store::save_toolchain_modal).min_w(px(72.)))
 }
 
 fn field_row(
@@ -1199,6 +1223,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn search_edits_stay_in_the_dialog_until_applied() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "ollama")?;
+        app.wait_for("id:ai.endpoint")?;
+        app.clear("id:settings-search")?;
+        app.type_text("id:settings-search", "字号")?;
+        app.wait_for("id:prefs.family")?;
+        app.type_text("id:prefs.family", "CancelFont")?;
+        app.clear("id:settings-search")?;
+        app.press("id:prefs.terminal")?;
+        app.wait_for("id:prefs-env-name")?;
+        app.type_text("id:prefs-env-name", "IDE_TEST_FLAG")?;
+        app.type_text("id:prefs-env-value", "1")?;
+        app.press("添加或更新")?;
+        app.wait_for("IDE_TEST_FLAG")?;
+        app.press("id:prefs.font")?;
+        app.wait_for("CancelFont")?;
+        app.press("取消")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "terminal")?;
+        app.wait_for("id:prefs-env-name")?;
+        assert!(app.screen().layout("IDE_TEST_FLAG")?.is_none());
+        app.type_text("id:prefs-env-name", "COMMITTED_FLAG")?;
+        app.type_text("id:prefs-env-value", "2")?;
+        app.press("添加或更新")?;
+        app.press("应用")?;
+        app.wait_for("COMMITTED_FLAG")?;
+        app.press("取消")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:prefs.terminal")?;
+        app.press("id:prefs.terminal")?;
+        app.wait_for("COMMITTED_FLAG")?;
+        app.press("删除")?;
+        app.press("确定")
+    }
+
+    #[test]
     fn settings_window_renders_all_fields_browse_buttons_and_scrolls_on_small_viewport()
     -> Result<(), String> {
         let mut app = Headless::start(EngineConfig {
@@ -1222,13 +1291,13 @@ mod tests {
         app.wait_for("JAVA_HOME")?;
         app.wait_for("浏览…")?;
         app.wait_for("自动探测")?;
-        app.wait_for("保存设置")?;
+        app.wait_for("确定")?;
 
         // Verify the scrollable body and window controls fit cleanly inside 840x560.
         let save_btn = app
             .screen()
-            .layout("保存设置")?
-            .ok_or_else(|| "保存设置 button should have layout".to_owned())?;
+            .layout("确定")?
+            .ok_or_else(|| "确定 button should have layout".to_owned())?;
         assert!(
             save_btn.bounds.origin.y + save_btn.bounds.size.height <= Points(560.0),
             "footer Save button should not overflow 560pt viewport: {:?}",
@@ -1409,6 +1478,20 @@ mod tests {
         let missing = store::missing_sdk_version_for_project(&project, "default", &installed)
             .expect("missing SDK should be detected");
         assert_eq!(missing, "5.0.0(12)");
+        let installed = |api: &str| open_deveco_core::SdkInstalledVersion {
+            api_version: api.into(),
+            root: Default::default(),
+            components: Vec::new(),
+            disk_size_bytes: 0,
+        };
+        assert!(
+            store::missing_sdk_version_for_project(&project, "default", &[installed("API120")])
+                .is_some()
+        );
+        assert!(
+            store::missing_sdk_version_for_project(&project, "default", &[installed("5.0.0(12)")])
+                .is_none()
+        );
         app.wait_for("Open-DevEco")?;
         app.press("自定义")?;
         app.wait_for("SDK 与工具链")?;
@@ -1419,7 +1502,7 @@ mod tests {
         app.wait_for("拉取在线清单")?;
         app.wait_for("已安装的 API 版本")?;
         app.wait_for("在线组件包")?;
-        app.press("关闭")?;
+        app.press("取消")?;
         Ok(())
     }
 }

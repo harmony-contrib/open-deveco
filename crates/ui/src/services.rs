@@ -134,6 +134,10 @@ impl ProjectService for FallbackStub {
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(ToolchainSettings::default())
     }
+    fn save_preferences(&self, _: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+        // The fallback host keeps settings for the lifetime of its IdeState.
+        Ok(())
+    }
     fn save_toolchain_settings(&self, _: &ToolchainSettings) -> CoreResult<()> {
         Ok(())
     }
@@ -364,6 +368,7 @@ impl open_deveco_core::TestService for FallbackStub {
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
+        ai: None,
         plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
         plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
         syntax: Arc::new(open_deveco_core::NoSyntax),

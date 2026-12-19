@@ -147,6 +147,10 @@ pub fn welcome_notice() -> Option<SharedString> {
 
 /// 打开/导入本地鸿蒙项目目录，写入 SQLite 数据库并加载该目录真实文件树。
 pub fn open_project_dialog() {
+    if let Some(home) = app_services().project.project_directory() {
+        crate::modals::folders::choose(home.to_owned(), None);
+        return;
+    }
     spawn(async move {
         let picked = pick_paths(
             OpenDialog::folders()
@@ -343,6 +347,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
     super::git::reset();
+    #[cfg(feature = "terminal")]
     if current_project_root() != project.root {
         terminal::reset();
     }
@@ -366,6 +371,7 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.recent_projects = recent_projects;
         }
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
+            s.analysis = Default::default();
             s.reload = None;
             s.watches = watches;
             s.exceptions = Default::default();
@@ -376,6 +382,10 @@ fn open_folders(paths: Vec<PathBuf>) {
             s.show_bottom_panel = false;
         }
         s.maximized_bottom_tab = None;
+        s.navigation = Default::default();
+        s.formats = Default::default();
+        s.pending_jump = None;
+        super::ai::reset();
         s.project = project;
         s.tree_nodes = tree_nodes;
         s.collapsed_dirs = collapsed_dirs;
@@ -603,7 +613,11 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
                 LanguageId::ArkTs | LanguageId::Json5 | LanguageId::TypeScript
             )
         })
-        .or_else(|| (!files.is_empty()).then_some(0))
+        .or_else(|| {
+            files
+                .iter()
+                .position(|f| !analysis::is_package(&f.full_path))
+        })
 }
 
 pub fn open_recent_project(path: &str) {
@@ -685,6 +699,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.show_workspace_symbol_modal = false;
         s.outline.clear();
         native::reset(s);
+        super::ai::reset();
         s.diagnostics.clear();
         s.folding_ranges.clear();
         s.signature_help = None;
@@ -906,6 +921,58 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
     refresh_workspace_tree();
 }
 
+fn structure_file(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("app.json5" | "build-profile.json5" | "oh-package.json5")
+    ) || path.ends_with("src/main/module.json5")
+        || path.ends_with("src/main/config.json")
+}
+pub(crate) fn dirty_structure_files() -> bool {
+    state().with_untracked(|s| {
+        s.files.iter().any(|f| {
+            f.dirty && f.full_path.starts_with(&s.project.root) && structure_file(&f.full_path)
+        })
+    })
+}
+
+pub(crate) fn refresh_structure(project: ProjectInfo) {
+    let services = app_services();
+    state().update(|s| {
+        if project.root != s.project.root {
+            return;
+        }
+        if s.profiles == configurations::defaults(&s.project) {
+            s.profiles = configurations::defaults(&project);
+        }
+        s.project = project;
+        for f in &mut s.files {
+            if f.dirty
+                || f.content.is_none()
+                || !f.full_path.starts_with(&s.project.root)
+                || !structure_file(&f.full_path)
+            {
+                continue;
+            }
+            match services.project.read_project_file(&f.full_path) {
+                Ok(content) => {
+                    if let Err(err) =
+                        services
+                            .lsp
+                            .change_document(&f.full_path, f.language, &content)
+                    {
+                        log::warn!("Project Structure refresh: {err}");
+                    }
+                    f.content = Some(content.into());
+                }
+                Err(err) => log::warn!("Project Structure reload: {err}"),
+            }
+        }
+        refresh_active_lsp_analysis(&services, s);
+    });
+    refresh_ohpm_modules();
+}
+
 pub fn refresh_workspace_tree() {
     refresh_workspace_tree_inner("[project] Workspace tree refreshed");
 }
@@ -924,6 +991,7 @@ pub(crate) fn refresh_after_branch_switch() {
             .filter_map(|i| s.files.get(*i))
             .filter(|f| {
                 !f.dirty
+                    && !analysis::is_package(&f.full_path)
                     && super::git::locate(&f.full_path).is_some_and(|(root, _)| root == git_root)
             })
             .map(|f| (f.full_path.clone(), f.content.clone()))
@@ -1023,6 +1091,14 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         for p in old_tabs {
             if let Some(pos) = new_files.iter().position(|f| f.full_path == p) {
                 next_tabs.push(pos);
+            } else if analysis::is_package(&p) {
+                // External and ignored build outputs are absent from the project tree.
+                if p.is_file()
+                    && let Some(previous) = old_by_path.iter().find(|f| f.full_path == p)
+                {
+                    next_tabs.push(new_files.len());
+                    new_files.push(previous.clone());
+                }
             } else if let Err(err) = services.lsp.close_document(&p) {
                 log::warn!("LSP removed document: {err}");
             }
@@ -1218,6 +1294,13 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[test]
+    fn structure_file_includes_stage_and_fa_module_descriptors() {
+        assert!(structure_file(Path::new("studio/src/main/module.json5")));
+        assert!(structure_file(Path::new("legacy/src/main/config.json")));
+        assert!(!structure_file(Path::new("studio/resources/config.json")));
+    }
 
     #[component]
     fn OpenProject() -> impl IntoElement {

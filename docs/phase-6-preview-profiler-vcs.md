@@ -59,11 +59,11 @@ Phase 6 将右侧辅助分析面板、左侧全文检索、独立工具窗口及
 ## 3. 独立测试验证
 
 ```bash
-cargo test -p open-deveco-core -j 1
-cargo test -p open-deveco-preview -j 1
-cargo test -p open-deveco-profiler -j 1
-cargo test -p open-deveco-device -j 1
-cargo test -p open-deveco-project -j 1
-cargo test -p open-deveco-ui -j 1 -- --test-threads=1
-cargo test -p open-deveco-desktop -j 1
+cargo test -p open-deveco-core
+cargo test -p open-deveco-preview
+cargo test -p open-deveco-profiler
+cargo test -p open-deveco-device
+cargo test -p open-deveco-project
+cargo test -p open-deveco-ui -- --test-threads=1
+cargo test -p open-deveco-desktop
 ```

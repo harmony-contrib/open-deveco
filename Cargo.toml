@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/core",
+    "crates/ai",
     "crates/ui",
     "crates/lsp",
     "crates/syntax",
@@ -21,6 +22,7 @@ members = [
     "crates/plugin-sdk",
     "crates/plugin",
     "crates/desktop",
+    "crates/harmonyos",
     "examples/plugins/demo-tools",
 ]
 
@@ -35,8 +37,9 @@ ohpm-core = "=0.7.0"
 open-deveco-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 open-deveco-plugin = { path = "crates/plugin", version = "0.1.0" }
 open-deveco-core = { path = "crates/core", version = "0.1.0", default-features = false }
+open-deveco-ai = { path = "crates/ai" }
 open-deveco-log = { path = "crates/log" }
-open-deveco-ui = { path = "crates/ui" }
+open-deveco-ui = { path = "crates/ui", default-features = false }
 open-deveco-lsp = { path = "crates/lsp" }
 open-deveco-syntax = { path = "crates/syntax" }
 open-deveco-toolchain = { path = "crates/toolchain" }
@@ -103,6 +106,8 @@ nsh-base = { version = "0.10.0", default-features = false, features = ["editor",
 nsh-ghostty = { version = "0.10.0", default-features = false }
 nsh-engine = { version = "0.10.0", default-features = false }
 nsh-testing = { version = "0.10.0", default-features = false }
+nsh-platform-harmonyos = { version = "0.10.0", default-features = false, features = ["clipboard", "editor", "highlight"] }
+napi-build-ohos = "1.2"
 nsh-platform-gpui = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg"] }
 
 # UI 构建时将 Lucide 图标编译为 NSH 可直接使用的 SVG 数据 URI。

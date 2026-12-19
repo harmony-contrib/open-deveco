@@ -154,9 +154,9 @@ fn advice(item: &Check) -> &'static str {
         _ => "health.fix_os",
     }
 }
-fn fix(action: Action) {
+fn fix(action: Action, page: store::SettingsPage) {
     match action {
-        Action::Toolchains => store::open_toolchain_settings(),
+        Action::Toolchains => store::select_settings_page(page),
         Action::Sdk | Action::Proxy => store::open_sdk_settings(),
         Action::Registry => store::open_ohpm_window(),
         Action::None => {}
@@ -209,6 +209,11 @@ fn table(report: &Report) -> View {
         {
             let status = item.status;
             let action = item.action;
+            let page = match item.name.as_str() {
+                "Git" => store::SettingsPage::Git,
+                "Rust" | "Cangjie" | "ohpm-rs" | "NDK" => store::SettingsPage::Languages,
+                _ => store::SettingsPage::Toolchains,
+            };
             let suggestion = item
                 .suggested_path
                 .clone()
@@ -327,7 +332,7 @@ fn table(report: &Report) -> View {
                                 Action::Registry => "health.ohpm",
                                 _ => "welcome.configure_action",
                             }),
-                            move || fix(action),
+                            move || fix(action, page),
                         ));
                     }
                     row
