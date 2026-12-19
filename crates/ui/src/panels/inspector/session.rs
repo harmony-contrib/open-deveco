@@ -250,6 +250,17 @@ pub(super) fn pick() {
     });
 }
 
+pub(super) fn show_quality(snapshot: &UiInspectorSnapshot, index: usize) {
+    stop();
+    inspector_state().update(|s| {
+        s.device = None;
+        s.process = None;
+        s.offline = Some(nsh_core::t!("quality.title"));
+    });
+    install(Frame::new(snapshot.clone(), None), true);
+    inspector_state().update(|s| select_node(s, index));
+}
+
 pub(super) fn load(path: PathBuf) {
     stop();
     let service = app_services().device;

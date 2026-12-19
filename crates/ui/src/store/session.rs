@@ -164,6 +164,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     .unwrap_or(LeftToolTab::Project);
     s.active_right_tab = [
         RightPanelTab::Previewer,
+        RightPanelTab::AppAnalyzer,
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
         RightPanelTab::Database,

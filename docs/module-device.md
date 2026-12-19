@@ -41,6 +41,12 @@
 - 后续可在 `hdc.rs` 中接入 `hdc_rs` 原生协议客户端，与 HDC CLI 共用传输接口。
 - **测试命令**：`cargo test -p open-deveco-device`
 
+## AppAnalyzer 采集
+
+[设备采集解析](../crates/device/src/quality.rs) 用 `aa dump -a` 的 Ability 前台状态确认目标归属，忽略只表示进程在前台的 `app state`。无法确认唯一前台包时终止自动输入。设备服务还会从 DisplayManagerService 读取当前逻辑密度，列出 FaultLog 文件名，从 PowerManagerService 读取持锁状态，并请求 RenderService 的 `RSTree`。所有命令绑定选定的 HDC 目标。
+
+[体检执行器](module-profiler.md) 复用布局与截图、手势、PSS、HiTrace 和 Ability 启动接口。仅在用户主动选用自动模式时才重启目标应用并发送滑动。
+
 ## 设备文件与应用
 
 设备文件浏览器按需列出目录，沙箱入口使用当前产品的包名跳到 `/data/app/el2/100/base/<bundle>`。所有操作沿用 HDC 的权限。路径必须为绝对路径，不接受空段、`.`、`..` 或控制字符。Shell 路径逐个加引号，`hdc file send/recv` 使用各自的参数。上传前检查重名，下载到临时目录后再移入用户选定的目标。预览限 8 MiB 以内的普通文件，支持 UTF-8 文本和图片。删除只作用于单个文件、符号链接或空目录。

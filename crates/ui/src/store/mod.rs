@@ -207,6 +207,7 @@ pub enum RightPanelTab {
     Hierarchy,
     ApiReference,
     Previewer,
+    AppAnalyzer,
     /// Legacy session and host command. Redirected to the bottom tool window.
     Inspector,
 }
@@ -224,6 +225,7 @@ impl RightPanelTab {
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
             Self::Obfuscation => "release.helper",
+            Self::AppAnalyzer => "quality.title",
         }
     }
 

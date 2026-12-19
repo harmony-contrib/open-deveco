@@ -297,6 +297,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    crate::panels::quality::reset();
     super::migration::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
@@ -784,6 +785,7 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    crate::panels::quality::reset();
     super::migration::reset();
     super::testing::reset();
     let services = app_services();

@@ -208,6 +208,7 @@ impl RightPanelTab {
             Self::Database => Lucide::Database,
             Self::Hvigor => Lucide::Layers,
             Self::Inspector => Lucide::ScanEye,
+            Self::AppAnalyzer => Lucide::Activity,
             Self::Obfuscation => Lucide::Braces,
         }
     }
@@ -353,6 +354,7 @@ mod tests {
                     RightPanelTab::Hvigor,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
+                    RightPanelTab::AppAnalyzer,
                     RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),

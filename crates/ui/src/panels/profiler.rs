@@ -14,6 +14,7 @@ pub fn profiler_body() -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(analysis::body())
+        .child(super::quality::graphics_button())
         .child(
             secondary_icon_button(
                 || {

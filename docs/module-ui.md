@@ -279,6 +279,12 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 - 应用管理支持按包名搜索。强停、清除缓存、清除数据与卸载均需确认。投屏时可点击、拖动、返回和回到主屏幕，也可保存截图或录制 GIF。
 - HiLog 以级别、关键字或正则表达式、Domain、Tag 组合筛选。Domain 与 Tag 支持以逗号分隔的多个值。启用「仅当前应用」后，面板定期重新匹配当前产品包名及其子进程。导出将筛选后的原始日志写入 `.log` 或 `.txt`。点击包含 `Index.ets:42:5` 等源码位置的日志行时，仅打开工作区内可唯一匹配的文件。
 
+## AppAnalyzer
+
+从 **工具 → AppAnalyzer** 或右侧工具栏打开。面板与运行工具栏共用设备、产品和构建模式。选择体验、性能、稳定性或包合规检查，可在体检设置中调整阈值。只选包合规时无需在线设备。设备操作见[性能模块](module-profiler.md)。
+
+点选体验问题可查看页面标注并在 Inspector 中选中关联节点，有来源信息时可跳到源码。体检历史仅保留当前工程会话最近五次报告。可将报告另存为 JSON、Markdown 或 HTML。Profiler、Inspector 与 AppAnalyzer 均提供图形分析入口，可按捕获顺序选择节点或切换过度绘制叠加层。
+
 ## ArkUI Inspector
 
 从底部工具窗口打开 [ArkUI Inspector](../crates/ui/src/panels/inspector.rs)。选择设备上的调试进程即可实时检查布局。点按「实时」可暂停或恢复。没有调试进程时，可用刷新按钮抓取当前屏幕和静态布局树。

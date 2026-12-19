@@ -189,6 +189,7 @@ fn view_menu() -> Item {
         RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
+        RightPanelTab::AppAnalyzer,
         RightPanelTab::Obfuscation,
     ] {
         items.push(action(tab.i18n_key(), move || {
@@ -627,6 +628,7 @@ pub(crate) fn install() {
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
+                tools.insert(0, action("quality.title", crate::panels::quality::open));
                 tools.extend([
                     action("migration.title", store::migration::open),
                     action("source.docs", store::source::reference::open_export),

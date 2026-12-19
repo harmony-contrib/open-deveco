@@ -492,6 +492,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.tools",
             vec![
+                menu_action(tr("quality.title"), crate::panels::quality::open).into_element(),
                 menu_action(tr("plugins.title"), crate::plugins::open_manager).into_element(),
                 menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
                 menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
@@ -1467,8 +1468,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         px(store::session::sizes().right.unwrap_or(510.))
                                     } else if let Some(width) = store::session::sizes().right {
                                         px(width)
-                                    } else if store::active_right_tab() == RightPanelTab::Assistant
-                                    {
+                                    } else if matches!(
+                                        store::active_right_tab(),
+                                        RightPanelTab::Assistant | RightPanelTab::AppAnalyzer
+                                    ) {
                                         px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
@@ -1734,6 +1737,10 @@ fn auxiliary_tools() -> View {
                         .p_3()
                         .flex_col()
                         .child(when(
+                            || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                            crate::panels::quality::body,
+                        ))
+                        .child(when(
                             || store::active_right_tab() == RightPanelTab::Hierarchy,
                             crate::panels::source::hierarchy,
                         ))
@@ -1772,6 +1779,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::Database))
         .child(right(RightPanelTab::Hvigor))
         .child(right(RightPanelTab::Previewer))
+        .child(right(RightPanelTab::AppAnalyzer))
         .child(right(RightPanelTab::Obfuscation))
         .child(right(RightPanelTab::Hierarchy))
         .child(right(RightPanelTab::ApiReference))

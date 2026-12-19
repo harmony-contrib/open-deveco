@@ -42,6 +42,10 @@ pub use profile::{
     ProfilePoint, ProfileRecorder, ProfileTarget,
 };
 #[cfg(feature = "ide")]
+mod quality;
+#[cfg(feature = "ide")]
+pub use quality::*;
+#[cfg(feature = "ide")]
 pub mod services;
 #[cfg(feature = "ide")]
 pub mod source;

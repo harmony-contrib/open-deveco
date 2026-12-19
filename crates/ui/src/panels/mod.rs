@@ -13,6 +13,7 @@ pub mod previewer;
 pub mod problems;
 pub mod profiler;
 pub mod project_tree;
+pub(crate) mod quality;
 pub mod references;
 pub mod resource_index;
 pub(crate) mod sandbox;

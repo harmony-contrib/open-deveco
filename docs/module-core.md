@@ -189,6 +189,12 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 - `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
 - 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。
 
+## 应用体检和绘制区域
+
+[质量契约](../crates/core/src/quality.rs) 由 `ide` 特性启用。`AppQualityRequest` 捕获启动目标、模块、可选 HAP 和本次 `QualitySettings`。`ProfilerService::analyze_quality` 接收请求和原子取消标志。`AppQualityReport` 的检查项包含阈值、观测值、结论和可选工程相对位置，`UxViolation` 引用报告内页码及对应节点。页码与节点索引从 0 开始，源码行列从 1 开始。序列化时跳过原始页面及图片。
+
+`capture_graphics` 生成 `GraphicsFrameCapture`，`overdraw` 按前 N 个绘制步骤返回 `OverdrawRegion`。未实现采集的宿主可沿用默认方法。详见[性能模块](module-profiler.md)。
+
 ## 故障日志
 
 [FaultLog 模型](../crates/core/src/faultlog.rs) 中，`FaultLogOptions` 指定符号目录、Source Map 和取消标记。`ProfilerService::symbolicate_faultlog` 返回 `SymbolicatedFaultLog`，每个 `CrashStackFrame` 保留原始帧、符号及可用的 1 基行列。`in_project` 表示该文件已解析到当前工程内。

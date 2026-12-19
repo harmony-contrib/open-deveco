@@ -462,6 +462,11 @@ fn reveal() {
     }
 }
 
+pub(super) fn inspect_quality_node(snapshot: &UiInspectorSnapshot, index: usize) {
+    reveal();
+    session::show_quality(snapshot, index);
+}
+
 pub(crate) fn open_archive(path: std::path::PathBuf) {
     reveal();
     session::load(path);
@@ -495,6 +500,12 @@ pub fn inspector_body() -> impl IntoElement {
         .child(
             super::tool_header()
                 .child(super::panel_title(store::BottomTab::Inspector))
+                .child(icon_button(
+                    Lucide::Activity,
+                    tr("quality.graphics"),
+                    || false,
+                    super::quality::graphics,
+                ))
                 .child(view().flex_1())
                 .child(icon_button(
                     Lucide::Maximize,
@@ -562,11 +573,16 @@ pub fn inspector_body() -> impl IntoElement {
         )
 }
 
-fn screenshot_data_uri(png: &[u8]) -> String {
+pub(super) fn screenshot_data_uri(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", BASE64.encode(png))
 }
 
-fn overlay_box(rect: UiRect, screen_w: u32, screen_h: u32, selected: bool) -> impl IntoElement {
+pub(super) fn overlay_box(
+    rect: UiRect,
+    screen_w: u32,
+    screen_h: u32,
+    selected: bool,
+) -> impl IntoElement {
     let width = screen_w.max(1) as f32;
     let height = screen_h.max(1) as f32;
     let left = (rect.left as f32 / width).clamp(0.0, 1.0);
