@@ -81,7 +81,7 @@ pub(crate) fn root() -> PathBuf {
 }
 pub(crate) fn locate(path: &std::path::Path) -> Option<(PathBuf, String)> {
     let base = crate::projects::local::<Roots>().with(|r| owning(&r.repos, path))?;
-    let relative = path.strip_prefix(&base).ok()?.to_str()?.replace('\\', "/");
+    let relative = open_deveco_core::path::to_posix_rel_path(&base, path)?;
     Some((base, relative))
 }
 

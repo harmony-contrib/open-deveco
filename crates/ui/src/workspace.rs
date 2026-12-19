@@ -526,12 +526,14 @@ fn project_menu_entry(name: SharedString, path: SharedString) -> View {
                         .text_color(|| theme().foreground),
                 )
                 .child(
-                    text(path)
-                        .w_full()
-                        .number_of_lines(1u32)
-                        .text_overflow(EllipsizeMode::Middle)
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
+                    text(open_deveco_core::path::display_path(std::path::Path::new(
+                        path.as_str(),
+                    )))
+                    .w_full()
+                    .number_of_lines(1u32)
+                    .text_overflow(EllipsizeMode::Middle)
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
                 ),
         )
 }
@@ -772,13 +774,10 @@ fn breadcrumbs() -> impl IntoElement {
             capacity.set(((bounds.size.width.0 / 64.0) as usize).max(3));
         })
         .tooltip(nsh_base::tooltip().child(text(move || {
-            path.with(|parts| {
-                parts
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
+            let file = store::active_file_index()
+                .map(|idx| std::path::PathBuf::from(store::tab_path(idx).as_str()))
+                .unwrap_or_else(store::current_project_root);
+            open_deveco_core::path::display_path(&file)
         })))
         .flex_1()
         .min_w(px(0.0))

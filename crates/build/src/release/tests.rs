@@ -3,6 +3,37 @@ use open_deveco_core::ReleaseModule;
 use serde_json::json;
 
 #[test]
+fn release_hvigor_resolves_commands_and_keeps_the_selected_entry_point() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("Studio Tools");
+    let bin = home.join("tools/hvigor/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let entry = bin.join(if cfg!(windows) {
+        "hvigorw.cmd"
+    } else {
+        "hvigorw"
+    });
+    #[cfg(unix)]
+    {
+        let dispatcher = bin.join("dispatcher");
+        fs::write(&dispatcher, b"").unwrap();
+        std::os::unix::fs::symlink(dispatcher, &entry).unwrap();
+    }
+    #[cfg(not(unix))]
+    fs::write(&entry, b"").unwrap();
+    let mut tools = ToolchainSettings {
+        sdk_path: Some(home.join("sdk").display().to_string()),
+        hvigorw_path: Some("hvigorw".into()),
+        ..Default::default()
+    };
+    assert_eq!(hvigor(&tools).unwrap(), entry);
+    tools.hvigorw_path = Some(format!("\"{}\"", entry.display()));
+    assert_eq!(hvigor(&tools).unwrap(), entry);
+    tools.hvigorw_path = Some(bin.join("missing").display().to_string());
+    assert!(hvigor(&tools).is_err());
+}
+
+#[test]
 fn only_builds_release_and_rejects_extra_cli_arguments() {
     for bad in [
         "",

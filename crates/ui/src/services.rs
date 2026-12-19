@@ -318,10 +318,10 @@ impl LogService for FallbackStub {
     }
     fn set_level(&self, _: LogRecordLevel) {}
     fn log_dir(&self) -> PathBuf {
-        PathBuf::from("logs")
+        open_deveco_core::AppPaths::discover().log_dir
     }
     fn current_log_file(&self) -> PathBuf {
-        PathBuf::from("logs/open-deveco.log")
+        self.log_dir().join("open-deveco.log")
     }
     fn write(&self, _: LogRecordLevel, _: &str, _: &str) -> CoreResult<bool> {
         Ok(false)

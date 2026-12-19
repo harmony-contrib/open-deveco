@@ -1,7 +1,8 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
 mod navigation;
 mod options;
-use std::path::{Path, PathBuf};
+use crate::services::app_services;
+use open_deveco_core::path::{PathKind as PathPickerKind, PathValidation};
 
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
@@ -19,52 +20,8 @@ use crate::store::{self, SettingsPage};
 
 use super::{tool_window, window_title_bar};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathPickerKind {
-    Folder,
-    File,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathValidation {
-    Empty,
-    Ready,
-    PathCommand,
-    Missing,
-}
-
 fn validate_path(kind: PathPickerKind, raw: &str) -> PathValidation {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return PathValidation::Empty;
-    }
-    let path = Path::new(trimmed);
-    let exists_ok = match kind {
-        PathPickerKind::Folder => path.is_dir(),
-        PathPickerKind::File => path.is_file() || (path.exists() && !path.is_dir()),
-    };
-    if exists_ok {
-        return PathValidation::Ready;
-    }
-    if kind == PathPickerKind::File && !trimmed.contains('/') && !trimmed.contains('\\') {
-        return PathValidation::PathCommand;
-    }
-    PathValidation::Missing
-}
-
-fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-            .filter(|parent| parent.is_dir())
-            .map(Path::to_path_buf)
-    }
+    app_services().project.validate_toolchain_path(kind, raw)
 }
 
 fn open_field_picker(
@@ -82,7 +39,7 @@ fn open_field_picker(
         .title(title_text)
         .button_label(confirm_label);
 
-        if let Some(start_dir) = resolve_initial_directory(&initial_value) {
+        if let Some(start_dir) = app_services().project.picker_directory(&initial_value) {
             dialog = dialog.directory(start_dir);
         }
 
@@ -1107,7 +1064,11 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
     };
     view()
         .h(px(20.0))
-        .tooltip(nsh_base::tooltip().child(text(move || SharedString::from(get_val()))))
+        .tooltip(nsh_base::tooltip().child(text(move || {
+            open_deveco_core::path::display_path(&open_deveco_core::path::expand_user_input_path(
+                &get_val(),
+            ))
+        })))
         .px_2()
         .flex_shrink_0()
         .flex_row()
@@ -1352,8 +1313,8 @@ mod tests {
             PathValidation::Missing
         );
         assert_eq!(
-            validate_path(PathPickerKind::File, "hdc"),
-            PathValidation::PathCommand
+            validate_path(PathPickerKind::File, "open-deveco-no-such-tool"),
+            PathValidation::Missing
         );
         assert_eq!(
             validate_path(PathPickerKind::File, ""),

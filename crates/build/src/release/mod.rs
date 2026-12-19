@@ -49,16 +49,6 @@ struct Identity {
 
 fn hvigor(tools: &ToolchainSettings) -> CoreResult<PathBuf> {
     let (_, mut dirs) = toolchain_env_and_paths(tools);
-    let explicit = tools
-        .hvigorw_path
-        .as_deref()
-        .filter(|v| !v.trim().is_empty());
-    if let Some(path) = explicit {
-        return Path::new(path)
-            .is_file()
-            .then(|| path.into())
-            .ok_or_else(|| invalid("Invalid Hvigor path"));
-    }
     if let Some(home) = tools
         .sdk_path
         .as_ref()
@@ -67,7 +57,7 @@ fn hvigor(tools: &ToolchainSettings) -> CoreResult<PathBuf> {
         dirs.push(home.join("tools/hvigor/bin"));
     }
     resolve_executable(
-        None,
+        tools.hvigorw_path.as_deref(),
         if cfg!(windows) {
             &["hvigorw.bat", "hvigorw.cmd"]
         } else {

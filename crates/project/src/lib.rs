@@ -112,7 +112,9 @@ impl ProjectService for ProjectManager {
         let io_error =
             |err: std::io::Error| CoreError::Internal(format!("{}: {err}", parent.display()));
         let mut paths = Vec::new();
-        for entry in std::fs::read_dir(parent).map_err(io_error)? {
+        // Keep folder picker entries in the same namespace as detected and recent projects.
+        let directory = open_deveco_core::path::normalize_workspace_path(parent);
+        for entry in std::fs::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             if entry.file_type().map_err(io_error)?.is_dir() {
                 paths.push(entry.path());
@@ -252,13 +254,13 @@ impl ProjectService for ProjectManager {
     }
 
     fn load_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
-        self.db.load_toolchain_settings()
+        self.db.load_toolchain_settings().map(toolchain::normalize)
     }
 
     fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         log::info!("Saving toolchain settings to SQLite");
         self.db
-            .save_toolchain_settings(settings)
+            .save_toolchain_settings(&toolchain::normalize(settings.clone()))
             .inspect_err(|err| {
                 log::error!("Failed to save toolchain settings: {err}");
             })
@@ -403,6 +405,19 @@ impl ProjectService for ProjectManager {
         self.db.save_log_level(level.as_str()).inspect_err(|err| {
             log::error!("Failed to save log.level: {err}");
         })
+    }
+
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        toolchain::normalize(settings)
+    }
+
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        version: &SdkInstalledVersion,
+    ) {
+        toolchain::apply_version_paths(tools, root, version);
     }
 
     fn diagnose_environment(
@@ -1108,6 +1123,16 @@ mod tests {
         let remaining = pm.list_recent_projects().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].root, proj_b.root);
+        let parent = temp_root.canonicalize().unwrap();
+        assert_eq!(
+            proj_b.root,
+            open_deveco_core::path::normalize_workspace_path(&parent.join("BetaApp"))
+        );
+        assert!(
+            pm.child_directories(&parent)
+                .unwrap()
+                .contains(&proj_b.root)
+        );
 
         // 3. scoped ohpm dependencies via ProjectService
         let root_pkg = proj_b.root.join("oh-package.json5");

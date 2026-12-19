@@ -344,7 +344,9 @@ pub(crate) fn apply_toolchain_draft() {
 
 fn persist_toolchain(close: bool) {
     let services = app_services();
-    let draft = state().with(|s| s.toolchain_draft.clone());
+    let draft = services
+        .project
+        .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
     let prefs = draft_pref(Clone::clone);
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
@@ -399,6 +401,7 @@ fn persist_toolchain(close: bool) {
                 if let Some(level) = changes.log {
                     s.log_level = level;
                 }
+                s.toolchain_draft = draft.clone();
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");

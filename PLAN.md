@@ -4,6 +4,10 @@
 
 ---
 
+## 跨平台目录与路径（[#44](https://github.com/harmony-contrib/open-deveco/issues/44)）
+
+- [x] [应用目录与路径](docs/module-core.md)统一桌面配置、数据、缓存、日志和资源的查找规则，支持便携目录。最近项目、会话和历史快照按工程路径归并，语言服务与调试器共用文件 URI 转换。
+
 ## 工作区交互（[#43](https://github.com/harmony-contrib/open-deveco/issues/43)）
 
 - [x] [界面层](docs/module-ui.md)统一快捷键提示、任务通知、最近标签切换、树与结果列表的键盘导航。
@@ -74,7 +78,7 @@
 | 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19) | 应用质量巡检与过度绘制分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) |
 | 版本控制 | [Git 工作流](docs/module-project.md)支持变更树、暂存提交、分支管理与行内标记 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) | 非快进拉取、变基、拣选、暂存工作区和提交检查 [#82](https://github.com/harmony-contrib/open-deveco/issues/82) |
 | 平台扩展 | [本地插件平台](docs/phase-7-platform.md)提供 Rust SDK、Wasm 宿主和权限控制 [#50](https://github.com/harmony-contrib/open-deveco/issues/50)。[AI 助手](docs/module-ai.md)支持手动调用 MCP 工具 [#23](https://github.com/harmony-contrib/open-deveco/issues/23) | IDE 作为 MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84)、插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) |
-| 宿主与交付 | [桌面宿主](docs/module-desktop.md)覆盖 Windows、macOS 和 Linux。[CI](.github/workflows/ci.yml)和[发布流程](.github/workflows/release.yml)支持三端测试与打包 [#21](https://github.com/harmony-contrib/open-deveco/issues/21)。[鸿蒙宿主](docs/module-harmonyos.md)提供 ArkUI 工作区 [#24](https://github.com/harmony-contrib/open-deveco/issues/24) | 平台目录和 URI [#44](https://github.com/harmony-contrib/open-deveco/issues/44)、更新与诊断包 [#95](https://github.com/harmony-contrib/open-deveco/issues/95) |
+| 宿主与交付 | [桌面宿主](docs/module-desktop.md)覆盖 Windows、macOS 和 Linux。[CI](.github/workflows/ci.yml)和[发布流程](.github/workflows/release.yml)支持三端测试与打包 [#21](https://github.com/harmony-contrib/open-deveco/issues/21)。[鸿蒙宿主](docs/module-harmonyos.md)提供 ArkUI 工作区 [#24](https://github.com/harmony-contrib/open-deveco/issues/24)。应用目录和 URI 由统一的路径服务处理 [#44](https://github.com/harmony-contrib/open-deveco/issues/44) | 更新与诊断包 [#95](https://github.com/harmony-contrib/open-deveco/issues/95) |
 
 ---
 

@@ -110,32 +110,13 @@ pub(crate) fn resolve_executable(
     names: &[&str],
     extra_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
-    if let Some(path_str) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(path_str);
-        if p.is_file() {
-            return Some(p);
-        }
+    use open_deveco_core::path::{expand_user_input_path, resolve_executable as find};
+    if let Some(raw) = explicit.filter(|v| !v.trim().is_empty()) {
+        return find(&expand_user_input_path(raw), extra_dirs);
     }
-
-    for dir in extra_dirs {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    names
+        .iter()
+        .find_map(|name| find(Path::new(name), extra_dirs))
 }
 
 pub(crate) fn run_streaming_command(

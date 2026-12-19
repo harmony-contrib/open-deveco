@@ -33,9 +33,9 @@ impl BuildRunner {
         if let Some(dir) = &self.signing_dir {
             return Ok(dir.clone());
         }
-        dirs::data_local_dir()
-            .map(|dir| dir.join("open-deveco/signing"))
-            .ok_or_else(|| invalid("Missing local data directory"))
+        Ok(open_deveco_core::AppPaths::discover()
+            .data_dir
+            .join("signing"))
     }
 }
 

@@ -289,11 +289,9 @@ pub(super) fn form() -> impl IntoElement {
         .value(move || {
             state.with(|s| {
                 s.location.clone().unwrap_or_else(|| {
-                    s.config
-                        .parent_dir
-                        .join(&s.config.project_name)
-                        .display()
-                        .to_string()
+                    open_deveco_core::path::display_path(
+                        &s.config.parent_dir.join(&s.config.project_name),
+                    )
                 })
             })
         })

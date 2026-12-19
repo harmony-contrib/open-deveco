@@ -1155,17 +1155,7 @@ pub(crate) fn open_profile_source(module: &str, line: u32, column: u32) -> bool 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     // Use the normal open path for indexed files as well. This registers
     // the formerly unopened buffer with the LSP and reloads clean stale tabs.
-    let existing = state().with(|s| {
-        s.files
-            .iter()
-            .position(|f| f.full_path == file)
-            .or_else(|| {
-                let canonical = file.canonicalize().ok()?;
-                s.files
-                    .iter()
-                    .position(|f| f.full_path.canonicalize().is_ok_and(|p| p == canonical))
-            })
-    });
+    let existing = indexed_file(&file);
     if let Some(idx) = existing {
         state().update(super::navigation::remember);
         select(idx, false);
@@ -1189,10 +1179,8 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             None
         };
         if let Some(text) = readable {
-            let rel = file
-                .strip_prefix(&s.project.root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| file.to_string_lossy().to_string());
+            let rel = open_deveco_core::path::to_posix_rel_path(&s.project.root, &file)
+                .unwrap_or_else(|| file.display().to_string());
             let name = file
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1248,22 +1236,25 @@ pub fn take_pending_jump() -> Option<(u32, u32)> {
     })
 }
 
-pub fn open_tab_by_path(full_path: &Path) {
-    let canon = full_path
-        .canonicalize()
-        .unwrap_or_else(|_| full_path.to_path_buf());
-    let idx_opt = state().with(|s| {
-        s.files.iter().position(|f| {
-            f.full_path == full_path
-                || f.full_path
-                    .canonicalize()
-                    .unwrap_or_else(|_| f.full_path.clone())
-                    == canon
+pub(super) fn indexed_file(path: &Path) -> Option<usize> {
+    state().with(|s| {
+        let find = |p: &Path| s.files.iter().position(|file| file.full_path == p);
+        find(path).or_else(|| {
+            let canonical = open_deveco_core::path::canonicalize_clean(path).ok()?;
+            find(&canonical).or_else(|| {
+                s.files.iter().position(|file| {
+                    open_deveco_core::path::canonicalize_clean(&file.full_path)
+                        .is_ok_and(|p| p == canonical)
+                })
+            })
         })
-    });
+    })
+}
+
+pub fn open_tab_by_path(full_path: &Path) {
     if analysis::is_package(full_path) {
         analysis::open_package(full_path.to_path_buf());
-    } else if let Some(idx) = idx_opt {
+    } else if let Some(idx) = indexed_file(full_path) {
         select_file(idx);
     } else {
         open_diagnostic_location(full_path.to_path_buf(), 1, 1);

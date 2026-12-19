@@ -503,10 +503,11 @@ fn poll_source_lookup() {
                 s.source_error = None;
             });
             let label = format!("{}:{}:{}", found.relative_path, found.line, found.column);
+            store::open_diagnostic_location(found.full_path, found.line, found.column);
+            // Navigation posts its own status. Keep the inspector's relative source label.
             store::set_status_custom(
                 tr("panels.inspector_source_found")().to_string() + " " + &label,
             );
-            store::open_diagnostic_location(found.full_path, found.line, found.column);
         }
         Ok(None) => {
             inspector_state().update(|s| {

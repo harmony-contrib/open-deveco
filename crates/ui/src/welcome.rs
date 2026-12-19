@@ -419,6 +419,7 @@ fn recent_project_row(
     let badge = computed(badge);
     let actions = recent::actions(path.clone());
     let check = path.clone();
+    let display = open_deveco_core::path::display_path(std::path::Path::new(path.as_str()));
     view()
         .group()
         .w_full()
@@ -431,6 +432,7 @@ fn recent_project_row(
         .child(
             button()
                 .on_press(on_open)
+                .tooltip(nsh_base::tooltip().child(text(path.clone())))
                 .flex_1()
                 .min_w(px(0.0))
                 .px_3()
@@ -476,9 +478,9 @@ fn recent_project_row(
                         .child(
                             text(move || {
                                 if store::missing_recent(std::path::Path::new(check.as_str())) {
-                                    format!("{} · {}", nsh_core::t!("projects.missing"), check)
+                                    format!("{} · {}", nsh_core::t!("projects.missing"), display)
                                 } else {
-                                    check.to_string()
+                                    display.clone()
                                 }
                             })
                             .w_full()

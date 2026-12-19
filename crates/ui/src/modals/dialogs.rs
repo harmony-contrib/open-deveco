@@ -1,6 +1,6 @@
 //! 核心功能模态弹窗：新建项目、克隆 Git 仓库、本地历史记录对比恢复。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -26,27 +26,10 @@ fn default_projects_dir() -> String {
     if let Some(dir) = app_services().project.project_directory() {
         return dir.display().to_string();
     }
-    let base = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("OpenDevEcoProjects").display().to_string()
-}
-
-fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-            .filter(|parent| parent.is_dir())
-            .map(Path::to_path_buf)
-    }
+    open_deveco_core::AppPaths::discover()
+        .default_projects_dir
+        .display()
+        .to_string()
 }
 
 fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
@@ -59,7 +42,7 @@ fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(S
         let mut dialog = OpenDialog::folders()
             .title(title_text)
             .button_label(confirm_label);
-        if let Some(start_dir) = resolve_initial_directory(&initial_value) {
+        if let Some(start_dir) = app_services().project.picker_directory(&initial_value) {
             dialog = dialog.directory(start_dir);
         }
         match pick_paths(dialog).await {
@@ -323,7 +306,7 @@ fn resolve_clone_target(
         }
         manual.to_owned()
     };
-    Ok(PathBuf::from(parent).join(resolved_name))
+    Ok(open_deveco_core::path::expand_user_input_path(parent).join(resolved_name))
 }
 
 fn close_clone_repo() {
@@ -505,10 +488,8 @@ fn clone_content() -> impl IntoElement {
             } else {
                 s.dir_name.trim().to_owned()
             };
-            PathBuf::from(s.parent_dir.trim())
-                .join(dir)
-                .display()
-                .to_string()
+            let path = open_deveco_core::path::expand_user_input_path(&s.parent_dir).join(dir);
+            open_deveco_core::path::display_path(&path)
         })
     };
     dialog_surface(Lucide::FolderGit2, "modals.clone_title")
@@ -532,10 +513,15 @@ fn clone_content() -> impl IntoElement {
                     ))
                     .child(form_row("modals.clone_dir_name", dir))
                     .child(
-                        text(path)
+                        view()
                             .w_full()
-                            .text_size(px(12.))
-                            .text_color(|| theme().muted_foreground),
+                            .tooltip(nsh_base::tooltip().child(text(path)))
+                            .child(
+                                text(move || open_deveco_core::path::elide_middle(&path(), 72))
+                                    .w_full()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
                     )
                     .child(when(
                         move || draft.with(|s| s.error.is_some()),

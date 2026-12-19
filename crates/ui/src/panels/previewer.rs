@@ -479,13 +479,9 @@ fn page_label(panel: Panel) -> SharedString {
         let Some(s) = source else {
             return SharedString::default();
         };
-        let path = s
-            .entry
-            .strip_prefix(&s.root)
-            .unwrap_or(&s.entry)
-            .with_extension("")
-            .to_string_lossy()
-            .replace('\\', "/");
+        let entry = s.entry.with_extension("");
+        let path = open_deveco_core::path::to_posix_rel_path(&s.root, &entry)
+            .unwrap_or_else(|| open_deveco_core::path::display_path(&entry));
         if let Some((module, route)) = path.split_once("/src/main/ets/") {
             let name = module.rsplit('/').next().unwrap_or(module);
             let target = panel.target.get();

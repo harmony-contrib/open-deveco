@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::Path;
 
+use open_deveco_core::path::normalize_workspace_path;
 use open_deveco_core::{
     CoreError, CoreResult, ModuleInfo, ModuleKind, ModuleTargetInfo, ProductInfo, ProjectInfo,
     ProjectTemplateKind,
@@ -149,7 +149,7 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         )));
     }
 
-    let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let root = normalize_workspace_path(workspace_root);
     let folder_name = root
         .file_name()
         .and_then(|n| n.to_str())

@@ -61,8 +61,10 @@ fn options(doc: &Value) -> CoreResult<&Value> {
 }
 
 fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Snapshot> {
+    // Compare native canonical paths on both sides of the containment check.
+    let root = root.canonicalize().map_err(io)?;
     let dir = module.root.canonicalize().map_err(io)?;
-    if !dir.starts_with(root) || dir == root {
+    if !dir.starts_with(&root) || dir == root {
         return Err(invalid("Invalid module path"));
     }
     let profile = dir.join(PROFILE);
@@ -101,7 +103,7 @@ fn snapshot(root: &Path, module: &ModuleInfo, selected: usize) -> CoreResult<Sna
         .ok_or_else(|| invalid("Invalid rules path"))?
         .canonicalize()
         .map_err(io)?;
-    if !parent.starts_with(root) {
+    if !parent.starts_with(&root) {
         return Err(invalid("Rules outside the project"));
     }
     let rule = parent.join(

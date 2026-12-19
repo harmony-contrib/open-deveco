@@ -16,7 +16,6 @@ flate2.workspace = true
 tar.workspace = true
 regex.workspace = true
 hapsigner.workspace = true
-dirs.workspace = true
 ring.workspace = true
 open-deveco-json5-edit.workspace = true
 sha2.workspace = true
