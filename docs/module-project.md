@@ -110,6 +110,15 @@
 
 执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
 
+## 跨工程导入、导出与迁移
+
+从文件菜单或项目树选择模块、AppScope 后可导出 ZIP 或目录。模块包含描述模型、模块名和最低 SDK 的清单。导入也能识别没有附加清单的模块目录和单层包装的 ZIP。导入时先校验工程模型、产品兼容性、模块目标、相对依赖和重名，再向 `build-profile.json5` 注册模块。重名时可改名并重新检查。导出跳过构建目录、依赖、密钥库和本地环境配置。
+
+- `ProjectService::review_transfer` 在内存中生成变更列表，AppScope 按 JSON 属性、资源名或二进制文件产生冲突。目录和 ZIP 共用路径、重复项及容量限制，拒绝符号链接、路径穿越和大小写冲突。最多接受 8192 项，解包后总计不超过 128 MiB。
+- `ProjectService::apply_transfer` 重新读取输入、目标和工程配置，校验预览版本和每项冲突的选择。已有可编辑文本在覆盖前写入本地历史。写入失败时按逆序回滚已发布的文件。导入模块后可同步工程以安装依赖。
+- 通过“导入产品兼容性 ID”选择模块和一个或多个 `.sc` 文件。仅通过已配置 SDK 的 `syscap_tool` 解码 PCID。文件主名作为自定义设备名，写入模块 `src/main/syscap.json` 的 `devices.custom`，保留其他设备与注释。
+- 同步时检测仍使用 npm 管理依赖的鸿蒙工程。迁移向导按模块预检依赖和注册表设置，版本冲突、凭据或不支持的配置会阻止迁移。确认后先在 `.open-deveco/` 备份原配置及锁文件，再迁移至 `oh-package.json5`、`.ohpmrc` 和 `hvigor/hvigor-config.json5`。旧构建目录移入备份旁同名的 `.outputs` 目录，以便恢复。请勿将本地备份提交至版本库。
+
 ## 服务卡片与 Stage 清单
 
 [服务卡片创建器](../crates/project/src/scaffold/widget.rs)接受 Entry 或 Feature 模块，生成 ArkTS 页面或动态卡片的 HML、CSS 与数据文件。创建器复用同名的表单扩展，通过 `ohos.extension.form` 元数据定位配置文件。新扩展默认使用 `$profile:form_config`。当该配置已属于其他扩展时，新建独立配置。默认规格必须包含在所选规格中。同一配置只在尚无默认卡片时把新卡片设为默认。

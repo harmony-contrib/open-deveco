@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod bitmap;
+pub(crate) mod merge;
 pub(crate) mod rows;
 pub(crate) use bitmap::bitmap_stream;
 mod preferences;

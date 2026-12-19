@@ -174,6 +174,8 @@ fn shell() -> impl IntoElement {
             .child(windows::configurations::window())
             .child(windows::scaffold::module_window())
             .child(windows::scaffold::source_window())
+            .child(windows::transfer::window())
+            .child(windows::transfer::conflict_window())
             .child(welcome::help_window())
             .child(plugins::vcs::merge::window())
             .child(plugins::plugin_window())

@@ -53,6 +53,7 @@ pub(crate) mod source;
 pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
+pub(crate) mod transfer;
 
 pub use build::*;
 pub use debug::*;

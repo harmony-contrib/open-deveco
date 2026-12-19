@@ -285,6 +285,26 @@ pub trait ProjectService: Send + Sync {
     fn cloud_project(&self) -> Option<&dyn crate::cloud::CloudProject> {
         None
     }
+    fn needs_ohpm_migration(&self, _root: &Path) -> CoreResult<bool> {
+        Ok(false)
+    }
+    fn review_transfer(
+        &self,
+        _root: &Path,
+        _request: &crate::transfer::ProjectTransfer,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::transfer::TransferReview> {
+        Err(crate::CoreError::NotImplemented("project transfer"))
+    }
+    fn apply_transfer(
+        &self,
+        _root: &Path,
+        _review: &crate::transfer::TransferReview,
+        _choices: &[crate::transfer::TransferChoice],
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::transfer::TransferReport> {
+        Err(crate::CoreError::NotImplemented("project transfer"))
+    }
     fn name(&self) -> &'static str;
     /// Validate module SysCap/RPCID inputs before launching a build.
     fn validate_syscap(

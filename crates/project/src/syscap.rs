@@ -1,15 +1,13 @@
 //! Turn the product's SysCap overrides into RPCID input before a module build.
 //! The SDK codec consumes a flat array, not a Stage syscap.json document.
+use crate::syscap_tool::{execute, sdk_tool};
 use open_deveco_core::{BuildRequest, BuildTask, CoreError, CoreResult};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    io::{Read, Seek},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
 };
 
 fn failed(e: impl std::fmt::Display) -> CoreError {
@@ -55,54 +53,6 @@ fn capabilities(value: &Value) -> CoreResult<Vec<String>> {
     Ok(result.into_iter().collect())
 }
 
-fn execute(
-    tool: &Path,
-    mode: &str,
-    input: &Path,
-    output: &Path,
-    cancel: &AtomicBool,
-) -> CoreResult<()> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(failed("cancelled"));
-    }
-    let mut log = tempfile::tempfile().map_err(failed)?;
-    let mut child = Command::new(tool)
-        .args(["-R", mode, "-i"])
-        .arg(input)
-        .arg("-o")
-        .arg(output)
-        .current_dir(output)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(failed)?)
-        .stderr(log.try_clone().map_err(failed)?)
-        .spawn()
-        .map_err(failed)?;
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(failed)? {
-            if status.success() {
-                return Ok(());
-            }
-            log.rewind().map_err(failed)?;
-            let mut bytes = Vec::new();
-            log.take(4096).read_to_end(&mut bytes).map_err(failed)?;
-            return Err(failed(format!(
-                "{status} {}",
-                String::from_utf8_lossy(&bytes).trim()
-            )));
-        }
-        let cancelled = cancel.load(Ordering::Acquire);
-        if cancelled || start.elapsed() >= Duration::from_secs(10) {
-            if let Err(err) = child.kill() {
-                log::warn!("Stopping syscap_tool: {err}")
-            }
-            child.wait().map_err(failed)?;
-            return Err(failed(if cancelled { "cancelled" } else { "timeout" }));
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-}
-
 fn api(v: &Value) -> Option<u32> {
     let s = v
         .as_str()
@@ -113,31 +63,6 @@ fn api(v: &Value) -> Option<u32> {
         .parse()
         .ok()
 }
-fn sdk_tool(root: &Path, api: Option<u32>) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "syscap_tool.exe"
-    } else {
-        "syscap_tool"
-    };
-    let bases = [
-        root.to_owned(),
-        root.join("default/openharmony"),
-        root.join("openharmony"),
-        root.join("default/hms"),
-    ];
-    let mut dirs = Vec::new();
-    if let Some(v) = api {
-        for base in &bases {
-            dirs.push(base.join(v.to_string()));
-            dirs.push(base.join(format!("API{v}")));
-        }
-    }
-    dirs.extend(bases);
-    dirs.into_iter()
-        .map(|d| d.join("toolchains").join(name))
-        .find(|p| p.is_file())
-}
-
 pub(super) fn preflight(req: &BuildRequest, cancel: &AtomicBool) -> CoreResult<()> {
     if matches!(req.task, BuildTask::Clean) {
         return Ok(());
@@ -209,10 +134,10 @@ pub(super) fn preflight(req: &BuildRequest, cancel: &AtomicBool) -> CoreResult<(
         let encoded = if path.ends_with("rpcid.sc") {
             input
         } else {
-            execute(tool, "-e", &input, temp.path(), cancel)?;
+            execute(tool, "-R", "-e", &input, temp.path(), cancel)?;
             temp.path().join("rpcid.sc")
         };
-        execute(tool, "-d", &encoded, temp.path(), cancel)?;
+        execute(tool, "-R", "-d", &encoded, temp.path(), cancel)?;
         let decoded: Value =
             serde_json::from_slice(&fs::read(temp.path().join("rpcid.json")).map_err(failed)?)
                 .map_err(failed)?;
@@ -258,7 +183,15 @@ mod tests {
         req.task = BuildTask::Clean;
         preflight(&req, &cancel).unwrap();
         cancel.store(true, Ordering::Release);
-        let err = execute(Path::new("absent"), "-e", tmp.path(), tmp.path(), &cancel).unwrap_err();
+        let err = execute(
+            Path::new("absent"),
+            "-R",
+            "-e",
+            tmp.path(),
+            tmp.path(),
+            &cancel,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("cancelled"));
     }
 }

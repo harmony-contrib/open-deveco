@@ -288,51 +288,10 @@ fn pane(doc: Arc<MergeDocument>, id: usize, refs: Handles, language: SharedStrin
     let value = source.clone();
     let session = crate::projects::local::<Session>();
     let ranges = anchors(&doc, id == 0);
-    let mut header = view()
-        .w_full()
-        .h(px(32.))
-        .px_2()
-        .gap_1()
-        .flex_row()
-        .items_center()
-        .bg(|| theme().sidebar);
     let choose =
         move || session.update(|s| s.accept(&doc, if id == 0 { Side::Left } else { Side::Right }));
     let disable = move || session.with(|s| !s.can_choose());
-    if id == 2 {
-        header = header.child(
-            icon_button(
-                Lucide::ChevronsLeft,
-                tr("vcs.take_right"),
-                || false,
-                choose.clone(),
-            )
-            .disabled(disable),
-        );
-    }
-    header = header.child(
-        text(SharedString::from(title))
-            .flex_1()
-            .min_w(px(0.))
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(12.))
-            .text_color(|| theme().foreground),
-    );
-    if id == 0 {
-        header = header.child(
-            icon_button(Lucide::ChevronsRight, tr("vcs.take_left"), || false, choose)
-                .disabled(disable),
-        );
-    }
-    view()
-        .flex_1()
-        .min_w(px(0.))
-        .h_full()
-        .flex_col()
-        .border_r_1()
-        .border_color(|| theme().border)
-        .child(header)
+    crate::controls::merge::column(id, title, choose, disable)
         .child(
             editor()
                 .component_ref(&refs[id])

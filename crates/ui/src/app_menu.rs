@@ -77,6 +77,12 @@ fn file(workspace: bool, document: bool) -> Item {
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
         new.push(menu(
+            "transfer.import",
+            store::transfer::Mode::IMPORTS
+                .into_iter()
+                .map(|mode| action(mode.key(), move || store::transfer::open(mode, None))),
+        ));
+        new.push(menu(
             "widget.title",
             crate::windows::scaffold::Kind::WIDGETS
                 .into_iter()
@@ -96,6 +102,13 @@ fn file(workspace: bool, document: bool) -> Item {
         menu("menu.new", new),
         action("menu.open_project", store::open_project_dialog),
     ];
+    if workspace {
+        items.extend(
+            store::transfer::Mode::ACTIONS
+                .into_iter()
+                .map(|mode| action(mode.key(), move || store::transfer::open(mode, None))),
+        );
+    }
     let recent = store::other_recent_projects();
     if !recent.is_empty() {
         items.push(menu(

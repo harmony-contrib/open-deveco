@@ -30,6 +30,8 @@ mod health;
 #[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
+pub mod transfer;
+#[cfg(feature = "ide")]
 pub use model::{
     IdePreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
     ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, WelcomeSettings,
