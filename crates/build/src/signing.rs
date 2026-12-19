@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
 mod certificates;
+pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;
 pub(crate) use config::module_target;
 mod vault;
@@ -263,16 +264,19 @@ impl BuildRunner {
             invalid("Cannot load signing material. Check certificate, profile, alias and passwords")
         })?;
         let signer = HapSigner::new(loaded, SignOptions::default());
+        // HapSigner atomically replaces its destination. Release the open file
+        // handle first so Windows can replace it, retaining cleanup on failure.
         let tmp = tempfile::NamedTempFile::new_in(
             out_file
                 .parent()
                 .ok_or_else(|| invalid("Missing output path"))?,
         )
-        .map_err(io_error)?;
+        .map_err(io_error)?
+        .into_temp_path();
         signer
-            .sign_application_file(unsigned_path, tmp.path(), InputFormat::Zip)
+            .sign_application_file(unsigned_path, &tmp, InputFormat::Zip)
             .map_err(|_| invalid("Application signing failed"))?;
-        if self.verify(tmp.path())?.certificate.sha256 != expected.sha256 {
+        if self.verify(&tmp)?.certificate.sha256 != expected.sha256 {
             return Err(invalid("Unexpected application signer"));
         }
         if self.cancel_flag.load(Ordering::SeqCst) {
@@ -527,6 +531,10 @@ mod tests {
             .verify(InputFormat::Zip)
             .expect("signed HAP should verify");
         assert_eq!(verification.signing_block_version, Some(3));
+        let report = crate::analyzer::analyze(&signed.output_path).unwrap();
+        assert!(
+            matches!(&report.signatures[0].1,open_deveco_core::PackageSignature::Verified{version:3,certificates,..} if !certificates.is_empty())
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/core",
+    "crates/ai",
     "crates/ui",
     "crates/lsp",
     "crates/syntax",
@@ -36,6 +37,7 @@ ohpm-core = "=0.7.0"
 open-deveco-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 open-deveco-plugin = { path = "crates/plugin", version = "0.1.0" }
 open-deveco-core = { path = "crates/core", version = "0.1.0", default-features = false }
+open-deveco-ai = { path = "crates/ai" }
 open-deveco-log = { path = "crates/log" }
 open-deveco-ui = { path = "crates/ui", default-features = false }
 open-deveco-lsp = { path = "crates/lsp" }
@@ -116,7 +118,8 @@ base64 = "0.22"
 # Local SDK Previewer control, frame transport and decoding.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+resvg = { version = "0.49", default-features = false, features = ["raster-images"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "process", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 

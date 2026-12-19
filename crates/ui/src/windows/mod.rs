@@ -8,6 +8,7 @@ pub(crate) mod breakpoints;
 pub(crate) mod configurations;
 pub mod device;
 pub mod ohpm;
+pub(crate) mod resources;
 pub(crate) mod scaffold;
 pub mod settings;
 pub(crate) mod signing;
@@ -69,7 +70,7 @@ where
         child
     };
     child
-        .id(id)
+        .id(crate::projects::child_id(id))
         .kind(kind)
         .default_size(Size::new(Points(default_size.0), Points(default_size.1)))
         .restore_bounds(true)

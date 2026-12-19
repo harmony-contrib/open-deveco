@@ -1,5 +1,7 @@
 # Open-DevEco
 
+[![CI](https://github.com/harmony-contrib/open-deveco/actions/workflows/ci.yml/badge.svg)](https://github.com/harmony-contrib/open-deveco/actions/workflows/ci.yml)
+
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
 > **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **21** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 7 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
@@ -50,30 +52,46 @@
 
 内置 ArkTS、C/C++、Rust 和仓颉语言服务可在插件页分别停用，高亮独立运行。API 1.5 支持给已有语言追加补全、诊断和代码操作，也可用只读语法树实现行内命令。API 1.6 新增节点编辑和跨文件重构、测试覆盖率及 Git 提供方。安装新版 [Demo Tools](examples/plugins/demo-tools/extension.toml) 后可通过「代码 → 插件重构」预览修改。新增权限需要重新授权。详见[能力与限制](docs/phase-7-platform.md)。
 
+[AI 助手](docs/module-ai.md)默认关闭。可从右侧工具栏配置本机模型或 OpenAI 兼容端点，附加选中代码、解释问题和预览建议修改。
+
 在「文件 → 设置… → 插件」选择本地插件目录。也可从欢迎页点击「插件」，或按 `Mod+,` 打开设置。可先安装无需编译的 [Sea Glass 主题](examples/plugins/sea-glass)，也可以按[插件作者指南](docs/module-plugin-sdk.md)运行 [Demo Tools](examples/plugins/demo-tools)，体验自定义语言、工程索引、跨文件重命名、可编辑视图、测试树、主题、图标和右键操作。各项验收步骤及限制见[本地插件能力验收](docs/phase-7-platform.md#本地插件能力验收)。详见[插件宿主](docs/module-plugin.md)与[扩展协议](docs/module-core.md#4-插件协议)。
+
+## 桌面版下载
+
+从 [GitHub Releases](https://github.com/harmony-contrib/open-deveco/releases) 选择与系统、处理器匹配的安装包。下载同一版本的 `SHA256SUMS.txt`，核对其中的文件名和 SHA-256 摘要后再安装。
+
+| 系统 | 安装与启动 | 计算摘要 |
+| --- | --- | --- |
+| macOS（Apple Silicon 或 Intel） | 选择 `arm64` 或 `x86_64` 的 DMG，将应用拖到“应用程序”。也可解压 `.app.zip` | `shasum -a 256 <文件名>` |
+| Windows x64 | 运行 MSI，或解压 ZIP 后启动 `open-deveco.exe` | PowerShell `Get-FileHash <文件名> -Algorithm SHA256` |
+| Linux x86_64 | 安装 DEB，或给 AppImage 添加执行权限后启动。也可解压 `.tar.gz` 并运行 `./Open-DevEco/open-deveco` | `sha256sum <文件名>` |
+
+安装包包含原生 ArkTS 语言服务、四语言资源与许可文件。开发用的 HarmonyOS SDK、NDK 和设备工具需要另行配置。构建依赖及签名方式见[桌面发布说明](docs/module-desktop.md#桌面安装包)。
 
 ## 快速开始（Quick Start）
 
+从源码构建时，macOS 需要 Xcode Command Line Tools，Windows 需要 MSVC C++ 构建工具与 Windows SDK，Linux 需要 Fontconfig、Wayland、X11、XCB、xkbcommon 和 Vulkan 开发包。可参考 [CI 环境准备步骤](.github/actions/setup-desktop/action.yml)。
+
 内置终端使用 `nsh-ghostty`。Linux 和 Windows MSVC 默认从源码构建 `libghostty-vt`，请将 Zig 0.17.0 加入 `PATH`。macOS 默认下载并校验官方预编译库。离线构建时可用 `GHOSTTY_RELEASE_DIR` 指向已下载的发行归档目录。
 
-> **注意**：为避免并发编译导致本地内存溢出，所有 `cargo` 命令请默认附加 `-j 1`；如磁盘空间紧张，可附带 `CARGO_PROFILE_DEV_DEBUG=0`。
+> Cargo 自动选择并行编译任务数。磁盘空间紧张时可设置 `CARGO_PROFILE_DEV_DEBUG=0`。
 
 ```bash
 # 1. 全工作区静态检查（含测试目标）
-cargo check --workspace --tests -j 1
+cargo check --workspace --tests
 
 # 2. 运行工作区全部单元测试（含 NSH 无头 UI 测试）
-cargo test --workspace -j 1 -- --test-threads=1
+cargo test --workspace -- --test-threads=1
 
 # 3. 构建桌面端并在无头模式下自检后端与插件装配
-cargo build -p open-deveco-desktop -j 1
+cargo build -p open-deveco-desktop
 ./target/debug/open-deveco --headless
 
 # 4. 构建并安装 ArkTS 语言服务。也可以用 --source 指定本地 oxk-zed 检出目录
 scripts/build-arkts-lsp.sh --profile dev
 
 # 5. 启动桌面端 IDE
-cargo run -p open-deveco-desktop -j 1
+cargo run -p open-deveco-desktop
 ```
 
 ---
@@ -96,6 +114,7 @@ open-deveco/
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
 └── crates/                       # 按功能域隔离的 21 个独立模块
+    ├── ai/                       # 可选的流式 AI 助手与 MCP 工具客户端
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主
     ├── core/                     # 领域模型、CoreError、服务抽象和插件协议（core::plugin）
@@ -128,7 +147,7 @@ open-deveco/
 1. **主题分支 + PR 协作**：所有变更（代码、文档、CI 修复）均通过主题分支提交 PR 合入 `main`（采用 Squash Merge），避免直接向 `main` 推送；**一个 PR 只解决一个问题**。
 2. **标题与 Commit 规范**：统一使用 `<area>: <What the change does>`（单小写领域名 + 英文祈使句、首字母大写、无末尾句号、总长约 72 字符内；**不使用** `feat:` / `fix:` / `chore:` 等前缀，如 `lsp: Add folding ranges powered by tree-sitter-arkts`）。
 3. **完整的 PR 描述**：使用 [PR 模板](./.github/pull_request_template.md)；UI 变更需附 Before/After 截图或录屏；公开 API 或结构变更需列出 `## Public API`（及 `## Breaking Changes`）。
-4. **贡献前自检**：确保通过 `cargo check --workspace --tests -j 1`、`cargo test --workspace -j 1 -- --test-threads=1` 与 `--headless` 自检，并在改动 UI 文案时同步更新全部 4 个 `locales/*.yaml`。
+4. **贡献前自检**：确保通过 `cargo check --workspace --tests`、`cargo test --workspace -- --test-threads=1` 与 `--headless` 自检，并在改动 UI 文案时同步更新全部 4 个 `locales/*.yaml`。
 
 ---
 

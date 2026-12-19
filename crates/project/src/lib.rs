@@ -2,8 +2,11 @@
 
 mod catalog;
 mod db;
+mod diagnostics;
 mod git;
+mod manifest;
 mod ohpm;
+mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
@@ -11,6 +14,7 @@ mod toolchain;
 mod watcher;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use open_deveco_core::{
     CoreError, CoreResult, GitCommitEntry, LocalHistoryEntry, LogRecordLevel, NewProjectConfig,
@@ -22,11 +26,16 @@ use open_deveco_core::{
 use db::{ProjectDb, default_db_path};
 use watcher::WorkspaceWatcher;
 
+// Windows have separate watchers and service objects. Invalidate all cached
+// Git options after a successful preferences write. Each manager still reads
+// only its own database, including in hosts with separate profiles.
+static PREFERENCES_REVISION: AtomicUsize = AtomicUsize::new(0);
+
 /// 工程解析、SQLite 持久化、资源索引与文件监听管理器。
 #[derive(Debug)]
 pub struct ProjectManager {
     db: ProjectDb,
-    git_options: std::sync::RwLock<Option<git::Options>>,
+    git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
 }
@@ -58,18 +67,25 @@ impl ProjectManager {
     }
 
     fn with_git<T>(&self, f: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
-        let settings = self.git_options.read().unwrap().clone();
-        let options = match settings {
-            Some(v) => v,
-            None => {
-                let mut lock = self.git_options.write().unwrap();
-                if let Some(v) = lock.as_ref() {
-                    v.clone()
-                } else {
-                    let options = git::Options::from(&self.db.load_preferences()?);
-                    *lock = Some(options.clone());
-                    options
-                }
+        let revision = PREFERENCES_REVISION.load(Ordering::Acquire);
+        let current = |(version, _): &&(usize, git::Options)| *version == revision;
+        let cached = self
+            .git_options
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(current)
+            .cloned();
+        let options = if let Some((_, options)) = cached {
+            options
+        } else {
+            let mut lock = self.git_options.write().unwrap();
+            if let Some((_, options)) = lock.as_ref().filter(current) {
+                options.clone()
+            } else {
+                let options = git::Options::from(&self.db.load_preferences()?);
+                *lock = Some((revision, options.clone()));
+                options
             }
         };
         git::scoped(options, f)
@@ -265,15 +281,70 @@ impl ProjectService for ProjectManager {
         )
     }
 
+    fn project_directory_exists(&self, root: &Path) -> bool {
+        root.is_dir()
+    }
+    fn samples(&self, refresh: bool) -> CoreResult<Vec<open_deveco_core::SampleProject>> {
+        samples::catalog(&self.db, refresh)
+    }
+    fn sample_readme(&self, sample: &open_deveco_core::SampleProject) -> CoreResult<String> {
+        samples::readme(sample)
+    }
+    fn clone_sample(
+        &self,
+        sample: &open_deveco_core::SampleProject,
+        parent: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        self.with_git(|| samples::import(sample, parent, cancel))
+    }
+    fn load_welcome(&self) -> CoreResult<open_deveco_core::WelcomeSettings> {
+        self.db
+            .load_setting_pub("ide.welcome")?
+            .map(|v| serde_json::from_str(&v).map_err(|e| CoreError::InvalidInput(e.to_string())))
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn save_welcome(&self, value: &open_deveco_core::WelcomeSettings) -> CoreResult<()> {
+        self.db.save_setting_pub(
+            "ide.welcome",
+            Some(
+                &serde_json::to_string(value)
+                    .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
+            ),
+        )
+    }
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()
     }
     fn save_preferences(&self, prefs: &open_deveco_core::IdePreferences) -> CoreResult<()> {
-        let mut options = self.git_options.write().unwrap();
         self.db.save_preferences(prefs)?;
-        *options = Some(git::Options::from(prefs));
+        PREFERENCES_REVISION.fetch_add(1, Ordering::Release);
         Ok(())
     }
+    fn obfuscation(
+        &self,
+        root: &Path,
+        module: &str,
+        file: usize,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::read(root, module, file)
+    }
+    fn save_obfuscation(
+        &self,
+        root: &Path,
+        draft: &open_deveco_core::Obfuscation,
+    ) -> CoreResult<open_deveco_core::Obfuscation> {
+        scanner::obfuscation::save(self, root, draft)
+    }
+    fn release_plan(
+        &self,
+        root: &Path,
+        product: &str,
+    ) -> CoreResult<open_deveco_core::ReleasePlan> {
+        scanner::obfuscation::plan(root, product)
+    }
+
     fn project_structure(
         &self,
         root: &Path,
@@ -334,6 +405,40 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn diagnose_environment(
+        &self,
+        settings: &ToolchainSettings,
+        registry: Option<&str>,
+        proxy: Option<&str>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::EnvironmentReport> {
+        diagnostics::check(
+            settings,
+            &self.db.load_preferences()?,
+            registry,
+            proxy,
+            cancel,
+        )
+    }
+    fn export_diagnostics(
+        &self,
+        report: &open_deveco_core::EnvironmentReport,
+        logs: &[String],
+        archive: &Path,
+    ) -> CoreResult<()> {
+        diagnostics::export(report, logs, archive)
+    }
+    fn analyze_ohpm(&self, root: &Path) -> CoreResult<open_deveco_core::OhpmAnalysis> {
+        ohpm::analysis::analyze(root)
+    }
+    fn pin_ohpm_version(
+        &self,
+        root: &Path,
+        conflict: &open_deveco_core::OhpmVersionConflict,
+        version: &str,
+    ) -> CoreResult<()> {
+        ohpm::analysis::pin(root, conflict, version)
+    }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(toolchain::detect_toolchain_settings())
     }
@@ -446,6 +551,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_page(root, config)
     }
+    fn add_widget(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWidgetConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_widget(root, config)
+    }
+    fn read_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        manifest::read(kind, source)
+    }
+    fn patch_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+        edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        manifest::patch(kind, source, edited)
+    }
+    fn manifest_catalog(
+        &self,
+        file: &Path,
+        sdk: &Path,
+    ) -> CoreResult<open_deveco_core::ManifestCatalog> {
+        manifest::catalog(file, sdk)
+    }
     fn add_ability(
         &self,
         root: &Path,
@@ -453,6 +587,16 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_ability(root, config)
     }
+    fn create_project_with_entry(
+        &self,
+        config: &NewProjectConfig,
+        source: &str,
+    ) -> CoreResult<ProjectInfo> {
+        let info = scanner::with_entry(config, Some(source))?;
+        self.db.upsert_project(&info)?;
+        Ok(info)
+    }
+
     fn project_sdk_versions(&self, root: &Path) -> Vec<open_deveco_core::ProjectSdkVersion> {
         toolchain::project_sdk_versions(root)
     }
@@ -461,7 +605,7 @@ impl ProjectService for ProjectManager {
         &self,
         config: &NewProjectConfig,
     ) -> Option<open_deveco_core::ProjectInputError> {
-        scanner::templates::validate(config).err()
+        scanner::validate_project(config).err()
     }
 
     fn project_templates(
@@ -552,6 +696,35 @@ impl ProjectService for ProjectManager {
         file: &Path,
     ) -> CoreResult<open_deveco_core::ResourceThumbnail> {
         scanner::resource_edit::thumbnail(root, file)
+    }
+    fn read_media_preview(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<open_deveco_core::MediaPreview> {
+        scanner::resource_edit::read_media_preview(root, file)
+    }
+    fn resource_table(
+        &self,
+        root: &Path,
+        directory: &Path,
+        kind: &str,
+    ) -> CoreResult<open_deveco_core::ResourceTable> {
+        scanner::resource_edit::table(root, directory, kind)
+    }
+    fn delete_resource(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ResourceDelete,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::delete(self, root, request)
+    }
+    fn create_layered_icon(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::LayeredIconRequest,
+    ) -> CoreResult<open_deveco_core::LayeredIconResult> {
+        scanner::resource_edit::layered_icon(self, root, request)
     }
     fn save_local_history(
         &self,
@@ -1392,6 +1565,8 @@ mod tests {
         let repo = temp_root.join("repo");
         fs::create_dir_all(repo.join("entry/src")).unwrap();
         run_git_test_cmd(&repo, &["init", "-b", "main"]);
+        // The clone does not inherit the source repository's local Git config.
+        fs::write(repo.join(".gitattributes"), "*.ets text eol=lf\n").unwrap();
         run_git_test_cmd(&repo, &["config", "user.name", "OpenDevEco Test"]);
         run_git_test_cmd(&repo, &["config", "user.email", "test@opendeveco.local"]);
         assert_eq!(pm.git_branch(&repo).unwrap().as_deref(), Some("main"));

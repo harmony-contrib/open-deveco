@@ -1,9 +1,13 @@
+mod manifest;
+pub use manifest::*;
 mod search;
 pub use search::*;
 mod testing;
 pub use testing::*;
 mod build;
+mod release;
 mod signing;
+pub use release::*;
 pub use signing::{
     CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
 };
@@ -54,7 +58,7 @@ pub use project::{
     ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage, OhpmSearchResult,
     OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
-    WorkspaceSearchMatch,
+    RecentProjectRecord, ResourceEntry, SampleProject, ScaffoldResult, SdkComponentKind,
+    SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
+    ToolchainSettings, WorkspaceSearchMatch,
 };

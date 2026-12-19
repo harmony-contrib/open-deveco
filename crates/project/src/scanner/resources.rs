@@ -166,7 +166,7 @@ fn collect_asset_dir(
     }
 }
 
-fn find_key_line(raw: &str, name: &str) -> u32 {
+pub(super) fn find_key_line(raw: &str, name: &str) -> u32 {
     let needles = [format!("\"{name}\""), format!("'{name}'")];
     raw.lines()
         .enumerate()

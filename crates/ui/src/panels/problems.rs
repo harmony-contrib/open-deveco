@@ -220,6 +220,7 @@ fn issue(d: &Diagnostic, row: nsh_base::ButtonElement) -> impl IntoElement {
     let (icon, sev) = diagnostic_icon(d.severity);
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
+    let diagnostic = d.clone();
     let message = d.message.clone();
     let code = d.code.clone().unwrap_or_default();
     row.w_full()
@@ -258,6 +259,22 @@ fn issue(d: &Diagnostic, row: nsh_base::ButtonElement) -> impl IntoElement {
             text(format!("{line}:{col}"))
                 .text_size(px(11.5))
                 .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            icon_button(
+                Lucide::Sparkles,
+                tr("ai.fix"),
+                || false,
+                move || {
+                    store::open_diagnostic_location(
+                        diagnostic.file.clone(),
+                        diagnostic.line,
+                        diagnostic.column,
+                    );
+                    store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(diagnostic.clone()));
+                },
+            )
+            .test_id("assistant-fix-problem"),
         )
         .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}"))))
 }

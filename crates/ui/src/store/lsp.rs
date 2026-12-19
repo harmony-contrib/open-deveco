@@ -11,7 +11,7 @@ use super::requests::{Query, Ticket};
 #[derive(Default, Clone)]
 struct Hints([Vec<InlayHint>; 2]);
 pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
-    global::<Hints>().with(|h| h.0[split as usize].clone())
+    crate::projects::local::<Hints>().with(|h| h.0[split as usize].clone())
 }
 pub(crate) fn watch_inlay_hints(split: bool) {
     let lane = if split {
@@ -38,7 +38,9 @@ pub(crate) fn watch_inlay_hints(split: bool) {
         let snapshot = doc.get();
         untracked(|| {
             lane.cancel();
-            let publish = move |items| global::<Hints>().update(|h| h.0[split as usize] = items);
+            let publish = move |items| {
+                crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
+            };
             publish(Vec::new());
             let Some((path, content)) = snapshot else {
                 return;
@@ -214,6 +216,9 @@ fn format_current(save: bool) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&path).is_some() {
+        return;
+    }
     query_document(
         Query::Format,
         &path,
@@ -525,6 +530,10 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
         Query::Analysis.cancel();
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+        Query::Analysis.cancel();
+        return;
+    }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
         return;

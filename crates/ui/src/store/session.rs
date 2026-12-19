@@ -105,6 +105,11 @@ pub(super) fn open_tabs(
     let mut opened = Vec::new();
     let mut open = |idx: usize, pinned: bool| {
         let entry = &mut files[idx];
+        if super::analysis::is_package(&entry.full_path) {
+            entry.pinned = pinned;
+            opened.push(idx);
+            return;
+        }
         if entry.content.is_some() {
             return;
         }
@@ -161,6 +166,9 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
         RightPanelTab::Notifications,
+        RightPanelTab::Assistant,
+        RightPanelTab::Database,
+        RightPanelTab::Obfuscation,
         RightPanelTab::DeviceFiles,
     ]
     .into_iter()

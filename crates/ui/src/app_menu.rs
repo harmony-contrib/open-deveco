@@ -66,6 +66,7 @@ fn application() -> Item {
 fn file(workspace: bool, document: bool) -> Item {
     let mut new = vec![
         action("menu.new_project", store::open_new_project_modal),
+        action("samples.title", crate::welcome::samples::open),
         action("welcome.clone_repo", store::open_clone_repo_modal),
     ];
     if workspace {
@@ -75,6 +76,12 @@ fn file(workspace: bool, document: bool) -> Item {
                 .into_iter()
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
+        new.push(menu(
+            "widget.title",
+            crate::windows::scaffold::Kind::WIDGETS
+                .into_iter()
+                .map(|kind| action(kind.key(), move || kind.open(None))),
+        ));
         new.extend([
             Item::separator(),
             action("explorer.new_file", || {
@@ -174,9 +181,12 @@ fn view_menu() -> Item {
     items.push(Item::separator());
     for tab in [
         RightPanelTab::Notifications,
+        RightPanelTab::Assistant,
+        RightPanelTab::Database,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
+        RightPanelTab::Obfuscation,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -213,12 +223,21 @@ fn build_menu(busy: bool) -> Item {
         ),
         action_if(
             !busy,
+            "release.title",
+            crate::windows::signing::open_release,
+        ),
+        action_if(!busy, "release.helper", crate::windows::signing::open_rules),
+        action_if(
+            !busy,
             "signing.upload",
             crate::windows::signing::open_upload,
         ),
         Item::separator(),
         action_if(!busy, "run_config.clean", store::clean),
         action_if(!busy, "run_config.rebuild", store::rebuild),
+        Item::separator(),
+        action("analysis.build", store::analysis::show),
+        action("analysis.package", store::analysis::choose_package),
         Item::separator(),
         action("run_config.debug", || profiles::set_mode(BuildMode::Debug)),
         action("run_config.release", || {
@@ -483,6 +502,9 @@ pub(crate) fn install() {
         )
     });
     effect(move || {
+        if !crate::projects::active() {
+            return;
+        }
         let (_, workspace, document, busy, split, _, _, refactor, git, _, blocked) = context.get();
         untracked(|| {
             // Keep menu titles in place as dialogs open. Edit and native
@@ -526,7 +548,7 @@ pub(crate) fn install() {
                     "menu.help",
                     [
                         action("welcome.learn", crate::welcome::show_learn),
-                        action("welcome.diagnose", crate::welcome::show_diagnostics),
+                        action("health.title", crate::welcome::show_diagnostics),
                     ],
                 )
                 .disabled(blocked),

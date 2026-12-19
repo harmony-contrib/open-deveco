@@ -61,7 +61,7 @@ fn folder(id: GitRef, depth: usize, closed: bool) -> AnyElement {
         .rounded(px(4.))
         .hover(|s| s.bg(|| theme().accent))
         .on_press(move || {
-            global::<Folders>().update(|f| {
+            crate::projects::local::<Folders>().update(|f| {
                 if !f.0.remove(&id) {
                     f.0.insert(id.clone());
                 }
@@ -133,7 +133,7 @@ fn leaf(
                         .child(crate::plugins::vcs::panel::hint(SharedString::from(full))),
                 )
                 .on_press(move || {
-                    global::<Log>().update(|s| s.filter_by(other.clone()));
+                    crate::projects::local::<Log>().update(|s| s.filter_by(other.clone()));
                     load(false);
                 })
                 .child(lucide_icon(
@@ -188,7 +188,7 @@ fn leaf(
 #[derive(Default, Clone)]
 pub(super) struct Search(String);
 pub(super) fn search() -> AnyElement {
-    let search = global::<Search>();
+    let search = crate::projects::local::<Search>();
     text_field()
         .flex_1()
         .min_w(px(0.))
@@ -201,11 +201,11 @@ pub(super) fn search() -> AnyElement {
 
 pub(super) fn branches() -> AnyElement {
     let current = store::git_branch().unwrap_or_default();
-    let selected = global::<Log>().with(|s| s.branch.clone());
-    let query = global::<Search>().with(|s| s.0.trim().to_lowercase());
+    let selected = crate::projects::local::<Log>().with(|s| s.branch.clone());
+    let query = crate::projects::local::<Search>().with(|s| s.0.trim().to_lowercase());
     let mut refs = store::git::references();
     let collapsed = if query.is_empty() {
-        global::<Folders>().get()
+        crate::projects::local::<Folders>().get()
     } else {
         refs.retain(|r| r.name.to_lowercase().contains(&query));
         Folders::default()
@@ -230,7 +230,7 @@ pub(super) fn branches() -> AnyElement {
                 .gap_1()
                 .hover(|s| s.bg(|| theme().accent))
                 .on_press(move || {
-                    global::<Log>().update(|s| s.filter_by(Some(head.clone())));
+                    crate::projects::local::<Log>().update(|s| s.filter_by(Some(head.clone())));
                     load(false);
                 })
                 .child(lucide_icon(Lucide::GitCommitHorizontal, 13., || {

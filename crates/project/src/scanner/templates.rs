@@ -11,6 +11,20 @@ use serde_json::json;
 use super::detect::detect_project;
 
 pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
+    with_entry(config, None)
+}
+pub(crate) fn with_entry(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+) -> CoreResult<ProjectInfo> {
+    if source.is_some_and(|s| {
+        s.trim().is_empty()
+            || s.len() > 128 * 1024
+            || config.template != ProjectTemplateKind::EmptyAbility
+            || config.options.model != ProjectModel::Stage
+    }) {
+        return Err(CoreError::InvalidInput("Invalid custom entry".into()));
+    }
     validate(config)
         .map_err(|field| CoreError::InvalidInput(format!("Invalid project setting: {field:?}")))?;
     let root = config.parent_dir.join(
@@ -25,7 +39,7 @@ pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         .map_err(|err| {
             CoreError::ProcessFailed(format!("Could not create {}: {err}", root.display()))
         })?;
-    scaffold_template_files(&root, config)?;
+    scaffold_template_files(&root, config, source)?;
     detect_project(&root)
 }
 
@@ -195,7 +209,11 @@ fn write_json(root: &Path, path: &str, value: serde_json::Value) -> CoreResult<(
     write_template_file(root, path, &format!("{value:#}\n"))
 }
 
-fn scaffold_template_files(root: &Path, config: &NewProjectConfig) -> CoreResult<()> {
+fn scaffold_template_files(
+    root: &Path,
+    config: &NewProjectConfig,
+    source: Option<&str>,
+) -> CoreResult<()> {
     let opts = &config.options;
     let project_name = &config.project_name;
     let template = config.template;
@@ -349,6 +367,9 @@ fn scaffold_template_files(root: &Path, config: &NewProjectConfig) -> CoreResult
             )?;
         }
         ProjectTemplateKind::EmptyAbility => {
+            if let Some(entry) = source {
+                return write_template_file(module, "src/main/ets/pages/Index.ets", entry);
+            }
             write_template_file(
                 module,
                 "src/main/ets/pages/Index.ets",
@@ -567,5 +588,33 @@ mod tests {
         assert_eq!(info.modules[0].abilities, ["MainAbility"]);
         assert!(info.root.join("legacy/src/main/config.json").is_file());
         assert!(!info.root.join("legacy/src/main/module.json5").exists());
+    }
+
+    #[test]
+    fn custom_template_keeps_the_entry_inside_the_generated_module() {
+        let parent = tempfile::tempdir().unwrap();
+        let mut cfg = NewProjectConfig {
+            project_name: "Atlas".into(),
+            parent_dir: parent.path().to_owned(),
+            template: ProjectTemplateKind::EmptyAbility,
+            bundle_name: "org.example.atlas".into(),
+            options: ProjectOptions {
+                module_name: "studio".into(),
+                ..ProjectOptions::default()
+            },
+        };
+        let entry = "@Entry\n@Component\nstruct Index { build(){ Text('Atlas') } }";
+        cfg.options.model = ProjectModel::Fa;
+        cfg.options.compatible_sdk = "9".into();
+        assert!(with_entry(&cfg, Some(entry)).is_err());
+        assert!(!cfg.parent_dir.join(&cfg.project_name).exists());
+        cfg.options.model = ProjectModel::Stage;
+        cfg.options.compatible_sdk = cfg.options.compile_sdk.clone();
+        let info = with_entry(&cfg, Some(entry)).unwrap();
+        assert_eq!(
+            fs::read_to_string(info.root.join("studio/src/main/ets/pages/Index.ets")).unwrap(),
+            entry
+        );
+        assert!(with_entry(&cfg, Some("replacement")).is_err());
     }
 }

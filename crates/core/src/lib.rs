@@ -2,7 +2,13 @@
 //!
 //! 仅定义跨模块共享的领域 DTO、错误类型与服务 Trait，不包含任何具体业务实现。
 
+#[cfg(feature = "ide")]
+pub mod ai;
+#[cfg(feature = "ide")]
+mod analysis;
 pub mod plugin;
+#[cfg(feature = "ide")]
+pub use analysis::*;
 
 #[cfg(feature = "ide")]
 pub mod error;
@@ -11,16 +17,20 @@ mod faultlog;
 #[cfg(feature = "ide")]
 pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
+mod health;
+#[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
-pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, StructureModule};
-#[cfg(feature = "ide")]
 pub use model::{
-    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
-    ProjectTemplateMeta,
+    IdePreferences, Obfuscation, ProjectOpening, ProjectStructureSnapshot, PullStrategy,
+    ReleaseArchive, ReleaseModule, ReleasePlan, SampleProject, StructureModule, WelcomeSettings,
 };
 #[cfg(feature = "ide")]
+pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
+#[cfg(feature = "ide")]
 pub mod profile;
+#[cfg(feature = "ide")]
+pub use health::*;
 #[cfg(feature = "ide")]
 pub use profile::{
     FlameNode, FrameMetric, HeapClass, HeapDominator, HeapSnapshotReport, LaunchStage,
@@ -42,6 +52,10 @@ pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 #[cfg(feature = "ide")]
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]
+mod inspection;
+#[cfg(feature = "ide")]
+pub use inspection::*;
+#[cfg(feature = "ide")]
 pub use model::{
     AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
     CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
@@ -53,29 +67,37 @@ pub use model::{
     ExceptionBreakpoints, FaultLogSummary, FileCoverage, FileEdit, FoldingRange, GitCommitEntry,
     HiLogEntry, HiLogLevel, HotReloadPatch, HoverInfo, IdeEvent, InlayHint, KeyRequest,
     LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageId,
-    LanguageToolchainReport, LaunchConfig, LocalHistoryEntry, LocationLink, LogRecordLevel,
-    ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig,
-    NewPageConfig, NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation,
-    OhpmRegistryPackage, OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight,
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode,
-    PreviewRegion, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate,
-    ProductInfo, ProductSigning, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
-    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceCatalog, ResourceEdit,
-    ResourceEntry, ResourceThumbnail, RunConfiguration, RunConfigurations, Sanitizer,
-    ScaffoldResult, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion,
-    SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureInfo, SignatureVerification,
-    SigningConfig, SigningSettings, SourceBreakpoint, TestCase, TestEvent, TestId, TestKind,
-    TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceEdit,
+    LanguageToolchainReport, LaunchConfig, LayeredIconRequest, LayeredIconResult,
+    LocalHistoryEntry, LocationLink, LogRecordLevel, MediaKind, MediaPreview, ModuleInfo,
+    ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig,
+    NewProjectConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, PageKind, ParameterInfo, PluginHighlight, PreviewDevice,
+    PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewNode, PreviewRegion,
+    PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, PreviewUpdate, ProductInfo,
+    ProductSigning, ProfileHotspot, ProfileReport, ProfileSampleKind, ProjectInfo,
+    ProjectTemplateKind, ProjectTreeItem, RecentProjectRecord, ResourceCatalog, ResourceDelete,
+    ResourceEdit, ResourceEntry, ResourceTable, ResourceTableCell, ResourceTableRow,
+    ResourceThumbnail, RunConfiguration, RunConfigurations, Sanitizer, ScaffoldResult,
+    SdkComponentKind, SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig,
+    SdkPackageInfo, SignatureHelp, SignatureInfo, SignatureVerification, SigningConfig,
+    SigningSettings, SourceBreakpoint, TestCase, TestEvent, TestId, TestKind, TestResult,
+    TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition, TextRange,
+    ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceEdit,
     WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport,
     WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol,
     hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
+pub use model::{
+    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
+    ProjectTemplateMeta,
+};
+#[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DebugServer, DeviceService, EmulatorService,
     LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
-    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalService, TestService,
+    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalLaunch, TerminalService,
+    TerminalTarget, TestService,
 };
 
 #[cfg(all(test, feature = "ide"))]

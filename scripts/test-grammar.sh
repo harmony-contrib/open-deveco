@@ -3,4 +3,4 @@
 set -eu
 cd "$(dirname "$0")/.."
 ./scripts/build-plugin-grammar.sh
-cargo test --locked -p open-deveco-desktop --test grammar_wasm -j 1 -- --ignored --test-threads=1
+cargo test --locked -p open-deveco-desktop --test grammar_wasm -- --ignored --test-threads=1
