@@ -23,7 +23,7 @@ struct Watch {
 }
 
 pub(super) fn watching(action: &ToolAction) -> bool {
-    global::<Watch>().with(|w| {
+    crate::projects::local::<Watch>().with(|w| {
         w.runner
             .as_ref()
             .is_some_and(|(generation, id)| action.generation == *generation && action.id == *id)
@@ -31,11 +31,11 @@ pub(super) fn watching(action: &ToolAction) -> bool {
 }
 
 pub(super) fn stop_watch() {
-    global::<Watch>().set(Watch::default());
+    crate::projects::local::<Watch>().set(Watch::default());
 }
 
 pub(crate) fn test_document_saved(generation: u64, event: &str) {
-    if global::<Watch>().with_untracked(|w| w.runner.is_none()) {
+    if crate::projects::local::<Watch>().with_untracked(|w| w.runner.is_none()) {
         return;
     }
     if let Some(current) = live()
@@ -43,7 +43,7 @@ pub(crate) fn test_document_saved(generation: u64, event: &str) {
         && watching(&current.0)
         && current.0.discovery_events.iter().any(|id| id == event)
     {
-        global::<Watch>().update(|w| w.pending = true);
+        crate::projects::local::<Watch>().update(|w| w.pending = true);
         flush_watch();
     }
 }
@@ -51,10 +51,10 @@ pub(crate) fn test_document_saved(generation: u64, event: &str) {
 // Coalesce saves while an earlier request is running. Refresh only the
 // displayed report, never a local process or a retired plugin.
 pub(super) fn flush_watch() {
-    if !global::<Watch>().with_untracked(|w| w.pending) || tool_running() {
+    if !crate::projects::local::<Watch>().with_untracked(|w| w.pending) || tool_running() {
         return;
     }
-    global::<Watch>().update(|w| w.pending = false);
+    crate::projects::local::<Watch>().update(|w| w.pending = false);
     if let Some(current) = live()
         && watching(&current.0)
         && !current.0.discovery_events.is_empty()
@@ -84,7 +84,7 @@ fn merge_case(previous: &mut ToolReport, incoming: ToolReport, suite: &str, name
 
 pub(super) fn publish(action: ToolAction, operation: &TestRequest, report: ToolReport) {
     if let TestRequest::RunCase { suite, name } = operation {
-        global::<Last>().update(|last| {
+        crate::projects::local::<Last>().update(|last| {
             if let Some(current) = last.0.as_mut()
                 && current.0.id == action.id
                 && current.0.generation == action.generation
@@ -99,24 +99,24 @@ pub(super) fn publish(action: ToolAction, operation: &TestRequest, report: ToolR
         if !watching(&action) || matches!(report, ToolReport::Coverage { .. }) {
             stop_watch();
         }
-        global::<Last>().set(Last(Some(Arc::new((action, report)))));
+        crate::projects::local::<Last>().set(Last(Some(Arc::new((action, report)))));
     }
 }
 
 pub(super) fn clear_coverage() {
     if current_coverage().is_some() {
-        global::<Last>().set(Last::default());
+        crate::projects::local::<Last>().set(Last::default());
     }
 }
 
 pub(super) fn current_coverage() -> Option<Arc<(ToolAction, ToolReport)>> {
-    global::<Last>()
+    crate::projects::local::<Last>()
         .with(|v| v.0.clone())
         .filter(|v| matches!(v.1, ToolReport::Coverage { .. }))
 }
 
 pub(super) fn live() -> Option<Arc<(ToolAction, ToolReport)>> {
-    let value = global::<Last>().with(|v| v.0.clone())?;
+    let value = crate::projects::local::<Last>().with(|v| v.0.clone())?;
     if crate::plugins::catalog().generation != value.0.generation
         || store::current_screen() != store::AppScreen::Workspace
     {
@@ -432,7 +432,7 @@ pub(crate) fn report_panel() -> impl IntoElement {
                     if watching(&runner) {
                         stop_watch();
                     } else {
-                        global::<Watch>().set(Watch {
+                        crate::projects::local::<Watch>().set(Watch {
                             runner: Some((runner.generation, runner.id.clone())),
                             pending: false,
                         });

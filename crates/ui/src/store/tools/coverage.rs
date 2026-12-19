@@ -26,7 +26,7 @@ struct Tracking {
 }
 
 pub(in crate::store) fn invalidate_coverage() {
-    let signal = global::<Tracking>();
+    let signal = crate::projects::local::<Tracking>();
     // Runners can generate build artifacts while collecting. A watcher
     // event cannot invalidate a report which has not been published yet.
     if signal.with_untracked(|s| s.initialized && !s.stale) && results::current_coverage().is_some()
@@ -45,7 +45,7 @@ fn lookup<'a>(files: &'a [CoverageFile], path: &str) -> Option<&'a CoverageFile>
 
 pub(super) fn begin() {
     results::clear_coverage();
-    let tracking = global::<Tracking>();
+    let tracking = crate::projects::local::<Tracking>();
     let first = tracking.with_untracked(|s| !s.initialized);
     tracking.set(Tracking {
         initialized: true,
@@ -141,7 +141,7 @@ pub(crate) fn coverage_decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
         (!file.dirty).then_some((file.path, file.content?))
     });
     computed(move || {
-        if global::<Tracking>().with(|s| s.stale || s.hidden) {
+        if crate::projects::local::<Tracking>().with(|s| s.stale || s.hidden) {
             return vec![];
         }
         let Some(snapshot) = results::current_coverage() else {
@@ -225,12 +225,12 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
         .min_h(px(0.))
         .w_full()
         .child(heading);
-    if global::<Tracking>().with(|s| s.stale) {
+    if crate::projects::local::<Tracking>().with(|s| s.stale) {
         return body
             .child(text(tr("coverage.stale")).p_3().text_size(px(12.)))
             .into_element();
     }
-    let hide = global::<Tracking>().with(|s| s.hidden);
+    let hide = crate::projects::local::<Tracking>().with(|s| s.hidden);
     let filter = signal(false);
     let page = signal(0usize);
     let mut labels = view()
@@ -269,7 +269,7 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                     } else {
                         "coverage.hide"
                     }),
-                    || global::<Tracking>().update(|s| s.hidden = !s.hidden),
+                    || crate::projects::local::<Tracking>().update(|s| s.hidden = !s.hidden),
                 ))
                 .child(secondary_button(
                     move || {
@@ -340,7 +340,7 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                     .hover(|s| s.bg(|| theme().accent))
                     .tooltip(nsh_base::tooltip().child(text(SharedString::from(path.clone()))))
                     .on_press(move || {
-                        if !global::<Tracking>().with_untracked(|s| s.stale) {
+                        if !crate::projects::local::<Tracking>().with_untracked(|s| s.stale) {
                             results::navigate(&runner, &file, line, false);
                         }
                     })

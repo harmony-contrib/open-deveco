@@ -105,6 +105,11 @@ pub(super) fn open_tabs(
     let mut opened = Vec::new();
     let mut open = |idx: usize, pinned: bool| {
         let entry = &mut files[idx];
+        if super::analysis::is_package(&entry.full_path) {
+            entry.pinned = pinned;
+            opened.push(idx);
+            return;
+        }
         if entry.content.is_some() {
             return;
         }
@@ -157,10 +162,19 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     .into_iter()
     .find(|t| t.i18n_key() == saved.left.tab)
     .unwrap_or(LeftToolTab::Project);
-    s.active_right_tab = [RightPanelTab::Previewer, RightPanelTab::DeviceFiles]
-        .into_iter()
-        .find(|t| t.i18n_key() == saved.right.tab)
-        .unwrap_or(RightPanelTab::Previewer);
+    s.active_right_tab = [
+        RightPanelTab::Previewer,
+        RightPanelTab::Notifications,
+        RightPanelTab::Assistant,
+        RightPanelTab::Database,
+        RightPanelTab::Obfuscation,
+        RightPanelTab::DeviceFiles,
+        RightPanelTab::Hierarchy,
+        RightPanelTab::ApiReference,
+    ]
+    .into_iter()
+    .find(|t| t.i18n_key() == saved.right.tab)
+    .unwrap_or(RightPanelTab::Previewer);
     s.active_bottom_tab = BottomTab::ALL
         .into_iter()
         .find(|t| t.i18n_key() == saved.bottom.tab)

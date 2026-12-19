@@ -55,8 +55,9 @@ fn resolve_tool(
         .map(str::trim)
         .filter(|v| !v.is_empty() && *v != tool && !names.contains(v))
     {
-        return std::fs::canonicalize(path).map_err(|e| {
-            CoreError::ProcessFailed(format!("configured {tool} executable {path}: {e}"))
+        let input = open_deveco_core::path::expand_user_input_path(path);
+        return open_deveco_core::path::resolve_executable(&input, dirs).ok_or_else(|| {
+            CoreError::ProcessFailed(format!("configured {tool} executable {path} was not found"))
         });
     }
     resolve_executable(None, names, dirs).ok_or_else(|| {
@@ -64,4 +65,24 @@ fn resolve_tool(
             "{tool} not found. Install {tool} or configure its path in Toolchains"
         ))
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_the_selected_dispatcher_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("dispatcher");
+        std::fs::write(&target, b"").unwrap();
+        for name in ["arkdown", "other"] {
+            let alias = tmp.path().join(name);
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            let tools = ToolchainSettings {
+                arkdown_path: Some(format!("\"{}\"", alias.display())),
+                ..Default::default()
+            };
+            assert_eq!(BuildRunner::resolve_arkdown(&tools, &[]).unwrap(), alias);
+        }
+    }
 }

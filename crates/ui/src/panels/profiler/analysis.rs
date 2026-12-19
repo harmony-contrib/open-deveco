@@ -1,5 +1,6 @@
 //! Recording controls and asynchronous report delivery for the Profiler tool window.
 mod charts;
+mod requests;
 
 use super::error_banner;
 use crate::{
@@ -37,7 +38,7 @@ struct State {
 }
 
 fn state() -> Signal<State> {
-    global::<State>()
+    crate::projects::local::<State>()
 }
 pub(super) fn profiler_kind() -> Kind {
     state().with(|s| s.kind.unwrap_or(Kind::Cpu))
@@ -460,7 +461,10 @@ fn session() -> impl IntoElement {
                 .rounded(px(4.))
                 .child(crate::workspace::device_menu(|| px(278.))),
         )
-        .child(when(|| needs_process(profiler_kind()), process_picker))
+        .child(when(
+            || needs_process(profiler_kind()) || profiler_kind() == Kind::Network,
+            process_picker,
+        ))
         .child(
             view()
                 .w_full()
@@ -601,6 +605,7 @@ pub(super) fn body() -> impl IntoElement {
                     || state().with(|s| s.error.is_some()),
                     || error_banner(|| state().with(|s| s.error.clone().unwrap_or_default())),
                 ))
+                .child(when(|| profiler_kind() == Kind::Network, requests::body))
                 .child(report()),
         )
 }

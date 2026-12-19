@@ -34,9 +34,8 @@ pub(super) struct Tools {
 }
 
 fn load() -> Result<Profiles, String> {
-    let path = dirs::config_dir()
-        .ok_or("No user config directory")?
-        .join("open-deveco")
+    let path = open_deveco_core::AppPaths::discover()
+        .config_dir
         .join("plugin-tools.toml");
     match std::fs::read(&path) {
         Ok(bytes) => Profiles::parse(&bytes),

@@ -9,6 +9,7 @@ mod emulator;
 mod files;
 pub mod hdc;
 pub mod hilog;
+mod inspection;
 pub mod inspector;
 mod launch;
 mod management;
@@ -55,6 +56,20 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn inspect_app(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::AppInspection>> {
+        inspection::connect(self.current_toolchain(), id, bundle)
+    }
+    fn network_log(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::NetworkLog>> {
+        inspection::network(self.current_toolchain(), id, bundle)
+    }
     fn record_device_profile(
         &self,
         t: &open_deveco_core::ProfileTarget,

@@ -5,7 +5,7 @@
 //! catalog snapshot and executes no plugin code. Run calls off the UI thread.
 //!
 //! ```
-//! use open_deveco_plugin::{api::PluginService, point::{ExtensionPoint, PointError}};
+//! use open_deveco_core::plugin::{PluginService, point::{ExtensionPoint, PointError}};
 //! use serde::Deserialize;
 //!
 //! #[derive(Deserialize)]
@@ -34,7 +34,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::api::{PluginService, Request};
+use crate::plugin::{PluginService, Request};
 
 /// The version matches the contribution schema, independently of the plugin
 /// version or SDK ABI. Use `()` for an omitted configuration or empty input.
@@ -199,7 +199,7 @@ impl std::error::Error for PointError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{Catalog, Extension, Response};
+    use crate::plugin::{Catalog, Extension, Response};
     use serde_json::json;
     use std::sync::{Arc, RwLock};
 
@@ -322,7 +322,7 @@ mod tests {
         let mock = Mock::new(&["ok", "future"]);
         assert!(Private::bind(&mock).providers().is_empty());
         let mut snapshot = (*mock.catalog()).clone();
-        snapshot.plugins.push(crate::api::PluginInfo {
+        snapshot.plugins.push(crate::plugin::PluginInfo {
             id: "demo".into(),
             permissions: vec!["extension.example.metrics".into()],
             ..Default::default()

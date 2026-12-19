@@ -4,10 +4,7 @@ use crate::level::LogLevel;
 
 /// 计算跨平台默认日志目录（位于本地应用数据目录 `open-deveco/logs`）。
 pub fn default_log_dir() -> PathBuf {
-    let base = dirs::data_local_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("open-deveco").join("logs")
+    open_deveco_core::AppPaths::discover().log_dir
 }
 
 /// 日志记录器配置。

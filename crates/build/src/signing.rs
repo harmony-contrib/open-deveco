@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::BuildRunner;
 use crate::runner::push_stream_line;
 mod certificates;
+pub(crate) use certificates::{certificate, release_profile, verify_profile};
 mod config;
 pub(crate) use config::module_target;
 mod vault;
@@ -32,9 +33,9 @@ impl BuildRunner {
         if let Some(dir) = &self.signing_dir {
             return Ok(dir.clone());
         }
-        dirs::data_local_dir()
-            .map(|dir| dir.join("open-deveco/signing"))
-            .ok_or_else(|| invalid("Missing local data directory"))
+        Ok(open_deveco_core::AppPaths::discover()
+            .data_dir
+            .join("signing"))
     }
 }
 
@@ -530,6 +531,10 @@ mod tests {
             .verify(InputFormat::Zip)
             .expect("signed HAP should verify");
         assert_eq!(verification.signing_block_version, Some(3));
+        let report = crate::analyzer::analyze(&signed.output_path).unwrap();
+        assert!(
+            matches!(&report.signatures[0].1,open_deveco_core::PackageSignature::Verified{version:3,certificates,..} if !certificates.is_empty())
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
