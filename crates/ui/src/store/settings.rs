@@ -15,6 +15,7 @@ pub fn set_ui_language(lang: LanguageOption) {
         s.ui_language = lang;
         s.status_message = StatusText::Key("status.language_switched");
     });
+    sync_settings();
 }
 
 pub fn log_level() -> LogRecordLevel {
@@ -44,6 +45,7 @@ pub fn set_log_level(level: LogRecordLevel) {
         s.status_message = StatusText::Key("status.log_level_switched");
         push_log(s, format!("[log] Level switched to {}", level.as_str()));
     });
+    sync_settings();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +112,7 @@ struct Pending {
     keys: Option<open_deveco_core::KeymapSettings>,
 }
 fn pending() -> Signal<Pending> {
-    global::<Pending>()
+    crate::projects::local::<Pending>()
 }
 
 pub(crate) fn draft_theme() -> Option<String> {
@@ -270,6 +272,13 @@ pub fn set_draft_ohpm_path(v: String) {
     state().update(|s| s.toolchain_draft.ohpm_path = (!v.trim().is_empty()).then_some(v));
 }
 
+pub(crate) fn draft_backend() -> open_deveco_core::BuildBackend {
+    state().with(|s| s.toolchain_draft.build_backend)
+}
+pub(crate) fn set_draft_backend(backend: open_deveco_core::BuildBackend) {
+    state().update(|s| s.toolchain_draft.build_backend = backend);
+}
+
 pub fn draft_hvigorw_path() -> String {
     state().with(|s| s.toolchain_draft.hvigorw_path.clone().unwrap_or_default())
 }
@@ -329,6 +338,7 @@ pub fn detect_toolchain_draft() {
                 cangjie_home: s.toolchain_draft.cangjie_home.clone(),
                 cmake: s.toolchain_draft.cmake.clone(),
                 clangd: s.toolchain_draft.clangd.clone(),
+                build_backend: s.toolchain_draft.build_backend,
                 build_jobs: s.toolchain_draft.build_jobs,
                 disable_build_cache: s.toolchain_draft.disable_build_cache,
                 ..detected
@@ -348,10 +358,13 @@ pub(crate) fn apply_toolchain_draft() {
 
 fn persist_toolchain(close: bool) {
     let services = app_services();
-    let draft = state().with(|s| s.toolchain_draft.clone());
+    let draft = services
+        .project
+        .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
     let prefs = draft_pref(Clone::clone);
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
+    let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
     let persist = || -> open_deveco_core::CoreResult<()> {
         if prefs != preferences() {
             services.project.save_preferences(&prefs)?;
@@ -403,11 +416,16 @@ fn persist_toolchain(close: bool) {
                 if let Some(level) = changes.log {
                     s.log_level = level;
                 }
+                s.toolchain_draft = draft.clone();
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
+            sync_settings();
+            if sdk_changed {
+                super::migration::inputs_changed();
+            }
             if tools_changed {
                 native::prepare(false);
                 refresh_devices();
@@ -423,5 +441,67 @@ fn persist_toolchain(close: bool) {
                 push_log(s, format!("[settings] Save error: {err}"));
             });
         }
+    }
+}
+
+pub(crate) fn sync_settings() {
+    sync_windows(false);
+}
+
+// SDK Manager may have installed new content under an unchanged root.
+pub(super) fn sync_sdk() {
+    super::migration::inputs_changed();
+    sync_windows(true);
+}
+
+fn sync_windows(reload_sdk: bool) {
+    let (lang, level, prefs, tools) = state().with_untracked(|s| {
+        (
+            s.ui_language,
+            s.log_level,
+            s.preferences.clone(),
+            s.toolchain.clone(),
+        )
+    });
+    crate::projects::other_windows(|| {
+        let (changed, sdk_changed) = state()
+            .with_untracked(|s| (s.toolchain != tools, s.toolchain.sdk_path != tools.sdk_path));
+        state().update(|s| {
+            if s.pref_draft == s.preferences {
+                s.pref_draft = prefs.clone();
+            }
+            if s.toolchain_draft == s.toolchain {
+                s.toolchain_draft = tools.clone();
+            }
+            s.preferences = prefs.clone();
+            s.ui_language = lang;
+            s.log_level = level;
+            s.toolchain = tools.clone();
+        });
+        if changed || reload_sdk {
+            let services = app_services();
+            services.device.configure_toolchain(&tools);
+            services
+                .lsp
+                .configure_workspace(&super::current_project_root(), &tools);
+        }
+        if sdk_changed || reload_sdk {
+            super::migration::inputs_changed();
+        }
+    })
+}
+
+pub(crate) fn quick_font(change: impl Fn(&mut IdePreferences)) {
+    let mut next = preferences();
+    change(&mut next);
+    match app_services().project.save_preferences(&next) {
+        Ok(()) => {
+            state().update(|s| {
+                s.preferences = next;
+                change(&mut s.pref_draft);
+            });
+            sync_settings();
+        }
+        Err(e) => super::welcome_error(e.to_string()),
     }
 }

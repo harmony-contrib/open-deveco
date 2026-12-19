@@ -45,9 +45,19 @@ pub struct ProductInfo {
     pub compatible_sdk_version: Option<String>,
 }
 
+/// Marker paths confirmed by the workspace scanner. No platform tools are run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArkUiXInfo {
+    pub bridge: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    pub android: Option<PathBuf>,
+    pub ios: Option<PathBuf>,
+}
+
 /// 工程概要信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectInfo {
+    pub arkui_x: Option<ArkUiXInfo>,
     pub name: String,
     pub root: PathBuf,
     pub bundle_name: Option<String>,
@@ -89,6 +99,81 @@ pub enum PageKind {
 pub enum AbilityKind {
     Ui,
     Form,
+    Extension(ExtensionAbilityTemplateKind),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExtensionAbilityTemplateKind {
+    #[default]
+    EmbeddedUi,
+    Ui,
+    Backup,
+    WorkScheduler,
+    Service,
+    DataShare,
+    Driver,
+    RemoteNotification,
+}
+
+impl ExtensionAbilityTemplateKind {
+    pub const ALL: [Self; 8] = [
+        Self::EmbeddedUi,
+        Self::Ui,
+        Self::Backup,
+        Self::WorkScheduler,
+        Self::Service,
+        Self::DataShare,
+        Self::Driver,
+        Self::RemoteNotification,
+    ];
+
+    pub fn class_name(self) -> &'static str {
+        match self {
+            Self::EmbeddedUi => "EmbeddedUIExtensionAbility",
+            Self::Ui => "UIExtensionAbility",
+            Self::Backup => "BackupExtensionAbility",
+            Self::WorkScheduler => "WorkSchedulerExtensionAbility",
+            Self::Service => "ServiceExtensionAbility",
+            Self::DataShare => "DataShareExtensionAbility",
+            Self::Driver => "DriverExtensionAbility",
+            Self::RemoteNotification => "RemoteNotificationExtensionAbility",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkerConfig {
+    pub module: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewStartupTaskConfig {
+    pub module: String,
+    pub name: String,
+    pub wait_on_main_thread: bool,
+    pub exclude_from_auto_start: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InsightIntentMode {
+    #[default]
+    Foreground,
+    Background,
+    UiExtension,
+    ServiceExtension,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewInsightIntentConfig {
+    pub module: String,
+    pub name: String,
+    pub domain: String,
+    pub version: String,
+    pub ability: String,
+    pub mode: InsightIntentMode,
+    pub input_params: Vec<serde_json::Value>,
+    pub output_params: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +216,16 @@ pub struct ResourceEntry {
     pub line: u32,
 }
 
+/// A single inspection finding and the source revision on which it is based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedResource {
+    pub file: PathBuf,
+    pub line: u32,
+    pub kind: String,
+    pub name: String,
+    pub revision: [u8; 32],
+}
+
 /// 文件结构大纲符号（用于左侧 Structure 面板）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineSymbol {
@@ -147,7 +242,8 @@ pub struct ToolchainSettings {
     pub arkdown_path: Option<String>,
     /// Optional ohpm-rs executable for standalone Rust native builds only.
     pub ohpm_path: Option<String>,
-    /// Optional Hvigor wrapper for Stage previews and Hypium tests.
+    pub build_backend: super::BuildBackend,
+    /// Optional Hvigor wrapper for builds, Stage previews, releases and Hypium tests.
     pub hvigorw_path: Option<String>,
     pub disable_build_cache: bool,
     pub build_jobs: Option<std::num::NonZeroU16>,
@@ -493,6 +589,7 @@ pub struct SdkManagerConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageBuildAction {
+    GenerateBindings,
     Build,
     Clean,
     Test,
@@ -511,4 +608,14 @@ pub struct LanguageBuildReport {
     pub success: bool,
     pub diagnostics: Vec<super::Diagnostic>,
     pub artifacts: Vec<PathBuf>,
+}
+
+/// An indexed project inside an upstream repository. Opening never runs a project script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleProject {
+    pub name: String,
+    pub category: String,
+    pub repository: String,
+    pub path: String,
+    pub tags: Vec<String>,
 }

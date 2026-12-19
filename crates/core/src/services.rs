@@ -21,11 +21,101 @@ use crate::model::{
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
+    fn preview_move(&self, _from: &Path, _to: &Path) -> CoreResult<crate::source::SourcePlan> {
+        Err(crate::CoreError::NotImplemented("move refactoring"))
+    }
+    fn ark_refactor(
+        &self,
+        _file: &Path,
+        _text: &str,
+        _range: TextRange,
+        _action: crate::source::ArkAction,
+        _name: &str,
+    ) -> CoreResult<crate::source::SourcePlan> {
+        Err(crate::CoreError::NotImplemented("ArkTS refactoring"))
+    }
+    fn goto_implementation(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn goto_type_definition(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn goto_super_method(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn prepare_type_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        self.goto_type_definition(path, text, pos)
+    }
+    fn prepare_call_hierarchy(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn incoming_calls(
+        &self,
+        _site: &crate::source::SymbolSite,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn outgoing_calls(
+        &self,
+        _site: &crate::source::SymbolSite,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn type_hierarchy(
+        &self,
+        _site: &crate::source::SymbolSite,
+        _supertypes: bool,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn api_reference(&self, _query: &str) -> CoreResult<Vec<crate::source::ApiEntry>> {
+        Ok(vec![])
+    }
+    fn export_docs(
+        &self,
+        _req: &crate::source::DocExport,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("ArkTSDoc"))
+    }
     fn name(&self) -> &'static str;
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
     /// Warm enabled native servers for detected project manifests. After a
     /// CMake/Hvigor build, reload the compilation database and live buffers.
     fn prepare_native(&self, _root: &Path, _languages: &[LanguageId], _reload_cpp: bool) {}
+    /// Compile an IDL or Taihe source using the selected SDK and return generated files.
+    fn generate_interfaces(
+        &self,
+        _file: &Path,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("IDL/Taihe"))
+    }
     fn open_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()>;
     fn change_document(&self, path: &Path, language: LanguageId, content: &str) -> CoreResult<()> {
         self.open_document(path, language, content)
@@ -34,10 +124,48 @@ pub trait LspService: Send + Sync {
         Ok(())
     }
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
+    /// Set the product for API compatibility checks in the configured workspace.
+    fn set_workspace_product(&self, _workspace_root: &Path, _product: &str) {}
+    /// Selectable API levels and display names from installed SDK metadata.
+    fn api_versions(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    /// Compare the selected modules across SDK levels, preserving source locations.
+    fn api_migration(
+        &self,
+        _request: &crate::ApiMigrationRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::ApiMigrationReport> {
+        Err(crate::CoreError::NotImplemented("API Change Assistant"))
+    }
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>>;
     /// Inspect scripts under this root, including open editor snapshots.
     fn lint_workspace(&self, _root: &Path) -> CoreResult<Vec<Diagnostic>> {
         Err(crate::CoreError::NotImplemented("workspace inspection"))
+    }
+    /// Inspect only the specified Git worktree snapshots, never unrelated files.
+    fn lint_changes(
+        &self,
+        _root: &Path,
+        _changes: &[crate::LintChange],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("incremental inspection"))
+    }
+    fn generate_lint_config(&self, _root: &Path) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented(
+            "generate code-linter.json5",
+        ))
+    }
+    fn export_lint(
+        &self,
+        _root: &Path,
+        _rows: &[Diagnostic],
+        _format: crate::LintFormat,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("export inspection"))
+    }
+    fn import_sarif(&self, _root: &Path, _text: &str) -> CoreResult<Vec<Diagnostic>> {
+        Err(crate::CoreError::NotImplemented("read SARIF"))
     }
     /// Non-overlapping fixes against exactly this buffer, in UTF-16 source order.
     fn fix_document(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::TextEdit>> {
@@ -155,6 +283,14 @@ pub trait LspService: Send + Sync {
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Validate module SysCap/RPCID inputs before launching a build.
+    fn validate_syscap(
+        &self,
+        _request: &BuildRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
     /// Hosts without reliable native folder selection can provide a default project directory.
     fn project_directory(&self) -> Option<&Path> {
@@ -173,6 +309,21 @@ pub trait ProjectService: Send + Sync {
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
+    fn prepare_resource(
+        &self,
+        _root: &Path,
+        _edit: &crate::ResourceEdit,
+    ) -> CoreResult<crate::source::SourceChange> {
+        Err(crate::CoreError::NotImplemented("resource preview"))
+    }
+    fn apply_source_plan(
+        &self,
+        _root: &Path,
+        _plan: &crate::source::SourcePlan,
+        _undo: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("source changes"))
+    }
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()>;
     fn create_project_entry(
         &self,
@@ -182,6 +333,18 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()>;
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
+    /// Inspect static resource usage in saved project files.
+    fn unused_resources(&self, _root: &Path) -> CoreResult<Vec<crate::UnusedResource>> {
+        Ok(Vec::new())
+    }
+    /// Recheck the selected revisions and references. Return the recovery directory.
+    fn clean_unused_resources(
+        &self,
+        _root: &Path,
+        _selected: &[crate::UnusedResource],
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("resource cleanup"))
+    }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
     fn load_run_configurations(&self, _root: &Path) -> CoreResult<Option<RunConfigurations>> {
         Ok(None)
@@ -201,11 +364,52 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    fn project_directory_exists(&self, _root: &Path) -> bool {
+        true
+    }
+    fn samples(&self, _refresh: bool) -> CoreResult<Vec<crate::SampleProject>> {
+        Ok(Vec::new())
+    }
+    fn sample_readme(&self, _sample: &crate::SampleProject) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("sample documentation"))
+    }
+    fn clone_sample(
+        &self,
+        _sample: &crate::SampleProject,
+        _parent: &Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("sample import"))
+    }
+    fn load_welcome(&self) -> CoreResult<crate::WelcomeSettings> {
+        Ok(Default::default())
+    }
+    fn save_welcome(&self, _value: &crate::WelcomeSettings) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("welcome settings"))
+    }
     fn load_preferences(&self) -> CoreResult<crate::IdePreferences> {
         Ok(Default::default())
     }
     fn save_preferences(&self, _prefs: &crate::IdePreferences) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("IDE preferences"))
+    }
+    fn obfuscation(
+        &self,
+        _root: &Path,
+        _module: &str,
+        _file: usize,
+    ) -> CoreResult<crate::Obfuscation> {
+        Err(crate::CoreError::NotImplemented("ArkGuard"))
+    }
+    fn save_obfuscation(
+        &self,
+        _root: &Path,
+        _draft: &crate::Obfuscation,
+    ) -> CoreResult<crate::Obfuscation> {
+        Err(crate::CoreError::NotImplemented("ArkGuard"))
+    }
+    fn release_plan(&self, _root: &Path, _product: &str) -> CoreResult<crate::ReleasePlan> {
+        Err(crate::CoreError::NotImplemented("Release"))
     }
     fn project_structure(&self, _root: &Path) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
@@ -216,6 +420,16 @@ pub trait ProjectService: Send + Sync {
         _draft: &crate::ProjectStructureSnapshot,
     ) -> CoreResult<crate::ProjectStructureSnapshot> {
         Err(crate::CoreError::NotImplemented("project structure"))
+    }
+    fn preview_presets(&self, _root: &Path) -> CoreResult<Vec<crate::PreviewPreset>> {
+        Ok(Vec::new())
+    }
+    fn save_preview_presets(
+        &self,
+        _root: &Path,
+        _presets: &[crate::PreviewPreset],
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("preview profiles"))
     }
     fn load_keymap(&self) -> CoreResult<crate::KeymapSettings> {
         Ok(crate::KeymapSettings::default())
@@ -239,6 +453,65 @@ pub trait ProjectService: Send + Sync {
     fn load_log_level(&self) -> CoreResult<Option<String>>;
     fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
+    /// Hosts may restrict file and directory inspection to a sandbox.
+    fn validate_toolchain_path(
+        &self,
+        kind: crate::path::PathKind,
+        raw: &str,
+    ) -> crate::path::PathValidation {
+        kind.validate(raw)
+    }
+    fn picker_directory(&self, raw: &str) -> Option<PathBuf> {
+        let path = crate::path::expand_user_input_path(raw);
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        if path.is_dir() {
+            Some(path)
+        } else {
+            path.parent().filter(|p| p.is_dir()).map(Path::to_owned)
+        }
+    }
+    fn normalize_toolchain_settings(&self, settings: ToolchainSettings) -> ToolchainSettings {
+        settings
+    }
+    fn sdk_version_paths(
+        &self,
+        tools: &mut ToolchainSettings,
+        root: &Path,
+        _version: &SdkInstalledVersion,
+    ) {
+        tools.sdk_path = Some(root.display().to_string());
+    }
+
+    fn diagnose_environment(
+        &self,
+        _settings: &ToolchainSettings,
+        _registry: Option<&str>,
+        _proxy: Option<&str>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::EnvironmentReport> {
+        Err(crate::CoreError::NotImplemented("environment diagnostics"))
+    }
+    fn export_diagnostics(
+        &self,
+        _report: &crate::EnvironmentReport,
+        _logs: &[String],
+        _archive: &Path,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("diagnostic archive"))
+    }
+    fn analyze_ohpm(&self, _root: &Path) -> CoreResult<crate::OhpmAnalysis> {
+        Err(crate::CoreError::NotImplemented("OHPM dependency analysis"))
+    }
+    fn pin_ohpm_version(
+        &self,
+        _root: &Path,
+        _conflict: &crate::OhpmVersionConflict,
+        _version: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("OHPM version override"))
+    }
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
         match folders {
@@ -324,6 +597,54 @@ pub trait ProjectService: Send + Sync {
         _config: &crate::NewPageConfig,
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add page"))
+    }
+    fn add_widget(
+        &self,
+        _root: &Path,
+        _config: &crate::NewWidgetConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add service widget"))
+    }
+    /// Read the editor buffer, including unsaved changes.
+    fn read_manifest(
+        &self,
+        _kind: crate::ManifestKind,
+        _source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        Err(crate::CoreError::NotImplemented("read manifest"))
+    }
+    /// Return validated source without writing the buffer to disk.
+    fn patch_manifest(
+        &self,
+        _kind: crate::ManifestKind,
+        _source: &str,
+        _edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("patch manifest"))
+    }
+    fn manifest_catalog(&self, _file: &Path, _sdk: &Path) -> CoreResult<crate::ManifestCatalog> {
+        Ok(crate::ManifestCatalog::default())
+    }
+    fn add_worker(
+        &self,
+        _root: &Path,
+        _config: &crate::NewWorkerConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add worker"))
+    }
+    fn add_startup_task(
+        &self,
+        _root: &Path,
+        _config: &crate::NewStartupTaskConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add startup_task"))
+    }
+    fn add_insight_intent(
+        &self,
+        _root: &Path,
+        _config: &crate::NewInsightIntentConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add insight_intent"))
     }
     fn add_ability(
         &self,
@@ -415,6 +736,35 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ResourceThumbnail> {
         Err(crate::CoreError::NotImplemented("resource thumbnail"))
     }
+    /// Decode an image or read an SVG document for the editor media preview.
+    fn read_media_preview(&self, _root: &Path, _file: &Path) -> CoreResult<crate::MediaPreview> {
+        Err(crate::CoreError::NotImplemented("media preview"))
+    }
+    /// Read every qualifier column of one `element/string.json` or `color.json`.
+    fn resource_table(
+        &self,
+        _root: &Path,
+        _directory: &Path,
+        _kind: &str,
+    ) -> CoreResult<crate::ResourceTable> {
+        Err(crate::CoreError::NotImplemented("resource table"))
+    }
+    /// Delete one scalar resource entry from a qualifier's element file.
+    fn delete_resource(
+        &self,
+        _root: &Path,
+        _request: &crate::ResourceDelete,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("delete resource"))
+    }
+    /// Generate layered icon foreground/background assets and `layered_image.json`.
+    fn create_layered_icon(
+        &self,
+        _root: &Path,
+        _request: &crate::LayeredIconRequest,
+    ) -> CoreResult<crate::LayeredIconResult> {
+        Err(crate::CoreError::NotImplemented("layered icon"))
+    }
     fn save_local_history(
         &self,
         _workspace_root: &Path,
@@ -438,6 +788,10 @@ pub trait ProjectService: Send + Sync {
         _request: &crate::plugin::vcs::Request,
     ) -> CoreResult<crate::plugin::vcs::Response> {
         Err(crate::CoreError::NotImplemented("git vcs"))
+    }
+    /// Net worktree changes relative to HEAD, including new untracked source files.
+    fn git_lint_changes(&self, _root: &Path) -> CoreResult<Vec<crate::LintChange>> {
+        Err(crate::CoreError::NotImplemented("Git inspection scope"))
     }
     /// Compare an editor snapshot (including unsaved edits) to HEAD.
     fn git_line_changes(
@@ -488,6 +842,17 @@ pub trait ProjectService: Send + Sync {
 /// Only public certificates and signed attributes cross the signing boundary.
 pub trait RemoteSigner: Send + Sync {
     fn provision(&self, team: &str, bundle: &str, name: &str) -> CoreResult<SigningConfig>;
+    /// Device-bound provisioning. Existing adapters can keep their own device management.
+    fn provision_debug(
+        &self,
+        team: &str,
+        bundle: &str,
+        name: &str,
+        _udid: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<SigningConfig> {
+        self.provision(team, bundle, name)
+    }
     fn certificates(&self, alias: &str) -> CoreResult<Vec<Vec<u8>>>;
     fn sign(&self, alias: &str, attributes_der: &[u8], algorithm: &str) -> CoreResult<Vec<u8>>;
     fn distribute(&self, team: &str, app: &Path) -> CoreResult<()>;
@@ -508,6 +873,20 @@ pub trait SigningProvider: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn hvigor_tasks(
+        &self,
+        _req: &BuildRequest,
+        _modules: &[(String, String)],
+    ) -> CoreResult<Vec<crate::HvigorTask>> {
+        Err(crate::CoreError::NotImplemented("Hvigor tasks"))
+    }
+    fn run_hvigor_task(
+        &self,
+        _req: &BuildRequest,
+        _task: &crate::HvigorTask,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("Hvigor task"))
+    }
     fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
         Err(crate::CoreError::NotImplemented("package analysis"))
     }
@@ -516,6 +895,15 @@ pub trait BuildService: Send + Sync {
     }
     fn analyze_trace(&self, _path: &Path) -> CoreResult<crate::BuildAnalysis> {
         Err(crate::CoreError::NotImplemented("build trace"))
+    }
+
+    fn release(
+        &self,
+        _root: &Path,
+        _tools: &crate::ToolchainSettings,
+        _plans: &[crate::ReleasePlan],
+    ) -> CoreResult<Vec<crate::ReleaseArchive>> {
+        Err(crate::CoreError::NotImplemented("Release"))
     }
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         None
@@ -613,6 +1001,20 @@ pub trait EmulatorService: Send + Sync {
 
 /// 设备与模拟器管理抽象接口（由 `crates/device` 实现）。
 pub trait DeviceService: Send + Sync {
+    fn inspect_app(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::AppInspection>> {
+        Err(crate::CoreError::NotImplemented("inspect_app"))
+    }
+    fn network_log(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::NetworkLog>> {
+        Err(crate::CoreError::NotImplemented("network_log"))
+    }
     fn list_processes(&self, _device_id: &str) -> CoreResult<Vec<crate::DeviceProcessInfo>> {
         Err(crate::CoreError::NotImplemented(
             "list application processes",
@@ -710,6 +1112,10 @@ pub trait DeviceService: Send + Sync {
     fn send_device_input(&self, _device_id: &str, _input: DeviceInput) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("send_device_input"))
     }
+    /// Read the debug device identifier only when the user requests provisioning.
+    fn signing_udid(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("signing UDID"))
+    }
     fn apply_patch(&self, _device_id: &str, _patch: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("apply HQF"))
     }
@@ -779,6 +1185,22 @@ pub trait DeviceService: Send + Sync {
     fn read_smaps_rollup(&self, _device_id: &str, _pid: u32) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("process memory rollup"))
     }
+    /// Exact foreground ownership is required before sampling or sending input.
+    fn foreground_bundle(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("foreground bundle"))
+    }
+    fn display_density(&self, _device_id: &str) -> CoreResult<f64> {
+        Err(crate::CoreError::NotImplemented("display density"))
+    }
+    fn render_tree(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("RenderService"))
+    }
+    fn fault_names(&self, _device_id: &str) -> CoreResult<Vec<String>> {
+        Err(crate::CoreError::NotImplemented("fault listing"))
+    }
+    fn background_locks(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("power locks"))
+    }
     /// Capture the live ArkUI layout tree together with a device screenshot.
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         let nodes = self.dump_ui_layout(device_id)?;
@@ -786,6 +1208,25 @@ pub trait DeviceService: Send + Sync {
             nodes,
             ..UiInspectorSnapshot::default()
         })
+    }
+    /// Runs on a worker. Re-read options before each frame. None closes the stream.
+    fn watch_ui_inspector(
+        &self,
+        device_id: &str,
+        _pid: u32,
+        options: &dyn Fn() -> Option<crate::InspectorOptions>,
+        present: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+    ) -> CoreResult<()> {
+        if options().is_some() {
+            present(self.capture_ui_inspector(device_id)?, Some("uitest".into()));
+        }
+        Ok(())
+    }
+    fn load_ui_snapshot(&self, _path: &Path) -> CoreResult<UiInspectorSnapshot> {
+        Err(crate::CoreError::NotImplemented("load ArkUI snapshot"))
+    }
+    fn save_ui_snapshot(&self, _path: &Path, _snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save ArkUI snapshot"))
     }
     fn read_fault_log_full(&self, _device_id: &str, _file_name: &str) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("read full FaultLog"))
@@ -802,6 +1243,15 @@ pub trait DebugServer: Send + Sync {
 
 /// 调试适配器抽象接口（由 `crates/dap` 实现）。
 pub trait DapService: Send + Sync {
+    /// Run a command in the current suspended frame. Reject stale frame handles.
+    fn debug_command(
+        &self,
+        _session_id: &str,
+        _revision: u64,
+        _command: crate::DebugCommand,
+    ) -> CoreResult<crate::DebugResponse> {
+        Err(crate::CoreError::NotImplemented("debug command"))
+    }
     fn record_ark_profile(
         &self,
         _target: &crate::ProfileTarget,
@@ -928,6 +1378,39 @@ pub trait PreviewService: Send + Sync {
     fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
         self.start_preview(&request.entry_file)
     }
+    fn reload_profiles(
+        &self,
+        mut request: PreviewRequest,
+        profiles: &[crate::PreviewDeviceProfile],
+        _mode: crate::PreviewReload,
+    ) -> CoreResult<()> {
+        let [profile] = profiles else {
+            return Err(crate::CoreError::NotImplemented(
+                "multiple preview profiles",
+            ));
+        };
+        request.target.profile = profile.clone();
+        self.reload_preview(request)
+    }
+    fn poll_profile(&self, index: usize) -> (PreviewState, PreviewUpdate) {
+        if index == 0 {
+            (self.state(), self.poll_preview())
+        } else {
+            (PreviewState::Stopped, PreviewUpdate::default())
+        }
+    }
+    fn send_profile_input(&self, index: usize, event: PreviewInputEvent) -> CoreResult<()> {
+        if index == 0 {
+            self.send_input(event)
+        } else {
+            Err(crate::CoreError::NotImplemented(
+                "multiple preview profiles",
+            ))
+        }
+    }
+    fn create_preview_mocks(&self, _root: &Path, _entry: &Path) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("preview mock generation"))
+    }
     fn send_input(&self, _event: PreviewInputEvent) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("preview input"))
     }
@@ -953,6 +1436,42 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn analyze_quality(
+        &self,
+        _request: &crate::AppQualityRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::AppQualityReport> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer"))
+    }
+    fn capture_graphics(
+        &self,
+        _device: &str,
+        _bundle: &str,
+    ) -> CoreResult<crate::GraphicsFrameCapture> {
+        Err(crate::CoreError::NotImplemented("Graphics Profiler"))
+    }
+    fn overdraw(
+        &self,
+        _frame: &crate::GraphicsFrameCapture,
+        _count: usize,
+    ) -> Vec<crate::OverdrawRegion> {
+        Vec::new()
+    }
+    fn render_quality_report(
+        &self,
+        _report: &crate::AppQualityReport,
+        _format: crate::QualityFormat,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer export"))
+    }
+
+    fn inspect_network(
+        &self,
+        _device_id: &str,
+        _bundle: &str,
+    ) -> CoreResult<Arc<dyn crate::NetworkCapture>> {
+        Err(crate::CoreError::NotImplemented("inspect_network"))
+    }
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)
     }
@@ -1106,6 +1625,16 @@ pub trait LanguageToolchainService: Send + Sync {
     fn detect_bindings(&self, _root: &Path) -> CoreResult<Vec<PathBuf>> {
         Ok(Vec::new())
     }
+    /// Return the missing counterpart under the caret without writing a file.
+    fn binding_edit(
+        &self,
+        _file: &Path,
+        _text: &str,
+        _cursor: TextPosition,
+        _buffers: &std::collections::BTreeMap<PathBuf, String>,
+    ) -> CoreResult<Option<crate::BindingEdit>> {
+        Ok(None)
+    }
     fn generate_bindings(
         &self,
         _job: &mut LanguageBuildRequest<'_>,
@@ -1173,6 +1702,24 @@ pub trait SdkService: Send + Sync {
 
 /// Blocking service. The host runs it on a worker and owns cancellation.
 pub trait TestService: Send + Sync {
+    fn create_test(
+        &self,
+        _project: &ProjectInfo,
+        _source: &Path,
+        _line: u32,
+        _kind: crate::TestKind,
+        _mock: bool,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("create test"))
+    }
+    fn export_report(
+        &self,
+        _project: &ProjectInfo,
+        _results: &[crate::TestResult],
+        _format: crate::TestReportFormat,
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("export test report"))
+    }
     fn name(&self) -> &'static str;
     fn discover(&self, project: &ProjectInfo) -> CoreResult<Vec<crate::TestSuite>>;
     fn run(

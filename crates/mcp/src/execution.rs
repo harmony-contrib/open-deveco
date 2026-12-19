@@ -1,8 +1,10 @@
 //! Explicitly authorized operations. Never infer a device from global UI focus.
 use crate::workspace::{Workspace, err};
+use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::*;
 use serde_json::{Value, json};
 use std::{
+    path::{Path, PathBuf},
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
 };
@@ -107,7 +109,7 @@ impl Workspace {
             .find(|m| m.name == module_name)
             .ok_or("Unknown module")?;
         if !module.root.starts_with(&self.project.root)
-            || module.root.canonicalize().ok().as_ref() != Some(&module.root)
+            || project_path(&self.project.root, &module.root)? != module.root
         {
             return Err("Module must be inside this project".into());
         }
@@ -147,9 +149,18 @@ impl Workspace {
         }
 
         let run = tool == "execute_run_configuration";
-        if run && config.multi_deploy {
-            return Err("Choose a single-module run configuration".into());
-        }
+        let launch = if run {
+            let bundle = self
+                .project
+                .products
+                .iter()
+                .find(|p| p.name == config.product_name)
+                .and_then(|p| p.bundle_name.as_deref())
+                .or(self.project.bundle_name.as_deref());
+            plan_launch(config, module, device.ok_or("Missing device")?, bundle)?
+        } else {
+            None
+        };
         let mut logs = Vec::new();
         if !run || config.deployment != Deployment::LaunchOnly {
             let mut request = BuildRequest {
@@ -160,7 +171,7 @@ impl Workspace {
                 target_name: config.target_name.clone(),
                 build_mode: config.build_mode.clone(),
                 target: Some(config.target),
-                toolchain,
+                toolchain: profile_toolchain(config, toolchain),
                 environment: config.environment.clone(),
                 extra_args: config.extra_args.clone(),
                 sign: config.sign,
@@ -184,10 +195,11 @@ impl Workspace {
             *self.logs.lock().unwrap() = logs.clone();
             if !report.success || !run {
                 let artifact = report.artifact.and_then(|a| {
-                    a.output_path
+                    project_path(&self.project.root, &a.output_path)
+                        .ok()?
                         .strip_prefix(&self.project.root)
                         .ok()
-                        .map(std::path::Path::to_owned)
+                        .map(Path::to_owned)
                 });
                 return Ok(
                     json!({"success":report.success,"logs":logs,"artifact":artifact,"elapsedMs":report.elapsed_ms}),
@@ -195,10 +207,7 @@ impl Workspace {
             }
             self.active(cancel)?;
             let path = report.artifact.ok_or("Missing build output")?.output_path;
-            let path = path.canonicalize().map_err(|e| e.to_string())?;
-            if !path.starts_with(&self.project.root) {
-                return Err("Package outside workspace".into());
-            }
+            let path = project_path(&self.project.root, &path)?;
             self.services
                 .device
                 .install_packages(
@@ -209,30 +218,78 @@ impl Workspace {
                 )
                 .map_err(err)?;
         }
-        if config.deployment != Deployment::InstallOnly {
+        if let Some(launch) = launch {
             self.active(cancel)?;
-            let bundle_name = self
-                .project
-                .products
-                .iter()
-                .find(|p| p.name == config.product_name)
-                .and_then(|p| p.bundle_name.clone())
-                .or_else(|| self.project.bundle_name.clone())
-                .ok_or("Missing bundle name")?;
-            let launch = LaunchConfig {
-                device_id: device.ok_or("Missing device")?.into(),
-                bundle_name,
-                module_name: Some(module.name.clone()),
-                ability_name: config.ability_name.clone(),
-                launch_args: config.launch_args.clone(),
-                allow_multiple: config.allow_multiple,
-                auto_webview: config.auto_webview,
-                ..Default::default()
-            };
             self.services.device.launch_ability(&launch).map_err(err)?;
         }
         Ok(json!({"success":true,"logs":logs}))
     }
+}
+
+// The project scanner stores normalized roots. Resolve existing files in
+// the same namespace while still rejecting symlinks that leave the project.
+fn project_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let resolved = canonicalize_clean(path).map_err(|e| e.to_string())?;
+    if !resolved.starts_with(root) {
+        return Err("Path outside workspace".into());
+    }
+    Ok(resolved)
+}
+
+fn profile_toolchain(config: &RunConfiguration, mut tools: ToolchainSettings) -> ToolchainSettings {
+    if let Some(backend) = config.build_backend {
+        tools.build_backend = backend;
+    }
+    tools
+}
+
+// Validate the entire requested deployment before building or installing a package.
+fn plan_launch(
+    config: &RunConfiguration,
+    module: &ModuleInfo,
+    device: &str,
+    bundle: Option<&str>,
+) -> Result<Option<LaunchConfig>, String> {
+    if config.multi_deploy {
+        return Err("Choose a single-module run configuration".into());
+    }
+    if config.deployment != Deployment::LaunchOnly && config.target != BuildTarget::Hap {
+        return Err("Select a HAP target for installation".into());
+    }
+    if config.deployment == Deployment::InstallOnly {
+        return Ok(None);
+    }
+    let bundle = bundle
+        .filter(|name| !name.trim().is_empty())
+        .ok_or("Missing bundle name")?;
+    let ability = if config.specified_ability {
+        &config.ability_name
+    } else {
+        module.abilities.first().unwrap_or(&config.ability_name)
+    };
+    if ability.trim().is_empty() {
+        return Err("Missing ability name".into());
+    }
+    let mut launch_args = config.launch_args.clone();
+    for (enabled, flag) in [
+        (config.multi_thread_check, "-R"),
+        (config.enhanced_error, "-E"),
+        (config.sanitizer == Some(Sanitizer::Address), "-C"),
+    ] {
+        if enabled && !launch_args.iter().any(|arg| arg == flag) {
+            launch_args.push(flag.into());
+        }
+    }
+    Ok(Some(LaunchConfig {
+        device_id: device.into(),
+        bundle_name: bundle.into(),
+        module_name: Some(module.name.clone()),
+        ability_name: ability.clone(),
+        launch_args,
+        allow_multiple: config.allow_multiple,
+        auto_webview: config.auto_webview,
+        ..Default::default()
+    }))
 }
 
 fn tail(lines: &[String]) -> Vec<String> {
@@ -240,4 +297,105 @@ fn tail(lines: &[String]) -> Vec<String> {
         .iter()
         .map(|l| l.chars().take(800).collect())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry() -> ModuleInfo {
+        ModuleInfo {
+            name: "entry".into(),
+            kind: ModuleKind::Entry,
+            root: "entry".into(),
+            targets: vec![],
+            abilities: vec!["ActualAbility".into()],
+            device_types: vec![],
+        }
+    }
+
+    #[test]
+    fn execution_accepts_normalized_module_and_package_paths_only_inside_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("project");
+        std::fs::create_dir_all(dir.join("entry")).unwrap();
+        let root = open_deveco_core::path::normalize_workspace_path(&dir);
+        let module = root.join("entry");
+        assert_eq!(project_path(&root, &module).unwrap(), module);
+        let package = module.join("entry.hap");
+        std::fs::write(&package, []).unwrap();
+        assert_eq!(
+            project_path(&root, &package.canonicalize().unwrap()).unwrap(),
+            package
+        );
+        assert!(project_path(&root, temp.path()).is_err());
+        assert!(project_path(&root, &module.join("missing.hap")).is_err());
+    }
+
+    #[test]
+    fn profile_backend_overrides_only_the_selected_toolchain() {
+        let tools = ToolchainSettings {
+            build_backend: BuildBackend::Hvigor,
+            ..Default::default()
+        };
+        let mut config = RunConfiguration::default();
+        assert_eq!(
+            profile_toolchain(&config, tools.clone()).build_backend,
+            BuildBackend::Hvigor
+        );
+        config.build_backend = Some(BuildBackend::Arkdown);
+        assert_eq!(
+            profile_toolchain(&config, tools.clone()).build_backend,
+            BuildBackend::Arkdown
+        );
+        assert_eq!(tools.build_backend, BuildBackend::Hvigor);
+    }
+
+    #[test]
+    fn launch_resolves_the_module_ability_and_merges_diagnostic_flags() {
+        let mut config = RunConfiguration {
+            ability_name: "CustomAbility".into(),
+            multi_thread_check: true,
+            enhanced_error: true,
+            sanitizer: Some(Sanitizer::Address),
+            launch_args: vec!["-R".into()],
+            ..Default::default()
+        };
+        let launch = |c: &RunConfiguration| {
+            plan_launch(c, &entry(), "sim", Some("org.demo"))
+                .unwrap()
+                .unwrap()
+        };
+        let actual = launch(&config);
+        assert_eq!(actual.ability_name, "ActualAbility");
+        assert_eq!(actual.launch_args, ["-R", "-E", "-C"]);
+        config.specified_ability = true;
+        assert_eq!(launch(&config).ability_name, "CustomAbility");
+        config.ability_name.clear();
+        assert!(plan_launch(&config, &entry(), "sim", Some("org.demo")).is_err());
+    }
+
+    #[test]
+    fn deployment_is_validated_before_install() {
+        let mut config = RunConfiguration {
+            target: BuildTarget::App,
+            ..Default::default()
+        };
+        assert!(plan_launch(&config, &entry(), "sim", Some("org.demo")).is_err());
+        config.deployment = Deployment::LaunchOnly;
+        assert!(
+            plan_launch(&config, &entry(), "sim", Some("org.demo"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(plan_launch(&config, &entry(), "sim", None).is_err());
+        config.deployment = Deployment::InstallOnly;
+        assert!(plan_launch(&config, &entry(), "sim", None).is_err());
+        config.target = BuildTarget::Hap;
+        assert!(
+            plan_launch(&config, &entry(), "sim", None)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

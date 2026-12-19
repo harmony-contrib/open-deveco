@@ -1,4 +1,5 @@
 //! Debug tool window. Adapter references are only valid for one pause.
+mod inspect;
 use crate::{
     controls::{
         icon_button, lucide_icon, menu_action, popup_menu, secondary_button, text_field,
@@ -138,15 +139,21 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                     store::debug_step_into,
                 ))
                 .child(command(
+                    Lucide::ArrowDown,
+                    "debugger.smart",
+                    paused,
+                    store::smart_step,
+                ))
+                .child(command(
                     Lucide::ArrowUpFromLine,
                     "panels.debug_step_out",
                     paused,
                     store::debug_step_out,
                 ))
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::CircleDot,
-                        tr("debugger.view"),
+                        "debugger.view",
                         breakpoints::is_open,
                         breakpoints::open,
                     )
@@ -280,7 +287,20 @@ fn frames() -> impl IntoElement {
                     .and_then(|p| p.file_name())
                     .unwrap_or_default()
                     .to_string_lossy();
-                let label = format!("{}  {file}:{}", f.name, f.line);
+                use open_deveco_core::FrameOrigin;
+                let engine = match f.origin {
+                    FrameOrigin::ArkTs => "ArkTS".into(),
+                    FrameOrigin::Native => "Native".into(),
+                    FrameOrigin::Async => nsh_core::t!("debugger.async_frame"),
+                    FrameOrigin::Adapter => "DAP".into(),
+                };
+                let label = if !file.is_empty() && f.line > 0 {
+                    format!("[{engine}] {}  {file}:{}", f.name, f.line)
+                } else if let Some(pc) = &f.instruction_pointer {
+                    format!("[{engine}] {}  {pc}", f.name)
+                } else {
+                    format!("[{engine}] {}", f.name)
+                };
                 list = list.child(
                     button()
                         .w_full()
@@ -291,7 +311,13 @@ fn frames() -> impl IntoElement {
                         .hover(|v| v.bg(|| theme().accent))
                         .style_when(selected == Some(f.id), |v| v.bg(|| theme().accent))
                         .on_press(move || {
-                            store::debug_select_frame(f.id, f.file.clone(), f.line, f.column)
+                            if f.origin == FrameOrigin::Async {
+                                if let Some(path) = f.file.clone() {
+                                    store::open_diagnostic_location(path, f.line, f.column);
+                                }
+                            } else {
+                                store::debug_select_frame(f.id, f.file.clone(), f.line, f.column)
+                            }
                         })
                         .child(text(label).truncate().text_size(px(12.))),
                 );
@@ -346,6 +372,7 @@ fn children(parent: i64, revision: u64, depth: usize) -> AnyElement {
 fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> AnyElement {
     let open = signal(false);
     let editing = signal(false);
+    let writable = parent > 0 && !store::read_debug(|s| s.offline).unwrap_or_default();
     let name = var.name.clone();
     let key = name.clone();
     let previous = Cell::new(None::<Instant>);
@@ -380,7 +407,7 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
         .gap_1()
         .on_press(move || {
             let now = Instant::now();
-            if parent > 0
+            if writable
                 && previous
                     .replace(Some(now))
                     .is_some_and(|t| now.duration_since(t) < Duration::from_millis(450))
@@ -408,11 +435,13 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
             .text_size(px(12.))
             .text_color(|| theme().primary),
         );
-    if parent > 0 {
-        line = line.child(with_context_menu(
-            display,
-            [menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()],
-        ));
+    if writable {
+        let mut items =
+            vec![menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()];
+        inspect::watch_items(&mut items, &name, parent, revision);
+        line = line.child(with_context_menu(display, items));
+    } else if parent > 0 {
+        line = line.child(display);
     } else {
         line = line.child(display).child(icon_button(
             Lucide::Minus,
@@ -569,8 +598,20 @@ pub fn debug_panel() -> impl IntoElement {
     pane()
         .flex_1()
         .child(toolbar(console))
+        .child(inspect::choices())
         .child(when(
-            move || !console.get(),
+            move || !console.get() && inspect::native(),
+            || {
+                view().flex_1().w_full().min_h(px(0.)).child(
+                    h_resizable()
+                        .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                        .child(resizable_panel().min_size(px(132.)).child(frames()))
+                        .child(resizable_panel().min_size(px(330.)).child(inspect::tools())),
+                )
+            },
+        ))
+        .child(when(
+            move || !console.get() && !inspect::native(),
             || {
                 view().flex_1().w_full().min_h(px(0.)).child(
                     h_resizable()

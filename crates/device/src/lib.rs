@@ -9,9 +9,11 @@ mod emulator;
 mod files;
 pub mod hdc;
 pub mod hilog;
+mod inspection;
 pub mod inspector;
 mod launch;
 mod management;
+mod quality;
 mod screen;
 pub mod terminal;
 
@@ -55,6 +57,20 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn inspect_app(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::AppInspection>> {
+        inspection::connect(self.current_toolchain(), id, bundle)
+    }
+    fn network_log(
+        &self,
+        id: &str,
+        bundle: &str,
+    ) -> CoreResult<std::sync::Arc<dyn open_deveco_core::NetworkLog>> {
+        inspection::network(self.current_toolchain(), id, bundle)
+    }
     fn record_device_profile(
         &self,
         t: &open_deveco_core::ProfileTarget,
@@ -176,6 +192,9 @@ impl DeviceService for DeviceManager {
     fn send_device_input(&self, device_id: &str, input: DeviceInput) -> CoreResult<()> {
         screen::input(&self.current_toolchain(), device_id, input)
     }
+    fn signing_udid(&self, device_id: &str) -> CoreResult<String> {
+        hdc::signing_udid(&self.current_toolchain(), device_id)
+    }
     fn apply_patch(&self, device_id: &str, patch: &Path) -> CoreResult<()> {
         hdc::apply_patch(&self.current_toolchain(), device_id, patch)
     }
@@ -244,6 +263,65 @@ impl DeviceService for DeviceManager {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
     }
 
+    fn watch_ui_inspector(
+        &self,
+        device_id: &str,
+        pid: u32,
+        options: &dyn Fn() -> Option<open_deveco_core::InspectorOptions>,
+        present: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+    ) -> CoreResult<()> {
+        inspector::watch(&self.current_toolchain(), device_id, pid, options, present)
+    }
+    fn load_ui_snapshot(&self, path: &Path) -> CoreResult<UiInspectorSnapshot> {
+        inspector::load(path)
+    }
+    fn save_ui_snapshot(&self, path: &Path, snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
+        inspector::save(path, snapshot)
+    }
+
+    fn foreground_bundle(&self, id: &str) -> CoreResult<String> {
+        quality::foreground(&acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "aa", "dump", "-a"],
+        )?)
+    }
+    fn display_density(&self, id: &str) -> CoreResult<f64> {
+        quality::density(&acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &[
+                "shell",
+                "hidumper",
+                "-s",
+                "DisplayManagerService",
+                "-a",
+                "-a",
+            ],
+        )?)
+    }
+    fn render_tree(&self, id: &str) -> CoreResult<String> {
+        acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "hidumper", "-s", "RenderService", "-a", "RSTree"],
+        )
+    }
+    fn background_locks(&self, id: &str) -> CoreResult<String> {
+        acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "hidumper", "-s", "PowerManagerService", "-a", "-r"],
+        )
+    }
+    fn fault_names(&self, id: &str) -> CoreResult<Vec<String>> {
+        let raw = acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "ls", "-1t", inspector::FAULTLOGGER_DIR],
+        )?;
+        quality::faults(&raw)
+    }
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
     }

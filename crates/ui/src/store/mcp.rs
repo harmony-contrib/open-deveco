@@ -4,7 +4,7 @@ use open_deveco_core::{
     AppServices, CoreError, CoreResult,
     mcp::{Approval, Audit, Service, Session, Settings, Transport, View},
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 type Factory = fn(AppServices) -> Arc<dyn Service>;
 static FACTORY: OnceLock<Factory> = OnceLock::new();

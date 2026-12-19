@@ -155,7 +155,7 @@ struct ViewState {
 }
 
 fn state() -> Signal<ViewState> {
-    global::<ViewState>()
+    crate::projects::local::<ViewState>()
 }
 
 pub(super) fn running() -> bool {

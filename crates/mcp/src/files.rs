@@ -3,6 +3,7 @@
 use crate::workspace::Workspace;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
+use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{FileEdit, TextEdit, TextPosition, TextRange, WorkspaceEdit};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -76,9 +77,15 @@ fn io(e: std::io::Error) -> String {
     format!("Workspace path: {}", e.kind())
 }
 pub(crate) fn open(root: &Path) -> Result<Dir, String> {
+    let home = dirs::home_dir().ok_or("Cannot verify the home directory")?;
+    open_workspace(root, &home)
+}
+
+fn open_workspace(root: &Path, home: &Path) -> Result<Dir, String> {
     let parent = root.parent().ok_or("Cannot share a volume")?;
     let name = root.file_name().ok_or("Missing workspace directory")?;
-    if dirs::home_dir().is_some_and(|d| d == root) {
+    // Compare identities, but open the original entry without following a link.
+    if canonicalize_clean(root).map_err(io)? == canonicalize_clean(home).map_err(io)? {
         return Err("Cannot share an entire home directory".into());
     }
     Dir::open_ambient_dir(parent, cap_std::ambient_authority())
@@ -384,6 +391,27 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_rejects_canonical_home_and_allows_its_projects() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = home.join("sample");
+        std::fs::create_dir_all(&project).unwrap();
+        let canonical = home.canonicalize().unwrap();
+        assert!(open_workspace(&canonical, &home).is_err());
+        assert!(open_workspace(&project, &home).is_ok());
+        assert!(open_workspace(&project, &temp.path().join("missing")).is_err());
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&home, &alias).unwrap();
+            assert!(open_workspace(&canonical, &alias).is_err());
+            let linked = temp.path().join("linked");
+            std::os::unix::fs::symlink(&project, &linked).unwrap();
+            assert!(open_workspace(&linked, &home).is_err());
+        }
+    }
+
     #[test]
     fn workspace_edit_converts_unicode_crlf_and_rejects_ambiguous_matches() {
         let path = Path::new("test.ets");

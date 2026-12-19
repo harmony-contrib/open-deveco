@@ -1,5 +1,8 @@
 //! VCS provider protocol. A guest may return read-only data or ask the
 //! desktop to carry out the exact action selected by the user through Git.
+mod workflows;
+pub use workflows::*;
+
 use super::{Catalog, Extension, VcsChange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -61,6 +64,7 @@ pub struct LogFilter {
     pub author: AuthorFilter,
     pub days: Option<u16>,
     pub merges: Option<bool>,
+    pub search: LogSearch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +228,10 @@ pub enum Operation {
     Pull,
     #[serde(skip)]
     Push,
+    #[serde(skip)]
+    Query(Query),
+    #[serde(skip)]
+    Workflow(Workflow),
 }
 
 impl Operation {
@@ -251,6 +259,8 @@ impl Operation {
             Self::Fetch => "fetch",
             Self::Pull => "pull",
             Self::Push => "push",
+            Self::Query(_) => "query",
+            Self::Workflow(_) => "workflow",
             Self::Diff { .. } => "diff",
             Self::History { .. } => "history",
             Self::Blame { .. } => "blame",
@@ -272,7 +282,8 @@ impl Operation {
 
     pub fn path(&self) -> Option<&str> {
         match self {
-            Self::Stage { path }
+            Self::Query(Query::Compare { path, .. })
+            | Self::Stage { path }
             | Self::Unstage { path }
             | Self::Hunk { path, .. }
             | Self::MergeEditor { path }
@@ -391,6 +402,8 @@ pub enum Response {
         active: bool,
     },
     #[serde(skip)]
+    Snapshot(Snapshot),
+    #[serde(skip)]
     Preview(Preview),
     #[serde(skip)]
     Applied {
@@ -399,6 +412,7 @@ pub enum Response {
 }
 
 const LOCAL_READS: &[&str] = &[
+    "query",
     "references",
     "mergeEditor",
     "mergeState",
@@ -410,6 +424,7 @@ const LOCAL_READS: &[&str] = &[
     "compare",
 ];
 const LOCAL_WRITES: &[&str] = &[
+    "workflow",
     "track",
     "merge",
     "abortMerge",

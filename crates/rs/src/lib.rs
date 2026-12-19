@@ -150,6 +150,7 @@ impl LanguageToolchainService for RustOhosManager {
             )));
         }
         let mut cmd = match action {
+            LanguageBuildAction::GenerateBindings => return self.generate_bindings(job),
             LanguageBuildAction::Build => build_command(builder(job.toolchain)?, job.toolchain),
             LanguageBuildAction::Clean => {
                 let mut cmd = Command::new(

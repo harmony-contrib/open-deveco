@@ -109,7 +109,7 @@ pub struct DeviceInfo {
 }
 
 /// ArkUI Inspector 节点矩形（设备像素，`bounds: "[x1,y1][x2,y2]"`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UiRect {
     pub left: i32,
     pub top: i32,
@@ -119,11 +119,11 @@ pub struct UiRect {
 
 impl UiRect {
     pub fn width(&self) -> i32 {
-        (self.right - self.left).max(0)
+        self.right.saturating_sub(self.left).max(0)
     }
 
     pub fn height(&self) -> i32 {
-        (self.bottom - self.top).max(0)
+        self.bottom.saturating_sub(self.top).max(0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -196,8 +196,41 @@ pub fn hit_test_ui_nodes(nodes: &[UiInspectorNode], x: i32, y: i32) -> Option<us
     best.map(|(idx, _)| idx)
 }
 
+/// One-based ArkTS source position reported by the running component.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InspectorSource {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StateBindingEntry {
+    pub owner_id: String,
+    pub decorator: String,
+    pub name: String,
+    pub value: String,
+    pub component_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InspectorEvent {
+    pub time: String,
+    pub window_id: String,
+    pub event_type: String,
+    pub details: String,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct InspectorOptions {
+    pub live: bool,
+    pub layers: bool,
+    pub events: bool,
+}
+
 /// ArkUI Inspector 布局树节点。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct UiInspectorNode {
     pub id: String,
     pub widget_type: String,
@@ -208,12 +241,37 @@ pub struct UiInspectorNode {
     pub visible: bool,
     pub depth: usize,
     pub attributes: Vec<(String, String)>,
+    pub debug_line: Option<InspectorSource>,
+    /// Component owning a render-service node, when supplied by the runtime.
+    pub component_id: Option<String>,
+    pub memory_bytes: Option<u64>,
+    /// Decoded image dimensions, in physical pixels.
+    pub pixel_map: Option<(u32, u32)>,
+}
+
+impl UiInspectorNode {
+    /// A decoded area over four times the displayed area wastes at least 75%.
+    pub fn oversized_image(&self) -> bool {
+        let (Some((width, height)), Some(rect)) = (self.pixel_map, self.rect) else {
+            return false;
+        };
+        !rect.is_empty()
+            && u64::from(width) * u64::from(height) > 4 * rect.width() as u64 * rect.height() as u64
+    }
 }
 
 /// 一次 ArkUI Inspector 抓取的完整快照（布局树 + 设备截屏）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct UiInspectorSnapshot {
+    pub rs_nodes: Vec<UiInspectorNode>,
+    pub bindings: Vec<StateBindingEntry>,
+    pub events: Vec<InspectorEvent>,
+    /// PNGs are stored as separate entries in a snapshot archive.
+    #[serde(skip)]
+    pub layers: std::collections::BTreeMap<String, Vec<u8>>,
     pub nodes: Vec<UiInspectorNode>,
+    #[serde(skip)]
     pub screenshot_png: Option<Vec<u8>>,
     pub screen_width: u32,
     pub screen_height: u32,

@@ -30,7 +30,6 @@ open-deveco-dap.workspace = true
 open-deveco-preview.workspace = true
 open-deveco-profiler.workspace = true
 open-deveco-plugin.workspace = true
-dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

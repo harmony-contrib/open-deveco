@@ -2,8 +2,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nsh_core::prelude::*;
-
 use super::{
     BottomTab, active_bottom_tab, current_project_root, show_bottom_panel, toggle_bottom_panel,
 };
@@ -228,24 +226,24 @@ pub(crate) fn visible() -> bool {
 }
 
 pub(crate) fn tabs() -> Vec<Tab> {
-    global::<Tabs>().with(|s| s.tabs.clone())
+    crate::projects::local::<Tabs>().with(|s| s.tabs.clone())
 }
 
 pub(crate) fn active() -> Option<u64> {
-    global::<Tabs>().with(|s| s.active)
+    crate::projects::local::<Tabs>().with(|s| s.active)
 }
 
 pub(crate) fn select(id: u64) {
-    global::<Tabs>().update(|s| s.active = Some(id));
+    crate::projects::local::<Tabs>().update(|s| s.active = Some(id));
 }
 
 pub(crate) fn open(cwd: PathBuf) {
-    global::<Tabs>().update(|s| s.add(cwd, None));
+    crate::projects::local::<Tabs>().update(|s| s.add(cwd, None));
 }
 
 pub(crate) fn open_shell(shell: PathBuf) {
     let cwd = current_project_root();
-    global::<Tabs>().update(|s| s.add(cwd, Some(shell)));
+    crate::projects::local::<Tabs>().update(|s| s.add(cwd, Some(shell)));
 }
 
 pub(crate) fn new_session() {
@@ -255,11 +253,11 @@ pub(crate) fn new_session() {
 pub(crate) fn open_device() {
     if let Some(device) = super::selected_device_id() {
         let cwd = current_project_root();
-        global::<Tabs>().update(|s| s.launch(cwd, None, Some(device)));
+        crate::projects::local::<Tabs>().update(|s| s.launch(cwd, None, Some(device)));
     }
 }
 pub(crate) fn pane_list() -> Vec<Pane> {
-    global::<Tabs>().with(|s| {
+    crate::projects::local::<Tabs>().with(|s| {
         s.tabs
             .iter()
             .flat_map(|t| t.panes.iter().cloned())
@@ -267,7 +265,7 @@ pub(crate) fn pane_list() -> Vec<Pane> {
     })
 }
 pub(crate) fn label(id: u64) -> String {
-    global::<Tabs>().with(|s| {
+    crate::projects::local::<Tabs>().with(|s| {
         s.tabs
             .iter()
             .find(|t| t.id == id)
@@ -280,14 +278,14 @@ pub(crate) fn rename(id: u64, value: &str) {
     if value.is_empty() || value.chars().any(char::is_control) {
         return;
     }
-    global::<Tabs>().update(|s| {
+    crate::projects::local::<Tabs>().update(|s| {
         if let Some(tab) = s.tabs.iter_mut().find(|t| t.id == id) {
             tab.title = Some(value.to_owned());
         }
     });
 }
 pub(crate) fn layout() -> Option<Layout> {
-    global::<Tabs>().with(|s| {
+    crate::projects::local::<Tabs>().with(|s| {
         s.tabs
             .iter()
             .find(|t| Some(t.id) == s.active)
@@ -295,7 +293,7 @@ pub(crate) fn layout() -> Option<Layout> {
     })
 }
 pub(crate) fn focused() -> Option<u64> {
-    global::<Tabs>().with(|s| {
+    crate::projects::local::<Tabs>().with(|s| {
         s.tabs
             .iter()
             .find(|t| Some(t.id) == s.active)
@@ -303,7 +301,7 @@ pub(crate) fn focused() -> Option<u64> {
     })
 }
 pub(crate) fn focus(id: u64) {
-    global::<Tabs>().update(|s| {
+    crate::projects::local::<Tabs>().update(|s| {
         if let Some(t) = s.selected()
             && t.panes.iter().any(|p| p.id == id)
         {
@@ -312,31 +310,31 @@ pub(crate) fn focus(id: u64) {
     });
 }
 pub(crate) fn restart() {
-    global::<Tabs>().update(|s| {
+    crate::projects::local::<Tabs>().update(|s| {
         if let Some(p) = s.selected().and_then(Tab::current) {
             p.generation += 1;
         }
     });
 }
 pub(crate) fn split(axis: Direction) {
-    global::<Tabs>().update(|s| s.split(axis));
+    crate::projects::local::<Tabs>().update(|s| s.split(axis));
 }
 pub(crate) fn resize(id: u64, weight: f32) {
-    global::<Tabs>().update(|s| {
+    crate::projects::local::<Tabs>().update(|s| {
         if let Some(tab) = s.selected() {
             tab.layout.resize(id, weight);
         }
     });
 }
 pub(crate) fn close_pane() {
-    global::<Tabs>().update(Tabs::close_pane);
+    crate::projects::local::<Tabs>().update(Tabs::close_pane);
     if active().is_none() && visible() {
         toggle_bottom_panel();
     }
 }
 
 pub(crate) fn close(id: u64) {
-    global::<Tabs>().update(|s| s.remove(id));
+    crate::projects::local::<Tabs>().update(|s| s.remove(id));
     if active().is_none() && visible() {
         toggle_bottom_panel();
     }
@@ -344,7 +342,7 @@ pub(crate) fn close(id: u64) {
 
 pub(crate) fn reset() {
     // Do not reuse keys if a project switch batches removal and creation.
-    global::<Tabs>().update(|s| {
+    crate::projects::local::<Tabs>().update(|s| {
         s.tabs.clear();
         s.active = None;
     });

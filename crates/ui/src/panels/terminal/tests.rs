@@ -72,6 +72,17 @@ fn Harness() -> impl IntoElement {
         .child(dock(Arc::new(Service)))
 }
 
+fn close_focused_pane(app: &mut Headless) -> Result<(), String> {
+    app.press_key("ctrl+w")?;
+    let trace = TRACE.lock().unwrap();
+    assert!(
+        !trace.input.iter().any(|(_, bytes)| bytes == b"\x17"),
+        "Ctrl+W reached a PTY after closing {:?}",
+        trace.closed
+    );
+    Ok(())
+}
+
 #[test]
 fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> Result<(), String> {
     *TRACE.lock().unwrap() = Trace::default();
@@ -184,20 +195,21 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
             .iter()
             .any(|(id, data)| *id == 6 && data == b"\r")
     })?;
-    app.press_key("ctrl+w")?;
+    close_focused_pane(&mut app)?;
     app.wait_for_gone("id:terminal-surface-5", Duration::from_secs(1))?;
-    app.press_key("enter")?;
+    // Other control keys must still go to the terminal after the focus transfer.
+    app.press_key("ctrl+l")?;
     assert!(
         TRACE
             .lock()
             .unwrap()
             .input
             .iter()
-            .any(|(id, data)| *id == 5 && data == b"\r")
+            .any(|(id, data)| *id == 5 && data == b"\x0c")
     );
-    app.press_key("ctrl+w")?;
+    close_focused_pane(&mut app)?;
     app.wait_for_gone("id:terminal-surface-4", Duration::from_secs(1))?;
-    app.press_key("ctrl+w")?;
+    close_focused_pane(&mut app)?;
     app.wait_for_gone("id:terminal-tab-3", Duration::from_secs(1))?;
     let trace = TRACE.lock().unwrap();
     assert_eq!(trace.closed, [1, 2, 3, 6, 5, 4]);
