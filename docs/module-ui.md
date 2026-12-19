@@ -94,7 +94,7 @@
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
-3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
+3. **测试命令**：`cargo test -p open-deveco-ui`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`F2`，弹窗输入后多文件安全应用 `WorkspaceEdit` 并写入本地历史快照）、Code Actions（编辑器 `Mod+.` 或菜单）、Signature Help（输入 `(` / `,` 自动浮层）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。

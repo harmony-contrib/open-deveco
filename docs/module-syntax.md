@@ -66,7 +66,7 @@ textobjects = "queries/textobjects.scm"
 ## 验证
 
 ```sh
-cargo test -p open-deveco-syntax -j 1 -- --test-threads=1
+cargo test -p open-deveco-syntax -- --test-threads=1
 scripts/test-grammar.sh
 scripts/test-plugin.sh
 ```

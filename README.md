@@ -72,24 +72,24 @@
 
 内置终端使用 `nsh-ghostty`。Linux 和 Windows MSVC 默认从源码构建 `libghostty-vt`，请将 Zig 0.17.0 加入 `PATH`。macOS 默认下载并校验官方预编译库。离线构建时可用 `GHOSTTY_RELEASE_DIR` 指向已下载的发行归档目录。
 
-> **注意**：为避免并发编译导致本地内存溢出，所有 `cargo` 命令请默认附加 `-j 1`；如磁盘空间紧张，可附带 `CARGO_PROFILE_DEV_DEBUG=0`。
+> Cargo 自动选择并行编译任务数。磁盘空间紧张时可设置 `CARGO_PROFILE_DEV_DEBUG=0`。
 
 ```bash
 # 1. 全工作区静态检查（含测试目标）
-cargo check --workspace --tests -j 1
+cargo check --workspace --tests
 
 # 2. 运行工作区全部单元测试（含 NSH 无头 UI 测试）
-cargo test --workspace -j 1 -- --test-threads=1
+cargo test --workspace -- --test-threads=1
 
 # 3. 构建桌面端并在无头模式下自检后端与插件装配
-cargo build -p open-deveco-desktop -j 1
+cargo build -p open-deveco-desktop
 ./target/debug/open-deveco --headless
 
 # 4. 构建并安装 ArkTS 语言服务。也可以用 --source 指定本地 oxk-zed 检出目录
 scripts/build-arkts-lsp.sh --profile dev
 
 # 5. 启动桌面端 IDE
-cargo run -p open-deveco-desktop -j 1
+cargo run -p open-deveco-desktop
 ```
 
 ---
@@ -143,7 +143,7 @@ open-deveco/
 1. **主题分支 + PR 协作**：所有变更（代码、文档、CI 修复）均通过主题分支提交 PR 合入 `main`（采用 Squash Merge），避免直接向 `main` 推送；**一个 PR 只解决一个问题**。
 2. **标题与 Commit 规范**：统一使用 `<area>: <What the change does>`（单小写领域名 + 英文祈使句、首字母大写、无末尾句号、总长约 72 字符内；**不使用** `feat:` / `fix:` / `chore:` 等前缀，如 `lsp: Add folding ranges powered by tree-sitter-arkts`）。
 3. **完整的 PR 描述**：使用 [PR 模板](./.github/pull_request_template.md)；UI 变更需附 Before/After 截图或录屏；公开 API 或结构变更需列出 `## Public API`（及 `## Breaking Changes`）。
-4. **贡献前自检**：确保通过 `cargo check --workspace --tests -j 1`、`cargo test --workspace -j 1 -- --test-threads=1` 与 `--headless` 自检，并在改动 UI 文案时同步更新全部 4 个 `locales/*.yaml`。
+4. **贡献前自检**：确保通过 `cargo check --workspace --tests`、`cargo test --workspace -- --test-threads=1` 与 `--headless` 自检，并在改动 UI 文案时同步更新全部 4 个 `locales/*.yaml`。
 
 ---
 

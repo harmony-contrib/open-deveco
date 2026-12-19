@@ -57,32 +57,32 @@
 
 ## 三、协同开发常用命令
 
-为避免多线程并发编译导致内存溢出，**本地所有 `cargo` 命令须携带 `-j 1`**：
+以下命令使用 Cargo 默认编译并发或用户配置。
 
 ```bash
 # 全工作区静态检查
-cargo check --workspace -j 1
+cargo check --workspace
 
 # 单独测试某一功能模块（无需 GUI 环境）
-cargo test -p open-deveco-core -j 1
-cargo test -p open-deveco-project -j 1
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
-cargo test -p open-deveco-cj -j 1
-cargo test -p open-deveco-rs -j 1
-cargo test -p open-deveco-cpp -j 1
-cargo test -p open-deveco-dap -j 1 -- --test-threads=1
-cargo test -p open-deveco-build -j 1
-cargo test -p open-deveco-device -j 1
-cargo test -p open-deveco-preview -j 1
-cargo test -p open-deveco-profiler -j 1
-cargo test -p open-deveco-log -j 1 -- --test-threads=1
-cargo test -p open-deveco-ui -j 1 -- --test-threads=1
-cargo test -p open-deveco-desktop -j 1
+cargo test -p open-deveco-core
+cargo test -p open-deveco-project
+cargo test -p open-deveco-lsp -- --test-threads=1
+cargo test -p open-deveco-cj
+cargo test -p open-deveco-rs
+cargo test -p open-deveco-cpp
+cargo test -p open-deveco-dap -- --test-threads=1
+cargo test -p open-deveco-build
+cargo test -p open-deveco-device
+cargo test -p open-deveco-preview
+cargo test -p open-deveco-profiler
+cargo test -p open-deveco-log -- --test-threads=1
+cargo test -p open-deveco-ui -- --test-threads=1
+cargo test -p open-deveco-desktop
 
 # 全工作区单元测试（含 NSH 无头 UI 测试）
-cargo test --workspace -j 1 -- --test-threads=1
+cargo test --workspace -- --test-threads=1
 
 # 构建并无头校验桌面版装配
-cargo build -p open-deveco-desktop -j 1
+cargo build -p open-deveco-desktop
 ./target/debug/open-deveco --headless
 ```

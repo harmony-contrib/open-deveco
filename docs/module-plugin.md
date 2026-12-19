@@ -301,9 +301,9 @@ test_debug = { runner = "wasm:example.demo-tools.tests", suite = "Demo syntax", 
 [依赖与服务集成测试](../crates/plugin/tests/dependencies.rs) 覆盖作用域变更、权限升级、环与可选依赖、资源指纹、服务隔离、编辑器写入和生命周期通知。测试用 Wasm 组件直接构造协议消息，验证宿主的检查独立于 SDK。
 
 ```bash
-cargo test -p open-deveco-plugin -j 1 -- --test-threads=1
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
-cargo test -p open-deveco-ui -j 1 -- --test-threads=1
+cargo test -p open-deveco-plugin -- --test-threads=1
+cargo test -p open-deveco-lsp -- --test-threads=1
+cargo test -p open-deveco-ui -- --test-threads=1
 ./scripts/test-plugin.sh
 ```
 
@@ -386,6 +386,6 @@ config = { title = "Review", git = true, operations = ["status", "diff", "histor
 - `blame` 逐行展示所选文件的提交、作者、摘要和文本，默认使用当前编辑文件在磁盘上的版本。最多 4,096 行，不转发邮件地址或原始 Git 元数据。
 - `conflict` 分别展示共同祖先、当前版本与合入版本，缺失的阶段会明确标识。先用编辑器手动合并并保存，再点击“标记为已解决”。宿主拒绝仍含冲突标记的文件，用户确认后暂存已保存的结果，不自动选择任一分支覆盖文件。
 - 所有变更均采用预览和确认两阶段。预览保留操作、授权代次、提供方、工作区、HEAD 和相关索引或文件版本，确认时重新计算。若内容或目标分支已改变，则拒绝旧预览。确认阶段不会再次调用插件。此机制防止使用过期的界面状态，无法阻止独立的 Git 进程在校验后并发修改仓库。
-- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[提交面板](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project -j 1 git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
+- [协议](../crates/core/src/plugin/vcs.rs)、[宿主校验](../crates/desktop/src/vcs.rs)、[Git 实现](../crates/project/src/git/vcs.rs)、[提交面板](../crates/ui/src/plugins/vcs.rs) 和 [临时仓库测试](../crates/project/src/git/vcs/tests.rs) 各自独立。可用 `cargo test -p open-deveco-project git::vcs::tests -- --test-threads=1` 验证真实的暂存、提交、分支切换、合并冲突与过期预览。
 
-构建 Demo Tools 的 Wasm 组件后，运行 `cargo test -p open-deveco-desktop -j 1 --bin open-deveco vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1` 验证真实仓库、插件读取、禁用和权限拦截。
+构建 Demo Tools 的 Wasm 组件后，运行 `cargo test -p open-deveco-desktop --bin open-deveco vcs_guest_reads_a_real_repository_and_loses_access_when_disabled -- --ignored --test-threads=1` 验证真实仓库、插件读取、禁用和权限拦截。
