@@ -751,7 +751,7 @@ pub(crate) fn modal_layer(z_index: i32) -> View {
         .p_4()
         .items_center()
         .justify_center()
-        .bg(|| hsla(0., 0., 0., 0.24))
+        .bg(|| color(crate::theme::role("overlay")).opacity(0.24))
 }
 
 /// 统一圆角、边框与阴影的模态弹窗容器外框（默认纵向布局，支持链式追加内容或覆盖内边距）。

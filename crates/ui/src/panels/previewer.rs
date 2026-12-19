@@ -287,13 +287,7 @@ pub fn previewer_body() -> impl IntoElement {
                 .min_h(px(0.))
                 .w_full()
                 .flex_row()
-                .bg(|| {
-                    if color(theme().background).l > 0.5 {
-                        hsla(0.61, 0.16, 0.97, 1.)
-                    } else {
-                        color(theme().muted)
-                    }
-                })
+                .bg(|| color(crate::theme::role("preview-surface")))
                 .child(
                     view()
                         .flex_1()
@@ -412,7 +406,7 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                         panel.stop();
                     })
                     .child(lucide_icon(Lucide::Square, 15., || {
-                        hsla(0.98, 0.70, 0.58, 1.)
+                        color(crate::theme::role("error"))
                     }))
                     .into_element()
             }
@@ -989,20 +983,20 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
         .flex_shrink_0()
         .p(move || px(if panel.mask.get() { 4. } else { 0. }))
         .rounded(move || px(radius() + if panel.mask.get() { 7. } else { 0. }))
-        .border_color(|| hsla(0.09, 0.08, 0.42, 1.))
+        .border_color(|| color(crate::theme::role("preview-frame")))
         .border(move || px(if panel.mask.get() { 1. } else { 0. }))
         .bg(move || {
             if panel.mask.get() {
-                hsla(0.08, 0.04, 0.19, 1.)
+                color(crate::theme::role("preview-shell"))
             } else {
-                hsla(0., 0., 0., 0.)
+                transparent_black()
             }
         })
         .child(
             view()
                 .rounded(move || px(radius()))
                 .overflow_hidden()
-                .bg(hsla(0., 0., 1., 1.))
+                .bg(|| color(crate::theme::role("preview-surface")))
                 .child(canvas_view(panel, width)),
         );
     scroll().w_full().flex_1().min_h(px(0.)).child(
@@ -1188,7 +1182,7 @@ fn outline(panel: Panel) -> impl IntoElement {
                         .min_h(px(180.))
                         .rounded(px(8.))
                         .p_2()
-                        .bg(hsla(0., 0., 1., 1.))
+                        .bg(|| color(crate::theme::role("preview-surface")))
                         .overflow_hidden()
                         .flex_col()
                         .gap_1()
@@ -1261,9 +1255,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             .px_1p5()
             .py_0p5()
             .rounded(px(4.0))
-            .bg(hsla(0.60, 0.12, 0.90, 1.0))
+            .bg(color(crate::theme::role("preview-placeholder")))
             .child(lucide_icon(Lucide::Ellipsis, 14.0, || {
-                hsla(0.58, 0.20, 0.40, 1.0)
+                color(crate::theme::role("preview-muted"))
             }))
             .into_element();
     }
@@ -1291,8 +1285,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .map(|s| (s * 0.68).clamp(10.0, 21.0))
                 .unwrap_or(12.5);
             let fg = font_color.unwrap_or_else(|| match bg_color {
-                Some(bg) if bg.luminance() < 0.35 => white(),
-                _ => hsla(0.58, 0.34, 0.14, 1.0),
+                Some(bg) if bg.luminance() < 0.18 => white(),
+                Some(_) => black(),
+                None => color(crate::theme::role("preview-content")),
             });
             let txt = text(content)
                 .text_size(px(size_pt))
@@ -1315,10 +1310,12 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             }
         }
         "Button" => {
-            let bg = bg_color.unwrap_or_else(|| hsla(0.61, 0.92, 0.50, 1.0));
+            let bg = bg_color.unwrap_or_else(|| color(crate::theme::role("preview-button")));
             let fg = font_color.unwrap_or_else(|| {
-                if bg.luminance() > 0.65 {
-                    hsla(0.58, 0.34, 0.14, 1.0)
+                if bg_color.is_none() {
+                    color(crate::theme::role("preview-on-button"))
+                } else if bg.luminance() > 0.18 {
+                    black()
                 } else {
                     white()
                 }
@@ -1382,12 +1379,12 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .rounded(px(border_radius.unwrap_or(8.0).clamp(2.0, 18.0)))
                 .bg(bg_color.unwrap_or_else(white))
                 .border_1()
-                .border_color(hsla(0.58, 0.16, 0.78, 1.0))
+                .border_color(color(crate::theme::role("preview-divider")))
                 .flex_row()
                 .gap_1p5()
                 .when(is_search, |v| {
                     v.child(lucide_icon(Lucide::Search, 11.5, || {
-                        hsla(0.58, 0.16, 0.48, 1.0)
+                        color(crate::theme::role("preview-muted"))
                     }))
                 })
                 .child(
@@ -1397,7 +1394,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .truncate()
                         .text_size(px(11.5))
                         .line_height(LineHeight::Normal)
-                        .text_color(hsla(0.58, 0.14, 0.50, 1.0)),
+                        .text_color(color(crate::theme::role("preview-muted"))),
                 )
                 .into_element()
         }
@@ -1405,7 +1402,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             .w_full()
             .h(px(1.0))
             .my_0p5()
-            .bg(bg_color.unwrap_or_else(|| hsla(0.58, 0.14, 0.82, 1.0)))
+            .bg(bg_color.unwrap_or_else(|| color(crate::theme::role("preview-track"))))
             .into_element(),
         "Progress" | "LoadingProgress" => {
             let pct =
@@ -1414,7 +1411,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 } else {
                     55.0
                 });
-            let bar_fg = bg_color.unwrap_or_else(|| hsla(0.61, 0.92, 0.50, 1.0));
+            let bar_fg = bg_color.unwrap_or_else(|| color(crate::theme::role("preview-button")));
             view()
                 .w_full()
                 .min_w(px(0.0))
@@ -1429,13 +1426,13 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                             text(node.kind.clone())
                                 .text_size(px(9.5))
                                 .line_height(LineHeight::Normal)
-                                .text_color(hsla(0.58, 0.16, 0.45, 1.0)),
+                                .text_color(color(crate::theme::role("preview-muted"))),
                         )
                         .child(
                             text(format!("{pct:.0}%"))
                                 .text_size(px(9.5))
                                 .line_height(LineHeight::Normal)
-                                .text_color(hsla(0.58, 0.16, 0.45, 1.0)),
+                                .text_color(color(crate::theme::role("preview-muted"))),
                         ),
                 )
                 .child(
@@ -1444,7 +1441,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .h(px(6.0))
                         .rounded_full()
                         .overflow_hidden()
-                        .bg(hsla(0.58, 0.14, 0.86, 1.0))
+                        .bg(color(crate::theme::role("preview-track")))
                         .child(
                             view()
                                 .h_full()
@@ -1457,7 +1454,8 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
         }
         "Slider" => {
             let pct = extract_progress_percent(&node.label).unwrap_or(45.0);
-            let active_color = bg_color.unwrap_or_else(|| hsla(0.61, 0.92, 0.50, 1.0));
+            let active_color =
+                bg_color.unwrap_or_else(|| color(crate::theme::role("preview-button")));
             view()
                 .w_full()
                 .min_w(px(0.0))
@@ -1470,7 +1468,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .w_full()
                         .h(px(4.0))
                         .rounded_full()
-                        .bg(hsla(0.58, 0.14, 0.84, 1.0))
+                        .bg(color(crate::theme::role("preview-track")))
                         .child(
                             view()
                                 .h_full()
@@ -1487,9 +1485,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .unwrap_or(true);
             let is_switch = kind == "Toggle" && !node.label.contains("Checkbox");
             let active_bg = if is_on {
-                bg_color.unwrap_or_else(|| hsla(0.61, 0.92, 0.50, 1.0))
+                bg_color.unwrap_or_else(|| color(crate::theme::role("preview-button")))
             } else {
-                hsla(0.58, 0.10, 0.78, 1.0)
+                color(crate::theme::role("preview-track"))
             };
             view()
                 .flex_row()
@@ -1523,7 +1521,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                     text(node.kind.clone())
                         .text_size(px(10.5))
                         .line_height(LineHeight::Normal)
-                        .text_color(hsla(0.58, 0.20, 0.34, 1.0)),
+                        .text_color(color(crate::theme::role("preview-muted"))),
                 )
                 .into_element()
         }
@@ -1537,21 +1535,21 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .px_2()
                 .py_1p5()
                 .rounded(px(border_radius.unwrap_or(8.0).clamp(2.0, 18.0)))
-                .bg(bg_color.unwrap_or_else(|| hsla(0.60, 0.24, 0.92, 1.0)))
+                .bg(bg_color.unwrap_or_else(|| color(crate::theme::role("preview-placeholder"))))
                 .border_1()
-                .border_color(hsla(0.60, 0.24, 0.80, 1.0))
+                .border_color(color(crate::theme::role("preview-divider")))
                 .flex_row()
                 .items_center()
                 .gap_1p5()
                 .child(lucide_icon(Lucide::Sparkles, 12.0, || {
-                    hsla(0.61, 0.72, 0.45, 1.0)
+                    color(crate::theme::role("preview-focus"))
                 }))
                 .child(
                     text(src_label)
                         .truncate()
                         .text_size(px(10.5))
                         .line_height(LineHeight::Normal)
-                        .text_color(hsla(0.58, 0.24, 0.28, 1.0)),
+                        .text_color(color(crate::theme::role("preview-content"))),
                 )
                 .into_element()
         }
@@ -1562,10 +1560,11 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
             let is_horizontal = matches!(kind, "Row" | "Flex");
             let pad = padding.map(|p| (p * 0.45).clamp(4.0, 10.0)).unwrap_or(6.0);
             let container_bg = bg_color.unwrap_or_else(|| match kind {
-                "Stack" => hsla(0.72, 0.20, 0.95, 0.85),
-                "List" | "Scroll" | "Grid" => hsla(0.58, 0.16, 0.95, 0.85),
+                "Stack" | "List" | "Scroll" | "Grid" => {
+                    color(crate::theme::role("preview-placeholder"))
+                }
                 "ListItem" | "GridItem" => white(),
-                _ => hsla(0.60, 0.12, 0.96, 0.55),
+                _ => color(crate::theme::role("preview-surface")),
             });
             let tag_text = if !node.label.is_empty() && node.label.len() <= 22 {
                 format!("{} {}", node.kind, node.label)
@@ -1583,7 +1582,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         text(node.kind.clone())
                             .text_size(px(9.5))
                             .line_height(LineHeight::Normal)
-                            .text_color(hsla(0.58, 0.16, 0.55, 1.0)),
+                            .text_color(color(crate::theme::role("preview-muted"))),
                     )
                     .into_element()
             } else {
@@ -1609,7 +1608,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .bg(container_bg)
                 .border_1()
                 .border_dashed()
-                .border_color(hsla(0.60, 0.28, 0.76, 0.9))
+                .border_color(color(crate::theme::role("preview-divider")))
                 .flex_col()
                 .gap_1()
                 .child(
@@ -1619,7 +1618,7 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                             .text_size(px(9.5))
                             .line_height(LineHeight::Normal)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(hsla(0.60, 0.34, 0.42, 1.0)),
+                            .text_color(color(crate::theme::role("preview-muted"))),
                     ),
                 )
                 .child(body)
@@ -1636,9 +1635,9 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                 .px_2()
                 .py_1()
                 .rounded(px(border_radius.unwrap_or(6.0).clamp(2.0, 16.0)))
-                .bg(bg_color.unwrap_or_else(|| hsla(0.60, 0.14, 0.93, 1.0)))
+                .bg(bg_color.unwrap_or_else(|| color(crate::theme::role("preview-placeholder"))))
                 .border_1()
-                .border_color(hsla(0.60, 0.20, 0.80, 1.0))
+                .border_color(color(crate::theme::role("preview-divider")))
                 .flex_col()
                 .gap_1()
                 .child(
@@ -1647,7 +1646,10 @@ fn render_preview_tree_node(tree: PreviewTreeNode, in_row: bool, depth: usize) -
                         .text_size(px(10.5))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(font_color.unwrap_or_else(|| hsla(0.58, 0.28, 0.24, 1.0))),
+                        .text_color(
+                            font_color
+                                .unwrap_or_else(|| color(crate::theme::role("preview-content"))),
+                        ),
                 )
                 .when(!children.is_empty(), |v| {
                     v.children(
@@ -1714,13 +1716,13 @@ fn parse_arkui_color(raw: &str) -> Option<Hsla> {
     match trimmed {
         "Color.White" => return Some(white()),
         "Color.Black" => return Some(black()),
-        "Color.Red" => return Some(hsla(0.0, 0.84, 0.52, 1.0)),
-        "Color.Blue" => return Some(hsla(0.61, 0.90, 0.52, 1.0)),
-        "Color.Green" => return Some(hsla(0.38, 0.72, 0.42, 1.0)),
-        "Color.Gray" | "Color.Grey" => return Some(hsla(0.0, 0.0, 0.50, 1.0)),
-        "Color.Orange" => return Some(hsla(0.08, 0.90, 0.52, 1.0)),
-        "Color.Yellow" => return Some(hsla(0.15, 0.92, 0.52, 1.0)),
-        "Color.Pink" => return Some(hsla(0.92, 0.80, 0.65, 1.0)),
+        "Color.Red" => return Hsla::parse_hex("#eb1e1e").ok(),
+        "Color.Blue" => return Hsla::parse_hex("#1661f3").ok(),
+        "Color.Green" => return Hsla::parse_hex("#1eb849").ok(),
+        "Color.Gray" | "Color.Grey" => return Hsla::parse_hex("#808080").ok(),
+        "Color.Orange" => return Hsla::parse_hex("#f38016").ok(),
+        "Color.Yellow" => return Hsla::parse_hex("#f5df14").ok(),
+        "Color.Pink" => return Hsla::parse_hex("#ed5ea3").ok(),
         "Color.Transparent" => return Some(transparent_black()),
         _ => {}
     }

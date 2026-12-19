@@ -10,6 +10,7 @@ mod samples;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod theme;
 mod toolchain;
 mod watcher;
 
@@ -313,6 +314,22 @@ impl ProjectService for ProjectManager {
                     .map_err(|e| CoreError::InvalidInput(e.to_string()))?,
             ),
         )
+    }
+    fn load_theme(&self) -> CoreResult<open_deveco_core::ThemeSettings> {
+        self.appearance()
+    }
+    fn save_theme(&self, settings: &open_deveco_core::ThemeSettings) -> CoreResult<()> {
+        self.save_appearance(settings)
+    }
+    fn read_theme(
+        &self,
+        path: &Path,
+        known: Option<(std::time::SystemTime, u64)>,
+    ) -> CoreResult<Option<open_deveco_core::ThemeUpdate>> {
+        theme::read(path, known)
+    }
+    fn export_theme(&self, path: &Path, data: &open_deveco_core::ThemeDocument) -> CoreResult<()> {
+        theme::export(path, data)
     }
     fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
         self.db.load_preferences()

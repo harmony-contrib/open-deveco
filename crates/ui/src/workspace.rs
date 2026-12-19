@@ -1609,7 +1609,7 @@ fn status_bar() -> impl IntoElement {
                                     move || {
                                         let (_, warns) = store::diagnostics_counts();
                                         if warns > 0 {
-                                            color(crate::theme::WARNING)
+                                            color(crate::theme::warning())
                                         } else {
                                             color(theme().muted_foreground)
                                         }
@@ -1622,7 +1622,7 @@ fn status_bar() -> impl IntoElement {
                                         .text_color(move || {
                                             let (_, warns) = store::diagnostics_counts();
                                             if warns > 0 {
-                                                color(crate::theme::WARNING)
+                                                color(crate::theme::warning())
                                             } else {
                                                 color(theme().muted_foreground)
                                             }
@@ -1646,7 +1646,7 @@ fn status_bar() -> impl IntoElement {
                             .child(lucide_icon(
                                 Lucide::TriangleExclamationPoint,
                                 11.5,
-                                move || color(crate::theme::WARNING),
+                                move || color(crate::theme::warning()),
                             ))
                             .child(
                                 text(move || store::sdk_notice().unwrap_or_default())

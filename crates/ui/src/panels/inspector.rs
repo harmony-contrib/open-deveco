@@ -690,14 +690,14 @@ fn overlay_box(rect: UiRect, screen_w: u32, screen_h: u32, selected: bool) -> im
             if selected {
                 theme().primary
             } else {
-                crate::theme::WARNING.opacity(0.75)
+                crate::theme::warning().opacity(0.75)
             }
         })
         .bg(move || {
             if selected {
                 theme().primary.opacity(0.15)
             } else {
-                crate::theme::WARNING.opacity(0.04)
+                crate::theme::warning().opacity(0.04)
             }
         })
         .pointer_events(PointerEvents::None)
@@ -858,7 +858,7 @@ fn inspector_canvas() -> impl IntoElement {
                                     .relative()
                                     .w(px(screen_w as f32 * scale))
                                     .h(px(screen_h as f32 * scale))
-                                    .bg(|| hsla(0., 0., 1., 1.))
+                                    .bg(|| color(crate::theme::role("preview-surface")))
                                     .rounded(px(4.0))
                                     .overflow_hidden();
 
@@ -882,7 +882,9 @@ fn inspector_canvas() -> impl IntoElement {
                                             .child(
                                                 text(tr("panels.inspector_no_screenshot"))
                                                     .text_size(px(11.0))
-                                                    .text_color(|| hsla(0., 0., 1., 1.)),
+                                                    .text_color(|| {
+                                                        color(crate::theme::role("preview-content"))
+                                                    }),
                                             ),
                                     );
                                 }
@@ -1142,7 +1144,7 @@ fn inspector_tree_pane() -> impl IntoElement {
                                             })
                                             .when(clickable, |v| {
                                                 v.child(badge_pill("Click", || {
-                                                    crate::theme::SUCCESS
+                                                    crate::theme::success()
                                                 }))
                                             }),
                                     )

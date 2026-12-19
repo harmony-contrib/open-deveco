@@ -283,7 +283,7 @@ fn table(report: &Report) -> View {
                                         } else if status == Status::Disabled {
                                             theme().muted_foreground
                                         } else {
-                                            crate::theme::SUCCESS
+                                            crate::theme::success()
                                         })
                                     },
                                 ))

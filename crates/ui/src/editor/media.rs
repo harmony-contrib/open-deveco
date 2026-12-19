@@ -118,9 +118,9 @@ fn checkerboard(width: f32, height: f32) -> impl IntoElement {
             let dark = (row + col) % 2 == 0;
             line = line.child(view().w(px(cell_w)).h(px(cell_h)).bg(move || {
                 if dark {
-                    hsla(0.0, 0.0, 0.86, 1.0)
+                    crate::theme::role("transparency-a")
                 } else {
-                    hsla(0.0, 0.0, 0.97, 1.0)
+                    crate::theme::role("transparency-b")
                 }
             }));
         }

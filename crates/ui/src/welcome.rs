@@ -478,13 +478,13 @@ fn customize_panel() -> impl IntoElement {
                 .flex_col()
                 .gap_3()
                 .child(
-                    text(tr("welcome.customize"))
+                    text(tr("welcome.appearance_title"))
                         .text_size(px(16.0))
                         .line_height(LineHeight::Normal)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground),
                 )
-                .child(recent::customize())
+                .child(crate::theme::selector(false))
                 .child(
                     view()
                         .w_full()
@@ -516,6 +516,7 @@ fn customize_panel() -> impl IntoElement {
                         )
                         .child(language_choices()),
                 )
+                .child(recent::customize())
                 .child(
                     view()
                         .w_full()
@@ -559,7 +560,7 @@ fn customize_panel() -> impl IntoElement {
                         .w_full()
                         .on_press(store::open_preferences)
                         .child(info_card(
-                            tr("welcome.appearance_title"),
+                            tr("settings.title"),
                             tr("welcome.appearance_desc"),
                         )),
                 )
@@ -887,7 +888,7 @@ fn diag_card(
     badge_text: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
     let status_badge = if ready {
-        badge_pill(badge_text, || crate::theme::SUCCESS).into_element()
+        badge_pill(badge_text, crate::theme::success).into_element()
     } else {
         version_badge(badge_text).into_element()
     };

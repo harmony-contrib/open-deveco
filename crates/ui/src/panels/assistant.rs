@@ -380,6 +380,7 @@ fn turn(turn: Turn) -> View {
                             )
                             .child(
                                 nsh_base::diff_view()
+                                    .classes(crate::theme::diff_classes())
                                     .layout(nsh_base::DiffLayout::Unified)
                                     .old_value(Some(SharedString::from(old.clone())))
                                     .new_value(Some(SharedString::from(proposed.clone())))

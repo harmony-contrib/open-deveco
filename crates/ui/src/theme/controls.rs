@@ -1,0 +1,256 @@
+//! Shared controls for Welcome > Customize and Preferences > Appearance.
+use super::preferences as prefs;
+use crate::{
+    controls::{icon_menu, lucide_icon, menu_action, menu_divider, option_checkbox, popup_menu},
+    i18n::tr,
+    icons::Lucide,
+    plugins, store,
+};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+use open_deveco_core::{ColorScheme, ThemeMode, ThemeSettings};
+
+pub(super) fn current(settings: bool) -> ThemeSettings {
+    if settings {
+        store::draft_appearance()
+    } else {
+        prefs::saved()
+    }
+}
+fn plugin(settings: bool) -> Option<String> {
+    if settings {
+        store::draft_theme()
+    } else {
+        plugins::catalog().active_theme.clone()
+    }
+}
+fn adjust(settings: bool, change: impl FnOnce(&mut ThemeSettings)) {
+    let mut value = current(settings);
+    change(&mut value);
+    prefs::choose(settings, value, plugin(settings))
+}
+fn mode_key(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => {
+            if nsh_core::element::dark() {
+                "projects.dark"
+            } else {
+                "projects.light"
+            }
+        }
+        ThemeMode::Light => "projects.light",
+        ThemeMode::Dark => "projects.dark",
+        ThemeMode::HighContrast => "appearance.contrast",
+    }
+}
+fn mode_label(settings: bool) -> SharedString {
+    if let Some(id) = plugin(settings)
+        && let Some(p) = plugins::catalog().themes.iter().find(|p| p.id == id)
+    {
+        return p.name.clone().into();
+    }
+    let value = current(settings);
+    if let Some(path) = value.custom {
+        let name = prefs::name();
+        if !name.is_empty() {
+            return name.into();
+        }
+        return path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+            .into();
+    }
+    if value.mode == ThemeMode::System && value.contrast_at_night && nsh_core::element::dark() {
+        return tr("appearance.contrast")();
+    }
+    tr(mode_key(value.mode))()
+}
+fn choose_mode(settings: bool, mode: ThemeMode) {
+    let value = ThemeSettings {
+        mode,
+        custom: None,
+        ..current(settings)
+    };
+    prefs::choose(settings, value, None);
+}
+fn combo(
+    id: &'static str,
+    label: impl Fn() -> SharedString + Copy + 'static,
+) -> nsh_base::MenuElement {
+    popup_menu().trigger(
+        view()
+            .test_id(id)
+            .accessible(true)
+            .label(label)
+            .w(px(198.))
+            .min_w(px(96.))
+            .flex_shrink(1.)
+            .h(px(27.))
+            .px_2()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(|| theme().input)
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .child(
+                text(label)
+                    .min_w(px(0.))
+                    .flex_1()
+                    .text_size(px(13.5))
+                    .truncate(),
+            )
+            .child(lucide_icon(Lucide::ChevronDown, 13., || {
+                color(theme().muted_foreground)
+            })),
+    )
+}
+fn themes(settings: bool) -> impl IntoElement {
+    let mut menu = combo("appearance.theme", move || mode_label(settings));
+    for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
+        menu = menu.child(
+            menu_action(tr(mode_key(mode)), move || choose_mode(settings, mode))
+                .test_id(mode_key(mode)),
+        );
+    }
+    for plugin in &plugins::catalog().themes {
+        let id = plugin.id.clone();
+        menu = menu.child(menu_action(plugin.name.clone(), move || {
+            prefs::choose(
+                settings,
+                ThemeSettings {
+                    custom: None,
+                    ..current(settings)
+                },
+                Some(id.clone()),
+            );
+        }));
+    }
+    menu.child(menu_divider())
+        .child(menu_action(tr("appearance.import"), move || {
+            prefs::import(settings)
+        }))
+}
+fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
+    let label = move |value: ColorScheme| {
+        tr(match value {
+            ColorScheme::Inherit if terminal => "appearance.editor_default",
+            ColorScheme::Inherit => "appearance.default",
+            ColorScheme::Dark => "projects.dark",
+            ColorScheme::Light => "projects.light",
+            ColorScheme::HighContrast => "appearance.contrast",
+        })()
+    };
+    let mut menu = combo(
+        if terminal {
+            "appearance.terminal"
+        } else {
+            "appearance.scheme"
+        },
+        move || {
+            let value = current(settings);
+            label(if terminal {
+                value.terminal
+            } else {
+                value.editor
+            })
+        },
+    );
+    for value in [
+        ColorScheme::Inherit,
+        ColorScheme::Light,
+        ColorScheme::Dark,
+        ColorScheme::HighContrast,
+    ] {
+        menu = menu.child(menu_action(
+            move || label(value),
+            move || {
+                adjust(settings, |p| {
+                    if terminal {
+                        p.terminal = value
+                    } else {
+                        p.editor = value
+                    }
+                })
+            },
+        ))
+    }
+    menu
+}
+fn row(label: &'static str, indent: bool) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pl(px(if indent { 20. } else { 0. }))
+        .child(text(tr(label)).text_size(px(13.5)).flex_shrink_0())
+}
+pub(crate) fn selector(settings: bool) -> impl IntoElement {
+    let sync = move || current(settings).mode == ThemeMode::System;
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            row("appearance.theme", false)
+                .child(themes(settings))
+                .child(option_checkbox("appearance.sync", sync, move |enabled| {
+                    adjust(settings, |prefs| {
+                        prefs.mode = if enabled {
+                            ThemeMode::System
+                        } else if !nsh_core::element::dark() {
+                            ThemeMode::Light
+                        } else if prefs.contrast_at_night {
+                            ThemeMode::HighContrast
+                        } else {
+                            ThemeMode::Dark
+                        };
+                    })
+                }))
+                .child(when(sync, move || {
+                    icon_menu(Lucide::Settings, "appearance.preferred", 26.)
+                        .child(menu_action(tr("appearance.night_dark"), move || {
+                            adjust(settings, |p| p.contrast_at_night = false)
+                        }))
+                        .child(menu_action(tr("appearance.night_contrast"), move || {
+                            adjust(settings, |p| p.contrast_at_night = true)
+                        }))
+                }))
+                .child(when(
+                    move || !sync(),
+                    || {
+                        lucide_icon(Lucide::Settings, 15., || {
+                            color(theme().muted_foreground).opacity(0.5)
+                        })
+                    },
+                )),
+        )
+        .child(
+            row("appearance.scheme", true)
+                .child(scheme(settings, false))
+                .child(
+                    icon_menu(Lucide::Settings, "appearance.actions", 26.)
+                        .child(menu_action(tr("appearance.export"), prefs::export))
+                        .child(menu_action(tr("appearance.import"), move || {
+                            prefs::import(settings)
+                        })),
+                ),
+        )
+        .child(when(
+            move || settings,
+            move || row("appearance.terminal", true).child(scheme(settings, true)),
+        ))
+        .child(when(
+            || !prefs::issue().is_empty(),
+            || {
+                text(prefs::issue)
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+}

@@ -184,6 +184,7 @@ fn body(provider: &Provider, result: &Response, page: usize) -> AnyElement {
                     )
                     .child(
                         diff_view()
+                            .classes(crate::theme::diff_classes())
                             .w_full()
                             .min_w(px(0.))
                             .h(px(280.))
@@ -223,9 +224,9 @@ fn tool(icon: Lucide, key: &'static str, operation: Operation) -> AnyElement {
 pub(crate) fn change_color(kind: ChangeKind) -> AdaptiveColor {
     match kind {
         ChangeKind::Modified | ChangeKind::Renamed => theme().ring,
-        ChangeKind::Added | ChangeKind::Copied => crate::theme::SUCCESS,
-        ChangeKind::Deleted | ChangeKind::Conflicted => theme().destructive,
-        ChangeKind::Untracked => crate::theme::WARNING,
+        ChangeKind::Added | ChangeKind::Copied => crate::theme::role("diff-added"),
+        ChangeKind::Deleted | ChangeKind::Conflicted => crate::theme::role("diff-removed"),
+        ChangeKind::Untracked => crate::theme::warning(),
     }
 }
 
@@ -238,6 +239,7 @@ fn diff(patch: &str) -> AnyElement {
     }
     let value = SharedString::from(patch.to_owned());
     diff_view()
+        .classes(crate::theme::diff_classes())
         .soft_wrap(true)
         .size_full()
         .min_w(px(0.))

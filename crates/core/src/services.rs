@@ -224,6 +224,31 @@ pub trait ProjectService: Send + Sync {
     fn save_welcome(&self, _value: &crate::WelcomeSettings) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("welcome settings"))
     }
+    fn load_theme(&self) -> CoreResult<crate::ThemeSettings> {
+        let mode = match self.load_welcome()?.dark {
+            None => crate::ThemeMode::System,
+            Some(true) => crate::ThemeMode::Dark,
+            Some(false) => crate::ThemeMode::Light,
+        };
+        Ok(crate::ThemeSettings {
+            mode,
+            ..Default::default()
+        })
+    }
+    fn save_theme(&self, _settings: &crate::ThemeSettings) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("theme settings"))
+    }
+    /// Return None if the same file revision is already displayed.
+    fn read_theme(
+        &self,
+        _path: &Path,
+        _known: Option<(std::time::SystemTime, u64)>,
+    ) -> CoreResult<Option<crate::ThemeUpdate>> {
+        Err(crate::CoreError::NotImplemented("theme import"))
+    }
+    fn export_theme(&self, _path: &Path, _data: &crate::ThemeDocument) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("theme export"))
+    }
     fn load_preferences(&self) -> CoreResult<crate::IdePreferences> {
         Ok(Default::default())
     }

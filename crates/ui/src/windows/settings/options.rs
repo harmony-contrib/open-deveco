@@ -59,7 +59,7 @@ fn highlight(query: Signal<String>, key: &'static str, body: impl IntoElement) -
                     || key.trim_start_matches("prefs.").contains(&q)
                     || (key == "prefs.family" && q == "font"))
             {
-                AdaptiveColor::rgb(0xd68033, 0xe4a05f)
+                crate::theme::warning()
             } else {
                 AdaptiveColor::TRANSPARENT
             }
