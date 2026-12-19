@@ -98,21 +98,33 @@ impl<'a> Editor<'a> {
                 add.extend(after[before.len()..].iter().map(|v| format!("{v:#}")));
                 "]"
             }
-            // Signing settings edit or remove entries by name.
+            // Skills, URIs and scalar lists have no unique name. Keep matching
+            // neighbors in place when a row is removed, including their comments.
             (Value::Array(before), Value::Array(after)) => {
                 self.consume("[")?;
-                for v in before {
+                let removed = before.len().saturating_sub(after.len());
+                let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+                let contiguous = removed > 0 && before[prefix + removed..] == after[prefix..];
+                let mut next = after.iter();
+                for (i, value) in before.iter().enumerate() {
+                    let deleted = if contiguous {
+                        (prefix..prefix + removed).contains(&i)
+                    } else {
+                        // Keep stable anchors for non-contiguous named removals.
+                        removed > 0
+                            && before.len() - i > next.len()
+                            && value
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|name| !after.iter().any(|row| row["name"] == name))
+                    };
                     self.member(
                         self.offset(),
-                        v,
-                        after.iter().find(|item| item["name"] == v["name"]),
+                        value,
+                        if deleted { None } else { next.next() },
                     )?;
                 }
-                for value in after {
-                    if !before.iter().any(|item| item["name"] == value["name"]) {
-                        add.push(format!("{value:#}"))
-                    }
-                }
+                add.extend(next.map(|v| format!("{v:#}")));
                 "]"
             }
             _ => {
@@ -123,6 +135,20 @@ impl<'a> Editor<'a> {
                 return Ok(());
             }
         };
+        if add.is_empty()
+            && self.index > 0
+            && &self.input[self.tokens[self.index - 1].clone()] != ","
+            && let Some(last) = self.tokens[..self.index].iter().rev().find(|t| {
+                !self
+                    .changes
+                    .iter()
+                    .any(|(span, s)| s.is_empty() && span.contains(&t.start))
+            })
+            && &self.input[last.clone()] == ","
+        {
+            // Removing the final member must not turn strict JSON into JSON5.
+            self.changes.push((last.clone(), String::new()));
+        }
         if !add.is_empty() {
             // Insert before the closing token. Deleted members
             // may include their following comma, so use the last live token.
@@ -220,6 +246,24 @@ pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn deleting_or_editing_anonymous_rows_keeps_strict_json_and_neighbor_comments() {
+        let input = r#"{"skills":[{"actions":["a","b"]},{"actions":["c"]}],"keep":true}"#;
+        let old: Value = serde_json::from_str(input).unwrap();
+        let new = json!({"skills":[{"actions":["a"]}]});
+        let out = patch(input, &old, &new).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), new);
+        let input = "{skills:[{actions:['a']}, /* stay */ {actions:['b']}, {actions:['c']}]}";
+        let old: Value = json5::from_str(input).unwrap();
+        let out = patch(
+            input,
+            &old,
+            &json!({"skills":[{"actions":["b"]},{"actions":["c"]}]}),
+        )
+        .unwrap();
+        assert!(out.contains("/* stay */ {actions:['b']}"));
+    }
 
     #[test]
     fn appending_preserves_end_of_line_comments_and_indentation() {

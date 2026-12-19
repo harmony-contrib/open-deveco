@@ -1,0 +1,321 @@
+//! Debug bundle transport. All file operations are scoped by HDC's -b flag.
+mod preferences;
+mod sql;
+
+use crate::{debug, hdc, hilog::HiLogStream};
+use open_deveco_core::{
+    AppInspection, CoreError, CoreResult, HiLogEntry, NetworkLog, PreferencesEntry,
+    SandboxDatabase, SandboxFile, ToolchainSettings,
+};
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path, sync::Arc};
+
+const MAX_PREFS: usize = 4 * 1024 * 1024;
+const MAX_DB: usize = 256 * 1024 * 1024;
+
+fn invalid(reason: &str) -> CoreError {
+    CoreError::InvalidInput(reason.into())
+}
+fn io(e: std::io::Error) -> CoreError {
+    CoreError::ProcessFailed(e.to_string())
+}
+
+struct Access {
+    tc: ToolchainSettings,
+    id: String,
+    bundle: String,
+    files: Vec<SandboxFile>,
+}
+
+fn debug_info(raw: &str, bundle: &str) -> bool {
+    let Some(info) = raw
+        .find('{')
+        .and_then(|i| serde_json::from_str::<serde_json::Value>(&raw[i..]).ok())
+    else {
+        return false;
+    };
+    let app = &info["applicationInfo"];
+    app["debug"] == true && app["bundleName"] == bundle
+}
+
+fn classify(path: &str) -> Option<SandboxFile> {
+    if path.len() > 1024
+        || path.split('/').any(|s| {
+            matches!(s, "" | "." | "..")
+                || !s.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
+        })
+    {
+        return None;
+    }
+    let tail = path
+        .strip_prefix("data/storage/el1/")
+        .or_else(|| path.strip_prefix("data/storage/el2/"))?;
+    let preferences = tail.starts_with("base/") && tail.contains("/preferences/");
+    if preferences {
+        if [".lock", ".bak", ".tmp", ".broken"]
+            .iter()
+            .any(|x| path.ends_with(x))
+        {
+            return None;
+        }
+    } else if !tail.starts_with("database/")
+        || !["/rdb/", "/kv/", "/kvstore/"]
+            .iter()
+            .any(|s| tail.contains(s))
+        || [
+            "-shm", "-wal", "-journal", "-dwr", "-compare", ".lock", ".bak", ".tmp",
+        ]
+        .iter()
+        .any(|s| tail.ends_with(s))
+    {
+        return None;
+    }
+    Some(SandboxFile {
+        path: path.into(),
+        preferences,
+    })
+}
+
+impl Access {
+    fn checked(tc: ToolchainSettings, id: &str, bundle: &str) -> CoreResult<Self> {
+        debug::device(id)?;
+        hdc::validate_bundle(bundle)?;
+        let access = Self {
+            tc,
+            id: id.into(),
+            bundle: bundle.into(),
+            files: vec![],
+        };
+        let info = access.run(&["shell", "bm", "dump", "-n", bundle])?;
+        if !debug_info(&info, bundle) {
+            return Err(invalid("Select a debuggable application"));
+        }
+        Ok(access)
+    }
+
+    fn run(&self, args: &[&str]) -> CoreResult<String> {
+        let args = ["-t", &self.id]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        hdc::run_hdc(&self.tc, &args)
+    }
+    fn shell(&self, script: &str) -> CoreResult<String> {
+        self.run(&["shell", "-b", &self.bundle, script])
+    }
+    fn check(&self, path: &str, prefs: bool) -> CoreResult<()> {
+        if !self
+            .files
+            .iter()
+            .any(|f| f.path == path && f.preferences == prefs)
+        {
+            return Err(invalid("File is outside this inspection session"));
+        }
+        Ok(())
+    }
+
+    // Validate every component, including parent directories, before transfers.
+    fn stamp(&self, path: &str, optional: bool) -> CoreResult<Option<(String, usize)>> {
+        let raw=self.shell(&format!(r#"if [ ! -e {path} ]; then echo absent; elif [ -f {path} ] && [ "$(realpath {path})" = "$PWD/{path}" ]; then stat -c '%s:%i:%y' {path}; fi"#))?;
+        let raw = raw.trim();
+        if optional && raw == "absent" {
+            return Ok(None);
+        }
+        let size = raw
+            .split_once(':')
+            .and_then(|(s, _)| s.parse().ok())
+            .ok_or_else(|| invalid("Missing or indirect sandbox file"))?;
+        Ok(Some((raw.to_owned(), size)))
+    }
+
+    fn pull(&self, path: &str, local: &Path, expected: usize) -> CoreResult<()> {
+        self.run(&[
+            "file",
+            "recv",
+            "-b",
+            &self.bundle,
+            path,
+            &local.to_string_lossy(),
+        ])?;
+        let m = fs::symlink_metadata(local).map_err(io)?;
+        if !m.is_file() || m.len() != expected as u64 {
+            return Err(invalid("Incomplete inspection snapshot"));
+        }
+        Ok(())
+    }
+
+    fn xml(&self, path: &str) -> CoreResult<String> {
+        self.check(path, true)?;
+        let (_, len) = self
+            .stamp(path, false)?
+            .ok_or_else(|| invalid("Missing preferences"))?;
+        if len > MAX_PREFS {
+            return Err(invalid("Preferences exceed 4 MiB"));
+        }
+        let tmp = tempfile::tempdir().map_err(io)?;
+        let dest = tmp.path().join("settings.xml");
+        self.pull(path, &dest, len)?;
+        fs::read_to_string(dest).map_err(io)
+    }
+}
+
+pub(super) fn connect(
+    tc: ToolchainSettings,
+    id: &str,
+    bundle: &str,
+) -> CoreResult<Arc<dyn AppInspection>> {
+    let mut access = Access::checked(tc, id, bundle)?;
+    let raw=access.shell(r#"if [ -d data/storage/el2 ]; then echo mounted; find data/storage/el1 data/storage/el2 -type f | grep -E '/(rdb|kv|kvstore|preferences)/' | head -n 4096; fi"#)?;
+    if raw.lines().next() != Some("mounted") {
+        return Err(invalid("Start the debug application before connecting"));
+    }
+    access.files = raw.lines().filter_map(classify).collect();
+    access
+        .files
+        .sort_by(|a, b| (a.preferences, &a.path).cmp(&(b.preferences, &b.path)));
+    Ok(Arc::new(access))
+}
+
+impl AppInspection for Access {
+    fn files(&self) -> &[SandboxFile] {
+        &self.files
+    }
+    fn database(&self, path: &str) -> CoreResult<Arc<dyn SandboxDatabase>> {
+        self.check(path, false)?;
+        let wal = format!("{path}-wal");
+        let stamps = || {
+            Ok::<_, CoreError>((
+                self.stamp(path, false)?
+                    .ok_or_else(|| invalid("Missing database"))?,
+                self.stamp(&wal, true)?,
+            ))
+        };
+        let before = stamps()?;
+        let ((_, size), sidecar) = &before;
+        if size.saturating_add(sidecar.as_ref().map_or(0, |s| s.1)) > MAX_DB {
+            return Err(invalid("Snapshot exceeds 256 MiB"));
+        }
+        let dir = tempfile::tempdir().map_err(io)?;
+        self.pull(path, &dir.path().join("snapshot.db"), *size)?;
+        if let Some((_, len)) = sidecar {
+            self.pull(&wal, &dir.path().join("snapshot.db-wal"), *len)?;
+        }
+        if stamps()? != before {
+            return Err(invalid(
+                "Database changed while copying. Refresh the snapshot.",
+            ));
+        }
+        Ok(Arc::new(sql::Snapshot::open(dir)?))
+    }
+    fn preferences(&self, path: &str) -> CoreResult<Vec<PreferencesEntry>> {
+        preferences::read(&self.xml(path)?)
+    }
+    fn set_preference(
+        &self,
+        path: &str,
+        original: &PreferencesEntry,
+        value: &str,
+    ) -> CoreResult<Vec<PreferencesEntry>> {
+        let xml = self.xml(path)?;
+        let updated = preferences::patch(&xml, original, value)?;
+        let digest = format!("{:x}", Sha256::digest(xml.as_bytes()));
+        let after = format!("{:x}", Sha256::digest(updated.as_bytes()));
+        let dir = tempfile::tempdir().map_err(io)?;
+        let dest = dir.path().join("updated.xml");
+        fs::write(&dest, &updated).map_err(io)?;
+        let staging = format!(
+            "data/storage/el2/base/temp/ode-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        self.run(&[
+            "file",
+            "send",
+            "-b",
+            &self.bundle,
+            &dest.to_string_lossy(),
+            &staging,
+        ])?;
+        // Preserve sandbox ownership and permissions. Never truncate the original.
+        let tmp = format!("{path}.{}.tmp", uuid::Uuid::new_v4().simple());
+        let out = self.shell(&format!(
+            r#"(
+            flock -n 8 &&
+            [ "$(realpath {path})" = "$PWD/{path}" ] &&
+            [ "$(realpath {staging})" = "$PWD/{staging}" ] &&
+            cp -p {path} {tmp} && cat {staging} > {tmp} &&
+            [ "$(sha256sum {tmp} | cut -d' ' -f1)" = "{after}" ] &&
+            [ "$(sha256sum {path} | cut -d' ' -f1)" = "{digest}" ] &&
+            mv {tmp} {path} && echo committed
+        ) 8<{path}.lock; rm -f {tmp} {staging}"#
+        ))?;
+        if !out.lines().any(|s| s == "committed") {
+            return Err(invalid(
+                "Preferences locked or changed. Refresh before saving.",
+            ));
+        }
+        self.preferences(path)
+    }
+}
+
+struct Reader {
+    access: Access,
+    pid: u32,
+    stream: HiLogStream,
+}
+impl NetworkLog for Reader {
+    fn drain(&self) -> CoreResult<Vec<HiLogEntry>> {
+        let a = &self.access;
+        if hdc::resolve_pid(&a.tc, &a.id, &a.bundle)? != Some(self.pid) {
+            return Err(invalid("Debug process exited or changed"));
+        }
+        Ok(self
+            .stream
+            .drain()
+            .into_iter()
+            .filter(|e| e.pid == self.pid)
+            .collect())
+    }
+}
+
+pub(super) fn network(
+    tc: ToolchainSettings,
+    id: &str,
+    bundle: &str,
+) -> CoreResult<Arc<dyn NetworkLog>> {
+    let access = Access::checked(tc, id, bundle)?;
+    let pid = hdc::resolve_pid(&access.tc, id, bundle)?
+        .ok_or_else(|| invalid("Start the debug application before recording"))?;
+    let stream = HiLogStream::new();
+    stream.start(&access.tc, id, Some(&pid.to_string()))?;
+    Ok(Arc::new(Reader {
+        access,
+        pid,
+        stream,
+    }))
+}
+
+#[test]
+fn accepts_only_debug_bundles_and_scoped_data_files() {
+    let raw = r#"demo:
+{"applicationInfo":{"bundleName":"demo","debug":true}}"#;
+    assert!(debug_info(raw, "demo"));
+    assert!(!debug_info(raw, "other"));
+    assert!(!debug_info(&raw.replace("true", "false"), "demo"));
+    let db = "data/storage/el2/database/entry/rdb/main.db";
+    assert!(!classify(db).unwrap().preferences);
+    assert!(
+        classify("data/storage/el2/base/haps/entry/preferences/settings")
+            .unwrap()
+            .preferences
+    );
+    for path in [
+        format!("{db}-wal"),
+        format!("{db}/../bad"),
+        format!("{db};ls"),
+        format!("/{db}"),
+        format!("{db}/a b"),
+    ] {
+        assert!(classify(&path).is_none());
+    }
+}

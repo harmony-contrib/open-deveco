@@ -12,7 +12,7 @@ use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::modals::dialogs::form_row;
 
-fn input(
+pub(super) fn input(
     key: &'static str,
     focus: bool,
     value: fn(&Draft) -> &str,
@@ -128,7 +128,7 @@ fn choices(products: bool) -> View {
     )
 }
 
-fn module_picker() -> View {
+pub(super) fn module_picker() -> View {
     let modules = draft().with_untracked(|d| {
         d.project
             .iter()
@@ -156,8 +156,17 @@ fn module_picker() -> View {
                     })),
             )
             .children(modules.into_iter().map(|name| {
-                menu_action(name.clone(), move || change(|d| d.module.clone_from(&name)))
-                    .into_element()
+                menu_action(name.clone(), move || {
+                    change(|d| {
+                        if d.kind.is_widget()
+                            && d.ability_name == ability_name(&format!("{}Form", d.module))
+                        {
+                            d.ability_name = ability_name(&format!("{name}Form"));
+                        }
+                        d.module.clone_from(&name)
+                    })
+                })
+                .into_element()
             })),
     )
 }
@@ -167,7 +176,10 @@ fn path_preview() -> impl IntoElement {
         draft().with(|d| {
             let dir = std::path::Path::new(&d.directory);
             if d.kind == Kind::Module {
-                return dir.join(&d.name).display().to_string();
+                return dir
+                    .join(&d.name)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
             }
             let Some(project) = &d.project else {
                 return String::new();
@@ -183,7 +195,9 @@ fn path_preview() -> impl IntoElement {
             if !d.name.is_empty() {
                 relative.push(format!("{}.ets", d.name));
             }
-            relative.display().to_string()
+            relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         })
     })
     .text_size(px(12.))

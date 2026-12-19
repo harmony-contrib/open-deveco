@@ -3,11 +3,13 @@
 //! 内嵌 ohpm-core，统一封装 `arkdown`、`restool` 外部进程调度与基于 `hapsigner` 的纯 Rust 签名流水线，
 //! 支持流式输出采集、结构化诊断解析、取消与超时控制。
 
+mod analyzer;
 mod arkdown;
 mod build_runner;
 mod hot_reload;
 mod ohpm_rs;
 pub mod parser;
+mod release;
 mod reload;
 mod runner;
 mod service;
@@ -170,6 +172,20 @@ mod process_tests {
     };
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+    #[test]
+    fn configured_shim_preserves_the_arkdown_invocation_name() {
+        let root = super::tests::temp_workspace("shim");
+        let shim = script(&root, "package-shim", "exit 0");
+        let alias = root.join("arkdown");
+        std::os::unix::fs::symlink(shim, &alias).unwrap();
+        let tools = ToolchainSettings {
+            arkdown_path: Some(alias.display().to_string()),
+            ..Default::default()
+        };
+        assert_eq!(BuildRunner::resolve_arkdown(&tools, &[]).unwrap(), alias);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn script(root: &Path, name: &str, body: &str) -> String {
         let p = root.join(name);
         fs::write(&p, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
@@ -281,7 +297,8 @@ esac"#,
 out=entry/build/default/outputs/default/entry-unsigned.hap
 echo now > "$out"
 echo "Build outputs (1):"
-echo "  $out""#,
+echo "  $out"
+echo "Build outputs (0):" >&2"#,
         );
         let mut req = BuildRequest {
             workspace_root: root.clone(),
@@ -291,7 +308,9 @@ echo "  $out""#,
             },
             ..Default::default()
         };
-        assert!(!runner.run_build(&req).unwrap().artifact.unwrap().signed);
+        let report = runner.run_build(&req).unwrap();
+        assert!(!report.artifact.unwrap().signed);
+        assert!(report.logs.iter().any(|line| line == "Build outputs (0):"));
         req.sign = true;
         assert!(
             runner

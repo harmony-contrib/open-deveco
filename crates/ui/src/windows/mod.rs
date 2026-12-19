@@ -64,7 +64,7 @@ where
         child
     };
     child
-        .id(id)
+        .id(crate::projects::child_id(id))
         .kind(kind)
         .default_size(Size::new(Points(default_size.0), Points(default_size.1)))
         .restore_bounds(true)

@@ -44,6 +44,25 @@ fn builtin(kind: ProjectTemplateKind) -> ProjectTemplateMeta {
     }
 }
 
+// User catalogs always identify an absolute file path or HTTPS URL. Installed
+// plugin templates use the contributing plugin's own namespace.
+const PLUGIN_SOURCE: &str = "plugin:";
+
+fn plugin_preset(ext: &open_deveco_core::plugin::Extension) -> Option<ProjectTemplateMeta> {
+    let template = ext.project_template()?;
+    Some(ProjectTemplateMeta {
+        id: ext.id.clone(),
+        name: template.title,
+        source: format!("{PLUGIN_SOURCE}{}", ext.plugin_id),
+        ..builtin(ProjectTemplateKind::EmptyAbility)
+    })
+}
+
+fn supports_fa(preset: &ProjectTemplateMeta) -> bool {
+    preset.template == ProjectTemplateKind::EmptyAbility
+        && !preset.source.starts_with(PLUGIN_SOURCE)
+}
+
 impl Default for Draft {
     fn default() -> Self {
         let kind = ProjectTemplateKind::EmptyAbility;
@@ -125,7 +144,7 @@ impl Draft {
     fn select(&mut self, preset: ProjectTemplateMeta) {
         self.config.template = preset.template;
         let options = &mut self.config.options;
-        if preset.template != ProjectTemplateKind::EmptyAbility {
+        if !supports_fa(&preset) {
             if options.model == ProjectModel::Fa {
                 options.compatible_sdk = options.compile_sdk.clone();
             }
@@ -159,7 +178,7 @@ impl Draft {
 }
 
 fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 
 fn edit(f: impl FnOnce(&mut NewProjectConfig)) {
@@ -202,7 +221,27 @@ fn submit() {
     if d.sdk_open || d.issue().is_some() {
         return;
     }
-    match app_services().project.create_project(&d.config) {
+    let services = app_services();
+    let result = if let Some(owner) = d.selected.source.strip_prefix(PLUGIN_SOURCE) {
+        // Recheck availability after settings changes or plugin revocation.
+        let template = services
+            .plugins
+            .catalog()
+            .extensions
+            .iter()
+            .find(|ext| ext.plugin_id == owner && ext.id == d.selected.id)
+            .and_then(|ext| ext.project_template());
+        let Some(template) = template else {
+            draft().update(|s| s.error = Some(nsh_core::t!("modals.template_unavailable")));
+            return;
+        };
+        services
+            .project
+            .create_project_with_entry(&d.config, &template.index)
+    } else {
+        services.project.create_project(&d.config)
+    };
+    match result {
         Ok(info) => {
             store::close_new_project_modal();
             store::import_and_open_project(info.root);
@@ -224,12 +263,18 @@ fn content() -> impl IntoElement {
             ProjectTemplateKind::ALL
                 .into_iter()
                 .map(builtin)
+                .chain(
+                    crate::plugins::catalog()
+                        .extensions
+                        .iter()
+                        .filter_map(plugin_preset),
+                )
                 .chain(s.additional.iter().cloned())
                 .filter(|meta| {
                     meta.atomic() == s.selected.atomic()
                         && (term.is_empty()
                             || meta.name.to_lowercase().contains(&term)
-                            || meta.id.contains(&term))
+                            || meta.id.to_lowercase().contains(&term))
                 })
                 .collect::<Vec<_>>()
         })

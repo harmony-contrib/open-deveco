@@ -14,7 +14,7 @@
 | :--- | :--- |
 | [../crates/ui/src/lib.rs](../crates/ui/src/lib.rs) | NSH `App()` 根组件、`desktop_window`（`QuitMode::LastWindowClosed` / `TitleBarStyle::Hidden` / `min_size`）属性设置、主题/语法高亮/i18n 初始化、欢迎页与全局弹窗挂载及无头 UI 测试 |
 | [../crates/ui/src/highlighter.rs](../crates/ui/src/highlighter.rs) | 通过 `SyntaxService` 注册内置和插件语法，在 NSH 后台高亮任务中将语法捕获映射为逐行色块及主题颜色 |
-| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | `IdeState` 全局响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
+| [../crates/ui/src/store/](../crates/ui/src/store/mod.rs) | 按工程窗口隔离的 `IdeState` 响应式信号仓库，按域拆分为 `project` / `editor` / `build` / `device` / `debug` / `lsp` / `ohpm` / `terminal` / `settings`（含搜索页签、Git 分支、光标位置、预览版本、本地历史保存、OHPM 分作用域与私服地址持久化），由 `mod.rs` 统一 `pub use` 导出 |
 | [../crates/ui/src/services.rs](../crates/ui/src/services.rs) | `set_app_services` / `app_services` 注入点、`WorkspaceShellState` 与无头默认 `FallbackStub` |
 | [../crates/ui/src/welcome.rs](../crates/ui/src/welcome.rs) | 欢迎启动页（`项目 / 自定义 / 诊断 / 学习`、新建/打开/克隆工程入口、最近项目搜索与移除、语言与日志等级卡片） |
 | [../crates/ui/src/workspace.rs](../crates/ui/src/workspace.rs) | 三栏工作区（单行菜单与运行工具栏、Git 分支、左右工具条、全宽停靠区、底部路径和状态信息） |
@@ -60,6 +60,14 @@
 - 语言和框架页可指定仓颉目录、Cargo 目录、ohpm-rs、NDK、CMake 和 clangd。终端 Shell 和环境变量只影响新会话，变量值以明文保存在本地，避免填写密钥。
 - HTTP 代理用于 Git 和 SDK 下载，SDK 单独配置的代理优先。Git 默认仅快进，可在版本控制页选择合并、变基或读取 Git 配置。执行前请检查预览中的策略和远端提交。
 
+### 服务卡片与清单编辑
+
+在工程树或文件菜单中选择「新建 → 服务卡片」，选择静态或动态卡片。在[模板库](../crates/ui/src/windows/scaffold/widget.rs)中搜索并选中样式，进入下一步设置名称、说明、规格、默认规格、Ability 和目标模块。静态卡片使用 ArkTS，动态卡片还可选择 JS。选中卡片源码后，可在预览器的设备菜单中切换卡片规格。规格按行数乘列数排列。预览器使用对应的画布预设，实际设备布局由系统决定。
+
+打开 `module.json5`、`app.json5`、`form_config.json`、`router_map.json` 或 `syscap.json`，通过[编辑器顶部的文本和表单按钮](../crates/ui/src/editor/manifest/mod.rs)切换视图。在模块表单里，可以筛选权限、选择用途资源、填写使用场景和编辑 Ability 的 Skills 与 URI。授权模式由 SDK 定义。设备能力表单分别管理开发时添加、生产时添加和生产时移除的能力。
+
+切换回文本或选择「应用」将表单修改作为一次编辑写回当前缓冲区，可以撤销。保存文件时先应用表单。选择「取消」放弃表单草稿。打开表单后若源码已发生变化，取消后重新进入表单可载入新版本。
+
 ### 项目结构
 
 从「文件 → 项目结构」打开[工程编辑器](../crates/ui/src/windows/signing/structure.rs)。在「项目」中设置应用包名和兼容 SDK，按产品配置编译 SDK、运行系统和签名关联，或在「依赖」中编辑根包的三个依赖作用域。签名材料由独立的签名服务管理，切入或离开「签名配置」前需要应用未保存的修改。
@@ -74,7 +82,9 @@
 
 [项目结构与签名向导](../crates/ui/src/windows/signing/mod.rs) 从文件菜单或工具栏进入。选择产品，使用「+」新增配置，浏览密钥库、证书和描述文件，或生成 OpenHarmony 本地调试签名。勾选「构建时签名」后点击「应用」或「确定」。取消仅放弃未保存的配置，已经生成的密钥文件保留。构建、运行与调试共用所选产品。
 
-构建菜单提供「生成密钥和 CSR」和「上传产品」。向导可创建密钥库或复用已有密钥，第二步选择 CSR 的保存位置。上传窗口可检查 HAP、HSP 和 APP 的签名块、有效期与 SHA-256 指纹。只有验签有效的发布版 APP 才能通过已接入的远端服务分发。
+[构建分析器](../crates/ui/src/panels/analyzer.rs)和构建输出共用底部工具窗口，按工程隔离历史记录。[包分析](../crates/ui/src/editor/package.rs)在只读编辑器页签展示构建服务返回的目录和元数据，跳过文本读取和 LSP 注册。操作与统计口径见[构建模块](module-build.md)。
+
+构建菜单提供「生成密钥和 CSR」「构建发布应用」和「上传产品」。向导可创建密钥库或复用已有密钥，第二步选择 CSR 的保存位置。上传窗口可检查 HAP、HSP 和 APP 的签名块、有效期与 SHA-256 指纹。只有验签有效的发布版 APP 才能通过已接入的远端服务分发。
 
 ### 全局导航和键盘映射
 
@@ -82,6 +92,12 @@
 - 按 `Mod+Shift+P` 打开命令面板，执行同步、构建、运行、调试、格式化、切换界面语言等操作。面板同时列出对当前上下文可见的插件命令。`Mod` 在 macOS 上表示 Command，其他桌面平台为 Ctrl。
 - 在「设置 → 键盘映射」选择 DevEco (IntelliJ) 或 VS Code 预设，按名称或快捷键过滤命令。选中命令，按下组合键或输入如 `ctrl+shift+k`，点击「分配」。冲突时先移除原命令的绑定。「重置」恢复单个命令，「恢复默认值」清除当前预设的所有自定义项。点击「应用」后生效。
 - [命令表](../crates/ui/src/workbench.rs) 为工作区键盘事件、系统菜单快捷键与搜索结果提供相同的命令 ID。新增命令时复用稳定的语言包键，并为两套预设检查按键冲突。
+
+### 环境体检与依赖冲突
+
+从欢迎页的「诊断」或帮助菜单的「开发环境诊断」查看检查结果。选择一行展开建议，从相应入口打开工具链设置、SDK 管理器或 OHPM 窗口。如果检测到可运行的内置工具，可以先将其路径填入设置，确认保存后才会生效。修改配置后点击「重新检测」，通过「导出诊断报告」保存脱敏 ZIP。
+
+在 OHPM 的「依赖树与冲突」页按包名或版本筛选。展开模块查看声明版本与解析版本，并通过文件夹按钮打开对应锁文件。「仅看冲突」保留从模块到冲突项的路径。选择候选版本后，点击「统一版本并安装」写入根清单并运行全模块安装。若安装失败，先检查根清单的覆盖项、仓库连接和版本兼容性，再重新安装。
 
 ### 恢复工作区
 
@@ -109,19 +125,21 @@
 
 左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。深浅两种选中底色区分获得焦点和仍保持展开的工具窗口。
 
-- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮选择 Shell。右键终端内容可复制、粘贴、全选或查找。关闭最后一个会话会收起面板。
+- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮可选择 Shell、连接选中的设备或打开终端设置。双击标签修改名称，按 Enter 确认，按 Esc 取消。
+- 从标签或窗格的右键菜单选择向右或向下拆分。拖动分隔线调整尺寸。工具栏中的查找和清空作用于当前窗格。终端获得焦点时按 `Ctrl+W` 关闭该窗格，关闭最后一个会话后面板自动收起。
+- 按住 ⌘（macOS）或 Ctrl（其他桌面系统）点击本地输出中的 `路径:行号:列号`，跳转到当前工程索引中的文件。行号和列号从 1 开始，省略列号时跳到行首。设备输出不触发本地文件跳转。
 - 在终端中按 `⌘F`（macOS）或 `Ctrl+Shift+F`（其他桌面系统）查找，按 `Esc` 回到输入。会话标签的右键菜单提供新建、重启和关闭操作。
-- [会话状态](../crates/ui/src/store/terminal.rs) 按标签 ID 和重启次数区分实例。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭标签或切换工程才释放对应的会话。
+- [会话状态](../crates/ui/src/store/terminal.rs) 按窗格 ID 和重启次数区分实例。[分屏布局](../crates/ui/src/panels/terminal/grid.rs) 独立计算各窗格尺寸，移动分隔线或关闭相邻窗格时保留其他 PTY 及滚动历史。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭窗格、关闭标签或切换工程时释放对应的会话。
 
 ## 2. 协作者开发指南
 
 1. **NSH 响应式规则**：
    - 组件与 `each()` 闭包只执行一次；凡需随语言、主题或状态热更新的文本、颜色、可见性，必须传响应式闭包（如 `tr("key")` 或 `move || ...`），不要传一次性静态 `&str`。
-   - 凡调用 `global::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
+   - 凡调用 `projects::local::<IdeState>()` 或 `nsh_core::t!()` 均只能在 UI 线程上进行；后台线程结果请通过 `mpsc` + `set_interval`（如 `store::poll_runtime_streams`）回到 UI 线程更新状态。
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
-3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
+3. **测试命令**：`cargo test -p open-deveco-ui`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`Shift+F6` 或 `F2`，行内修改，插件提供的跨文件编辑需要预览后确认）、Code Actions（`Alt+Enter` 或 `Mod+.`，方向键和回车选择，也可使用数字键）、Signature Help（输入 `(` 或 `,` 在光标附近显示当前参数，方向键切换重载）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。
@@ -254,3 +272,23 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面和组件沿用所选 `ets` 子目录，显示预期文件路径。回车执行当前主操作，Esc 放弃草稿。
 
 [状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService`。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+
+### Database Inspector 与网络请求
+
+在右侧选择「数据库检查器」，确认设备和应用后连接数据库。依次选择数据库和表可展开字段与类型，点击单元格可查看其内容。选择「新建查询」可打开多个独立 SQL 标签，在连接之前也可以先编写查询。结果支持 20、50、100 条分页。选择偏好设置文件可查看键、类型和值，编辑后用「保存到设备」确认，取消则丢弃草稿。
+
+在底部 Profiler 的「网络」页选择调试包并开始录制请求，按网址、方法或状态筛选，点击瀑布图中的请求查看请求头、响应头和正文。界面最多保留最近 256 条记录。切换目标或离开网络页会释放诊断流。可见请求取决于[应用上报的诊断信息](module-profiler.md#应用请求分析)。
+
+### 工程窗口与欢迎页
+
+[工程窗口](../crates/ui/src/projects.rs)使用 NSH 的窗口列表和响应式上下文，每个 `WorkspaceId` 拥有独立的编辑器、工程树、调试会话、后台任务接收端和子窗口标识。菜单跟随当前工程窗口，切换到已打开的工程会聚焦原窗口。语言、主题、快捷键、设置和最近项目在应用内共享。打开第二个工程时可以选择「当前窗口」或「新窗口」。要恢复询问，请在「自定义」的「打开项目方式」中选择「每次询问」。
+
+[最近项目](../crates/ui/src/welcome/recent.rs)支持按名称和路径检索。使用行尾菜单置顶、移至分组、移出分组或重新定位目录。置顶后项目只显示一次，取消置顶后恢复原分组。自定义页可以切换外观、编辑器字体与字号、快捷键预设。
+
+在「学习」或文件菜单的「导入示例」中[浏览示例](../crates/ui/src/welcome/samples.rs)。按类别和关键词筛选，查看来源及 README，选择父目录后完成克隆。导入会直接打开示例所在的工程目录，不自动安装依赖或执行构建。
+
+## 发布与混淆
+
+从构建菜单或右侧工具栏打开 ObfuscationHelper。选择模块和规则文件，启用 Release 混淆。可切换属性、顶层作用域、文件名、导出名及紧凑格式，或直接编辑规则。用 `-keep ./src/main/ets/Api.ets` 保留指定文件。应用前可以重置，历史列表可取回本窗口先前保存的规则。
+
+「构建发布应用」显示当前产品的包名、签名绑定和适用的模块目标。可进入工程结构配置签名，或选择多个产品一起构建。构建期间在构建输出查看进度或取消。成功后打开[归档目录](module-build.md#多产品-release-归档)，或按模块选择「用于 FaultLog 反解」将同一批次的名称缓存和源码映射一起带入堆栈输入页。

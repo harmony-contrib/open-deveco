@@ -24,7 +24,7 @@
 rustup target add aarch64-unknown-linux-ohos
 ohpm-rs build --arch arm64 -p open-deveco-harmonyos \
   --sdk-native "$OHOS_NDK_HOME" --dist target/harmonyos-dist \
-  --soname libnsh_platform_harmonyos.so -- --locked -j 1
+  --soname libnsh_platform_harmonyos.so -- --locked
 ```
 
 ## 生成宿主工程
@@ -43,5 +43,5 @@ ohpm-rs install
 ## 无头测试
 
 ```sh
-cargo test -p open-deveco-harmonyos -j 1 -- --test-threads=1
+cargo test -p open-deveco-harmonyos -- --test-threads=1
 ```

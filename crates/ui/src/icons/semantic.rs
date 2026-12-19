@@ -73,6 +73,7 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "h" | "hh" | "hpp" | "hxx" | "inl" => icon(Lucide::FileCodeCorner, Data),
         "yaml" | "yml" => icon(Lucide::ListTree, Success),
         "toml" | "properties" | "ini" => icon(Lucide::FileCog, Neutral),
+        "hap" | "hsp" | "har" | "app" => icon(Lucide::Package, Data),
         "md" | "mdx" => icon(Lucide::FileText, Accent),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => icon(Lucide::FileImage, Success),
         "svg" => icon(Lucide::PenTool, Data),
@@ -196,9 +197,12 @@ impl LeftToolTab {
 impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
+            Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
             Self::Previewer => Lucide::Eye,
+            Self::Database => Lucide::Database,
             Self::Inspector => Lucide::ScanEye,
+            Self::Obfuscation => Lucide::Braces,
         }
     }
 }
@@ -334,9 +338,12 @@ mod tests {
             )
             .chain(
                 [
+                    RightPanelTab::Assistant,
+                    RightPanelTab::Database,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Inspector,
+                    RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),
             )
