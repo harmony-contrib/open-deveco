@@ -1,0 +1,321 @@
+use open_deveco_core::{BuildAnalysis, BuildTaskTiming, CoreError, CoreResult};
+use regex::Regex;
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+    sync::LazyLock,
+};
+
+fn task(name: &str) -> BuildTaskTiming {
+    let name = name.trim_start_matches(':');
+    let (module, task) = name.split_once(':').unwrap_or(("", name));
+    BuildTaskTiming {
+        module: module.into(),
+        task: task.into(),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn task_timings(lines: &[String], module: &str) -> Vec<BuildTaskTiming> {
+    static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+    static TASK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(Finished|UP-TO-DATE|FROM-CACHE|CACHED|FAILED)\s+(:[^\s]+?)(?:\.{3})?(?:\s+after\s+(.+))?\s*$").unwrap()
+    });
+    static STAGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^✓ \[\d+/\d+\] (.+) \((\d+(?:\.\d+)?)(ms|s)\)$").unwrap());
+    static TIME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(\d+(?:\.\d+)?)\s*(ms|min|h|m|s)\b").unwrap());
+    lines
+        .iter()
+        .filter_map(|line| {
+            let line = ANSI.replace_all(line, "");
+            if let Some(stage) = STAGE.captures(&line) {
+                let scale = if &stage[3] == "s" { 1000. } else { 1. };
+                return Some(BuildTaskTiming {
+                    module: module.to_owned(),
+                    task: stage[1].to_owned(),
+                    elapsed_ms: (stage[2].parse::<f64>().ok()? * scale).round() as u64,
+                    ..Default::default()
+                });
+            }
+            let captures = TASK.captures(&line)?;
+            let mut item = task(&captures[2]);
+            item.cached = matches!(
+                captures[1].to_ascii_uppercase().as_str(),
+                "UP-TO-DATE" | "FROM-CACHE" | "CACHED"
+            );
+            let mut rest = captures.get(3).map(|m| m.as_str()).unwrap_or("").trim();
+            if rest.is_empty() && !item.cached {
+                return None;
+            }
+            let mut ms = 0.;
+            while !rest.is_empty() {
+                let t = TIME.captures(rest)?;
+                ms += t[1].parse::<f64>().ok()?
+                    * match &t[2] {
+                        "h" => 3600000.,
+                        "m" | "min" => 60000.,
+                        "s" => 1000.,
+                        _ => 1.,
+                    };
+                rest = rest[t[0].len()..].trim();
+            }
+            item.elapsed_ms = ms.round() as u64;
+            Some(item)
+        })
+        .collect()
+}
+
+fn invalid(err: impl std::fmt::Display) -> CoreError {
+    CoreError::InvalidInput(err.to_string())
+}
+
+pub(crate) fn history(root: &Path) -> CoreResult<Vec<BuildAnalysis>> {
+    let dir = match fs::read_dir(root.join(".hvigor/report")) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(invalid(e)),
+    };
+    let mut files = Vec::new();
+    for entry in dir {
+        let entry = entry.map_err(invalid)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("report-")
+            && name.ends_with(".json")
+            && entry.file_type().map_err(invalid)?.is_file()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort_unstable();
+    let mut result = Vec::new();
+    let mut error = None;
+    for file in files.iter().rev().take(20) {
+        match trace(file) {
+            Ok(data) => result.push(data),
+            Err(e) => {
+                log::warn!("{}: {e}", file.display());
+                error = Some(e)
+            }
+        }
+    }
+    if result.is_empty()
+        && let Some(e) = error
+    {
+        return Err(e);
+    }
+    Ok(result)
+}
+
+pub(crate) fn trace(path: &Path) -> CoreResult<BuildAnalysis> {
+    let mut data = Vec::new();
+    const MAX: u64 = 32 * 1024 * 1024;
+    fs::File::open(path)
+        .map_err(invalid)?
+        .take(MAX + 1)
+        .read_to_end(&mut data)
+        .map_err(invalid)?;
+    if data.len() as u64 > MAX {
+        return Err(invalid("Trace exceeds 32 MiB"));
+    }
+    let json: Value = serde_json::from_slice(&data).map_err(invalid)?;
+    let mut report = BuildAnalysis {
+        name: path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        success: true,
+        ..Default::default()
+    };
+    if let Some(events) = json["events"].as_array() {
+        hvigor(events, &mut report);
+    } else if let Some(events) = json["traceEvents"].as_array().or_else(|| json.as_array()) {
+        for e in events.iter().filter(|e| e["ph"] == "X") {
+            if let (Some(name), Some(duration), Some(start)) =
+                (e["name"].as_str(), e["dur"].as_f64(), e["ts"].as_f64())
+            {
+                let mut t = task(name);
+                t.elapsed_ms = (duration / 1000.).round() as u64;
+                t.start_ms = Some((start / 1000.) as u64);
+                t.cached = e["args"]["cached"] == true;
+                t.category = string(&e["cat"]);
+                t.thread = e["tid"].to_string().trim_matches('"').into();
+                report.tasks.push(t);
+            }
+        }
+    }
+    if report.tasks.is_empty() && report.finished.is_empty() {
+        return Err(invalid("No build tasks in trace"));
+    }
+    let first = report
+        .tasks
+        .iter()
+        .filter_map(|t| t.start_ms)
+        .min()
+        .unwrap_or_default();
+    let mut span = 0;
+    for t in &mut report.tasks {
+        if let Some(start) = &mut t.start_ms {
+            *start -= first;
+            span = span.max(start.saturating_add(t.elapsed_ms));
+        }
+    }
+    if report.elapsed_ms == 0 {
+        report.elapsed_ms = span;
+    }
+    Ok(report)
+}
+
+fn string(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+
+fn hvigor(events: &[Value], report: &mut BuildAnalysis) {
+    let mut cached = HashSet::new();
+    for e in events {
+        let a = &e["additional"];
+        let head = &e["head"];
+        let name = head["name"].as_str().unwrap_or_default();
+        if head["type"] == "log" {
+            if (name.starts_with("UP-TO-DATE ") || name.starts_with("FROM-CACHE "))
+                && let Some(id) = a["durationId"].as_str()
+            {
+                cached.insert(id);
+            }
+            if report.logs.len() < 5000 {
+                report
+                    .logs
+                    .push((string(&a["logType"]), name.chars().take(1024).collect()));
+            }
+        } else if a["markType"] == "history" {
+            report.success = a["state"] == "success";
+            report.name = name.to_owned();
+            let date = &a["time"];
+            let n = |k: &str| date[k].as_u64().unwrap_or_default();
+            if date["year"].is_number() {
+                report.finished = format!(
+                    "{}-{:02}-{:02} | {:02}:{:02}",
+                    n("year"),
+                    n("month"),
+                    n("day"),
+                    n("hour"),
+                    n("minute")
+                );
+            }
+            report.command = a["completeCommand"]
+                .as_str()
+                .and_then(|s| s.split_once("};"))
+                .map(|(_, c)| c)
+                .unwrap_or(name)
+                .to_string();
+            for (k, key) in [("Hvigor", "hvigorVersion"), ("Node", "nodeVersion")] {
+                if let Some(version) = a[key].as_str() {
+                    report.versions.push((k.into(), version.into()));
+                }
+            }
+            if let Some((_, duration)) = interval(e) {
+                report.elapsed_ms = duration;
+            }
+        } else if name == "sdkVersion" {
+            report
+                .versions
+                .push(("SDK".into(), string(&head["description"])));
+        }
+    }
+    for e in events.iter().filter(|e| e["head"]["type"] == "duration") {
+        let a = &e["additional"];
+        let Some((start, elapsed_ms)) = interval(e) else {
+            continue;
+        };
+        let name = string(&e["head"]["name"]);
+        let mut t = task(&name);
+        t.nested = a["parent"].as_str().is_some_and(|p| !p.is_empty());
+        t.thread = string(&e["body"]["tid"]);
+        if t.nested && t.thread == "Main Thread" {
+            continue;
+        }
+        t.category = string(&a["category"]);
+        t.cached = e["head"]["id"]
+            .as_str()
+            .is_some_and(|id| cached.contains(id));
+        t.start_ms = Some(start);
+        t.elapsed_ms = elapsed_ms;
+        report.tasks.push(t);
+    }
+}
+
+fn interval(e: &Value) -> Option<(u64, u64)> {
+    let body = &e["body"];
+    let start = body["startTime"].as_u64()?;
+    let duration = body["endTime"].as_u64()?.checked_sub(start)?;
+    Some((start / 1_000_000, duration / 1_000_000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_compound_times_and_cache_without_inventing_spans() {
+        let tasks = task_timings(
+            &[
+                "\x1b[32m> hvigor Finished :entry:default@CompileArkTS... after 1 s 234 ms\x1b[0m"
+                    .into(),
+                "UP-TO-DATE :lib:PackageHap".into(),
+                "Finished :entry:SignHap after 1 min 0.5 s".into(),
+                "Finished :entry:SignHap after -4 ms".into(),
+                "Finished :entry:SignHap after 3 weeks".into(),
+            ],
+            "entry",
+        );
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].task, "default@CompileArkTS");
+        assert_eq!(tasks[0].module, "entry");
+        assert_eq!(tasks[0].elapsed_ms, 1234);
+        assert!(tasks[1].cached);
+        assert_eq!(tasks[2].elapsed_ms, 60500);
+        assert_eq!(tasks[2].start_ms, None);
+    }
+    #[test]
+    fn arkdown_tracks_only_completed_steps_including_zero_time() {
+        let times = task_timings(
+            &[
+                "[1/3] Preparing project...".into(),
+                "✓ [1/3] Preparing project (370ms)".into(),
+                "✓ [2/3] Bundling (1.15s)".into(),
+                "✓ [3/3] Packaging (0ms)".into(),
+                "✓ built in 1.52s".into(),
+            ],
+            "demo",
+        );
+        assert_eq!(
+            times.iter().map(|t| t.elapsed_ms).collect::<Vec<_>>(),
+            [370, 1150, 0]
+        );
+        assert_eq!(times[1].task, "Bundling");
+        assert_eq!(times[1].module, "demo");
+        assert!(times.iter().all(|t| t.start_ms.is_none()));
+    }
+    #[test]
+    fn history_links_cache_logs_and_separates_worker_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join(".hvigor/report");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("report-01.json"),r#"{"events":[
+            {"head":{"name":"entry:assembleHap","type":"duration","id":"A"},"body":{"startTime":1000000,"endTime":5000000,"tid":"Main Thread"}},
+            {"head":{"type":"duration","name":"entry:assembleHap"},"body":{"startTime":2000000,"endTime":3000000,"tid":"Worker1"},"additional":{"parent":"A"}},
+            {"head":{"type":"log","name":"UP-TO-DATE :entry:assembleHap"},"additional":{"durationId":"A"}},
+            {"head":{"type":"mark","name":"assembleHap"},"body":{"startTime":1000000,"endTime":9000000},"additional":{"state":"success","markType":"history"}}
+        ]}"#).unwrap();
+        let h = history(dir.path()).unwrap();
+        assert_eq!(h[0].elapsed_ms, 8);
+        assert_eq!(h[0].tasks[0].elapsed_ms, 4);
+        assert!(h[0].tasks[0].cached);
+        assert!(h[0].tasks[1].nested);
+        assert_eq!(h[0].tasks[1].start_ms, Some(1));
+    }
+}

@@ -90,23 +90,23 @@ docs: Align README, AGENTS.md, and PR format with NSH
 
 ### 5.1 本地必跑检查
 
-[GitHub Actions](./.github/workflows/ci.yml) 在每个 PR 和推送到 `main` 时检查全仓格式，并在 Linux、macOS 和 Windows 上运行 Clippy。任何格式差异或 Clippy 警告都会使对应检查失败。若本地工具链与 CI 不同，可在 `cargo` 后加上工作流中的工具链版本（如 `cargo +1.100.0 fmt --all -- --check`）复现检查。
+[GitHub Actions](./.github/workflows/ci.yml) 在每个 PR 和推送到 `main` 时检查全仓格式，并在 Linux、macOS（Apple Silicon）和 Windows 上检查测试目标、运行 Clippy 与全量单测、构建桌面宿主并执行无头自检。任何格式差异或 Clippy 警告都会使对应检查失败。若本地工具链与 CI 不同，可在 `cargo` 后加上工作流中的工具链版本（如 `cargo +1.100.0 fmt --all -- --check`）复现检查。
 
-全工作区编译内存开销较大，本地编译、测试及 Clippy 默认使用 `-j 1`。
+本地和 CI 均由 Cargo 管理编译并发。工作区测试使用 `--test-threads=1` 串行执行用例。
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
-cargo check --workspace --tests -j 1
-cargo test --workspace -j 1 -- --test-threads=1
-cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo check --workspace --tests
+cargo test --workspace -- --test-threads=1
+cargo build -p open-deveco-desktop && ./target/debug/open-deveco --headless
 ```
 
 ### 5.2 UI 与多语言改动要求
 
 - **四语言同步**：改动界面可见文案时，同步更新 `locales/zh-CN.yaml`、`locales/en.yaml`、`locales/zh-TW.yaml` 与 `locales/ru.yaml`。
 - **评审材料**：本地验证记录和本次改动的评审说明只写入 PR。界面或交互变更需在 [PR 模板](./.github/pull_request_template.md) 的 `## Screenshot` 中以 GitHub 附件提供实际验证平台的 Before / After 截图或录屏。材料存放在仓库外，禁止提交或写入项目文档。附件上传受限时在 PR 中注明。
-- **独立模块回归与文档**：后端改动可先运行 `cargo test -p <crate-name> -j 1`；如改变模块职责、架构或依赖，须同步更新 [docs/README.md](./docs/README.md) 下的对应文档、[PLAN.md](./PLAN.md) 与 [DEPENDENCIES.md](./DEPENDENCIES.md)。
+- **独立模块回归与文档**：后端改动可先运行 `cargo test -p <crate-name>`；如改变模块职责、架构或依赖，须同步更新 [docs/README.md](./docs/README.md) 下的对应文档、[PLAN.md](./PLAN.md) 与 [DEPENDENCIES.md](./DEPENDENCIES.md)。
 
 ### 5.3 PR 评审顺序
 

@@ -53,7 +53,7 @@
   - `detect_toolchain_settings` 递归扫描 SDK 根目录下的 `API*` 版本（优先最新版本），自动回填 `hdc`、`ndk_path`、`previewer_path` 以及 `toolchains` 搜索路径；`ToolchainSettings` 持久化新增 `ndk_path` / `previewer_path`；
   - 单元测试覆盖多版本扫描、安全解压防穿越、Mock HTTP 下载+Range 续传+SHA-256+卸载、错误校验与取消、版本化 SDK 工具链探测。
 
-- **测试命令**：`cargo test -p open-deveco-project -j 1`
+- **测试命令**：`cargo test -p open-deveco-project`
 
 ## 插件 API 1.6
 
@@ -81,7 +81,7 @@
 
 支持打开子目录、附加文件夹和嵌套工作树。向下发现仓库的深度上限为 10 层。当前单次 Git 输出上限 1 MiB，变更及逐行追溯各最多 4096 条。预览在确认前重新校验，外部 Git 进程仍可能在校验后改变仓库。监听打开的文件夹下的索引和引用。父级工作树和链接工作树的元数据可能位于监听范围外，需要手动刷新。单个超大文件、非 UTF-8 内容和符号链接不支持内置文本审阅。
 
-运行 `cargo test -p open-deveco-project -j 1 -- --test-threads=1` 和 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
+运行 `cargo test -p open-deveco-project -- --test-threads=1` 和 `cargo test -p open-deveco-ui -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 
 ## 增量创建
 
@@ -91,7 +91,7 @@
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
-执行 `cargo test -p open-deveco-project -j 1 scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
 
 ## 工程变体和运行配置
 

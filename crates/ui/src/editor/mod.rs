@@ -2,6 +2,7 @@
 
 pub(crate) mod find;
 pub(crate) mod navigation;
+mod package;
 pub mod pane;
 pub(crate) mod status;
 pub mod tab_menu;
