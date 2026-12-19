@@ -222,6 +222,12 @@ run_config:
   hot_tip: "Build patches for a Debug HAP. Stop in the Build panel."
 
 terminal:
+  hdc: "HDC Shell"
+  session_name: "Session name"
+  rename: "Rename Session"
+  split_right: "Split Right"
+  split_down: "Split Down"
+  close_pane: "Close Active Session"
   unavailable: "Local terminals are unavailable on this device."
   local: "Local"
   presets: "New Predefined Session"

@@ -27,6 +27,8 @@
 
 ## 2. 协作者注意事项
 
+- **终端环境**。新会话从工具链设置读取 `OHOS_SDK_HOME`、`JAVA_HOME`、`CANGJIE_HOME`、`CARGO_HOME` 和 `OHOS_NDK_HOME`。终端设置可覆盖这些变量。已配置的 hdc、ohpm-rs、hvigorw、Node、Arkdown、CMake 和 clangd 所在目录，以及 Java、仓颉、Cargo 的 `bin` 目录，去重后排在自定义或继承的 `PATH` 之前。变量只设置在本地子进程上。
+- **设备会话**。选择 HDC Shell 时，服务解析 hdc 程序路径，分别传入 `-t`、设备标识和 `shell` 参数。会话绑定创建时选择的设备，切换设备不会重定向已有会话。
 - **终端生命周期**。Unix 从系统 Shell 列表和 `SHELL` 获取候选程序。Windows 检查 `COMSPEC`、命令提示符和 PowerShell。通过 `CommandBuilder::cwd` 设置工作目录，按网格尺寸创建与缩放 PTY。读取线程保留原始字节，退出后先返回剩余输出，再报告 EOF。关闭时从会话表移除，在后台终止并回收进程。
 
 - 选中设备上的故障记录时，`DeviceService::read_fault_log_full` 只接受故障目录中受支持的文件名，通过同一设备的 HDC 读取全文。摘要和全文共用文件名检查。

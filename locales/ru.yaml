@@ -222,6 +222,12 @@ run_config:
   hot_tip: "Создание патчей для Debug HAP. Остановка на панели сборки."
 
 terminal:
+  hdc: "HDC Shell"
+  session_name: "Имя сеанса"
+  rename: "Переименовать сеанс"
+  split_right: "Разделить справа"
+  split_down: "Разделить снизу"
+  close_pane: "Закрыть активный сеанс"
   unavailable: "На этом устройстве локальный терминал недоступен."
   local: "Локальный"
   presets: "Новый сеанс из профиля"

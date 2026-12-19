@@ -83,7 +83,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
 - `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
-- `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭
+- `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭。通过 `open_terminal(TerminalLaunch)` 传入目录、工具链、环境与网格大小。`TerminalTarget` 区分本地 Shell 路径与 HDC 设备标识，旧服务仍可通过默认实现处理本地会话。
   - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。
   - `open_session(&self, cwd: &Path, shell: Option<&Path>, cols: u16, rows: u16) -> CoreResult<u64>` 在指定目录启动会话。传入 `None` 使用默认 Shell。
   - `drain_output(&self, session_id: u64) -> CoreResult<Option<Vec<u8>>>` 返回原始字节。空数组表示暂时无输出，`None` 表示所有尾部数据已读完且会话结束。

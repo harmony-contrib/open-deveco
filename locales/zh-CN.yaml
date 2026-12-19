@@ -222,6 +222,12 @@ run_config:
   hot_tip: "使用 Debug HAP 配置构建热重载补丁，在构建面板停止。"
 
 terminal:
+  hdc: "HDC Shell"
+  session_name: "会话名称"
+  rename: "重命名会话"
+  split_right: "向右拆分"
+  split_down: "向下拆分"
+  close_pane: "关闭当前会话"
   unavailable: "当前设备不支持本地终端。"
   local: "本地"
   presets: "新建预设会话"

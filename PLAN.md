@@ -50,7 +50,7 @@
 | 构建和签名 | [构建服务](docs/module-build.md)支持多目标配置 [#3](https://github.com/harmony-contrib/open-deveco/issues/3)、签名向导和本地签名 [#4](https://github.com/harmony-contrib/open-deveco/issues/4)。可分析任务耗时与包体 [#22](https://github.com/harmony-contrib/open-deveco/issues/22) | 混淆与发布校验 [#37](https://github.com/harmony-contrib/open-deveco/issues/37)、自定义 Hvigor 任务和热重载补丁 [#79](https://github.com/harmony-contrib/open-deveco/issues/79)、AGC 云服务 [#87](https://github.com/harmony-contrib/open-deveco/issues/87) |
 | 预览与布局检查 | [预览器](docs/module-preview.md)可在匹配的 SDK 上运行像素预览 [#5](https://github.com/harmony-contrib/open-deveco/issues/5)。[布局检查器](docs/module-device.md)可联动截屏和组件树 [#15](https://github.com/harmony-contrib/open-deveco/issues/15) | 实时布局、状态绑定和渲染树 [#77](https://github.com/harmony-contrib/open-deveco/issues/77)、保留状态的热重载和多设备同屏 [#78](https://github.com/harmony-contrib/open-deveco/issues/78) |
 | 设备与模拟器 | [设备工具](docs/module-device.md)支持 QEMU 管理 [#7](https://github.com/harmony-contrib/open-deveco/issues/7)、文件传输、无线连接、应用管理、投屏与 HiLog [#17](https://github.com/harmony-contrib/open-deveco/issues/17) | 应用数据与网络检查 [#34](https://github.com/harmony-contrib/open-deveco/issues/34)、虚拟传感器、轨迹及快照控制 [#86](https://github.com/harmony-contrib/open-deveco/issues/86) |
-| 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启 | 分屏与环境注入 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) |
+| 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启，可拆分终端并为每个会话注入工程环境 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) | — |
 | 调试与测试 | [调试器](docs/module-dap.md)支持 ArkTS 会话 [#6](https://github.com/harmony-contrib/open-deveco/issues/6) 和 Native 附加调试 [#16](https://github.com/harmony-contrib/open-deveco/issues/16)。[Hypium](docs/module-test.md)支持用例树、执行、失败重跑与覆盖率 [#8](https://github.com/harmony-contrib/open-deveco/issues/8) | 统一调用栈、内存调试与设备测试扩展 [#80](https://github.com/harmony-contrib/open-deveco/issues/80)、执行控制及预览器调试 [#92](https://github.com/harmony-contrib/open-deveco/issues/92) |
 | 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19) | 应用质量巡检与过度绘制分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) |
 | 版本控制 | [Git 工作流](docs/module-project.md)支持变更树、暂存提交、分支管理与行内标记 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) | 非快进拉取、变基、拣选、暂存工作区和提交检查 [#82](https://github.com/harmony-contrib/open-deveco/issues/82) |
@@ -83,7 +83,7 @@
 ### Phase 2：工程深度模型、工具链配置与内置终端（已完成）
 
 - `crates/project`：完成多模块/Target 与 SDK 版本解析、文件树增删改与 `notify` 监听、`resources/` `$r()` 索引、ArkTS/TS/JSON5/C++/Cangjie 大纲提取以及 SQLite 工具链配置持久化与自动探测。
-- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持 Shell 选择、多标签、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
+- `crates/device` + `crates/ui`：通过 `TerminalService` 将 `portable-pty` 接到 `nsh-ghostty`。左侧工具条切换全宽底部面板，终端支持配置工具链环境、本地 Shell 与 HDC Shell、多标签、分屏、源码跳转、查找和最大化。桌面使用 `TitleBarStyle::Hidden` 跨平台集成标题栏。
 
 ---
 
