@@ -2061,6 +2061,9 @@ mod tests {
     #[cfg(feature = "terminal")]
     fn terminal_dock_spans_the_workspace_and_restores_after_maximize() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        // Rendering the Previewer between presses must not consume the
+        // double-click interval on a busy runner.
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1160.), px(740.));
         let mut app = Headless::start(config).expect("workspace");
