@@ -394,6 +394,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.tools",
             vec![
+                menu_action(tr("quality.title"), crate::panels::quality::open).into_element(),
                 menu_action(tr("plugins.title"), crate::plugins::open_manager).into_element(),
                 menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
                 menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
@@ -1252,8 +1253,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                 .size(move || {
                                     if let Some(width) = store::session::sizes().right {
                                         px(width)
-                                    } else if store::active_right_tab() == RightPanelTab::Assistant
-                                    {
+                                    } else if matches!(
+                                        store::active_right_tab(),
+                                        RightPanelTab::Assistant | RightPanelTab::AppAnalyzer
+                                    ) {
                                         px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
@@ -1456,12 +1459,17 @@ fn auxiliary_tools() -> View {
                     store::toggle_right_panel,
                 )),
         )
-        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-            view().w_full().p_3().flex_col().child(when(
-                move || store::active_right_tab() == RightPanelTab::Inspector,
-                inspector_body,
-            )),
-        ))
+        .child(
+            scroll().flex_1().w_full().min_h(px(0.0)).child(
+                view().w_full().p_3().flex_col().child(
+                    when(
+                        move || store::active_right_tab() == RightPanelTab::Inspector,
+                        inspector_body,
+                    )
+                    .otherwise(crate::panels::quality::body),
+                ),
+            ),
+        )
 }
 
 fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
@@ -1488,6 +1496,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
+        .child(right(RightPanelTab::AppAnalyzer))
         .child(
             view()
                 .w(px(20.0))

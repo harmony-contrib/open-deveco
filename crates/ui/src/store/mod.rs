@@ -187,6 +187,7 @@ pub enum RightPanelTab {
     DeviceFiles,
     Previewer,
     Inspector,
+    AppAnalyzer,
 }
 
 impl RightPanelTab {
@@ -196,6 +197,7 @@ impl RightPanelTab {
             Self::DeviceFiles => "device_tools.files",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
+            Self::AppAnalyzer => "quality.title",
         }
     }
 

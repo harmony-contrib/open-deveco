@@ -109,7 +109,7 @@ pub struct DeviceInfo {
 }
 
 /// ArkUI Inspector 节点矩形（设备像素，`bounds: "[x1,y1][x2,y2]"`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub struct UiRect {
     pub left: i32,
     pub top: i32,

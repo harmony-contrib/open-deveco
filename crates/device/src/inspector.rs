@@ -10,7 +10,7 @@ use open_deveco_core::{
 use crate::hdc;
 
 const DEVICE_LAYOUT_PATH: &str = "/data/local/tmp/opendeveco_layout.json";
-const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
+pub(super) const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
 const MAX_JSON_DEPTH: usize = 2048;
 const MAX_INSPECTOR_DEPTH: usize = 128;
 const FAULTLOG_EXCERPT_LINES: usize = 40;

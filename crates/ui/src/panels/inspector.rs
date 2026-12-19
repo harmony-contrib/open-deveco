@@ -86,6 +86,21 @@ fn inspector_state() -> Signal<InspectorPanelState> {
     global::<InspectorPanelState>()
 }
 
+pub(super) fn inspect_quality_node(snapshot: &UiInspectorSnapshot, index: usize) {
+    let screenshot_uri = snapshot
+        .screenshot_png
+        .as_deref()
+        .map(|png| SharedString::from(screenshot_data_uri(png)));
+    inspector_state().set(InspectorPanelState {
+        selected_idx: Some(index),
+        nodes: snapshot.nodes.clone(),
+        snapshot: Some(snapshot.clone()),
+        screenshot_uri,
+        ..Default::default()
+    });
+    store::select_right_stripe_tab(store::RightPanelTab::Inspector);
+}
+
 fn inspector_filter() -> String {
     inspector_state().with(|s| s.filter.clone())
 }
@@ -616,6 +631,7 @@ pub fn inspector_body() -> impl IntoElement {
             || error_banner(move || inspector_error().unwrap_or_default()),
         ))
         .child(inspector_canvas())
+        .child(super::quality::graphics_button())
         .child(
             view()
                 .w_full()
@@ -666,11 +682,16 @@ pub fn inspector_body() -> impl IntoElement {
         )
 }
 
-fn screenshot_data_uri(png: &[u8]) -> String {
+pub(super) fn screenshot_data_uri(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", BASE64.encode(png))
 }
 
-fn overlay_box(rect: UiRect, screen_w: u32, screen_h: u32, selected: bool) -> impl IntoElement {
+pub(super) fn overlay_box(
+    rect: UiRect,
+    screen_w: u32,
+    screen_h: u32,
+    selected: bool,
+) -> impl IntoElement {
     let width = screen_w.max(1) as f32;
     let height = screen_h.max(1) as f32;
     let left = (rect.left as f32 / width).clamp(0.0, 1.0);

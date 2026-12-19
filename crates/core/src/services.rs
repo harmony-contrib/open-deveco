@@ -779,6 +779,22 @@ pub trait DeviceService: Send + Sync {
     fn read_smaps_rollup(&self, _device_id: &str, _pid: u32) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("process memory rollup"))
     }
+    /// Exact foreground ownership is required before sampling or sending input.
+    fn foreground_bundle(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("foreground bundle"))
+    }
+    fn display_density(&self, _device_id: &str) -> CoreResult<f64> {
+        Err(crate::CoreError::NotImplemented("display density"))
+    }
+    fn render_tree(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("RenderService"))
+    }
+    fn fault_names(&self, _device_id: &str) -> CoreResult<Vec<String>> {
+        Err(crate::CoreError::NotImplemented("fault listing"))
+    }
+    fn background_locks(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("power locks"))
+    }
     /// Capture the live ArkUI layout tree together with a device screenshot.
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         let nodes = self.dump_ui_layout(device_id)?;
@@ -953,6 +969,35 @@ pub trait PreviewService: Send + Sync {
 
 /// Profiler 性能与内存分析抽象接口（由 `crates/profiler` 实现）。
 pub trait ProfilerService: Send + Sync {
+    fn analyze_quality(
+        &self,
+        _request: &crate::AppQualityRequest,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::AppQualityReport> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer"))
+    }
+    fn capture_graphics(
+        &self,
+        _device: &str,
+        _bundle: &str,
+    ) -> CoreResult<crate::GraphicsFrameCapture> {
+        Err(crate::CoreError::NotImplemented("Graphics Profiler"))
+    }
+    fn overdraw(
+        &self,
+        _frame: &crate::GraphicsFrameCapture,
+        _count: usize,
+    ) -> Vec<crate::OverdrawRegion> {
+        Vec::new()
+    }
+    fn render_quality_report(
+        &self,
+        _report: &crate::AppQualityReport,
+        _format: crate::QualityFormat,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("AppAnalyzer export"))
+    }
+
     fn start_target(&self, target: crate::ProfileTarget) -> CoreResult<()> {
         self.start_capture(&target.device_id, target.kind)
     }

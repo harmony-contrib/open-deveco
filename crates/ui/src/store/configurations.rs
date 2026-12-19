@@ -100,6 +100,35 @@ pub(super) fn active(s: &IdeState) -> &RunConfiguration {
     &s.profiles.items[s.profiles.active]
 }
 
+pub(crate) fn quality_target() -> open_deveco_core::AppQualityRequest {
+    state().with(|s| {
+        let c = active(s);
+        let module = s.project.modules.iter().find(|m| m.name == c.module_name);
+        let ability = if c.ability_name.is_empty() {
+            module
+                .and_then(|m| m.abilities.first())
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            c.ability_name.clone()
+        };
+        open_deveco_core::AppQualityRequest {
+            launch: open_deveco_core::LaunchConfig {
+                device_id: s.selected_device_id.clone().unwrap_or_default(),
+                bundle_name: active_bundle(s),
+                module_name: Some(c.module_name.clone()),
+                ability_name: ability,
+                ..Default::default()
+            },
+            product: c.product_name.clone(),
+            build_mode: c.build_mode.as_str().to_owned(),
+            project_root: s.project.root.clone(),
+            module_root: module.map(|m| m.root.clone()).unwrap_or_default(),
+            ..Default::default()
+        }
+    })
+}
+
 pub(crate) fn active_product() -> String {
     state().with(|s| active(s).product_name.clone())
 }

@@ -165,6 +165,7 @@
 | **ArkUI 实时预览器（Previewer）** | [crates/preview](docs/module-preview.md) 对接本机 SDK 的 `Previewer` / `rich_previewer` 和 `Simulator` / `lite_previewer` | 可用 | `tokio` 管理进程和本机通信，`tokio-tungstenite` 与 `futures-util` 接收图像，`image` 解码并缩放，`getrandom` 生成会话标识，Unix 通过 `libc` 回收进程组。使用 `json5`、`serde_json` 读取配置和命令。SDK 由用户安装，缺少匹配引擎时提供 AST 结构视图。 |
 | **组件树 / UI 布局检查器（ArkUI Inspector）** | `crates/device/src/inspector.rs`（`hdc shell uitest dumpLayout` + 自研栈式 JSON 解析）+ `crates/ui` 右侧 `Inspector` 面板 | **`[核心闭环已落地 / 截屏高亮待深化]`** | **Phase 6 已落地**：拉取设备真实页面布局树并在右侧 `Inspector` 面板提供节点树过滤与全量属性查看器。<br>**Phase 7 深化**：结合设备截屏（参考 `hdckit`）叠加节点边框可视化选中。 |
 | **性能与内存分析器（Profiler）** | [分析模块](docs/module-profiler.md) 使用 `serde` 和 `serde_json` 解析 Ark/V8 CPU、堆快照及 HiPerf JSON | 可用 | 通过 `DeviceService` / `DapService` 访问 HDC、HiPerf、HiTrace、hidumper 及 Ark CDP。NSH 布局绘制火焰图、调用树、堆支配树、差异和时间轴。设备工具由系统提供。 |
+| **AppAnalyzer 与图形分析** | [性能模块](docs/module-profiler.md) 复用工作区的 JSON5（MIT）、zip（MIT）和 flate2（MIT / Apache-2.0） | 已集成 | 只读检查模块与 HAP 清单，使用设备服务采集布局、时间线及 RenderService 绘制区域。 |
 | **崩溃与冻屏日志分析（FaultLog）** | `crates/device/src/inspector.rs` + `crates/profiler/src/faultlog.rs` | **已实现** | 读取完整日志，使用 `oxc_sourcemap` 9（BSD-3-Clause）解析 ArkTS 行列和符号。Native 帧通过用户安装的 LLVM 外部工具反解。 |
 
 ---

@@ -12,6 +12,7 @@ pub mod hilog;
 pub mod inspector;
 mod launch;
 mod management;
+mod quality;
 mod screen;
 pub mod terminal;
 
@@ -244,6 +245,49 @@ impl DeviceService for DeviceManager {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
     }
 
+    fn foreground_bundle(&self, id: &str) -> CoreResult<String> {
+        quality::foreground(&acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "aa", "dump", "-a"],
+        )?)
+    }
+    fn display_density(&self, id: &str) -> CoreResult<f64> {
+        quality::density(&acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &[
+                "shell",
+                "hidumper",
+                "-s",
+                "DisplayManagerService",
+                "-a",
+                "-a",
+            ],
+        )?)
+    }
+    fn render_tree(&self, id: &str) -> CoreResult<String> {
+        acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "hidumper", "-s", "RenderService", "-a", "RSTree"],
+        )
+    }
+    fn background_locks(&self, id: &str) -> CoreResult<String> {
+        acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "hidumper", "-s", "PowerManagerService", "-a", "-r"],
+        )
+    }
+    fn fault_names(&self, id: &str) -> CoreResult<Vec<String>> {
+        let raw = acquisition::command(
+            &self.current_toolchain(),
+            id,
+            &["shell", "ls", "-1t", inspector::FAULTLOGGER_DIR],
+        )?;
+        quality::faults(&raw)
+    }
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
     }

@@ -177,6 +177,7 @@ fn view_menu() -> Item {
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
+        RightPanelTab::AppAnalyzer,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -509,6 +510,7 @@ pub(crate) fn install() {
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
+                tools.insert(0, action("quality.title", crate::panels::quality::open));
                 tools.extend([
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),

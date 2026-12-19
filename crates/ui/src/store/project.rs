@@ -269,6 +269,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    crate::panels::quality::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let session = services
@@ -711,6 +712,7 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    crate::panels::quality::reset();
     super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
