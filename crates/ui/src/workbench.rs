@@ -61,7 +61,7 @@ actions! {
         "source.type", "mod+shift+b", "", document, || navigation::go(Navigate::Type);
         "source.super", "mod+u", "", document, || navigation::go(Navigate::Super);
         "source.calls", "ctrl+alt+h", "shift+alt+h", document, || navigation::go(Navigate::Calls);
-        "source.types", "ctrl+h", "", document, || navigation::go(Navigate::Types);
+        "source.types", "ctrl+alt+t", "", document, || navigation::go(Navigate::Types);
         "source.show_api", "alt+a", "", document, source::reference::open;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
@@ -193,6 +193,7 @@ impl Action {
                 // Option+A inserts a layout-specific character such as å
                 // before GPUI receives a shortcut. Preserve Option text input.
                 "source.show_api" => "ctrl+alt+a",
+                "source.types" => "ctrl+h",
                 "toolbar.run" => "ctrl+r",
                 "toolbar.debug" => "ctrl+d",
                 "tabs.project" => "mod+1",
@@ -239,6 +240,7 @@ impl Action {
                 "workbench.commands" => keys.push("mod+shift+a"),
                 "modals.rename_symbol_title" => keys.push("f2"),
                 "lookup.find" if apple => keys.push("ctrl+f"),
+                "lookup.replace" if !apple => keys.push("ctrl+h"),
                 "source.show_api" if apple => keys.push("alt+a"),
                 "lookup.files" => keys.push("ctrl+shift+h"),
                 _ => {}
@@ -389,6 +391,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hierarchy_and_replace_follow_platform_and_preset() {
+        let action = |id| ACTIONS.iter().find(|a| a.id == id).unwrap();
+        let replace = action("lookup.replace");
+        let types = action("source.types");
+        let mut prefs = KeymapSettings {
+            preset: KeymapPreset::DevEco,
+            ..Default::default()
+        };
+        assert_eq!(types.keys(&prefs, true), ["ctrl+h"]);
+        assert_eq!(replace.keys(&prefs, true), ["mod+r"]);
+        assert_eq!(types.keys(&prefs, false), ["ctrl+alt+t"]);
+        assert_eq!(replace.keys(&prefs, false), ["mod+r", "ctrl+h"]);
+        prefs.preset = KeymapPreset::VsCode;
+        for apple in [false, true] {
+            assert_eq!(replace.keys(&prefs, apple), ["ctrl+h"]);
+            assert!(types.keys(&prefs, apple).is_empty());
         }
     }
 

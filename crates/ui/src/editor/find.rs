@@ -314,7 +314,11 @@ mod tests {
         app.press("id:find.prev")?;
         app.wait_for("3 / 3")?;
         app.press("id:find.close")?;
-        app.press_key("ctrl+h")?;
+        app.press_key(if nsh_core::element::apple_keys() {
+            "mod+r"
+        } else {
+            "ctrl+h"
+        })?;
         app.type_text("id:find.value", "cat")?;
         app.press("id:find.one")?;
         app.wait_for("Buffer fox fox cat")?;
