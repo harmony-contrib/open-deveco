@@ -74,15 +74,11 @@ fn Harness() -> impl IntoElement {
 
 fn close_focused_pane(app: &mut Headless) -> Result<(), String> {
     app.press_key("ctrl+w")?;
-    let sent_to_pty = TRACE
-        .lock()
-        .unwrap()
-        .input
-        .iter()
-        .any(|(_, bytes)| bytes == b"\x17");
+    let trace = TRACE.lock().unwrap();
     assert!(
-        !sent_to_pty,
-        "Ctrl+W reached the PTY instead of closing the focused pane"
+        !trace.input.iter().any(|(_, bytes)| bytes == b"\x17"),
+        "Ctrl+W reached a PTY after closing {:?}",
+        trace.closed
     );
     Ok(())
 }
@@ -201,14 +197,15 @@ fn ghostty_responds_to_vt_queries_and_keeps_sessions_across_dock_switches() -> R
     })?;
     close_focused_pane(&mut app)?;
     app.wait_for_gone("id:terminal-surface-5", Duration::from_secs(1))?;
-    app.press_key("enter")?;
+    // Other control keys must still go to the terminal after the focus transfer.
+    app.press_key("ctrl+l")?;
     assert!(
         TRACE
             .lock()
             .unwrap()
             .input
             .iter()
-            .any(|(id, data)| *id == 5 && data == b"\r")
+            .any(|(id, data)| *id == 5 && data == b"\x0c")
     );
     close_focused_pane(&mut app)?;
     app.wait_for_gone("id:terminal-surface-4", Duration::from_secs(1))?;
