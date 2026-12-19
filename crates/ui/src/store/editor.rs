@@ -860,6 +860,19 @@ pub fn update_split_content(next: SharedString) {
 }
 
 pub fn save_active_file() {
+    if state().with_untracked(|s| {
+        s.preferences.format_on_save
+            && s.active_file_index
+                .and_then(|i| s.files.get(i))
+                .is_some_and(|f| f.dirty)
+    }) {
+        super::lsp::format_and_save();
+    } else {
+        write_active_file();
+    }
+}
+
+pub(super) fn write_active_file() {
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.active_file_index else {

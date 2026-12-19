@@ -188,7 +188,12 @@ pub fn fetch_sdk_packages() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     spawn_sdk_job(move || {
@@ -247,7 +252,12 @@ pub fn install_sdk_selected() {
         (!m.is_empty()).then_some(m)
     });
     let proxy = state().with(|s| {
-        let p = s.sdk_proxy_url.trim().to_owned();
+        let p = if s.sdk_proxy_url.trim().is_empty() {
+            s.preferences.http_proxy.trim()
+        } else {
+            s.sdk_proxy_url.trim()
+        }
+        .to_owned();
         (!p.is_empty()).then_some(p)
     });
     let (tx, rx) = mpsc::channel();

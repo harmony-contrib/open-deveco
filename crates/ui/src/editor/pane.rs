@@ -385,6 +385,22 @@ fn to_editor_decorations(
     decos
 }
 
+fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
+    store::inlay_hints(split).into_iter().map(|h| {
+        let pos = EditorPosition::new(h.position.line, h.position.column);
+        let mut d = EditorDecoration::default();
+        d.range = EditorRange::new(pos, pos);
+        d.label = Some(h.label.into());
+        d.label_class = Some("bg-muted text-muted-foreground rounded-sm px-1 text-xs".into());
+        d
+    })
+}
+
+pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
+    nsh_core::FontFeatureSettings::new(&[(*b"liga", on as u32), (*b"calt", on as u32)])
+        .expect("valid OpenType features")
+}
+
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let focused = super::find::source_focus();
@@ -441,8 +457,28 @@ fn primary_editor_view() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(super::find::bar(EditorTarget::Primary))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| store::editor_pref(|p| Some(u32::from(p.tab_width))))
+                .hard_tabs(|| store::editor_pref(|p| Some(!p.spaces)))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Primary))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -464,6 +500,7 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
                     decorations.extend(store::git::decorations(false));
+                    decorations.extend(hint_labels(false));
                     decorations
                 })
                 .blocks(|| {
@@ -731,8 +768,28 @@ fn split_editor_view() -> impl IntoElement {
                 ),
         )
         .child(super::find::bar(EditorTarget::Split))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| store::editor_pref(|p| Some(u32::from(p.tab_width))))
+                .hard_tabs(|| store::editor_pref(|p| Some(!p.spaces)))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Split))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -742,6 +799,7 @@ fn split_editor_view() -> impl IntoElement {
                     let mut decorations = coverage.get();
                     decorations.extend(hypium.get());
                     decorations.extend(store::git::decorations(true));
+                    decorations.extend(hint_labels(true));
                     decorations.extend(syntax.get());
                     decorations
                 })

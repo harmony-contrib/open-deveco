@@ -918,6 +918,58 @@ pub(crate) fn files_written(paths: &[PathBuf]) {
     refresh_workspace_tree();
 }
 
+fn structure_file(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("app.json5" | "build-profile.json5" | "oh-package.json5")
+    ) || path.ends_with("src/main/module.json5")
+        || path.ends_with("src/main/config.json")
+}
+pub(crate) fn dirty_structure_files() -> bool {
+    state().with_untracked(|s| {
+        s.files.iter().any(|f| {
+            f.dirty && f.full_path.starts_with(&s.project.root) && structure_file(&f.full_path)
+        })
+    })
+}
+
+pub(crate) fn refresh_structure(project: ProjectInfo) {
+    let services = app_services();
+    state().update(|s| {
+        if project.root != s.project.root {
+            return;
+        }
+        if s.profiles == configurations::defaults(&s.project) {
+            s.profiles = configurations::defaults(&project);
+        }
+        s.project = project;
+        for f in &mut s.files {
+            if f.dirty
+                || f.content.is_none()
+                || !f.full_path.starts_with(&s.project.root)
+                || !structure_file(&f.full_path)
+            {
+                continue;
+            }
+            match services.project.read_project_file(&f.full_path) {
+                Ok(content) => {
+                    if let Err(err) =
+                        services
+                            .lsp
+                            .change_document(&f.full_path, f.language, &content)
+                    {
+                        log::warn!("Project Structure refresh: {err}");
+                    }
+                    f.content = Some(content.into());
+                }
+                Err(err) => log::warn!("Project Structure reload: {err}"),
+            }
+        }
+        refresh_active_lsp_analysis(&services, s);
+    });
+    refresh_ohpm_modules();
+}
+
 pub fn refresh_workspace_tree() {
     refresh_workspace_tree_inner("[project] Workspace tree refreshed");
 }
@@ -1239,6 +1291,13 @@ mod tests {
     use nsh_engine::{EngineConfig, Size};
     use nsh_testing::Headless;
     use std::time::Duration;
+
+    #[test]
+    fn structure_file_includes_stage_and_fa_module_descriptors() {
+        assert!(structure_file(Path::new("studio/src/main/module.json5")));
+        assert!(structure_file(Path::new("legacy/src/main/config.json")));
+        assert!(!structure_file(Path::new("studio/resources/config.json")));
+    }
 
     #[component]
     fn OpenProject() -> impl IntoElement {

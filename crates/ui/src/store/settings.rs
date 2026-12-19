@@ -55,6 +55,13 @@ pub enum SettingsPage {
     Toolchains,
     Sdk,
     Logging,
+    Editor,
+    Font,
+    Languages,
+    Git,
+    Terminal,
+    Network,
+    Build,
 }
 
 pub fn settings_page() -> SettingsPage {
@@ -62,9 +69,14 @@ pub fn settings_page() -> SettingsPage {
 }
 
 pub fn select_settings_page(page: SettingsPage) {
+    if !show_settings_modal() {
+        pending().set(Pending::default());
+    }
     state().update(|s| {
         if !s.show_settings_modal {
             s.toolchain_draft = s.toolchain.clone();
+            s.pref_draft = s.preferences.clone();
+            s.preference_error = None;
         }
         s.settings_page = page;
         s.show_settings_modal = true;
@@ -87,13 +99,90 @@ pub fn open_sdk_settings() {
     super::sdk::open_sdk_manager();
 }
 
+#[derive(Default, Clone)]
+struct Pending {
+    theme: Option<Option<String>>,
+    language: Option<LanguageOption>,
+    log: Option<LogRecordLevel>,
+    keys: Option<open_deveco_core::KeymapSettings>,
+}
+fn pending() -> Signal<Pending> {
+    global::<Pending>()
+}
+
+pub(crate) fn draft_theme() -> Option<String> {
+    pending()
+        .with(|p| p.theme.clone())
+        .unwrap_or_else(|| crate::plugins::catalog().active_theme.clone())
+}
+pub(crate) fn choose_theme(value: Option<String>) {
+    let current = crate::plugins::catalog().active_theme.clone();
+    pending().update(|p| p.theme = (value != current).then_some(value));
+}
+pub(crate) fn draft_language() -> LanguageOption {
+    pending().with(|p| p.language).unwrap_or_else(ui_language)
+}
+pub(crate) fn draft_log() -> LogRecordLevel {
+    pending().with(|p| p.log).unwrap_or_else(log_level)
+}
+pub(crate) fn choose_language(value: LanguageOption) {
+    if show_settings_modal() {
+        pending().update(|p| p.language = (value != ui_language()).then_some(value));
+    } else {
+        set_ui_language(value);
+    }
+}
+pub(crate) fn choose_log(value: LogRecordLevel) {
+    if show_settings_modal() {
+        pending().update(|p| p.log = (value != log_level()).then_some(value));
+    } else {
+        set_log_level(value);
+    }
+}
+pub(crate) fn draft_keymap() -> open_deveco_core::KeymapSettings {
+    pending()
+        .with(|p| p.keys.clone())
+        .unwrap_or_else(crate::workbench::settings)
+}
+pub(crate) fn choose_keymap(value: open_deveco_core::KeymapSettings) {
+    pending().update(|p| p.keys = (value != crate::workbench::settings()).then_some(value));
+}
+
+pub(crate) fn preferences() -> IdePreferences {
+    state().with(|s| s.preferences.clone())
+}
+pub(crate) fn editor_pref<T>(get: impl FnOnce(&IdePreferences) -> T) -> T {
+    state().with(|s| get(&s.preferences))
+}
+pub(crate) fn draft_pref<T>(get: impl FnOnce(&IdePreferences) -> T) -> T {
+    state().with(|s| get(&s.pref_draft))
+}
+pub(crate) fn edit_pref(f: impl FnOnce(&mut IdePreferences)) {
+    state().update(|s| {
+        f(&mut s.pref_draft);
+        s.preference_error = None;
+    })
+}
+pub(crate) fn preference_error() -> Option<SharedString> {
+    state().with(|s| s.preference_error.clone())
+}
+pub(crate) fn settings_changed() -> bool {
+    pending()
+        .with(|p| p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some())
+        || state().with(|s| s.pref_draft != s.preferences || s.toolchain_draft != s.toolchain)
+}
+
 pub fn toolchain_changed() -> bool {
     state().with(|s| s.toolchain_draft != s.toolchain)
 }
 
 pub fn close_settings_modal() {
+    pending().set(Pending::default());
     state().update(|s| {
         s.show_settings_modal = false;
+        s.preference_error = None;
+        s.pref_draft = s.preferences.clone();
+        s.toolchain_draft = s.toolchain.clone();
     });
 }
 
@@ -138,6 +227,36 @@ pub fn set_draft_arkdown_path(v: String) {
     state().update(|s| s.toolchain_draft.arkdown_path = (!v.trim().is_empty()).then_some(v));
 }
 
+pub fn draft_cargo_home() -> String {
+    state().with(|s| s.toolchain_draft.cargo_home.clone().unwrap_or_default())
+}
+pub fn set_draft_cargo_home(v: String) {
+    state().update(|s| s.toolchain_draft.cargo_home = (!v.trim().is_empty()).then_some(v));
+}
+pub fn draft_cangjie_home() -> String {
+    state().with(|s| s.toolchain_draft.cangjie_home.clone().unwrap_or_default())
+}
+pub fn set_draft_cangjie_home(v: String) {
+    state().update(|s| s.toolchain_draft.cangjie_home = (!v.trim().is_empty()).then_some(v));
+}
+pub fn draft_cmake() -> String {
+    state().with(|s| s.toolchain_draft.cmake.clone().unwrap_or_default())
+}
+pub fn set_draft_cmake(v: String) {
+    state().update(|s| s.toolchain_draft.cmake = (!v.trim().is_empty()).then_some(v));
+}
+pub fn draft_clangd() -> String {
+    state().with(|s| s.toolchain_draft.clangd.clone().unwrap_or_default())
+}
+pub fn set_draft_clangd(v: String) {
+    state().update(|s| s.toolchain_draft.clangd = (!v.trim().is_empty()).then_some(v));
+}
+pub fn draft_ndk_path() -> String {
+    state().with(|s| s.toolchain_draft.ndk_path.clone().unwrap_or_default())
+}
+pub fn set_draft_ndk_path(v: String) {
+    state().update(|s| s.toolchain_draft.ndk_path = (!v.trim().is_empty()).then_some(v));
+}
 pub fn draft_ohpm_path() -> String {
     state().with(|s| s.toolchain_draft.ohpm_path.clone().unwrap_or_default())
 }
@@ -200,6 +319,10 @@ pub fn detect_toolchain_draft() {
     if let Ok(detected) = services.project.detect_toolchain_settings() {
         state().update(|s| {
             s.toolchain_draft = ToolchainSettings {
+                cargo_home: s.toolchain_draft.cargo_home.clone(),
+                cangjie_home: s.toolchain_draft.cangjie_home.clone(),
+                cmake: s.toolchain_draft.cmake.clone(),
+                clangd: s.toolchain_draft.clangd.clone(),
                 build_jobs: s.toolchain_draft.build_jobs,
                 disable_build_cache: s.toolchain_draft.disable_build_cache,
                 ..detected
@@ -220,23 +343,74 @@ pub(crate) fn apply_toolchain_draft() {
 fn persist_toolchain(close: bool) {
     let services = app_services();
     let draft = state().with(|s| s.toolchain_draft.clone());
-    match services.project.save_toolchain_settings(&draft) {
+    let prefs = draft_pref(Clone::clone);
+    let changes = pending().get_untracked();
+    let tools_changed = toolchain_changed();
+    let persist = || -> open_deveco_core::CoreResult<()> {
+        if prefs != preferences() {
+            services.project.save_preferences(&prefs)?;
+        }
+        if tools_changed {
+            services.project.save_toolchain_settings(&draft)?;
+        }
+        if let Some(keys) = &changes.keys {
+            services.project.save_keymap(keys)?;
+        }
+        if let Some(lang) = changes.language {
+            services.project.save_ui_locale(Some(lang.tag()))?;
+        }
+        if let Some(level) = changes.log {
+            services.project.save_log_level(level)?;
+        }
+        if let Some(theme) = &changes.theme {
+            services
+                .plugins
+                .set_theme(theme.as_deref())
+                .map_err(open_deveco_core::CoreError::InvalidInput)?;
+        }
+        Ok(())
+    };
+    match persist() {
         Ok(()) => {
+            if changes.theme.is_some() {
+                crate::plugins::refresh_catalog();
+            }
+            if let Some(keys) = changes.keys {
+                crate::workbench::apply_keymap(keys);
+            }
+            if let Some(lang) = changes.language {
+                i18n::apply_locale(lang);
+            }
+            if let Some(level) = changes.log {
+                services.log.set_level(level);
+            }
+            pending().set(Pending::default());
             services.device.configure_toolchain(&draft);
             let root = state().with(|s| s.project.root.clone());
             services.lsp.configure_workspace(&root, &draft);
-            native::prepare(false);
             state().update(|s| {
+                s.preferences = prefs;
+                s.preference_error = None;
+                if let Some(lang) = changes.language {
+                    s.ui_language = lang;
+                }
+                if let Some(level) = changes.log {
+                    s.log_level = level;
+                }
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
-            refresh_devices();
+            if tools_changed {
+                native::prepare(false);
+                refresh_devices();
+            }
         }
         Err(err) => {
             log::error!("Failed to save toolchain settings modal: {err}");
             state().update(|s| {
+                s.preference_error = Some(err.to_string().into());
                 s.status_message = StatusText::Custom(
                     format!("{}: {err}", nsh_core::t!("status.save_failed")).into(),
                 );

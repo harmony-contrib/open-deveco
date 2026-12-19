@@ -201,6 +201,22 @@ pub trait ProjectService: Send + Sync {
     fn save_watches(&self, _root: &Path, _expressions: &[String]) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("save watches"))
     }
+    fn load_preferences(&self) -> CoreResult<crate::IdePreferences> {
+        Ok(Default::default())
+    }
+    fn save_preferences(&self, _prefs: &crate::IdePreferences) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("IDE preferences"))
+    }
+    fn project_structure(&self, _root: &Path) -> CoreResult<crate::ProjectStructureSnapshot> {
+        Err(crate::CoreError::NotImplemented("project structure"))
+    }
+    fn save_project_structure(
+        &self,
+        _root: &Path,
+        _draft: &crate::ProjectStructureSnapshot,
+    ) -> CoreResult<crate::ProjectStructureSnapshot> {
+        Err(crate::CoreError::NotImplemented("project structure"))
+    }
     fn load_keymap(&self) -> CoreResult<crate::KeymapSettings> {
         Ok(crate::KeymapSettings::default())
     }
@@ -997,6 +1013,20 @@ pub trait TerminalService: Send + Sync {
         cols: u16,
         rows: u16,
     ) -> CoreResult<u64>;
+    /// Additional variables are scoped to the new PTY process.
+    fn open_session_with_env(
+        &self,
+        cwd: &Path,
+        shell: Option<&Path>,
+        cols: u16,
+        rows: u16,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> CoreResult<u64> {
+        if !env.is_empty() {
+            return Err(crate::CoreError::NotImplemented("terminal environment"));
+        }
+        self.open_session(cwd, shell, cols, rows)
+    }
     fn write_input(&self, session_id: u64, data: &[u8]) -> CoreResult<()>;
     fn resize_session(&self, session_id: u64, cols: u16, rows: u16) -> CoreResult<()>;
     /// Some(empty) means idle. None signals EOF only after all buffered bytes were read.

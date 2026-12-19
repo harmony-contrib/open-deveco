@@ -43,6 +43,8 @@ fn open_search(replace: bool) {
 /// 构建 DevEco Studio 工作区布局。
 pub fn workspace_shell() -> impl IntoElement {
     store::git::watch();
+    store::watch_inlay_hints(false);
+    store::watch_inlay_hints(true);
     crate::plugins::bind_shortcuts();
     let shift = global::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
@@ -1742,9 +1744,10 @@ mod tests {
         app.wait_for("从目录安装")?;
         assert_eq!(app.window_ids()?, windows);
         app.clear("id:settings-search")?;
+        app.press("外观与行为")?;
         app.press("日志")?;
         app.wait_for("日志文件记录等级")?;
-        app.press("关闭")?;
+        app.press("取消")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
     }
 
@@ -1762,7 +1765,7 @@ mod tests {
         app.wait_for("SDK 来源与安装目录")?;
         app.wait_for("SDK 根目录")?;
         app.wait_for("拉取在线清单")?;
-        app.press("关闭")?;
+        app.press("取消")?;
         app.wait_for_gone("id:settings-search", Duration::from_secs(1))
     }
 

@@ -16,6 +16,44 @@ pub(crate) mod vcs;
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
+// Git requests run synchronously within the project service. Scope the
+// executable and strategy to this call, including nested review commands.
+#[derive(Clone, Default)]
+pub(super) struct Options {
+    binary: String,
+    proxy: String,
+    pull: open_deveco_core::PullStrategy,
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitOptions")
+            .field("pull", &self.pull)
+            .finish_non_exhaustive()
+    }
+}
+impl From<&open_deveco_core::IdePreferences> for Options {
+    fn from(p: &open_deveco_core::IdePreferences) -> Self {
+        Self {
+            binary: p.git.clone(),
+            proxy: p.http_proxy.clone(),
+            pull: p.pull,
+        }
+    }
+}
+
+thread_local! {static OPTIONS:std::cell::RefCell<Options>=std::cell::RefCell::default();}
+pub(super) fn scoped<T>(options: Options, run: impl FnOnce() -> T) -> T {
+    struct Reset(Options);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPTIONS.set(std::mem::take(&mut self.0));
+        }
+    }
+    let _guard = Reset(OPTIONS.replace(options));
+    run()
+}
+
 struct GitOutput {
     exit_code: Option<i32>,
     stdout: String,
@@ -75,7 +113,18 @@ where
     if cfg!(target_env = "ohos") {
         return Err(CoreError::NotImplemented("git CLI"));
     }
-    let mut cmd = Command::new("git");
+    let mut cmd = OPTIONS.with_borrow(|options| {
+        let mut cmd = Command::new(if options.binary.is_empty() {
+            "git"
+        } else {
+            &options.binary
+        });
+        if !options.proxy.is_empty() {
+            cmd.env("https_proxy", &options.proxy)
+                .env("http_proxy", &options.proxy);
+        }
+        cmd
+    });
     if limit.is_some() {
         // Never let the IDE's own environment redirect a user-selected
         // index mutation to an unrelated worktree or inject pathspecs.

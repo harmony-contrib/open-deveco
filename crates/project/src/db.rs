@@ -185,6 +185,10 @@ impl ProjectDb {
                 "toolchain.hdc_path" => settings.hdc_path = clean,
                 "toolchain.node_path" => settings.node_path = clean,
                 "toolchain.java_home" => settings.java_home = clean,
+                "toolchain.cargo_home" => settings.cargo_home = clean,
+                "toolchain.cangjie_home" => settings.cangjie_home = clean,
+                "toolchain.cmake" => settings.cmake = clean,
+                "toolchain.clangd" => settings.clangd = clean,
                 "toolchain.ndk_path" => settings.ndk_path = clean,
                 "toolchain.previewer_path" => settings.previewer_path = clean,
                 _ => {}
@@ -207,6 +211,10 @@ impl ProjectDb {
             ("toolchain.hdc_path", &settings.hdc_path),
             ("toolchain.node_path", &settings.node_path),
             ("toolchain.java_home", &settings.java_home),
+            ("toolchain.cargo_home", &settings.cargo_home),
+            ("toolchain.cangjie_home", &settings.cangjie_home),
+            ("toolchain.cmake", &settings.cmake),
+            ("toolchain.clangd", &settings.clangd),
             ("toolchain.ndk_path", &settings.ndk_path),
             ("toolchain.previewer_path", &settings.previewer_path),
         ];
@@ -326,6 +334,24 @@ impl ProjectDb {
             .map_err(|e| CoreError::InvalidInput(e.to_string()))?;
         save_shared(root, profiles, previous.as_ref())?;
         self.save_setting(&key, Some(&data))
+    }
+
+    pub(crate) fn load_preferences(&self) -> CoreResult<open_deveco_core::IdePreferences> {
+        let Some(text) = self.load_setting("ide.preferences")? else {
+            return Ok(Default::default());
+        };
+        let prefs = serde_json::from_str(&text)
+            .map_err(|e| CoreError::InvalidInput(format!("Invalid IDE preferences: {e}")))?;
+        validate_preferences(&prefs)?;
+        Ok(prefs)
+    }
+    pub(crate) fn save_preferences(
+        &self,
+        prefs: &open_deveco_core::IdePreferences,
+    ) -> CoreResult<()> {
+        validate_preferences(prefs)?;
+        let json = serde_json::to_string(prefs).map_err(|e| CoreError::Internal(e.to_string()))?;
+        self.save_setting("ide.preferences", Some(&json))
     }
 
     pub(crate) fn load_keymap(&self) -> CoreResult<KeymapSettings> {
@@ -554,6 +580,34 @@ fn current_epoch_ms() -> i64 {
 
 fn profile_io(e: std::io::Error) -> CoreError {
     CoreError::Internal(format!(".run/open-deveco.json: {e}"))
+}
+
+fn validate_preferences(p: &open_deveco_core::IdePreferences) -> CoreResult<()> {
+    if !(6..=96).contains(&p.font_size)
+        || !(80..=300).contains(&p.line_height_percent)
+        || !(1..=16).contains(&p.tab_width)
+    {
+        return Err(CoreError::InvalidInput("Invalid editor dimensions".into()));
+    }
+    if p.terminal_env.iter().any(|(k, v)| {
+        k.is_empty()
+            || k.starts_with(|c: char| c.is_ascii_digit())
+            || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || v.contains(['\0', '\n', '\r'])
+    }) {
+        return Err(CoreError::InvalidInput(
+            "Invalid terminal environment".into(),
+        ));
+    }
+    if !p.git.is_empty() && p.git != "git" && !Path::new(&p.git).is_absolute() {
+        return Err(CoreError::InvalidInput(
+            "Expected an absolute Git executable path".into(),
+        ));
+    }
+    if !p.http_proxy.is_empty() && ureq::Proxy::new(&p.http_proxy).is_err() {
+        return Err(CoreError::InvalidInput("Invalid proxy URL".into()));
+    }
+    Ok(())
 }
 
 fn save_shared(
