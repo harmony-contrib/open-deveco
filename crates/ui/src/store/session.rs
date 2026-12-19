@@ -164,7 +164,6 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     .unwrap_or(LeftToolTab::Project);
     s.active_right_tab = [
         RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
         RightPanelTab::Database,
@@ -180,6 +179,13 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         .into_iter()
         .find(|t| t.i18n_key() == saved.bottom.tab)
         .unwrap_or(BottomTab::BuildOutput);
+    if saved.right.visible && saved.right.tab == BottomTab::Inspector.i18n_key() {
+        s.show_right_panel = false;
+        if !saved.bottom.visible {
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Inspector;
+        }
+    }
     let valid = |v: &f32| v.is_finite() && *v > 0.;
     s.sizes = Sizes {
         left: saved.left.size.filter(valid),

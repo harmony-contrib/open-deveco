@@ -441,6 +441,10 @@ pub fn select_left_stripe_tab(tab: LeftToolTab) {
 }
 
 pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    if tab == RightPanelTab::Inspector {
+        select_bottom_stripe_tab(BottomTab::Inspector);
+        return;
+    }
     let closing = show_right_panel() && active_right_tab() == tab;
     state().update(|s| {
         if closing {
@@ -468,6 +472,15 @@ pub fn select_file(index: usize) {
 
 pub(super) fn select(index: usize, record: bool) {
     if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
+        return;
+    }
+    if let Some(path) = state().with_untracked(|s| {
+        let file = &s.files.get(index)?.full_path;
+        file.extension()?
+            .eq_ignore_ascii_case("arkli")
+            .then(|| file.clone())
+    }) {
+        crate::panels::inspector::open_archive(path);
         return;
     }
     let services = app_services();

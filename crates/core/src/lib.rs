@@ -95,6 +95,8 @@ pub use model::{
     WorkspaceSymbol, hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
+pub use model::{InspectorEvent, InspectorOptions, InspectorSource, StateBindingEntry};
+#[cfg(feature = "ide")]
 pub use model::{
     ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
     ProjectTemplateMeta,

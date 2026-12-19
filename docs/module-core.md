@@ -122,7 +122,8 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
 - [检索和资源模型](../crates/core/src/model/search.rs) 中的 `WorkspaceSearchOptions` 描述查询条件，`WorkspaceReplaceRequest` 指定单项或全部替换，`WorkspaceReplacePreview` 按文件汇总待确认改动，`WorkspaceReplaceReport` 返回变更路径与替换次数。`ResourceCatalog`、`ResourceEdit` 和 `ResourceThumbnail` 分别描述目录与引用、按原值校验的写入和解码后的图像。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
-- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
+- `DeviceService::watch_ui_inspector` 在工作线程接收选项和快照回调。选项返回 `None` 时结束会话。静态抓取、实时检查与 `load_ui_snapshot`、`save_ui_snapshot` 共用同一快照模型。
+- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`InspectorOptions`、`InspectorSource`、`StateBindingEntry`、`InspectorEvent`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
 
 ---
 

@@ -1,11 +1,7 @@
-//! 右侧辅助栏：ArkUI Inspector 设备截屏画布、组件树与属性检查器面板。
-//!
-//! 遵守 `AGENTS.md` 模块边界约定：
-//! - 只通过 `app_services().device.capture_ui_inspector()` 异步抓取布局树与截屏快照；
-//! - 画布、叠加框、组件树折叠与盒模型检查全部消费 `UiInspectorSnapshot`；
-//! - 定位源码时通过 `ProjectService::search_workspace_text` 查询工程 `.ets` 文件后
-//!   调用 `store::open_diagnostic_location` 跳转，不在 UI 中直接访问文件系统。
-
+//! ArkUI Inspector dock. Live and offline sessions share the same tree, canvas and selection.
+mod depth;
+mod dock;
+mod session;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -13,7 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use nsh_base::{button, resizable_panel, theme, v_resizable};
+use nsh_base::{button, h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_core::{LineHeight, PointerEvents, PressEvent};
@@ -23,7 +19,7 @@ use open_deveco_core::{
 
 use crate::controls::{
     badge_pill, empty_state_card, icon_button, item_background, lucide_icon, primary_icon_button,
-    secondary_icon_button, section_header, text_field, version_badge,
+    secondary_icon_button, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -34,7 +30,6 @@ use super::error_banner;
 
 const MAX_OVERLAY_RECTS: usize = 160;
 
-type InspectorOutcome = Result<(String, UiInspectorSnapshot), String>;
 type SourceLookupOutcome = Result<Option<WorkspaceSearchMatch>, String>;
 
 #[derive(Clone)]
@@ -46,15 +41,27 @@ struct InspectorPanelState {
     error: Option<SharedString>,
     device: Option<String>,
     top_size: Points,
-    snapshot: Option<UiInspectorSnapshot>,
-    screenshot_uri: Option<SharedString>,
+    snapshot: Option<Arc<UiInspectorSnapshot>>,
+    screenshot_uri: Option<Arc<str>>,
     collapsed: HashSet<usize>,
     zoom: f32,
     fit: f32,
     viewport: (f32, f32),
     source_busy: bool,
     source_error: Option<SharedString>,
-    rx: Arc<Mutex<Option<Receiver<InspectorOutcome>>>>,
+    inbox: Option<Arc<Mutex<session::Inbox>>>,
+    process: Option<open_deveco_core::DeviceProcessInfo>,
+    offline: Option<String>,
+    textures: std::collections::BTreeMap<String, Arc<str>>,
+    live: bool,
+    record: bool,
+    three_d: bool,
+    rs: bool,
+    highlighted: HashSet<String>,
+    tab: dock::Tab,
+    yaw: f32,
+    pitch: f32,
+    gap: f32,
     source_rx: Arc<Mutex<Option<Receiver<SourceLookupOutcome>>>>,
 }
 
@@ -76,7 +83,19 @@ impl Default for InspectorPanelState {
             viewport: (0.0, 0.0),
             source_busy: false,
             source_error: None,
-            rx: Arc::new(Mutex::new(None)),
+            inbox: None,
+            process: None,
+            offline: None,
+            textures: Default::default(),
+            live: false,
+            record: false,
+            three_d: false,
+            rs: false,
+            highlighted: Default::default(),
+            tab: dock::Tab::Attributes,
+            yaw: 0.62,
+            pitch: 0.42,
+            gap: 0.07,
             source_rx: Arc::new(Mutex::new(None)),
         }
     }
@@ -100,8 +119,8 @@ fn inspector_selected_idx() -> Option<usize> {
 
 fn set_inspector_selected_idx(idx: usize) {
     inspector_state().update(|s| {
-        s.selected_idx = Some(idx);
-        s.source_error = None;
+        s.highlighted.clear();
+        select_node(s, idx);
     });
 }
 
@@ -113,12 +132,19 @@ fn inspector_error() -> Option<SharedString> {
     inspector_state().with(|s| s.error.clone())
 }
 
-fn inspector_total_count() -> usize {
-    inspector_state().with(|s| s.nodes.len())
+fn select_node(s: &mut InspectorPanelState, idx: usize) {
+    s.selected_idx = Some(idx);
+    s.source_error = None;
+    let mut ancestor = parent_index(&s.nodes, idx);
+    while let Some(i) = ancestor {
+        s.collapsed.remove(&i);
+        ancestor = parent_index(&s.nodes, i);
+    }
 }
 
-fn inspector_device_label() -> Option<String> {
-    inspector_state().with(|s| s.device.clone())
+fn bound(s: &InspectorPanelState, node: &UiInspectorNode) -> bool {
+    s.highlighted
+        .contains(node.component_id.as_ref().unwrap_or(&node.id))
 }
 
 fn inspector_top_size() -> Points {
@@ -132,14 +158,14 @@ fn set_inspector_top_size(size: Points) {
 fn inspector_effective_scale() -> f32 {
     inspector_state().with(|s| {
         let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
-        scale.clamp(0.02, 4.0)
+        scale.clamp(0.001, 4.0)
     })
 }
 
 fn set_inspector_zoom(zoom: f32) {
     inspector_state().update(|s| {
         let next = if zoom <= 0.0 { s.fit } else { zoom };
-        s.zoom = next.clamp(0.05, 4.0);
+        s.zoom = next.clamp(0.001, 4.0);
     });
 }
 
@@ -160,24 +186,6 @@ fn toggle_inspector_collapsed(idx: usize) {
     });
 }
 
-fn children_of(nodes: &[UiInspectorNode], idx: usize) -> Vec<usize> {
-    let Some(node) = nodes.get(idx) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut i = idx + 1;
-    while let Some(child) = nodes.get(i) {
-        if child.depth <= node.depth {
-            break;
-        }
-        if child.depth == node.depth + 1 {
-            out.push(i);
-        }
-        i += 1;
-    }
-    out
-}
-
 fn parent_index(nodes: &[UiInspectorNode], idx: usize) -> Option<usize> {
     let target_depth = nodes.get(idx)?.depth;
     if target_depth == 0 {
@@ -192,21 +200,6 @@ fn parent_index(nodes: &[UiInspectorNode], idx: usize) -> Option<usize> {
     None
 }
 
-fn hidden_by_collapsed_parent(
-    nodes: &[UiInspectorNode],
-    idx: usize,
-    collapsed: &HashSet<usize>,
-) -> bool {
-    let mut current = parent_index(nodes, idx);
-    while let Some(parent) = current {
-        if collapsed.contains(&parent) {
-            return true;
-        }
-        current = parent_index(nodes, parent);
-    }
-    false
-}
-
 fn filtered_inspector_nodes() -> Vec<(usize, UiInspectorNode)> {
     inspector_state().with(|s| filter_inspector_nodes(&s.nodes, &s.filter, &s.collapsed))
 }
@@ -217,13 +210,18 @@ fn filter_inspector_nodes(
     collapsed: &HashSet<usize>,
 ) -> Vec<(usize, UiInspectorNode)> {
     let query = raw_filter.trim().to_ascii_lowercase();
-    let filtering = !query.is_empty();
+    let mut hidden_below = None;
     nodes
         .iter()
         .enumerate()
         .filter(|(idx, node)| {
-            if !filtering && hidden_by_collapsed_parent(nodes, *idx, collapsed) {
-                return false;
+            // Pre-order makes a folded subtree a single contiguous range.
+            if query.is_empty() {
+                if hidden_below.is_some_and(|depth| node.depth > depth) {
+                    return false;
+                }
+                hidden_below = collapsed.contains(idx).then_some(node.depth);
+                return true;
             }
             node.widget_type.to_ascii_lowercase().contains(&query)
                 || node.id.to_ascii_lowercase().contains(&query)
@@ -239,9 +237,9 @@ fn selected_inspector_node() -> Option<UiInspectorNode> {
 }
 
 fn compute_fit(avail_w: f32, avail_h: f32, sw: u32, sh: u32) -> f32 {
-    ((avail_w - 16.0).max(40.0) / sw.max(1) as f32)
-        .min((avail_h - 16.0).max(40.0) / sh.max(1) as f32)
-        .clamp(0.05, 1.0)
+    ((avail_w - 16.0).max(1.0) / sw.max(1) as f32)
+        .min((avail_h - 16.0).max(1.0) / sh.max(1) as f32)
+        .clamp(0.001, 1.0)
 }
 
 fn update_inspector_fit(avail_w: f32, avail_h: f32) {
@@ -258,113 +256,27 @@ fn update_inspector_fit(avail_w: f32, avail_h: f32) {
     });
 }
 
-fn trigger_inspector_capture() {
-    if inspector_busy() {
-        return;
+// Treat paths in a device reply or archive as hints, never as arbitrary files to open.
+fn match_source(
+    file: &str,
+    files: Vec<(String, std::path::PathBuf)>,
+) -> Option<(String, std::path::PathBuf)> {
+    use std::path::{Component, Path};
+    let normalized = file.replace('\\', "/");
+    let file = Path::new(&normalized);
+    if file
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+        || !is_ets_source(&normalized)
+    {
+        return None;
     }
-    let services = app_services();
-    let toolchain = store::current_toolchain();
-    let device_id = store::selected_device_id()
-        .or_else(|| {
-            store::devices()
-                .into_iter()
-                .find(|d| d.state == DeviceState::Online)
-                .map(|d| d.id)
-        })
-        .unwrap_or_default();
-
-    inspector_state().update(|s| {
-        s.busy = true;
-        s.error = None;
-        s.source_error = None;
+    let mut matches = files.into_iter().filter(|(relative, _)| {
+        let relative = relative.replace('\\', "/");
+        !relative.is_empty() && (file.ends_with(&relative) || Path::new(&relative).ends_with(file))
     });
-
-    let (tx, rx) = mpsc::channel();
-    let rx_slot = inspector_state().with_untracked(|s| s.rx.clone());
-    *rx_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
-
-    std::thread::spawn(move || {
-        services.device.configure_toolchain(&toolchain);
-        let res = services
-            .device
-            .capture_ui_inspector(&device_id)
-            .map(|snap| (device_id, snap))
-            .map_err(|e| e.to_string());
-        let _ = tx.send(res);
-    });
-}
-
-fn poll_inspector_channel() {
-    let rx_slot = inspector_state().with_untracked(|s| s.rx.clone());
-    let outcome = {
-        let mut guard = rx_slot.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(rx) = guard.as_ref() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(res) => {
-                *guard = None;
-                Some(res)
-            }
-            Err(TryRecvError::Disconnected) => {
-                *guard = None;
-                inspector_state().update(|s| s.busy = false);
-                return;
-            }
-            Err(TryRecvError::Empty) => return,
-        }
-    };
-
-    if let Some(res) = outcome {
-        match res {
-            Ok((dev, snapshot)) => {
-                let count = snapshot.nodes.len();
-                let has_shot = snapshot.screenshot_png.is_some();
-                let screenshot_uri = snapshot
-                    .screenshot_png
-                    .as_deref()
-                    .map(|png| SharedString::from(screenshot_data_uri(png)));
-                let previous = inspector_state()
-                    .with_untracked(|s| (s.zoom, s.fit, s.viewport, s.snapshot.is_some()));
-                let (sw, sh) = snapshot_screen_size(&snapshot);
-                let fit = if previous.2.0 > 0.0 && previous.2.1 > 0.0 {
-                    compute_fit(previous.2.0, previous.2.1, sw, sh)
-                } else if previous.3 && previous.1 > 0.0 {
-                    previous.1
-                } else {
-                    1.0
-                };
-                inspector_state().update(|s| {
-                    s.busy = false;
-                    s.error = None;
-                    s.selected_idx = (!snapshot.nodes.is_empty()).then_some(0);
-                    s.device = if dev.is_empty() {
-                        None
-                    } else {
-                        Some(dev.clone())
-                    };
-                    s.nodes = snapshot.nodes.clone();
-                    s.snapshot = Some(snapshot);
-                    s.screenshot_uri = screenshot_uri;
-                    s.collapsed.clear();
-                    // Keep a manual zoom; fit mode recomputes for the new screen size.
-                    s.zoom = previous.0;
-                    s.fit = fit;
-                });
-                let msg = format!("[inspector] Captured {count} UI node(s)");
-                store::push_workspace_log(msg.clone());
-                store::set_status_custom(msg);
-                log::info!("[inspector] Captured {count} node(s), screenshot={has_shot}");
-            }
-            Err(err) => {
-                inspector_state().update(|s| {
-                    s.busy = false;
-                    s.error = Some(err.clone().into());
-                });
-                store::push_workspace_log(format!("[inspector] Dump layout failed: {err}"));
-            }
-        }
-    }
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 fn locate_selected_source() {
@@ -375,6 +287,24 @@ fn locate_selected_source() {
         return;
     };
     let root = store::current_project_root();
+    if let Some(source) = &node.debug_line {
+        if let Some((relative, path)) = match_source(&source.file, store::search_files()) {
+            let label = format!(
+                "{} {}:{}:{}",
+                tr("panels.inspector_source_found")(),
+                relative,
+                source.line,
+                source.column
+            );
+            store::open_diagnostic_location(path, source.line, source.column);
+            store::set_status_custom(label);
+            inspector_state().update(|s| s.source_error = None);
+        } else {
+            inspector_state()
+                .update(|s| s.source_error = Some(tr("panels.inspector_source_missing")()));
+        }
+        return;
+    }
     let queries = source_lookup_queries(&node);
     if queries.is_empty() {
         inspector_state().update(|s| {
@@ -528,142 +458,109 @@ fn hit_test_canvas(x: i32, y: i32) -> Option<usize> {
     inspector_state().with(|s| open_deveco_core::hit_test_ui_nodes(&s.nodes, x, y))
 }
 
-/// 渲染右侧辅助栏「Inspector」面板（截屏画布 + 可折叠组件树 + 盒模型检查器）。
+fn reveal() {
+    if !store::show_bottom_panel() || store::active_bottom_tab() != store::BottomTab::Inspector {
+        store::select_bottom_stripe_tab(store::BottomTab::Inspector);
+    }
+}
+
+pub(crate) fn open_archive(path: std::path::PathBuf) {
+    reveal();
+    session::load(path);
+}
+
+pub(crate) fn show_bindings() {
+    reveal();
+    inspector_state().update(|s| s.tab = dock::Tab::Binding);
+}
+
 pub fn inspector_body() -> impl IntoElement {
-    poll_inspector_channel();
-    poll_source_lookup();
+    cleanup(|| untracked(session::stop));
     let _poll = set_interval(Duration::from_millis(80), || {
-        poll_inspector_channel();
+        session::poll();
         poll_source_lookup();
     });
-
+    let compact = signal(false);
     view()
         .w_full()
-        .min_w(px(0.0))
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
         .flex_col()
-        .gap_2()
-        .child(section_header(
-            tr("panels.inspector_title"),
-            Some(
-                badge_pill(
-                    move || {
-                        let filtered = filtered_inspector_nodes().len();
-                        let total = inspector_total_count();
-                        if filtered == total {
-                            SharedString::from(format!("{total}"))
-                        } else {
-                            SharedString::from(format!("{filtered}/{total}"))
-                        }
-                    },
-                    move || theme().ring,
-                )
-                .into_element(),
-            ),
-        ))
+        .overflow_hidden()
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let next = bounds.size.width.0 < 760.;
+            if compact.get_untracked() != next {
+                compact.set(next);
+            }
+        })
         .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(primary_icon_button(
-                            || {
-                                if inspector_busy() {
-                                    Lucide::LoaderCircle
-                                } else {
-                                    Lucide::ScanEye
-                                }
-                            },
-                            tr("panels.inspector_capture"),
-                            trigger_inspector_capture,
-                        ))
-                        .child(when(
-                            move || inspector_device_label().is_some(),
-                            || {
-                                version_badge(move || {
-                                    SharedString::from(inspector_device_label().unwrap_or_default())
-                                })
-                            },
-                        )),
-                )
-                .child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(lucide_icon(Lucide::Funnel, 13.0, move || {
-                            color(theme().muted_foreground)
-                        }))
-                        .child(
-                            text_field()
-                                .flex_1()
-                                .value(inspector_filter)
-                                .on_change(move |val: &str| set_inspector_filter(val.to_owned()))
-                                .placeholder(tr_string("panels.inspector_filter_placeholder")),
-                        ),
-                ),
+            super::tool_header()
+                .child(super::panel_title(store::BottomTab::Inspector))
+                .child(view().flex_1())
+                .child(icon_button(
+                    Lucide::Maximize,
+                    tr("inspector.maximize"),
+                    || false,
+                    store::toggle_bottom_maximize,
+                ))
+                .child(super::hide_tool()),
         )
         .child(when(
-            move || inspector_error().is_some(),
-            || error_banner(move || inspector_error().unwrap_or_default()),
+            || inspector_error().is_some(),
+            || error_banner(|| inspector_error().unwrap_or_default()),
         ))
-        .child(inspector_canvas())
         .child(
-            view()
-                .w_full()
-                .min_w(px(0.0))
-                .h(move || px((window().height.0 - 420.0).max(260.0)))
-                .flex_col()
-                .rounded(move || theme().radius)
-                .border_1()
-                .border_color(move || theme().border)
-                .bg(move || theme().background)
-                .overflow_hidden()
-                .child(
+            when(
+                move || compact.get(),
+                || {
                     v_resizable()
                         .flex_1()
+                        .min_h(px(0.))
                         .w_full()
-                        .h_full()
-                        .min_w(px(0.0))
-                        .min_h(px(0.0))
-                        .handle_style(|s| {
-                            s.h(px(3.0))
-                                .bg(move || theme().border)
-                                .group_hover(|g| g.bg(move || theme().ring))
-                                .group_active(|g| g.bg(move || theme().primary))
-                        })
-                        .handle_thumb_style(|s| {
-                            s.w(px(3.0))
-                                .h(px(26.0))
-                                .rounded_full()
-                                .bg(move || theme().muted_foreground)
-                        })
                         .on_resize(|sizes: &Vec<Points>| {
-                            if let Some(&top_h) = sizes.first() {
-                                set_inspector_top_size(top_h);
+                            if let Some(&tree) = sizes.get(1) {
+                                set_inspector_top_size(tree)
                             }
                         })
                         .child(
                             resizable_panel()
-                                .size(move || Some(inspector_top_size()))
-                                .size_range(px(96.0)..px(480.0))
-                                .child(inspector_tree_pane()),
+                                .size(Some(px(260.)))
+                                .size_range(px(90.)..px(600.))
+                                .child(dock::center(true)),
                         )
                         .child(
                             resizable_panel()
-                                .size_range(px(96.0)..px(480.0))
-                                .child(inspector_props_pane()),
-                        ),
-                ),
+                                .size(|| Some(inspector_top_size()))
+                                .size_range(px(60.)..px(480.))
+                                .child(inspector_tree_pane()),
+                        )
+                        .child(resizable_panel().child(dock::details()))
+                },
+            )
+            .otherwise(|| {
+                h_resizable()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(240.)))
+                            .size_range(px(165.)..px(560.))
+                            .child(inspector_tree_pane()),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(236.)..px(8192.))
+                            .child(dock::center(false)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size(Some(px(340.)))
+                            .size_range(px(270.)..px(760.))
+                            .child(dock::details()),
+                    )
+            }),
         )
 }
 
@@ -718,11 +615,9 @@ fn inspector_canvas() -> impl IntoElement {
     view()
         .w_full()
         .min_w(px(0.0))
-        .h(px(220.0))
+        .flex_1()
+        .min_h(px(0.))
         .flex_col()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
         .bg(move || theme().card)
         .overflow_hidden()
         .child(
@@ -788,7 +683,7 @@ fn inspector_canvas() -> impl IntoElement {
                     scroll().flex_1().w_full().min_h(px(0.0)).child(
                         view()
                             .w_full()
-                            .min_h(px(200.0))
+                            .min_h(|| inspector_state().with(|s| px(s.viewport.1)))
                             .flex_col()
                             .items_center()
                             .justify_center()
@@ -798,7 +693,7 @@ fn inspector_canvas() -> impl IntoElement {
                                     let snap = s.snapshot.as_ref()?;
                                     let (screen_w, screen_h) = snapshot_screen_size(snap);
                                     let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
-                                    let scale = scale.clamp(0.02, 4.0);
+                                    let scale = scale.clamp(0.001, 4.0);
                                     let mut boxes = Vec::new();
                                     if let Some(rect) = s
                                         .selected_idx
@@ -808,16 +703,15 @@ fn inspector_canvas() -> impl IntoElement {
                                         boxes.push((rect, true));
                                     }
                                     for (idx, node) in s.nodes.iter().enumerate() {
-                                        if boxes.len() >= MAX_OVERLAY_RECTS {
-                                            break;
-                                        }
                                         if Some(idx) == s.selected_idx {
                                             continue;
                                         }
+                                        let highlighted = bound(s, node);
                                         if node.visible
+                                            && (highlighted || boxes.len() < MAX_OVERLAY_RECTS)
                                             && let Some(rect) = node.rect
                                         {
-                                            boxes.push((rect, false));
+                                            boxes.push((rect, highlighted));
                                         }
                                     }
                                     Some((
@@ -865,7 +759,7 @@ fn inspector_canvas() -> impl IntoElement {
 
                                 if let Some(uri) = screenshot_uri {
                                     canvas = canvas.child(
-                                        image(ImageSrc::from(uri))
+                                        image(ImageSrc::from(SharedString::from(uri)))
                                             .absolute()
                                             .inset_0()
                                             .w_full()
@@ -897,42 +791,38 @@ fn inspector_canvas() -> impl IntoElement {
                                     ));
                                 }
 
+                                let drawn =
+                                    signal((screen_w as f32 * scale, screen_h as f32 * scale));
                                 canvas = canvas.child(
                                     view()
                                         .test_id("inspector-canvas")
+                                        .on_layout(move |bounds: &Bounds<Points>| {
+                                            drawn.set((bounds.size.width.0, bounds.size.height.0))
+                                        })
                                         .absolute()
                                         .inset_0()
                                         .on_press(move |e: &PressEvent| {
-                                            let (sw, sh) = inspector_state().with(|s| {
-                                                s.snapshot
-                                                    .as_ref()
-                                                    .map(snapshot_screen_size)
-                                                    .unwrap_or((1, 1))
-                                            });
-                                            let scale = inspector_effective_scale().max(0.01);
-                                            let x =
-                                                (e.position.x.0 / scale).floor().max(0.0) as i32;
-                                            let y =
-                                                (e.position.y.0 / scale).floor().max(0.0) as i32;
-                                            if x >= sw as i32 || y >= sh as i32 {
+                                            // NSH rounds the final layout to physical pixels.
+                                            // Invert those actual bounds, not the requested fit.
+                                            let (width, height) = drawn.get_untracked();
+                                            let (x, y) = (e.position.x.0, e.position.y.0);
+                                            if !(0.0..width).contains(&x)
+                                                || !(0.0..height).contains(&y)
+                                            {
                                                 return;
                                             }
+                                            let x = (x / width * screen_w as f32)
+                                                .round()
+                                                .min(screen_w as f32 - 1.)
+                                                as i32;
+                                            let y = (y / height * screen_h as f32)
+                                                .round()
+                                                .min(screen_h as f32 - 1.)
+                                                as i32;
                                             let Some(idx) = hit_test_canvas(x, y) else {
                                                 return;
                                             };
-                                            inspector_state().update(|s| {
-                                                s.selected_idx = Some(idx);
-                                                s.source_error = None;
-                                                if let Some(depth) =
-                                                    s.nodes.get(idx).map(|node| node.depth)
-                                                {
-                                                    s.collapsed.retain(|collapsed_idx| {
-                                                        s.nodes
-                                                            .get(*collapsed_idx)
-                                                            .is_none_or(|node| node.depth >= depth)
-                                                    });
-                                                }
-                                            });
+                                            set_inspector_selected_idx(idx);
                                         }),
                                 );
 
@@ -965,29 +855,7 @@ fn inspector_tree_pane() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .overflow_hidden()
-        .child(
-            view()
-                .h(px(28.0))
-                .w_full()
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    text(tr("panels.inspector_tree_title"))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
-                )
-                .child(version_badge(move || {
-                    SharedString::from(format!("{}", filtered_inspector_nodes().len()))
-                })),
-        )
+        .child(dock::tree_header())
         .child(
             scroll()
                 .flex_1()
@@ -1002,7 +870,10 @@ fn inspector_tree_pane() -> impl IntoElement {
                         .flex_col()
                         .gap_0p5()
                         .child(when(
-                            move || filtered_inspector_nodes().is_empty(),
+                            || {
+                                inspector_state()
+                                    .with(|s| s.snapshot.is_some() && s.nodes.is_empty())
+                            },
                             || {
                                 empty_state_card(
                                     Lucide::Layers,
@@ -1015,14 +886,28 @@ fn inspector_tree_pane() -> impl IntoElement {
                             filtered_inspector_nodes,
                             |(orig_idx, n)| {
                                 format!(
-                                    "{orig_idx}:{}:{}:{}:{}:{}:{}",
-                                    n.depth, n.widget_type, n.id, n.text, n.bounds, n.clickable
+                                    "{orig_idx}:{}:{}:{}:{}:{}:{}:{:?}:{:?}",
+                                    n.depth,
+                                    n.widget_type,
+                                    n.id,
+                                    n.text,
+                                    n.bounds,
+                                    n.clickable,
+                                    n.memory_bytes,
+                                    n.pixel_map
                                 )
                             },
                             move |item, rank| {
                                 let (orig_idx, node) = item.get_untracked();
                                 let indent = px((node.depth.min(10) * 12) as f32 + 6.0);
-                                let selected = move || inspector_selected_idx() == Some(orig_idx);
+                                let selected = move || {
+                                    inspector_state().with(|s| {
+                                        s.selected_idx == Some(orig_idx)
+                                            || s.nodes
+                                                .get(orig_idx)
+                                                .is_some_and(|node| bound(s, node))
+                                    })
+                                };
                                 let type_label = if node.widget_type.is_empty() {
                                     "Node".to_owned()
                                 } else {
@@ -1038,12 +923,14 @@ fn inspector_tree_pane() -> impl IntoElement {
                                 let bounds = node.bounds.clone();
                                 let clickable = node.clickable;
                                 let has_children = inspector_state().with_untracked(|s| {
-                                    !children_of(&s.nodes, orig_idx).is_empty()
+                                    s.nodes
+                                        .get(orig_idx + 1)
+                                        .is_some_and(|next| next.depth > node.depth)
                                 });
                                 let anchor = element_ref();
                                 anchor.on_focus_in(move || set_inspector_selected_idx(orig_idx));
                                 effect(move || {
-                                    if selected() {
+                                    if inspector_selected_idx() == Some(orig_idx) {
                                         anchor.reveal(Default::default());
                                     }
                                 });
@@ -1150,6 +1037,14 @@ fn inspector_tree_pane() -> impl IntoElement {
                                                         }
                                                     }),
                                             )
+                                        })
+                                        .when(node.oversized_image(), |v| {
+                                            v.child(badge_pill(tr("inspector.oversized"), || {
+                                                crate::theme::WARNING
+                                            }))
+                                        })
+                                        .when_some(node.memory_bytes, |v, b| {
+                                            v.child(badge_pill(format!("{b} B"), || theme().ring))
                                         })
                                         .when(clickable, |v| {
                                             v.child(badge_pill("Click", || crate::theme::SUCCESS))
@@ -1337,6 +1232,32 @@ fn inspector_props_pane() -> impl IntoElement {
                                 }
                             }
 
+                            if let Some(source) = node.debug_line.as_ref() {
+                                col = col.child(inspector_kv_row(
+                                    "$debugLine".into(),
+                                    format!("{}:{}:{}", source.file, source.line, source.column),
+                                    true,
+                                ));
+                            }
+                            if let Some(bytes) = node.memory_bytes {
+                                col = col.child(inspector_kv_row(
+                                    tr_string("inspector.memory")(),
+                                    format!("{bytes} B"),
+                                    true,
+                                ));
+                            }
+                            if let Some((w, h)) = node.pixel_map {
+                                col = col.child(inspector_kv_row(
+                                    "PixelMap".into(),
+                                    format!("{w}×{h}"),
+                                    true,
+                                ));
+                                if node.oversized_image() {
+                                    col = col.child(badge_pill(tr("inspector.oversized"), || {
+                                        crate::theme::WARNING
+                                    }));
+                                }
+                            }
                             if !node.attributes.is_empty() {
                                 col = col.child(
                                     view().w_full().pt_1().pb_0p5().child(
@@ -1488,6 +1409,7 @@ mod tests {
                     ("padding-top".to_owned(), "16vp".to_owned()),
                     ("padding-left".to_owned(), "8vp".to_owned()),
                 ],
+                ..Default::default()
             },
             UiInspectorNode {
                 id: "title".to_owned(),
@@ -1502,6 +1424,7 @@ mod tests {
                     ("fontSize".to_owned(), "20fp".to_owned()),
                     ("padding-top".to_owned(), "4vp".to_owned()),
                 ],
+                ..Default::default()
             },
             UiInspectorNode {
                 id: "submit_btn".to_owned(),
@@ -1513,6 +1436,7 @@ mod tests {
                 visible: true,
                 depth: 1,
                 attributes: vec![("borderRadius".to_owned(), "12vp".to_owned())],
+                ..Default::default()
             },
         ];
         UiInspectorSnapshot {
@@ -1521,6 +1445,20 @@ mod tests {
             screen_width: 400,
             screen_height: 800,
             captured_at_ms: 123,
+            bindings: vec![open_deveco_core::StateBindingEntry {
+                owner_id: "root_col".into(),
+                decorator: "@State".into(),
+                name: "label".into(),
+                value: "Ready".into(),
+                component_ids: vec!["submit_btn".into(), "title".into()],
+            }],
+            rs_nodes: vec![UiInspectorNode {
+                widget_type: "RSCanvas".into(),
+                id: "rs-1".into(),
+                component_id: Some("submit_btn".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
         }
     }
 
@@ -1840,6 +1778,7 @@ mod tests {
                 visible: true,
                 depth: 0,
                 attributes: Vec::new(),
+                ..Default::default()
             },
             UiInspectorNode {
                 id: "submit_btn".to_owned(),
@@ -1851,6 +1790,7 @@ mod tests {
                 visible: true,
                 depth: 1,
                 attributes: Vec::new(),
+                ..Default::default()
             },
         ]
     }
@@ -1892,6 +1832,28 @@ mod tests {
                 ("Confirm".to_owned(), 10_000),
                 ("Button".to_owned(), 5_000)
             ]
+        );
+    }
+
+    #[test]
+    fn fit_keeps_tall_screens_inside_a_short_dock() {
+        for (w, h) in [(360, 640), (1440, 3200), (2160, 3840)] {
+            let scale = compute_fit(440., 130., w, h);
+            assert!(h as f32 * scale + 16. <= 130.001);
+            assert!(w as f32 * scale + 16. <= 440.001);
+        }
+    }
+
+    #[test]
+    fn source_hints_only_select_unambiguous_project_files() {
+        let first = ("entry/pages/Index.ets".into(), PathBuf::from("a"));
+        let second = ("other/pages/Index.ets".into(), PathBuf::from("b"));
+        let files = vec![first.clone(), second];
+        assert!(match_source("../entry/pages/Index.ets", files.clone()).is_none());
+        assert!(match_source("pages/Index.ets", files.clone()).is_none());
+        assert_eq!(
+            match_source("build/entry/pages/Index.ets", files),
+            Some(first)
         );
     }
 
@@ -1969,9 +1931,10 @@ mod tests {
             .ok_or("inspector canvas should be visible")?
             .bounds;
         let rect = UiRect::parse("[48,300][240,360]").unwrap();
-        let scale = canvas.size.width.0 / 400.0;
-        let at =
-            nsh_core::geometry::point(px(rect.left as f32 * scale), px(rect.top as f32 * scale));
+        let at = nsh_core::geometry::point(
+            px(rect.left as f32 * canvas.size.width.0 / 400.0),
+            px(rect.top as f32 * canvas.size.height.0 / 800.0),
+        );
         app.press_at("id:inspector-canvas", at)?;
         app.wait_for("\"Confirm\"")?;
         app.wait_for("borderRadius")?;
@@ -1980,6 +1943,16 @@ mod tests {
         // The workspace root is controlled through the project service detection.
         app.press("定位源码")?;
         app.wait_for("已定位到源码 entry/src/main/ets/pages/Index.ets:18:5")?;
+        app.press("id:inspector-rs")?;
+        app.wait_for("RSCanvas")?;
+        app.press("状态绑定")?;
+        app.wait_for("@State label = Ready")?;
+        app.press("id:inspector-binding-0")?;
+        app.wait_for("\"Hello Harmony\"")?;
+        app.press("id:inspector-3d")?;
+        app.wait_for("拖动旋转")?;
+        app.press("id:inspector-3d")?;
+        app.wait_for("400×800")?;
 
         Ok(())
     }

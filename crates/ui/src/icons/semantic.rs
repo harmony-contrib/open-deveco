@@ -218,6 +218,7 @@ impl BottomTab {
             Self::CodeLinter => Lucide::CodeXml,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
+            Self::Inspector => Lucide::ScanEye,
             Self::Profiler => Lucide::Gauge,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
@@ -348,7 +349,6 @@ mod tests {
                     RightPanelTab::Database,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
-                    RightPanelTab::Inspector,
                     RightPanelTab::Obfuscation,
                 ]
                 .map(RightPanelTab::icon),

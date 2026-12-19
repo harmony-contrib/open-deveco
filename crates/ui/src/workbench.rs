@@ -132,7 +132,8 @@ actions! {
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
         "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
-        "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
+        "tabs.inspector", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Inspector);
+        "inspector.bindings_action", "", "", always, crate::panels::inspector::show_bindings;
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;

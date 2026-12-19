@@ -1498,6 +1498,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
+        .child(dock_button(dock, BottomTab::Inspector))
         .child(dock_button(dock, BottomTab::Profiler))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
@@ -1564,6 +1565,12 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::HiLog,
             hilog_panel,
+        ))
+        .child(when(
+            move || {
+                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Inspector
+            },
+            inspector_body,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Profiler,
@@ -1678,10 +1685,6 @@ fn auxiliary_tools() -> View {
                         .p_3()
                         .flex_col()
                         .child(when(
-                            move || store::active_right_tab() == RightPanelTab::Inspector,
-                            inspector_body,
-                        ))
-                        .child(when(
                             || store::active_right_tab() == RightPanelTab::Hierarchy,
                             crate::panels::source::hierarchy,
                         ))
@@ -1719,7 +1722,6 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Database))
         .child(right(RightPanelTab::Previewer))
-        .child(right(RightPanelTab::Inspector))
         .child(right(RightPanelTab::Obfuscation))
         .child(right(RightPanelTab::Hierarchy))
         .child(right(RightPanelTab::ApiReference))

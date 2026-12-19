@@ -167,6 +167,7 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Inspector,
         BottomTab::Profiler,
         BottomTab::Problems,
         BottomTab::CodeLinter,
@@ -187,7 +188,6 @@ fn view_menu() -> Item {
         RightPanelTab::Database,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
         RightPanelTab::Obfuscation,
     ] {
         items.push(action(tab.i18n_key(), move || {

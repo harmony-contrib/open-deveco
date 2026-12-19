@@ -259,6 +259,22 @@ impl DeviceService for DeviceManager {
         inspector::dump_ui_layout(&self.current_toolchain(), device_id)
     }
 
+    fn watch_ui_inspector(
+        &self,
+        device_id: &str,
+        pid: u32,
+        options: &dyn Fn() -> Option<open_deveco_core::InspectorOptions>,
+        present: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+    ) -> CoreResult<()> {
+        inspector::watch(&self.current_toolchain(), device_id, pid, options, present)
+    }
+    fn load_ui_snapshot(&self, path: &Path) -> CoreResult<UiInspectorSnapshot> {
+        inspector::load(path)
+    }
+    fn save_ui_snapshot(&self, path: &Path, snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
+        inspector::save(path, snapshot)
+    }
+
     fn capture_ui_inspector(&self, device_id: &str) -> CoreResult<UiInspectorSnapshot> {
         inspector::capture_ui_inspector(&self.current_toolchain(), device_id)
     }

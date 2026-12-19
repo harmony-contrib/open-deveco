@@ -39,8 +39,9 @@ pub use debug::{
 };
 pub use device::{
     DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen,
-    DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, LaunchConfig, UiInspectorNode,
-    UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
+    DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, InspectorEvent, InspectorOptions,
+    InspectorSource, LaunchConfig, StateBindingEntry, UiInspectorNode, UiInspectorSnapshot, UiRect,
+    hit_test_ui_nodes,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,

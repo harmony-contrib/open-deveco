@@ -8050,8 +8050,10 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "tokio-tungstenite 0.28.0",
  "ureq",
  "uuid",
+ "zip 9.9.0",
 ]
 
 [[package]]
