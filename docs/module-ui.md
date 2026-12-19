@@ -75,6 +75,8 @@
 
 [项目结构与签名向导](../crates/ui/src/windows/signing/mod.rs) 从文件菜单或工具栏进入。选择产品，使用「+」新增配置，浏览密钥库、证书和描述文件，或生成 OpenHarmony 本地调试签名。勾选「构建时签名」后点击「应用」或「确定」。取消仅放弃未保存的配置，已经生成的密钥文件保留。构建、运行与调试共用所选产品。
 
+[构建分析器](../crates/ui/src/panels/analyzer.rs)和构建输出共用底部工具窗口，按工程隔离历史记录。[包分析](../crates/ui/src/editor/package.rs)在只读编辑器页签展示构建服务返回的目录和元数据，跳过文本读取和 LSP 注册。操作与统计口径见[构建模块](module-build.md)。
+
 构建菜单提供「生成密钥和 CSR」和「上传产品」。向导可创建密钥库或复用已有密钥，第二步选择 CSR 的保存位置。上传窗口可检查 HAP、HSP 和 APP 的签名块、有效期与 SHA-256 指纹。只有验签有效的发布版 APP 才能通过已接入的远端服务分发。
 
 ### 全局导航和键盘映射
@@ -88,9 +90,17 @@
 
 [会话存储](../crates/ui/src/store/session.rs) 在切换工程、返回欢迎页和应用正常退出时保存布局。重新打开时只恢复当前工程扫描结果中仍可读取的文件，按原先顺序恢复标签、固定状态和活动位置。文件内容重新从磁盘读取，光标限制在现有文本范围内。快照只保留布局信息，未保存的编辑内容和终端进程不会写入快照。
 
+### 源码导航与文件格式
+
+- 底部的[面包屑](../crates/ui/src/editor/status.rs)按目录列出子项，可逐级浏览。点击文件名可选择同级文件，或从当前文件的大纲跳到声明处。
+- 点击状态栏行列号或按 `Ctrl+G`（macOS 也可用 `⌘L`）打开[行列跳转](../crates/ui/src/editor/navigation.rs)。输入 `12`、`12:5` 或 `:5` 分别跳到第 12 行行首、第 12 行第 5 列或当前行第 5 列。行列从 1 开始，列按 UTF-16 代码单元计数。
+- 导航菜单中的后退、前进在当前工程内按文件和光标位置跳转。默认快捷键是 `Alt+←`、`Alt+→`，macOS 上是 `⌘[`、`⌘]`。切换书签会在行号栏标记当前行，下一书签可跨文件循环定位。工程关闭时清空[导航记录和书签](../crates/ui/src/store/navigation.rs)。
+- 用 `Alt+J`（macOS 用 `⌘D`）追加下一个同名选区，按住 Alt 点击可增加光标。代码编辑器按语言处理匹配括号、自动闭合和缩进，并在行号栏显示语言服务提供的折叠范围。
+- 点击[状态栏文件格式](../crates/ui/src/store/format.rs)选择 LF、CRLF 或 CR，或者为 UTF-8 添加、移除 BOM。修改后保存才写入文件。缩进菜单可单独设置当前文件的空格或制表符宽度，选择「使用编辑器设置」恢复默认。锁形按钮控制本次工程会话中该文件的编辑器输入，磁盘权限保持原样。
+
 ### 查找、替换与资源管理
 
-- 在主编辑器或分栏按 `Ctrl+F` 或 `Ctrl+H` 打开[查找条](../crates/ui/src/editor/find.rs)，单行选区自动带入。用 Enter 和 Shift+Enter 在匹配间移动，Esc 关闭。替换进入编辑器撤销栈。
+- 在主编辑器或分栏按 `Ctrl+F` 或 `Ctrl+H`（macOS 也可用 `⌘F` 或 `⌘R`）打开[查找条](../crates/ui/src/editor/find.rs)，单行选区自动带入。用 Enter 和 Shift+Enter 在匹配间移动，Esc 关闭。替换进入编辑器撤销栈。
 - 在编辑菜单打开[文件搜索](../crates/ui/src/panels/search.rs)。可组合大小写、全词、正则与包含、排除模式。多个模式以逗号或分号分隔。点击文件名折叠结果，点击匹配项定位。列表最多显示 200 项，全部替换会预览完整查询。请核对文件和匹配总数再确认。涉及未保存文件时会阻止写入。
 - 在[资源面板](../crates/ui/src/panels/resource_index.rs)选择模块资源目录与类型，按名称或内容筛选。选择条目对照各限定符的值，点击铅笔编辑或用加号补充新值。缺失翻译依据工程中已有的语言目录判断。未引用提示依据静态扫描结果，刷新可重新计算。
 
@@ -102,9 +112,11 @@
 
 左右两侧的工具条贯穿工作区。左侧上方切换工程等侧栏，下方切换默认收起的全宽底部工具窗口。双击工具窗口标题栏空白处可最大化及恢复。再次点击当前入口或按标题栏的减号可收起面板。深浅两种选中底色区分获得焦点和仍保持展开的工具窗口。
 
-- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮选择 Shell。右键终端内容可复制、粘贴、全选或查找。关闭最后一个会话会收起面板。
+- `Alt+F12` 切换终端。加号打开本地会话，旁边的下拉按钮可选择 Shell、连接选中的设备或打开终端设置。双击标签修改名称，按 Enter 确认，按 Esc 取消。
+- 从标签或窗格的右键菜单选择向右或向下拆分。拖动分隔线调整尺寸。工具栏中的查找和清空作用于当前窗格。终端获得焦点时按 `Ctrl+W` 关闭该窗格，关闭最后一个会话后面板自动收起。
+- 按住 ⌘（macOS）或 Ctrl（其他桌面系统）点击本地输出中的 `路径:行号:列号`，跳转到当前工程索引中的文件。行号和列号从 1 开始，省略列号时跳到行首。设备输出不触发本地文件跳转。
 - 在终端中按 `⌘F`（macOS）或 `Ctrl+Shift+F`（其他桌面系统）查找，按 `Esc` 回到输入。会话标签的右键菜单提供新建、重启和关闭操作。
-- [会话状态](../crates/ui/src/store/terminal.rs) 按标签 ID 和重启次数区分实例。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭标签或切换工程才释放对应的会话。
+- [会话状态](../crates/ui/src/store/terminal.rs) 按窗格 ID 和重启次数区分实例。[分屏布局](../crates/ui/src/panels/terminal/grid.rs) 独立计算各窗格尺寸，移动分隔线或关闭相邻窗格时保留其他 PTY 及滚动历史。[Ghostty 组件](../crates/ui/src/panels/terminal/session.rs) 使用 `TerminalRendererMode::Canvas`，通过 NSH 画布绘制网格。终端切至后台时继续读取 PTY 输出。关闭窗格、关闭标签或切换工程时释放对应的会话。
 
 ## 2. 协作者开发指南
 
@@ -114,7 +126,7 @@
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
-3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
+3. **测试命令**：`cargo test -p open-deveco-ui`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`F2`，弹窗输入后多文件安全应用 `WorkspaceEdit` 并写入本地历史快照）、Code Actions（编辑器 `Mod+.` 或菜单）、Signature Help（输入 `(` / `,` 自动浮层）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。

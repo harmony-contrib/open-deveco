@@ -83,6 +83,11 @@ pub(super) fn assemble(
                 include_str!("../../../plugins/rust/extension.toml"),
             ])
         });
+    if let (Ok(host), Some(home)) = (&opened, dirs::home_dir())
+        && let Err(e) = host.discover_declarative(&home.join(".open-deveco/plugins"))
+    {
+        log::warn!("Plugin discovery failed: {e}");
+    }
     let host = match opened {
         Ok(host) => Arc::new(host),
         Err(error) => {

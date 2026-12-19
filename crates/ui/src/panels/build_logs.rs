@@ -27,6 +27,7 @@ pub fn logs_panel() -> impl IntoElement {
         .child(
             super::panel_toolbar()
                 .child(super::panel_title(crate::store::BottomTab::BuildOutput))
+                .child(super::analyzer::tabs())
                 .child(view().flex_1())
                 .child(when(store::build_busy, || {
                     view()
@@ -49,50 +50,60 @@ pub fn logs_panel() -> impl IntoElement {
                             .disabled(store::cancelling),
                         )
                 }))
-                .child(secondary_icon_button(
-                    Lucide::Eraser,
-                    tr("panels.build_clear"),
-                    store::clear_output_logs,
+                .child(when(
+                    || !store::analysis::visible(),
+                    || {
+                        secondary_icon_button(
+                            Lucide::Eraser,
+                            tr("panels.build_clear"),
+                            store::clear_output_logs,
+                        )
+                    },
                 ))
                 .child(super::hide_tool()),
         )
-        .child(
-            scroll()
-                .element_ref(&log)
-                .on_scroll(move |event: &nsh_core::element::ScrollEvent| {
-                    following.set(
-                        event.offset.y + event.size.height + px(4.0) >= event.content_size.height,
-                    );
-                })
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0))
-                .child(
-                    view()
-                        .on_layout(move |_: &Bounds<Points>| {
-                            if following.get_untracked() {
-                                log.scroll_to_end(false);
-                            }
-                        })
-                        .w_full()
-                        .p_3()
-                        .flex_col()
-                        .gap_1()
-                        .child(each(
-                            move || {
-                                store::output_logs()
-                                    .into_iter()
-                                    .enumerate()
-                                    .collect::<Vec<_>>()
-                            },
-                            |(idx, _)| *idx,
-                            |item, _| {
-                                text(move || item.get().1)
-                                    .text_size(px(12.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || theme().muted_foreground)
-                            },
-                        )),
-                ),
-        )
+        .child(when(store::analysis::visible, super::analyzer::panel))
+        .child(when(
+            || !store::analysis::visible(),
+            move || {
+                scroll()
+                    .element_ref(&log)
+                    .on_scroll(move |event: &nsh_core::element::ScrollEvent| {
+                        following.set(
+                            event.offset.y + event.size.height + px(4.0)
+                                >= event.content_size.height,
+                        );
+                    })
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.0))
+                    .child(
+                        view()
+                            .on_layout(move |_: &Bounds<Points>| {
+                                if following.get_untracked() {
+                                    log.scroll_to_end(false);
+                                }
+                            })
+                            .w_full()
+                            .p_3()
+                            .flex_col()
+                            .gap_1()
+                            .child(each(
+                                move || {
+                                    store::output_logs()
+                                        .into_iter()
+                                        .enumerate()
+                                        .collect::<Vec<_>>()
+                                },
+                                |(idx, _)| *idx,
+                                |item, _| {
+                                    text(move || item.get().1)
+                                        .text_size(px(12.5))
+                                        .line_height(LineHeight::Normal)
+                                        .text_color(move || theme().muted_foreground)
+                                },
+                            )),
+                    )
+            },
+        ))
 }

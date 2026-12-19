@@ -2,7 +2,13 @@
 //!
 //! 仅定义跨模块共享的领域 DTO、错误类型与服务 Trait，不包含任何具体业务实现。
 
+#[cfg(feature = "ide")]
+pub mod ai;
+#[cfg(feature = "ide")]
+mod analysis;
 pub mod plugin;
+#[cfg(feature = "ide")]
+pub use analysis::*;
 
 #[cfg(feature = "ide")]
 pub mod error;
@@ -12,14 +18,10 @@ mod faultlog;
 pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
 pub mod model;
+#[cfg(feature = "ide")]
 pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, StructureModule};
 #[cfg(feature = "ide")]
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
-#[cfg(feature = "ide")]
-pub use model::{
-    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
-    ProjectTemplateMeta,
-};
 #[cfg(feature = "ide")]
 pub mod profile;
 #[cfg(feature = "ide")]
@@ -73,10 +75,16 @@ pub use model::{
     hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
+pub use model::{
+    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
+    ProjectTemplateMeta,
+};
+#[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DebugServer, DeviceService, EmulatorService,
     LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
-    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalService, TestService,
+    ProjectService, RemoteSigner, SdkService, SigningProvider, TerminalLaunch, TerminalService,
+    TerminalTarget, TestService,
 };
 
 #[cfg(all(test, feature = "ide"))]

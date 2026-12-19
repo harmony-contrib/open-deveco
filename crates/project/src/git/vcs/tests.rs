@@ -22,6 +22,7 @@ impl Repo {
         std::fs::create_dir(&root).unwrap();
         let repo = Self(root);
         repo.git(&["init", "-b", "main"]);
+        repo.git(&["config", "core.autocrlf", "false"]);
         repo.git(&["config", "user.name", "Open DevEco Test"]);
         repo.git(&["config", "user.email", "test@example.invalid"]);
         repo.git(&["config", "commit.gpgsign", "false"]);

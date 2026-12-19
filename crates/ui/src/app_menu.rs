@@ -133,6 +133,10 @@ fn edit(workspace: bool) -> Item {
     if workspace {
         items.extend([
             Item::separator(),
+            action(
+                "navigation.next_match",
+                crate::editor::navigation::select_next,
+            ),
             action("lookup.find", || crate::editor::find::open(false)),
             action("lookup.replace", || crate::editor::find::open(true)),
             action("menu.find_in_files", crate::workspace::find_in_files),
@@ -175,6 +179,7 @@ fn view_menu() -> Item {
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::Assistant,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
@@ -220,6 +225,9 @@ fn build_menu(busy: bool) -> Item {
         Item::separator(),
         action_if(!busy, "run_config.clean", store::clean),
         action_if(!busy, "run_config.rebuild", store::rebuild),
+        Item::separator(),
+        action("analysis.build", store::analysis::show),
+        action("analysis.package", store::analysis::choose_package),
         Item::separator(),
         action("run_config.debug", || profiles::set_mode(BuildMode::Debug)),
         action("run_config.release", || {
@@ -278,6 +286,27 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.navigate",
             [
+                action_if(
+                    store::navigation::can_back(),
+                    "navigation.back",
+                    store::navigation::back,
+                ),
+                action_if(
+                    store::navigation::can_forward(),
+                    "navigation.forward",
+                    store::navigation::forward,
+                ),
+                action_if(document, "navigation.goto", crate::editor::navigation::open),
+                action_if(
+                    document,
+                    "navigation.mark",
+                    store::navigation::toggle_bookmark,
+                ),
+                action_if(
+                    store::navigation::has_marks(),
+                    "navigation.next",
+                    store::navigation::next_bookmark,
+                ),
                 action("workbench.everywhere", plugins::open_everywhere),
                 action("workbench.commands", plugins::open_palette),
                 action_if(
@@ -433,7 +462,13 @@ pub(crate) fn install() {
         (
             // NSH applies a locale change after the settings event. Track
             // the language used by t! so menu titles update in that frame.
-            (nsh_core::element::locale(), crate::workbench::settings()),
+            (
+                nsh_core::element::locale(),
+                crate::workbench::settings(),
+                store::navigation::can_back(),
+                store::navigation::can_forward(),
+                store::navigation::has_marks(),
+            ),
             workspace,
             workspace && store::active_file_index().is_some(),
             (

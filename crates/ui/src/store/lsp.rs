@@ -205,6 +205,12 @@ pub(super) fn format_and_save() {
     format_current(true)
 }
 fn format_current(save: bool) {
+    if super::format::locked(false) {
+        if save {
+            super::editor::write_active_file();
+        }
+        return;
+    }
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
@@ -230,9 +236,16 @@ fn format_current(save: bool) {
                 let services = app_services();
                 match result {
                     Ok(formatted) => {
-                        if formatted != content.as_str() {
+                        let formatted = super::format::encode(&s.formats, file, formatted.into());
+                        if formatted != content {
                             if let Some(file) = s.files.get_mut(idx) {
-                                file.content = Some(formatted.clone().into());
+                                super::navigation::edited(
+                                    &mut s.navigation,
+                                    &full_path,
+                                    &content,
+                                    &formatted,
+                                );
+                                file.content = Some(formatted.clone());
                                 file.dirty = true;
                             }
                             let _ = services
