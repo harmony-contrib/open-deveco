@@ -204,6 +204,7 @@ impl RightPanelTab {
             Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
             Self::Database => Lucide::Database,
+            Self::Hvigor => Lucide::Layers,
             Self::Inspector => Lucide::ScanEye,
             Self::Obfuscation => Lucide::Braces,
         }
@@ -347,6 +348,7 @@ mod tests {
                     RightPanelTab::Notifications,
                     RightPanelTab::Assistant,
                     RightPanelTab::Database,
+                    RightPanelTab::Hvigor,
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Obfuscation,

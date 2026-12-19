@@ -168,6 +168,9 @@ impl ProjectDb {
                 "toolchain.arkdown_path" => settings.arkdown_path = clean,
                 "toolchain.ohpm_path" => settings.ohpm_path = clean,
                 "toolchain.hvigorw_path" => settings.hvigorw_path = clean,
+                "toolchain.build_backend" if clean.as_deref() == Some("hvigor") => {
+                    settings.build_backend = open_deveco_core::BuildBackend::Hvigor
+                }
                 "toolchain.disable_build_cache" => {
                     settings.disable_build_cache = clean.as_deref() == Some("true")
                 }
@@ -194,8 +197,11 @@ impl ProjectDb {
     pub fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
         let conn = self.open_conn()?;
         let jobs = settings.build_jobs.map(|n| n.to_string());
+        let backend = (settings.build_backend == open_deveco_core::BuildBackend::Hvigor)
+            .then(|| "hvigor".to_owned());
         let disable_cache = settings.disable_build_cache.then(|| "true".to_owned());
         let pairs = [
+            ("toolchain.build_backend", &backend),
             ("toolchain.disable_build_cache", &disable_cache),
             ("toolchain.build_jobs", &jobs),
             ("toolchain.sdk_path", &settings.sdk_path),

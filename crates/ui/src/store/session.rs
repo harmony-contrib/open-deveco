@@ -168,6 +168,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         RightPanelTab::Assistant,
         RightPanelTab::Database,
         RightPanelTab::Obfuscation,
+        RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Hierarchy,
         RightPanelTab::ApiReference,

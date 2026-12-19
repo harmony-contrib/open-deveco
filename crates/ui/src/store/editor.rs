@@ -1123,6 +1123,7 @@ pub(super) fn write_active_file() {
         {
             return;
         }
+        let changed = s.files[idx].dirty;
         let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -1152,6 +1153,9 @@ pub(super) fn write_active_file() {
                 profile = full_path == s.project.root.join("build-profile.json5");
                 log::info!("Saved active file {}", rel_path);
                 crate::plugins::saved(&full_path);
+                if changed {
+                    super::build::saved(s, &full_path)
+                }
                 let _ = services.project.save_local_history(
                     &s.project.root,
                     rel_path.as_str(),

@@ -1632,7 +1632,13 @@ fn right_auxiliary_panel() -> View {
                             || store::active_right_tab() == RightPanelTab::Notifications,
                             crate::notices::timeline,
                         )
-                        .otherwise(auxiliary_tools)
+                        .otherwise(|| {
+                            when(
+                                || store::active_right_tab() == RightPanelTab::Hvigor,
+                                crate::panels::hvigor::panel,
+                            )
+                            .otherwise(auxiliary_tools)
+                        })
                     })
                 })
             })
@@ -1721,6 +1727,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::Assistant))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Database))
+        .child(right(RightPanelTab::Hvigor))
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Obfuscation))
         .child(right(RightPanelTab::Hierarchy))

@@ -120,6 +120,9 @@ pub(super) fn collect(
     };
     let copy = archive.join(format!("{}-unsigned.app", plan.product));
     fs::copy(app, &copy).map_err(io)?;
+    runner.release_active()?;
+    crate::paccheck::archive(&copy, Some(&identity.config))?;
+    runner.release_active()?;
     let mut zip = ZipArchive::new(fs::File::open(&copy).map_err(io)?).map_err(io)?;
     inspect(&mut zip)?;
     let pack = json(&mut zip, "pack.info")?;
