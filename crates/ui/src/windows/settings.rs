@@ -363,6 +363,17 @@ fn settings_window_content() -> impl IntoElement {
                                     move || page(options::controls(SettingsPage::Editor, query)),
                                 ))
                                 .child(when(
+                                    || {
+                                        matches!(
+                                            store::settings_page(),
+                                            SettingsPage::Tools | SettingsPage::ActionsOnSave
+                                        )
+                                    },
+                                    move || {
+                                        page(options::controls(SettingsPage::ActionsOnSave, query))
+                                    },
+                                ))
+                                .child(when(
                                     || store::settings_page() == SettingsPage::Font,
                                     move || page(options::controls(SettingsPage::Font, query)),
                                 ))

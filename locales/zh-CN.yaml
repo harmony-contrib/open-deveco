@@ -1717,6 +1717,28 @@ ai:
   call: "运行选中的工具"
   attach: "将结果附加到对话"
 
+vision:
+  tools: "工具"
+  save: "保存时动作"
+  reformat: "重新格式化代码"
+  changed: "仅变更行"
+  whole: "整个文件"
+  optimize: "优化导入"
+  optimize_save: "优化导入"
+  cleanup: "运行代码清理"
+  types: "所有文件类型"
+  any: "每次保存"
+  profile: "项目配置"
+  project: "当前工程"
+  optimized: "已优化导入"
+  unchanged: "未发现未使用的导入"
+  failed: "编辑器操作失败"
+  skipped: "文件已保存，未应用保存时动作"
+  usages: "处引用"
+  implementations: "个实现"
+  usage: "处引用"
+  implementation: "个实现"
+
 prefs:
   preview: "输入任意文字预览"
   ok: "确定"

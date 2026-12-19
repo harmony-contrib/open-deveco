@@ -41,7 +41,9 @@ pub struct IdePreferences {
     pub spaces: bool,
     pub wrap: bool,
     pub ligatures: bool,
+    /// Default for projects without an explicit Tools / Actions on Save policy.
     pub format_on_save: bool,
+    pub save_actions: BTreeMap<PathBuf, super::SaveActions>,
     pub inlay_hints: bool,
     pub git: String,
     pub pull: PullStrategy,
@@ -61,6 +63,7 @@ impl Default for IdePreferences {
             wrap: false,
             ligatures: false,
             format_on_save: false,
+            save_actions: BTreeMap::new(),
             inlay_hints: true,
             git: String::new(),
             pull: PullStrategy::Configured,
@@ -68,6 +71,18 @@ impl Default for IdePreferences {
             terminal_env: BTreeMap::new(),
             http_proxy: String::new(),
         }
+    }
+}
+
+impl IdePreferences {
+    pub fn actions_for(&self, root: &std::path::Path) -> super::SaveActions {
+        self.save_actions
+            .get(root)
+            .copied()
+            .unwrap_or(super::SaveActions {
+                reformat: self.format_on_save,
+                ..Default::default()
+            })
     }
 }
 

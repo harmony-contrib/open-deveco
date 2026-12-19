@@ -40,45 +40,80 @@ impl LspService for LspManager {
     }
 
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String> {
+        self.format_buffer(path, content, true)
+    }
+
+    fn format_snapshot(&self, path: &Path, content: &str) -> CoreResult<String> {
+        self.format_buffer(path, content, false)
+    }
+
+    fn document_highlight(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<open_deveco_core::DocumentHighlight>> {
         let route = self.dispatch(path, content);
-        if route.local_enabled()
-            && let Some(tool) = self.toolchains.get(&route.kind)
-        {
-            let settings = self
-                .sidecars
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .settings
-                .clone();
-            match tool.format_file(path, content, &settings) {
-                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
-                result => return result,
+        let native = |c: &crate::jsonrpc::LspClient| c.highlights(path, pos, cancel);
+        let found = route.first(Method::DocumentHighlight, native, |d| {
+            d.sidecar("documentHighlight", native)
+        })?;
+        Ok(found.unwrap_or_else(|| {
+            if route.script() && !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                oxc_engine::vision::highlights(path, route.kind, content, pos)
+            } else {
+                vec![]
             }
-        }
-        if route.script()
-            && let Some(options) = self.policy_for(path)?.format(route.kind)?
-        {
-            return oxc_engine::format_with_options(path, route.kind, content, options);
-        }
-        if let Some(result) = route.first(
-            Method::Format,
-            |c| c.format(path, content, 4),
-            |d| d.format(),
-        )? {
+        }))
+    }
+
+    fn linked_editing_ranges(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::LinkedEditingRanges> {
+        let native = |c: &crate::jsonrpc::LspClient| c.linked(path, content, pos, cancel);
+        Ok(self
+            .dispatch(path, content)
+            .first(Method::LinkedEditingRange, native, |d| {
+                d.sidecar("linkedEditingRange", native)
+            })?
+            .unwrap_or_default())
+    }
+
+    fn code_lenses(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::CodeLens>> {
+        let route = self.dispatch(path, content);
+        let native = |c: &crate::jsonrpc::LspClient| c.lenses(path);
+        Ok(route
+            .first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
+            .unwrap_or_else(|| {
+                if route.script() {
+                    oxc_engine::vision::lenses(path, route.kind, content)
+                } else {
+                    vec![]
+                }
+            }))
+    }
+
+    fn organize_imports(&self, path: &Path, content: &str) -> CoreResult<String> {
+        let route = self.dispatch(path, content);
+        let native = |c: &crate::jsonrpc::LspClient| c.organize(path, content);
+        if let Some(result) = route.first(Method::CodeAction, native, |d| {
+            d.sidecar("codeAction", native)
+        })? {
             return Ok(result);
         }
-        if !route.local_enabled() {
-            return Ok(content.to_owned());
-        }
-        match route.kind {
-            LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
-            LanguageId::Json5 => json5_validator::format_json5(content),
-            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
-                Err(CoreError::NotImplemented(
-                    "install rustfmt, clang-format or cjfmt for this language",
-                ))
-            }
-            language => oxc_engine::format_source_code(path, language, content),
+        if route.script() {
+            oxc_engine::vision::organize(path, route.kind, content)
+        } else {
+            Ok(content.to_owned())
         }
     }
 
@@ -262,6 +297,26 @@ impl LspService for LspManager {
             ));
         }
         Ok(result)
+    }
+
+    fn implementations(
+        &self,
+        path: &Path,
+        text: &str,
+        position: TextPosition,
+    ) -> CoreResult<Vec<LocationLink>> {
+        let route = self.dispatch(path, text);
+        let native = |client: &crate::jsonrpc::LspClient| client.implementations(path, position);
+        route.merge(
+            Method::Implementation,
+            |_, client| native(client).map(Option::unwrap_or_default),
+            |doc| {
+                doc.sidecar("implementation", native)
+                    .map(Option::unwrap_or_default)
+            },
+            |_| Vec::new(),
+            |link| (link.file.clone(), link.range),
+        )
     }
 
     fn references(
@@ -559,5 +614,52 @@ impl LspService for LspManager {
     fn shutdown(&self) -> CoreResult<()> {
         self.configure_backends(None, &ToolchainSettings::default());
         Ok(())
+    }
+}
+
+impl LspManager {
+    fn format_buffer(&self, path: &Path, content: &str, synchronized: bool) -> CoreResult<String> {
+        let route = self.dispatch(path, content);
+        if route.local_enabled()
+            && let Some(tool) = self.toolchains.get(&route.kind)
+        {
+            let settings = self
+                .sidecars
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .clone();
+            match tool.format_file(path, content, &settings) {
+                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
+                result => return result,
+            }
+        }
+        if route.script()
+            && let Some(options) = self.policy_for(path)?.format(route.kind)?
+        {
+            return oxc_engine::format_with_options(path, route.kind, content, options);
+        }
+        if synchronized
+            && let Some(result) = route.first(
+                Method::Format,
+                |c| c.format(path, content, 4),
+                |d| d.format(),
+            )?
+        {
+            return Ok(result);
+        }
+        if !route.local_enabled() {
+            return Ok(content.to_owned());
+        }
+        match route.kind {
+            LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
+            LanguageId::Json5 => json5_validator::format_json5(content),
+            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
+                Err(CoreError::NotImplemented(
+                    "install rustfmt, clang-format or cjfmt for this language",
+                ))
+            }
+            language => oxc_engine::format_source_code(path, language, content),
+        }
     }
 }

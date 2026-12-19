@@ -78,6 +78,7 @@ actions! {
     }
     "menu.code" {
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
+        "vision.optimize", "ctrl+alt+o", "shift+alt+o", document, store::optimize_imports;
         "menu.code_lint", "", "", document, store::trigger_lint;
         "inspection.inspect", "", "", always, store::inspection::start;
         "inspection.fix", "", "", document, store::inspection::fix_current;

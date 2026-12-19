@@ -84,6 +84,53 @@ pub struct TextRange {
     pub end: TextPosition,
 }
 
+/// Uses LSP UTF-16 document positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocumentHighlight {
+    pub range: TextRange,
+    pub kind: HighlightKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HighlightKind {
+    Text,
+    Read,
+    Write,
+}
+
+/// The host navigates known lens actions and never executes a server-supplied command.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LensAction {
+    References(usize),
+    Implementations(usize),
+    Information(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CodeLens {
+    pub range: TextRange,
+    pub action: LensAction,
+    /// Exact same-document locations for local counts. A remote lens can
+    /// defer navigation to the corresponding language server request.
+    pub targets: Option<Vec<TextRange>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkedEditingRanges {
+    pub ranges: Vec<TextRange>,
+    pub word_pattern: Option<String>,
+}
+
+/// Project overrides, independent of global editor preferences.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SaveActions {
+    pub reformat: bool,
+    pub changed_lines_only: bool,
+    pub optimize_imports: bool,
+    pub cleanup: bool,
+}
+
 /// 代码补全条目类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CompletionKind {

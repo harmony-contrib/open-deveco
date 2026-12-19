@@ -1717,6 +1717,28 @@ ai:
   call: "Run selected tool"
   attach: "Attach result to chat"
 
+vision:
+  tools: "Tools"
+  save: "Actions on Save"
+  reformat: "Reformat code"
+  changed: "Changed lines"
+  whole: "Whole file"
+  optimize: "Optimize Imports"
+  optimize_save: "Optimize imports"
+  cleanup: "Run code cleanup"
+  types: "All file types"
+  any: "Any save"
+  profile: "Project Profile"
+  project: "For this project"
+  optimized: "Optimized imports"
+  unchanged: "No unused imports found"
+  failed: "Editor action failed"
+  skipped: "Saved without applying the configured actions"
+  usages: "usages"
+  implementations: "implementations"
+  usage: "usage"
+  implementation: "implementation"
+
 prefs:
   preview: "Enter text to preview"
   ok: "OK"

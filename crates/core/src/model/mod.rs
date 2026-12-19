@@ -45,8 +45,9 @@ pub use event::{
     ProfileReport, ProfileSampleKind,
 };
 pub use lsp::{
-    CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
-    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight,
+    CodeAction, CodeLens, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity,
+    DocumentHighlight, FileEdit, FoldingRange, HighlightKind, HoverInfo, InlayHint, LanguageId,
+    LensAction, LinkedEditingRanges, LocationLink, ParameterInfo, PluginHighlight, SaveActions,
     SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit,
     WorkspaceEditSnapshot, WorkspaceSymbol,
 };

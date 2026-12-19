@@ -75,6 +75,7 @@ pub(super) mod history;
 pub(crate) mod refactor;
 #[cfg(test)]
 mod request_tests;
+pub(crate) mod save;
 
 /// SharedString is an immutable snapshot. Copy its handle, never a document's
 /// bytes, while the user is typing. A new edit (including undoing back to the
@@ -201,16 +202,7 @@ pub fn trigger_lint() {
 
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
-    format_current(false)
-}
-pub(super) fn format_and_save() {
-    format_current(true)
-}
-fn format_current(save: bool) {
     if super::format::locked(false) {
-        if save {
-            super::editor::write_active_file();
-        }
         return;
     }
     let Some((path, text)) = active_file_snapshot() else {
@@ -274,9 +266,6 @@ fn format_current(save: bool) {
                     }
                 }
             });
-            if save {
-                super::editor::write_active_file();
-            }
         },
     );
 }
@@ -655,35 +644,67 @@ pub fn signature_help() -> Option<SignatureHelp> {
 
 /// 查找当前光标处符号的全部引用并展示在底部 References 面板。
 pub fn find_references(line: u32, column: u32) {
+    search_locations(TextPosition { line, column }, None);
+}
+
+pub(super) fn open_lens(lens: &CodeLens) {
+    search_locations(lens.range.start, Some(lens));
+}
+
+fn search_locations(pos: TextPosition, lens: Option<&CodeLens>) {
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
-    let symbol = symbol_word_at(content.as_str(), line, column).unwrap_or_default();
+    let symbol = symbol_word_at(&content, pos.line, pos.column).unwrap_or_default();
+    let present = move |refs: Vec<LocationLink>| {
+        state().update(|s| {
+            let count = refs.len();
+            s.reference_symbol = symbol.clone().into();
+            s.reference_results = refs;
+            s.active_bottom_tab = BottomTab::References;
+            s.show_bottom_panel = true;
+            s.status_message = StatusText::Custom(
+                format!(
+                    "{}: {count} ({symbol})",
+                    nsh_core::t!("status.references_found")
+                )
+                .into(),
+            );
+            push_log(s, format!("[lsp] Found {count} location(s) for '{symbol}'"));
+        });
+    };
+    if let Some(ranges) = lens.and_then(|l| l.targets.as_ref()) {
+        Query::References.cancel();
+        present(
+            ranges
+                .iter()
+                .map(|&range| LocationLink {
+                    file: full_path.clone(),
+                    range,
+                })
+                .collect(),
+        );
+        return;
+    }
+    let implementations = lens.is_some_and(|l| matches!(l.action, LensAction::Implementations(_)));
+    let include_declaration = lens.is_none();
     query_document(
         Query::References,
         &full_path,
         &content,
-        move |lsp, path, text| lsp.references(path, text, TextPosition { line, column }, true),
-        move |result| {
-            state().update(|s| {
-                let refs = result.unwrap_or_default();
-                s.reference_symbol = symbol.clone().into();
-                s.reference_results = refs.clone();
-                s.active_bottom_tab = BottomTab::References;
-                s.show_bottom_panel = true;
-                s.status_message = StatusText::Custom(
-                    format!(
-                        "{}: {} ({symbol})",
-                        nsh_core::t!("status.references_found"),
-                        refs.len()
-                    )
-                    .into(),
-                );
-                push_log(
-                    s,
-                    format!("[lsp] Found {} reference(s) for '{symbol}'", refs.len()),
-                );
-            })
+        move |lsp, path, text| {
+            if implementations {
+                lsp.implementations(path, text, pos)
+            } else {
+                lsp.references(path, text, pos, include_declaration)
+            }
+        },
+        move |result| match result {
+            Ok(refs) => present(refs),
+            Err(e) => {
+                log::warn!("Finding locations for the current symbol failed: {e}");
+                state().update(|s| s.status_message = StatusText::Custom(e.to_string().into()));
+            }
         },
     );
 }

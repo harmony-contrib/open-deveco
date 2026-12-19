@@ -43,6 +43,8 @@ fn open_search(replace: bool) {
 /// 构建 DevEco Studio 工作区布局。
 pub fn workspace_shell() -> impl IntoElement {
     store::git::watch();
+    store::vision::watch(false);
+    store::vision::watch(true);
     store::watch_inlay_hints(false);
     store::watch_inlay_hints(true);
     crate::plugins::bind_shortcuts();
@@ -217,6 +219,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
                 menu_action(tr("inspection.fix"), store::inspection::fix_current).into_element(),
                 menu_action(tr("menu.code_format"), store::format_active_file).into_element(),
+                menu_action(tr("vision.optimize"), store::optimize_imports).into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("menu.references"), store::find_references_at_cursor).into_element(),
                 menu_action(

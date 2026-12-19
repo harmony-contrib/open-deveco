@@ -22,6 +22,35 @@ use crate::model::{
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
     fn name(&self) -> &'static str;
+    fn document_highlight(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<crate::DocumentHighlight>> {
+        Ok(Vec::new())
+    }
+    fn code_lenses(&self, _path: &Path, _content: &str) -> CoreResult<Vec<crate::CodeLens>> {
+        Ok(Vec::new())
+    }
+    fn linked_editing_ranges(
+        &self,
+        _path: &Path,
+        _content: &str,
+        _pos: TextPosition,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::LinkedEditingRanges> {
+        Ok(Default::default())
+    }
+    /// Format an intermediate buffer without querying a sidecar that still
+    /// holds the original document.
+    fn format_snapshot(&self, path: &Path, content: &str) -> CoreResult<String> {
+        self.format_document(path, content)
+    }
+    fn organize_imports(&self, _path: &Path, content: &str) -> CoreResult<String> {
+        Ok(content.to_owned())
+    }
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
     /// Warm enabled native servers for detected project manifests. After a
     /// CMake/Hvigor build, reload the compilation database and live buffers.
@@ -66,6 +95,14 @@ pub trait LspService: Send + Sync {
         _pos: TextPosition,
     ) -> CoreResult<Option<LocationLink>> {
         Ok(None)
+    }
+    fn implementations(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _position: TextPosition,
+    ) -> CoreResult<Vec<LocationLink>> {
+        Ok(Vec::new())
     }
     fn references(
         &self,
@@ -518,6 +555,16 @@ pub trait ProjectService: Send + Sync {
         Err(crate::CoreError::NotImplemented("git vcs"))
     }
     /// Compare an editor snapshot (including unsaved edits) to HEAD.
+    /// Select formatting edits wholly inside new or modified lines of the live buffer.
+    fn git_format_changes(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _buffer: &str,
+        _formatted: &str,
+    ) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("format Git changes"))
+    }
     fn git_line_changes(
         &self,
         _workspace_root: &Path,

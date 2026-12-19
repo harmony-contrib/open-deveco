@@ -7,9 +7,23 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 14] = [
-    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant, Git, Build,
-    Toolchains, Languages, Terminal,
+const PAGES: [SettingsPage; 16] = [
+    Appearance,
+    Network,
+    Logging,
+    Sdk,
+    Keymap,
+    Editor,
+    Font,
+    Plugins,
+    Assistant,
+    Git,
+    Build,
+    Toolchains,
+    Languages,
+    Tools,
+    ActionsOnSave,
+    Terminal,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
@@ -27,6 +41,8 @@ fn label(page: SettingsPage) -> &'static str {
         Build => "prefs.build",
         Toolchains => "welcome.toolchain_title",
         Languages => "prefs.languages",
+        Tools => "vision.tools",
+        ActionsOnSave => "vision.save",
         Terminal => "prefs.terminal",
     }
 }
@@ -36,6 +52,7 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
         Network | Logging => Some(Appearance),
         Font => Some(Editor),
         Toolchains => Some(Build),
+        ActionsOnSave => Some(Tools),
         _ => None,
     }
 }
@@ -58,6 +75,8 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Build => "build execution deployment jobs cache",
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
         Languages => "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++",
+        Tools => "tools",
+        ActionsOnSave => "actions on save reformat changed lines optimize imports cleanup linter",
         Terminal => "terminal shell environment variables",
     };
     tags.contains(q)

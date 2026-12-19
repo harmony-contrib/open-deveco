@@ -5,7 +5,7 @@ mod changes;
 mod history;
 mod merge;
 mod remote;
-pub(crate) use changes::editor_info;
+pub(crate) use changes::{editor_info, format_changes};
 mod review;
 #[cfg(test)]
 mod tests;

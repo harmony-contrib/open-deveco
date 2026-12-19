@@ -69,6 +69,74 @@ pub(crate) fn editor_info(
     })
 }
 
+/// Restrict a formatter's output to Git changes. Never splice half of a
+/// multi-line rewrite. Adjacent spacing-only changes can be split by line.
+pub(crate) fn format_changes(before: &str, formatted: &str, changes: &[GitLineChange]) -> String {
+    if changes.is_empty() || before == formatted {
+        return before.to_owned();
+    }
+    let old: Vec<_> = before.split_inclusive('\n').collect();
+    let new: Vec<_> = formatted.split_inclusive('\n').collect();
+    let input = InternedInput::new(before, formatted);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let mut touched = vec![false; old.len()];
+    for change in changes {
+        let a = change.start as usize;
+        touched[a..a + change.added as usize].fill(true);
+    }
+    let mut output = String::with_capacity(formatted.len());
+    let mut pos = 0;
+    for h in diff.hunks() {
+        let a = h.before.start as usize;
+        let b = h.before.end as usize;
+        output.extend(old[pos..a].iter().copied());
+        pos = b;
+        let replacement = &new[h.after.start as usize..h.after.end as usize];
+        let original = &old[a..b];
+        if (a < b && touched[a..b].iter().all(|x| *x))
+            || (a == b && (a == 0 || touched[a - 1]) && (a == old.len() || touched[a]))
+        {
+            output.extend(replacement.iter().copied());
+        } else if original.len() == replacement.len()
+            && original.iter().zip(replacement).all(|(l, r)| {
+                l.chars()
+                    .filter(|c| !c.is_whitespace())
+                    .eq(r.chars().filter(|c| !c.is_whitespace()))
+            })
+        {
+            for (i, (&left, &right)) in original.iter().zip(replacement).enumerate() {
+                output.push_str(if touched[a + i] { right } else { left });
+            }
+        } else {
+            output.extend(original.iter().copied());
+        }
+    }
+    output.extend(old[pos..].iter().copied());
+    output
+}
+
+#[test]
+fn format_only_changed_buffer_lines() {
+    let changes = [GitLineChange {
+        start: 1,
+        removed: 1,
+        added: 1,
+    }];
+    assert_eq!(
+        format_changes("a=1\nb=2\nc=3", "a = 1\nb = 2\nc = 3\n", &changes),
+        "a=1\nb = 2\nc=3"
+    );
+    assert_eq!(
+        format_changes("a\nb(c)\nd\n", "a\nb(\n  c\n)\nd\n", &changes),
+        "a\nb(\n  c\n)\nd\n"
+    );
+    assert_eq!(
+        format_changes("a\nb\nc\n", "a + b\nc\n", &changes),
+        "a\nb\nc\n"
+    );
+}
+
 // Only split ordinary text modifications. A partial add/delete, mode change,
 // binary patch or rename would also change metadata for the entire file.
 fn hunks(patch: &str) -> Vec<usize> {

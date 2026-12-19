@@ -62,6 +62,8 @@ pub enum SettingsPage {
     Languages,
     Git,
     Terminal,
+    Tools,
+    ActionsOnSave,
     Network,
     Build,
 }
