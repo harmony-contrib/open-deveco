@@ -816,6 +816,7 @@ pub(super) fn push_log(s: &mut IdeState, line: impl Into<SharedString>) {
 
 #[cfg(test)]
 pub(crate) fn check_window_isolation(mut visit: impl FnMut(&mut dyn FnMut(u64))) {
+    crate::windows::resources::check_window_isolation(&mut visit);
     let mut slots = Vec::new();
     visit(&mut |id| {
         slots.push(build_rx_slot());

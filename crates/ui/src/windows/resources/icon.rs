@@ -31,7 +31,38 @@ struct IconState {
 }
 
 fn state() -> Signal<IconState> {
-    global::<IconState>()
+    crate::projects::local::<IconState>()
+}
+
+pub(super) fn reset_workspace() {
+    state().update(|s| {
+        *s = IconState {
+            generation: s.generation + 1,
+            ..Default::default()
+        }
+    });
+}
+
+fn picker_current(generation: u64) -> bool {
+    state().with_untracked(|s| s.open && s.generation == generation)
+}
+
+#[cfg(test)]
+pub(super) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))) {
+    let dir = |id| PathBuf::from(format!("project-{id}/resources/base/media"));
+    visit(&mut |id| open(Some(dir(id))));
+    visit(&mut |id| {
+        assert_eq!(
+            state().with_untracked(|s| s.media_dir.clone()),
+            Some(dir(id))
+        );
+        let generation = state().with_untracked(|s| s.generation);
+        assert!(picker_current(generation));
+        reset_workspace();
+        open(Some(dir(id)));
+        assert!(!picker_current(generation));
+        reset_workspace();
+    });
 }
 
 pub(crate) fn is_open() -> bool {
@@ -67,6 +98,7 @@ pub(crate) fn open(media_dir: Option<PathBuf>) {
 
 fn pick(kind: &'static str) {
     let title = nsh_core::t!("media.pick_image");
+    let generation = state().with_untracked(|s| s.generation);
     crate::plugins::app_owner().run(|| {
         spawn(async move {
             let dialog = OpenDialog::files()
@@ -76,7 +108,11 @@ fn pick(kind: &'static str) {
                     "Images",
                     ["svg", "png", "jpg", "jpeg", "webp"],
                 ));
-            match pick_paths(dialog).await {
+            let selected = pick_paths(dialog).await;
+            if !picker_current(generation) {
+                return;
+            }
+            match selected {
                 Ok(Some(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
                         state().update(|s| {

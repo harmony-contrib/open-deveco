@@ -1,7 +1,7 @@
 //! Session paths are hints only: restore from the current project inventory and disk.
 use super::*;
 use open_deveco_core::{
-    AppServices, WorkspacePanel, WorkspaceSession, WorkspaceSplit, WorkspaceTab,
+    AppServices, MediaKind, WorkspacePanel, WorkspaceSession, WorkspaceSplit, WorkspaceTab,
 };
 use std::{collections::HashMap, path::Path};
 
@@ -113,6 +113,13 @@ pub(super) fn open_tabs(
         if entry.content.is_some() {
             return;
         }
+        if MediaKind::from_path(&entry.full_path).is_some() {
+            // The media service loads the actual pixels on demand, never through a text buffer.
+            entry.content = Some(SharedString::default());
+            entry.pinned = pinned;
+            opened.push(idx);
+            return;
+        }
         match services.project.read_project_file(&entry.full_path) {
             Ok(text) => {
                 if let Err(e) = services
@@ -215,6 +222,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     if let Some(entry) = s.active_file_index.and_then(|i| s.files.get(i))
         && let Some(active) = saved.active.as_ref()
         && s.project.root.join(active) == entry.full_path
+        && MediaKind::from_path(&entry.full_path).is_none()
         && let Some((row, col)) = saved.cursor
         && let Some(text) = entry.content.as_deref()
     {
@@ -247,6 +255,56 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[component]
+    fn RestoredMedia() -> impl IntoElement {
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::theme::apply_ide_theme();
+        seed_plugin_editor();
+        state().update(|s| {
+            s.project.root = PathBuf::from("gallery");
+            for (file, name) in s.files.iter_mut().zip(["photo.png", "icon.svg"]) {
+                file.full_path = s.project.root.join(name);
+                file.content = None;
+            }
+            s.files[0].pinned = true;
+            s.split_mode = Some(SplitDirection::Right);
+            s.split_file_index = Some(1);
+            let saved = snapshot(s);
+            s.files[0].pinned = false;
+            s.split_mode = None;
+            s.split_file_index = None;
+            (s.open_tabs, s.active_file_index) =
+                open_tabs(&app_services(), &s.project.root, &mut s.files, Some(&saved));
+            restore_layout(s, Some(&saved));
+            assert_eq!(s.open_tabs, [0, 1]);
+            assert_eq!(s.active_file_index, Some(0));
+            assert!(s.files[0].pinned);
+            assert_eq!(s.split_mode, Some(SplitDirection::Right));
+            assert_eq!(s.split_file_index, Some(1));
+            assert_eq!(s.pending_jump, None);
+        });
+        assert_eq!(split_media_path(), Some(PathBuf::from("gallery/icon.svg")));
+        update_active_content("changed".into());
+        update_split_content("changed".into());
+        assert!(file_info_at(0).is_none());
+        apply_restored_file_content(1, "changed".into(), String::new());
+        state().with_untracked(|s| {
+            for file in &s.files {
+                assert_eq!(file.content.as_deref(), Some(""));
+                assert!(!file.dirty);
+            }
+        });
+        text("Restored media")
+    }
+
+    #[test]
+    fn restores_media_splits_without_reading_or_editing_source_text() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<RestoredMedia>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Restored media")
+    }
 
     #[component]
     fn RestoredWorkspace() -> impl IntoElement {

@@ -814,14 +814,7 @@ fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
     });
 }
 
-fn split_editor_view() -> impl IntoElement {
-    let editor_ref = EditorTarget::Split.mount();
-    let source = computed(store::split_content);
-    let focused = super::find::source_focus(EditorTarget::Split);
-    reveal_on_keyboard(EditorTarget::Split, focused);
-    let syntax = EditorTarget::Split.syntax();
-    let coverage = store::coverage_decorations(true);
-    let hypium = store::testing::decorations(true);
+pub(super) fn split_editor_view() -> impl IntoElement {
     view()
         .flex_1()
         .w_full()
@@ -874,6 +867,36 @@ fn split_editor_view() -> impl IntoElement {
                         })),
                 ),
         )
+        .child(
+            when(
+                || store::split_media_path().is_some(),
+                || {
+                    dynamic(|| {
+                        let Some(path) = store::split_media_path() else {
+                            return view().into_element();
+                        };
+                        super::media::preview::<true>(&path).into_element()
+                    })
+                },
+            )
+            .otherwise(split_text_view),
+        )
+}
+
+fn split_text_view() -> impl IntoElement {
+    let editor_ref = EditorTarget::Split.mount();
+    let source = computed(store::split_content);
+    let focused = super::find::source_focus(EditorTarget::Split);
+    reveal_on_keyboard(EditorTarget::Split, focused);
+    let syntax = EditorTarget::Split.syntax();
+    let coverage = store::coverage_decorations(true);
+    let hypium = store::testing::decorations(true);
+    view()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .flex_col()
         .child(super::find::bar(EditorTarget::Split))
         .font_feature_settings(font_features(false))
         .style_when(

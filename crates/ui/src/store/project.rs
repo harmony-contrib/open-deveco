@@ -752,6 +752,8 @@ fn release_workspace_documents(services: &AppServices) {
     super::session::save();
     super::cloud::reset();
     crate::windows::signing::close();
+    crate::windows::resources::reset_workspace();
+    crate::editor::media::reset_workspace();
     if super::build_busy() {
         super::cancel_active_build();
     }
