@@ -3,6 +3,7 @@
 mod catalog;
 mod db;
 mod git;
+mod manifest;
 mod ohpm;
 mod scaffold;
 mod scanner;
@@ -445,6 +446,35 @@ impl ProjectService for ProjectManager {
         config: &open_deveco_core::NewPageConfig,
     ) -> CoreResult<open_deveco_core::ScaffoldResult> {
         scaffold::add_page(root, config)
+    }
+    fn add_widget(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWidgetConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_widget(root, config)
+    }
+    fn read_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+    ) -> CoreResult<serde_json::Value> {
+        manifest::read(kind, source)
+    }
+    fn patch_manifest(
+        &self,
+        kind: open_deveco_core::ManifestKind,
+        source: &str,
+        edited: &serde_json::Value,
+    ) -> CoreResult<String> {
+        manifest::patch(kind, source, edited)
+    }
+    fn manifest_catalog(
+        &self,
+        file: &Path,
+        sdk: &Path,
+    ) -> CoreResult<open_deveco_core::ManifestCatalog> {
+        manifest::catalog(file, sdk)
     }
     fn add_ability(
         &self,

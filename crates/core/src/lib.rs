@@ -21,6 +21,8 @@ pub mod model;
 #[cfg(feature = "ide")]
 pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, StructureModule};
 #[cfg(feature = "ide")]
+pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
+#[cfg(feature = "ide")]
 pub mod profile;
 #[cfg(feature = "ide")]
 pub use profile::{

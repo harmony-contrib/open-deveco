@@ -75,6 +75,12 @@ fn file(workspace: bool, document: bool) -> Item {
                 .into_iter()
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
+        new.push(menu(
+            "widget.title",
+            crate::windows::scaffold::Kind::WIDGETS
+                .into_iter()
+                .map(|kind| action(kind.key(), move || kind.open(None))),
+        ));
         new.extend([
             Item::separator(),
             action("explorer.new_file", || {

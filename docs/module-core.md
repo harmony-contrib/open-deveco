@@ -43,6 +43,10 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 
 `NewModuleConfig.directory` 是相对于工程根的父目录。`NewPageConfig` 和 `NewAbilityConfig` 通过模块名定位，`directory` 相对于该模块的 `src/main/ets`。调用方提供不含扩展名的名称。
 
+### 服务卡片与清单契约
+
+[卡片与清单模型](../crates/core/src/model/manifest.rs)定义 `NewWidgetConfig`、`WidgetTemplate`、`ManifestKind` 和 `ManifestCatalog`。`ProjectService::add_widget` 返回与其他增量创建操作相同的 `ScaffoldResult`。`read_manifest` 和 `patch_manifest` 在调用方提供的文本与结构化数据间转换，磁盘写入仍由编辑器的保存流程负责。`manifest_catalog` 按模块与 SDK 路径获取权限和设备能力。
+
 ## 1. 文件结构
 
 | 文件 | 职责 |

@@ -255,7 +255,9 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(plugins::editor_workspace(primary_editor_view())),
+                                    .child(plugins::editor_workspace(super::manifest::workspace(
+                                        primary_editor_view(),
+                                    ))),
                             )
                             .child(
                                 resizable_panel()
