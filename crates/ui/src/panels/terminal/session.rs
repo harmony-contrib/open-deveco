@@ -145,7 +145,15 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
             for_focus: true,
             ..Default::default()
         };
-        on_key_with("ctrl+w", options, move |_| terminal::close_pane());
+        // Ghostty binds Ctrl+W to the PTY when its input gains focus. NSH
+        // resolves the most recent binding first. Install the pane action
+        // after that focus update, still owned by this focus effect.
+        let owner = nsh_core::element::Owner::current();
+        nsh_core::element::after_render(move || {
+            if owner.is_live() && focused.get_untracked() {
+                owner.run(|| on_key_with("ctrl+w", options, move |_| terminal::close_pane()));
+            }
+        });
         let apple = apple_keys();
         on_key_with(
             if apple { "cmd+c" } else { "ctrl+shift+c" },
