@@ -8187,6 +8187,7 @@ dependencies = [
  "open-deveco-core",
  "open-deveco-json5-edit",
  "regex",
+ "resvg 0.49.0",
  "rusqlite",
  "serde",
  "serde_json",

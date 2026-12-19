@@ -553,7 +553,7 @@ fn assemble_tree(
     Ok((tree, files, collapsed))
 }
 
-pub(super) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
     let roots = workspace_folders();
     if roots.len() == 1 {
         return Some((roots[0].clone(), id.into()));

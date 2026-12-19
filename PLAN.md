@@ -129,7 +129,7 @@
    - **Profiler & FaultLog**：`ArkProfilerService` 实现采样会话、V8/ArkCompiler `.cpuprofile`（含 CDP 包装格式）热点排序与 FaultLog 文本解析；`crates/device` 实现从 `/data/log/faultlog/faultlogger` 拉取 `jscrash`/`cppcrash`/`appfreeze`/`syswarning`；底部 `Profiler` 面板支持导入 `.cpuprofile`、展示热点占比条与设备 FaultLog 列表。
 3. **工作区全文检索、本地历史记录与 Git（`crates/project` + `crates/ui`）**：
    - 编辑器支持正则查找与替换、多光标、折叠、书签、行列跳转、前进后退、面包屑导航与文件格式控制。工作区搜索支持正则、全词、Glob、Git 忽略规则和分组定位，确认替换前预览改动并为原文件保存本地历史。
-   - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。
+   - 资源管理器支持限定符对照、标量编辑、缺失翻译和静态引用检查，以及 PNG 和 JPEG 缩略图。主编辑区支持图片与 SVG 媒体预览（自然尺寸、类型与文件大小、适应/100%/200% 缩放与棋盘格背景），资源对照表编辑器按限定符矩阵编辑/删除 string、color、float，媒体目录右键提供分层图标向导生成前景/背景 PNG 与 `layered_image.json`。
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
    - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：
