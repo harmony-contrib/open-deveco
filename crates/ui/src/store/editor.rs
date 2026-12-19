@@ -89,6 +89,15 @@ pub fn active_file_path() -> Option<PathBuf> {
     })
 }
 
+pub(crate) fn split_media_path() -> Option<PathBuf> {
+    state().with(|s| {
+        s.split_file_index
+            .and_then(|i| s.files.get(i))
+            .filter(|f| open_deveco_core::MediaKind::from_path(&f.full_path).is_some())
+            .map(|f| f.full_path.clone())
+    })
+}
+
 pub fn active_content() -> SharedString {
     state().with(|s| {
         s.active_file_index
@@ -616,9 +625,9 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
-            if entry.content.is_none()
-                && open_deveco_core::MediaKind::from_path(&entry.full_path).is_none()
-            {
+            if open_deveco_core::MediaKind::from_path(&entry.full_path).is_some() {
+                entry.content = Some(SharedString::default());
+            } else if entry.content.is_none() {
                 match services.project.read_project_file(&entry.full_path) {
                     Ok(text) => entry.content = Some(text.into()),
                     Err(err) => {
@@ -857,6 +866,9 @@ pub fn update_active_content(next: SharedString) {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
+            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+                return;
+            }
             let next = super::format::encode(&s.formats, file, next);
             if analysis::is_package(&file.full_path) || file.content.as_ref() == Some(&next) {
                 return;
@@ -891,6 +903,9 @@ pub fn update_split_content(next: SharedString) {
         if let Some(idx) = s.split_file_index
             && let Some(file) = s.files.get_mut(idx)
         {
+            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+                return;
+            }
             let next = super::format::encode(&s.formats, file, next);
             if file.content.as_ref() == Some(&next) {
                 return;
@@ -1154,6 +1169,7 @@ pub(crate) fn active_file_snapshot() -> Option<(PathBuf, SharedString)> {
     state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
+            .filter(|f| open_deveco_core::MediaKind::from_path(&f.full_path).is_none())
             .map(|f| (f.full_path.clone(), f.content.clone().unwrap_or_default()))
     })
 }
@@ -1162,6 +1178,9 @@ pub fn file_info_at(idx: usize) -> Option<(PathBuf, String, LanguageId, String)>
     let services = app_services();
     let existing = state().with(|s| {
         let f = s.files.get(idx)?;
+        if open_deveco_core::MediaKind::from_path(&f.full_path).is_some() {
+            return None;
+        }
         Some((
             f.full_path.clone(),
             f.path.to_string(),
@@ -1185,6 +1204,9 @@ pub fn apply_restored_file_content(idx: usize, new_content: String, status_msg: 
         let Some(entry) = s.files.get_mut(idx) else {
             return;
         };
+        if open_deveco_core::MediaKind::from_path(&entry.full_path).is_some() {
+            return;
+        }
         if let Err(err) = services
             .project
             .write_project_file(&entry.full_path, &new_content)

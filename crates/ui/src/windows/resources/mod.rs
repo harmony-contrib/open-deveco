@@ -16,6 +16,20 @@ use super::{tool_window, window_title_bar};
 use crate::i18n::tr_string;
 use crate::icons::Lucide;
 
+/// Drop the previous project's drafts before binding a new root in this window.
+/// Each tool advances its generation to retire callbacks already in flight.
+pub(crate) fn reset_workspace() {
+    matrix::reset_workspace();
+    icon::reset_workspace();
+}
+
+#[cfg(test)]
+pub(crate) fn check_window_isolation(visit: &mut impl FnMut(&mut dyn FnMut(u64))) {
+    crate::editor::media::check_window_isolation(visit);
+    icon::check_window_isolation(visit);
+    matrix::check_window_isolation(visit);
+}
+
 pub(crate) fn shell(
     id: &'static str,
     title: &'static str,
