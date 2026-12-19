@@ -303,6 +303,10 @@ pub fn select_left_stripe_tab(tab: LeftToolTab) {
 }
 
 pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    if tab == RightPanelTab::Inspector {
+        select_bottom_stripe_tab(BottomTab::Inspector);
+        return;
+    }
     state().update(|s| {
         if s.show_right_panel && s.active_right_tab == tab {
             s.show_right_panel = false;
@@ -322,6 +326,15 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
 }
 
 pub fn select_file(index: usize) {
+    if let Some(path) = state().with_untracked(|s| {
+        let file = &s.files.get(index)?.full_path;
+        file.extension()?
+            .eq_ignore_ascii_case("arkli")
+            .then(|| file.clone())
+    }) {
+        crate::panels::inspector::open_archive(path);
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let (full_path, rel_path, language, loaded_text) = {

@@ -204,13 +204,13 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 
 ## ArkUI Inspector
 
-[Inspector 面板](../crates/ui/src/panels/inspector.rs) 通过 `DeviceService::capture_ui_inspector` 异步抓取 `UiInspectorSnapshot`，在右侧辅助栏依次呈现设备截屏画布、可折叠组件树与属性/盒模型检查器：
+从底部工具窗口打开 [ArkUI Inspector](../crates/ui/src/panels/inspector.rs)。选择设备上的调试进程即可实时检查布局。点按「实时」可暂停或恢复。没有调试进程时，可用刷新按钮抓取当前屏幕和静态布局树。
 
-- **截屏画布与叠加**：将 `UiInspectorSnapshot::screenshot_png` 编码为 data URI 交给 NSH `image` 渲染，按 `screen_width/screen_height` 与当前缩放（适应窗口、0.8×/1.25× 或当前缩放值）绘制节点矩形叠加层；选中节点使用主题主色高亮，其余可见节点使用警告色细边框，并用徽章显示画布像素尺寸。未捕获到截屏时在画布占位区显示说明。
-- **画布 ↔ 组件树双向联动**：画布 `on_touch` 将点击位置换算回设备像素坐标，调用 `open_deveco_core::hit_test_ui_nodes` 选择最内层可见节点并自动展开其祖先；组件树点击节点后画布同步高亮并滚动到该节点。
-- **折叠树与过滤**：有子节点的行显示折叠按钮（`inspector-toggle-*`），折叠隐藏后代；过滤输入框在检索类型、ID、文本与 bounds 时忽略折叠状态并保留匹配节点。
-- **属性与盒模型**：属性检查器展示节点核心字段，以及由 `rect` 计算的 `x/y/width/height` 与从 `attributes` 读取的 margin/padding/背景/圆角/透明度，并列出全部原始属性。
-- **定位源码**：节点属性栏的「定位源码」按钮通过 `ProjectService::search_workspace_text` 按 `text`、`id`、`widget_type` 查询工程内 `.ets` 文件（优先 `.id()` / `text()` 匹配及 `pages` 目录），命中后调用 `store::open_diagnostic_location` 打开并滚动到对应行，未命中时显示提示。
+- 在组件树和 RS 渲染树间切换时，面板按组件 ID 关联节点。筛选支持类型、ID、文本和边界。
+- 在二维画布点击可选中最内层可见组件。切换到三维后，拖动画布旋转，使用加减按钮调整层间距，点击可见图层查看其属性。图层优先使用进程提供的独立纹理，缺少纹理时，叶节点按边界裁切截屏，容器显示半透明轮廓。
+- 属性页显示盒模型和原始属性。若运行时提供内存与 PixelMap 尺寸，解码面积超过显示面积四倍的节点会显示告警。「定位源码」优先使用运行时提供的文件和行列，只匹配当前工程内的唯一文件。缺失源码信息时按组件 ID、文本和类型搜索。
+- 状态绑定页优先显示选中组件持有或依赖的变量。点按变量会高亮所有关联组件。窗口事件页支持录制、筛选和清空近期事件。
+- 导出和加载使用单个 `.arkli` 文件。也可在工程树中打开快照，无须连接设备。快照包含屏幕图像和运行时状态，分享前请检查内容。
 
 ## ArkTS 调试交互
 

@@ -208,6 +208,7 @@ impl BottomTab {
             Self::Problems => Lucide::CircleExclamationPoint,
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
+            Self::Inspector => Lucide::ScanEye,
             Self::Profiler => Lucide::Gauge,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
@@ -330,14 +331,7 @@ mod tests {
                 ]
                 .map(LeftToolTab::icon),
             )
-            .chain(
-                [
-                    RightPanelTab::DeviceFiles,
-                    RightPanelTab::Previewer,
-                    RightPanelTab::Inspector,
-                ]
-                .map(RightPanelTab::icon),
-            )
+            .chain([RightPanelTab::DeviceFiles, RightPanelTab::Previewer].map(RightPanelTab::icon))
         {
             assert!(!seen.contains(&glyph), "a tool reuses another tool's icon");
             seen.push(glyph);

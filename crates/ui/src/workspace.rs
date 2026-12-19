@@ -11,8 +11,8 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
 
 use crate::controls::{
-    app_icon, config_menu, context_submenu, icon_button, lucide_icon, menu_action, menu_divider,
-    spinner_icon, stripe_button, tool_title, top_menu,
+    app_icon, config_menu, context_submenu, lucide_icon, menu_action, menu_divider, spinner_icon,
+    stripe_button, top_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -1293,6 +1293,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
+        .child(dock_button(dock, BottomTab::Inspector))
         .child(dock_button(dock, BottomTab::Profiler))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
@@ -1350,6 +1351,12 @@ fn bottom_dock() -> View {
             hilog_panel,
         ))
         .child(when(
+            move || {
+                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Inspector
+            },
+            inspector_body,
+        ))
+        .child(when(
             move || store::active_bottom_tab() == BottomTab::Profiler,
             profiler_panel,
         ))
@@ -1386,58 +1393,11 @@ fn right_auxiliary_panel() -> View {
         )
         .otherwise(|| {
             when(
-                || store::active_right_tab() == RightPanelTab::DeviceFiles,
-                || {
-                    when(
-                        crate::windows::device::files_visible,
-                        crate::windows::device::files_panel,
-                    )
-                },
+                crate::windows::device::files_visible,
+                crate::windows::device::files_panel,
             )
-            .otherwise(auxiliary_tools)
         }),
     )
-}
-
-fn auxiliary_tools() -> View {
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .flex_col()
-        .bg(move || theme().card)
-        .child(
-            view()
-                .h(px(40.0))
-                .flex_shrink_0()
-                .bg(|| theme().sidebar)
-                .px_3()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    tool_title(
-                        || store::active_right_tab().icon(),
-                        || store::active_right_tab().label(),
-                    )
-                    .flex_1(),
-                )
-                .child(icon_button(
-                    Lucide::Minus,
-                    tr("explorer.hide_right_panel"),
-                    || false,
-                    store::toggle_right_panel,
-                )),
-        )
-        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-            view().w_full().p_3().flex_col().child(when(
-                move || store::active_right_tab() == RightPanelTab::Inspector,
-                inspector_body,
-            )),
-        ))
 }
 
 fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
@@ -1462,7 +1422,6 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .border_color(move || theme().sidebar_border)
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Previewer))
-        .child(right(RightPanelTab::Inspector))
         .child(
             view()
                 .w(px(20.0))

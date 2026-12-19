@@ -90,7 +90,8 @@ actions! {
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
-        "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
+        "tabs.inspector", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Inspector);
+        "inspector.bindings_action", "", "", always, crate::panels::inspector::show_bindings;
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;

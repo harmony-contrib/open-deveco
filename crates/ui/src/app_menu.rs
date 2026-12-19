@@ -156,6 +156,7 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Inspector,
         BottomTab::Profiler,
         BottomTab::Problems,
         BottomTab::References,
@@ -168,11 +169,7 @@ fn view_menu() -> Item {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
     items.push(Item::separator());
-    for tab in [
-        RightPanelTab::DeviceFiles,
-        RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
-    ] {
+    for tab in [RightPanelTab::DeviceFiles, RightPanelTab::Previewer] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
         }));

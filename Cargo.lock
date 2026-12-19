@@ -6684,8 +6684,10 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "tokio-tungstenite",
  "ureq",
  "uuid",
+ "zip 9.9.0",
 ]
 
 [[package]]

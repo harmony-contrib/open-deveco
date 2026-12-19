@@ -734,6 +734,25 @@ pub trait DeviceService: Send + Sync {
             ..UiInspectorSnapshot::default()
         })
     }
+    /// Runs on a worker. Re-read options before each frame. None closes the stream.
+    fn watch_ui_inspector(
+        &self,
+        device_id: &str,
+        _pid: u32,
+        options: &dyn Fn() -> Option<crate::InspectorOptions>,
+        present: &mut dyn FnMut(UiInspectorSnapshot, Option<String>),
+    ) -> CoreResult<()> {
+        if options().is_some() {
+            present(self.capture_ui_inspector(device_id)?, Some("uitest".into()));
+        }
+        Ok(())
+    }
+    fn load_ui_snapshot(&self, _path: &Path) -> CoreResult<UiInspectorSnapshot> {
+        Err(crate::CoreError::NotImplemented("load ArkUI snapshot"))
+    }
+    fn save_ui_snapshot(&self, _path: &Path, _snapshot: &UiInspectorSnapshot) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("save ArkUI snapshot"))
+    }
     fn read_fault_log_full(&self, _device_id: &str, _file_name: &str) -> CoreResult<String> {
         Err(crate::CoreError::NotImplemented("read full FaultLog"))
     }

@@ -130,6 +130,7 @@ pub enum BottomTab {
     BuildOutput,
     Problems,
     ScreenMirroring,
+    Inspector,
     HiLog,
     Profiler,
     Debug,
@@ -141,11 +142,12 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
         Self::ScreenMirroring,
+        Self::Inspector,
         Self::HiLog,
         Self::Profiler,
         Self::Debug,
@@ -160,6 +162,7 @@ impl BottomTab {
             Self::BuildOutput => "tabs.build",
             Self::Problems => "tabs.problems",
             Self::ScreenMirroring => "device_tools.mirror",
+            Self::Inspector => "tabs.inspector",
             Self::HiLog => "tabs.hilog",
             Self::Profiler => "tabs.profiler",
             Self::Debug => "tabs.debug",
@@ -180,6 +183,7 @@ impl BottomTab {
 pub enum RightPanelTab {
     DeviceFiles,
     Previewer,
+    /// Legacy session and host command. Redirected to the bottom tool window.
     Inspector,
 }
 
