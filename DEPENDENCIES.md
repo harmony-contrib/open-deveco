@@ -77,7 +77,7 @@
 | **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
 | **文件监听与全文检索** | `notify` 8.2、`ignore` 0.4 和 `globset` 0.4（Unlicense 或 MIT）、`regex` 1（MIT 或 Apache-2.0） | crates.io | 文件监听、按 Git 规则遍历目录、文件掩码、Unicode 全词匹配与正则捕获组替换。复用 `sha2` 校验预览及 `tempfile` 暂存文件。 |
-| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片仅启用 PNG 和 JPEG 解码。 |
+| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0）、`resvg` 0.49（MIT 或 Apache-2.0，`raster-images`） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片启用 PNG、JPEG、WebP 与 GIF 解码，媒体预览按工作区边界读取并以 RGBA 交给 NSH 渲染。`resvg` 仅表示分层图标向导的前景/背景 SVG 栅格化（与 GPUI/NSH 间接依赖同源）。 |
 
 ---
 

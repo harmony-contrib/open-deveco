@@ -194,7 +194,11 @@ fn indentation(n: u32, spaces: bool) -> SharedString {
 }
 pub(crate) fn controls() -> impl IntoElement {
     when(
-        || store::active_file_index().is_some(),
+        || {
+            store::active_file_path()
+                .as_deref()
+                .is_some_and(format::is_text)
+        },
         || {
             view()
                 .flex_row()

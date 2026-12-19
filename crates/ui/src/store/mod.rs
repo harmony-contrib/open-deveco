@@ -60,7 +60,9 @@ pub(crate) use plugin::{plugin_file, split_file_index};
 #[cfg(test)]
 pub(crate) use plugin::{seed_plugin_editor, seed_plugin_editor_arkts};
 pub use project::*;
+mod resources;
 pub(crate) use requests::{cancel_annotations, request_annotations};
+pub use resources::*;
 pub use sdk::*;
 pub use settings::*;
 pub(crate) use tools::{

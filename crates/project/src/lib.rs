@@ -697,6 +697,35 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ResourceThumbnail> {
         scanner::resource_edit::thumbnail(root, file)
     }
+    fn read_media_preview(
+        &self,
+        root: &Path,
+        file: &Path,
+    ) -> CoreResult<open_deveco_core::MediaPreview> {
+        scanner::resource_edit::read_media_preview(root, file)
+    }
+    fn resource_table(
+        &self,
+        root: &Path,
+        directory: &Path,
+        kind: &str,
+    ) -> CoreResult<open_deveco_core::ResourceTable> {
+        scanner::resource_edit::table(root, directory, kind)
+    }
+    fn delete_resource(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::ResourceDelete,
+    ) -> CoreResult<PathBuf> {
+        scanner::resource_edit::delete(self, root, request)
+    }
+    fn create_layered_icon(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::LayeredIconRequest,
+    ) -> CoreResult<open_deveco_core::LayeredIconResult> {
+        scanner::resource_edit::layered_icon(self, root, request)
+    }
     fn save_local_history(
         &self,
         workspace_root: &Path,

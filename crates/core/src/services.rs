@@ -511,6 +511,35 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ResourceThumbnail> {
         Err(crate::CoreError::NotImplemented("resource thumbnail"))
     }
+    /// Decode an image or read an SVG document for the editor media preview.
+    fn read_media_preview(&self, _root: &Path, _file: &Path) -> CoreResult<crate::MediaPreview> {
+        Err(crate::CoreError::NotImplemented("media preview"))
+    }
+    /// Read every qualifier column of one `element/string.json` or `color.json`.
+    fn resource_table(
+        &self,
+        _root: &Path,
+        _directory: &Path,
+        _kind: &str,
+    ) -> CoreResult<crate::ResourceTable> {
+        Err(crate::CoreError::NotImplemented("resource table"))
+    }
+    /// Delete one scalar resource entry from a qualifier's element file.
+    fn delete_resource(
+        &self,
+        _root: &Path,
+        _request: &crate::ResourceDelete,
+    ) -> CoreResult<std::path::PathBuf> {
+        Err(crate::CoreError::NotImplemented("delete resource"))
+    }
+    /// Generate layered icon foreground/background assets and `layered_image.json`.
+    fn create_layered_icon(
+        &self,
+        _root: &Path,
+        _request: &crate::LayeredIconRequest,
+    ) -> CoreResult<crate::LayeredIconResult> {
+        Err(crate::CoreError::NotImplemented("layered icon"))
+    }
     fn save_local_history(
         &self,
         _workspace_root: &Path,
