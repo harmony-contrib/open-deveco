@@ -58,7 +58,7 @@
 
 | 阶段 | 名称 | 核心目标 | 涉及 Crate | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 全部 Workspace Crate（16 个产品模块和 1 个插件示例） | **已完成** |
+| **Phase 0** | 架构规范与多 Crate 骨架 | GPL-3.0 协议、独立 Workspace Crate 隔离边界、Service Trait 抽象与依赖调研 | 工作区各模块与插件示例 | **已完成** |
 | **Phase 1** | NSH UI 定型与 GPUI 桌面宿主 | 欢迎页、DevEco 三栏工作区、Lucide 图标、SQLite 历史、磁盘文件树、标签右键菜单/拆分/固定/重命名、切换 `nsh-platform-gpui` 统一 Windows/Linux/macOS | `ui`, `desktop`, `project`, `core` | **已完成** |
 | **Phase 2** | 工程深度模型与内置终端 | HarmonyOS/OHPM 模型深度解析、`$r()` 资源索引、文件结构大纲、SDK 配置持久化、`notify` 文件监听与 CRUD、`portable-pty` + `nsh-ghostty` 多会话终端、GPUI 集成标题栏 | `project`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 3** | 构建、签名与设备日志闭环 | 内置 `ohpm-core`、`arkdown`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
@@ -71,7 +71,7 @@
 
 ## DevEco Studio 能力矩阵
 
-[路线图总览 #25](https://github.com/harmony-contrib/open-deveco/issues/25) 持续跟踪各领域的差距。下表按开发流程列出主线可用的入口和仍需补齐的行为。已有入口并不表示支持该工具的全部操作。查看任务的认领状态和验收条件，请打开对应 Issue。
+[路线图总览 #25](https://github.com/harmony-contrib/open-deveco/issues/25) 汇总了首轮对标任务。下表按开发流程列出当前可用的入口和后续任务。已有入口并不表示支持该工具的全部操作。查看任务的认领状态和验收条件，请打开对应 Issue。
 
 | 工作流 | 主线能力与模块文档 | 后续任务 |
 | --- | --- | --- |
@@ -87,7 +87,7 @@
 | 设备与模拟器 | [设备工具](docs/module-device.md)支持 QEMU 管理 [#7](https://github.com/harmony-contrib/open-deveco/issues/7)、文件传输、无线连接、应用管理、投屏与 HiLog [#17](https://github.com/harmony-contrib/open-deveco/issues/17)。[应用检查器](docs/module-device.md)可读取可调试应用的数据并检查网络事件 [#34](https://github.com/harmony-contrib/open-deveco/issues/34)。支持按设备能力开放的轨迹、传感器和快照控制 [#86](https://github.com/harmony-contrib/open-deveco/issues/86) | — |
 | 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启，可拆分终端并为每个会话注入工程环境 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) | — |
 | 调试与测试 | [调试器](docs/module-dap.md)支持 ArkTS 会话 [#6](https://github.com/harmony-contrib/open-deveco/issues/6) 和 Native 附加调试 [#16](https://github.com/harmony-contrib/open-deveco/issues/16)，并支持执行控制及预览器调试 [#92](https://github.com/harmony-contrib/open-deveco/issues/92)。[Hypium](docs/module-test.md)支持用例树、执行、失败重跑与覆盖率 [#8](https://github.com/harmony-contrib/open-deveco/issues/8)，以及统一调用栈、内存调试与设备测试扩展 [#80](https://github.com/harmony-contrib/open-deveco/issues/80) | — |
-| 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19)，AppAnalyzer 本地应用体检和 RenderService 绘制区域分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) | GPU 硬件计数器和底层绘制指令重放 |
+| 性能与故障 | [Profiler](docs/module-profiler.md)支持采样、内存、帧与启动分析 [#18](https://github.com/harmony-contrib/open-deveco/issues/18)，以及 FaultLog 导入和符号反解 [#19](https://github.com/harmony-contrib/open-deveco/issues/19)，AppAnalyzer 本地应用体检和 RenderService 绘制区域分析 [#83](https://github.com/harmony-contrib/open-deveco/issues/83) | 能耗分析、GPU 硬件计数器和底层绘制指令重放 |
 | 版本控制 | [Git 工作流](docs/module-project.md)支持变更树、暂存提交、分支管理与行内标记 [#11](https://github.com/harmony-contrib/open-deveco/issues/11)，以及非快进更新、变基、拣选、搁置、补丁和提交检查 [#82](https://github.com/harmony-contrib/open-deveco/issues/82) | 独立变更列表、跨仓库联合操作及二进制冲突处理 |
 | 平台扩展 | [本地插件平台](docs/phase-7-platform.md)提供 Rust SDK、Wasm 宿主和权限控制 [#50](https://github.com/harmony-contrib/open-deveco/issues/50)。[AI 助手](docs/module-ai.md)支持手动调用 MCP 工具 [#23](https://github.com/harmony-contrib/open-deveco/issues/23)。[MCP 服务端](docs/module-mcp.md)提供本地工具与逐次授权 [#84](https://github.com/harmony-contrib/open-deveco/issues/84)。[签名插件市场](docs/module-plugin.md#签名插件市场)支持自托管索引、权限预览、升级、撤回与离线回滚 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) | — |
 | 宿主与交付 | [桌面宿主](docs/module-desktop.md)覆盖 Windows、macOS 和 Linux。[CI](.github/workflows/ci.yml)和[发布流程](.github/workflows/release.yml)支持三端测试与打包 [#21](https://github.com/harmony-contrib/open-deveco/issues/21)。[鸿蒙宿主](docs/module-harmonyos.md)提供 ArkUI 工作区 [#24](https://github.com/harmony-contrib/open-deveco/issues/24)。应用目录和 URI 由统一的路径服务处理 [#44](https://github.com/harmony-contrib/open-deveco/issues/44)，并提供更新与诊断包 [#95](https://github.com/harmony-contrib/open-deveco/issues/95) | — |
@@ -101,10 +101,10 @@
 - **抽象与隔离层（`crates/core`）**：在 `core::plugin` 定义 `PluginService` 与 `ToolService`，并定义后端服务（`ProjectService`、`TestService`、`LspService`、`BuildService`、`DeviceService`、`DapService`、`PreviewService`、`ProfilerService`、`TerminalService`、`LogService` 及 `cj` / `rs` / `cpp` 三套 `LanguageToolchainService`）及跨模块 DTO，确保业务模块互不直接依赖。
 - **NSH 0.10.0 UI 与 GPUI 桌面宿主（`crates/ui` + `crates/desktop`）**：
   - [#20](https://github.com/harmony-contrib/open-deveco/issues/20) [随处搜索与命令面板](docs/module-ui.md) 共用命令表，支持切换键位预设、自定义快捷键和冲突检测，并通过 [SQLite 会话](docs/module-project.md) 恢复工程标签、光标、分屏和工具区布局。
-  - [#42](https://github.com/harmony-contrib/open-deveco/issues/42) [工作区布局与图标](docs/module-ui.md)采用单行自适应工具栏和底部路径，文件树与标签页共用图标映射，工具面板统一标题与加载动画。欢迎页在后台识别五类内置工程模板。macOS 系统菜单接入已有命令，新建向导、克隆仓库、设置和设备管理等窗口统一布局与交互。
+  - [#42](https://github.com/harmony-contrib/open-deveco/issues/42) [工作区布局与图标](docs/module-ui.md)采用单行自适应工具栏和底部路径，文件树与标签页共用图标映射，工具面板统一标题与加载动画。欢迎页根据工程文件识别内置模板并显示对应图标。macOS 系统菜单接入已有命令，新建向导、克隆仓库、设置和设备管理等窗口统一布局与交互。
   - [窗口布局](crates/ui/src/controls/viewport.rs)统一处理系统按钮、安全区、折叠屏保留区域与软键盘，紧凑工作区按可用宽度切换侧栏。
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、明暗、高对比度和系统跟随主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
-  - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。
+  - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 后端服务装配自检与三端应用图标。
 - **工程、构建、语言与调试主干（`project` / `build` / `device` / `lsp` / `dap` / `log` / `cj` / `rs` / `cpp`）**：
   - 打通工程解析、8 套模板新建、Git CLI 隔离操作、工作区全文检索、SQLite 最近项目/配置/本地历史、OHPM 多作用域依赖管理、`arkdown` 构建与零 JRE `hapsigner` 本地签名、`hdc` 设备管理与 `hilog` 流、`portable-pty` 终端、`oxc` + Sidecar 双层 LSP、标准 DAP + 内置 ArkJS CDP 调试以及三级文件日志。
 - **可视化分析引擎（`preview` / `profiler` / `device::inspector`）**：
@@ -170,7 +170,7 @@
 
 - [x] [#8](https://github.com/harmony-contrib/open-deveco/issues/8) [Hypium 测试运行器](docs/module-test.md) 支持本地与设备测试、本地及设备断点调试、失败重跑、行和分支覆盖率、测试生成及报告导出。
 - [x] [#50](https://github.com/harmony-contrib/open-deveco/issues/50) 本地插件平台。[Core 协议](docs/module-core.md#4-插件协议)、[Rust SDK](docs/module-plugin-sdk.md)、[Wasm 宿主](docs/module-plugin.md)，支持工作区授权、插件管理、主题、语言、命令、菜单、文件图标与工具窗口。
-- [x] 文件菜单和欢迎页共用独立设置窗口，支持搜索分类和切换外观、插件、SDK 与工具链、日志四个标签。
+- [x] 文件菜单和欢迎页共用独立设置窗口，支持按关键字查找外观、键位、编辑器、插件、SDK 和工具链等设置。
 - [x] 语义高亮、文档符号、已打开文档间的定义、引用与重命名，支持撤销跨文件编辑。
 - [x] 插件设置、表单、快捷选择、文件夹图标、私有存储及离线签名安装和更新。
 - [x] 用户配置的运行、测试、VCS 动作、DAP 适配器和单次 stdio MCP 调用。
@@ -182,7 +182,7 @@
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
 - [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动、API Reference 和 ArkTSDoc 导出。
-- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。
+- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、[插件接口](docs/module-plugin.md)的非快进合并编排和第三方仓库写入。
 - [x] [#84](https://github.com/harmony-contrib/open-deveco/issues/84) [MCP 服务端](docs/module-mcp.md)支持 stdio、回环 HTTP、工程工具、调用审计和执行授权。
 - [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。
 
@@ -195,7 +195,8 @@
    - [x] [#83](https://github.com/harmony-contrib/open-deveco/issues/83) [AppAnalyzer 与图形分析](docs/module-profiler.md) 支持本地自动和手动体检、分项阈值、报告导出、RenderService 节点分步查看和绘制区域叠加。
    - [x] [#19](https://github.com/harmony-contrib/open-deveco/issues/19) [FaultLog 堆栈分析](docs/module-profiler.md) 支持完整日志、离线导入、ArkTS Source Map 与 Native LLVM 反解、工程帧源码跳转。
 3. **测试与代码质量体系**：
-   - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
+   - [x] [Hypium](docs/module-test.md)提供测试树、结果面板和覆盖率报告。[Code Linter](docs/module-lsp.md)支持工程检查与增量诊断。
+   - [ ] 扩展 ArkTS 安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
    - [x] [#79](https://github.com/harmony-contrib/open-deveco/issues/79) [Hvigor 构建与签名](docs/module-build.md)支持按运行配置切换后端、发现并执行自定义任务、保存时自动推送 HQF、通过外部 AGC 适配器申请调试材料和 APP 发布预检。
    - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。
