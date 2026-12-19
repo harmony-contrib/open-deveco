@@ -7,6 +7,11 @@ use crate::{
 use nsh_core::{keymap::Keystroke, prelude::*};
 use open_deveco_core::{KeymapPreset, KeymapSettings};
 
+use crate::store::source::{
+    self,
+    navigation::{self, Navigate},
+};
+use open_deveco_core::source::ArkAction;
 mod keymap;
 pub(crate) use keymap::settings_page;
 
@@ -59,6 +64,12 @@ actions! {
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
         "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
         "workbench.definition", "mod+b", "f12", document, definition;
+        "source.implementation", "mod+alt+b", "ctrl+f12", document, || navigation::go(Navigate::Implementation);
+        "source.type", "mod+shift+b", "", document, || navigation::go(Navigate::Type);
+        "source.super", "mod+u", "", document, || navigation::go(Navigate::Super);
+        "source.calls", "ctrl+alt+h", "shift+alt+h", document, || navigation::go(Navigate::Calls);
+        "source.types", "ctrl+alt+t", "", document, || navigation::go(Navigate::Types);
+        "source.show_api", "alt+a", "", document, source::reference::open;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "", "", document, store::locate_active_file;
@@ -77,6 +88,22 @@ actions! {
         "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
         "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
         "lookup.files", "mod+shift+r", "mod+shift+h", always, crate::workspace::replace_in_files;
+    }
+    "menu.refactor" {
+        "source.this", "ctrl+t", "", source::available, || source::picker(false);
+        "source.generate", "mod+n", "", source::available, || source::picker(true);
+        "source.move", "f6", "", source::available, source::move_active;
+        "source.undo", "", "", source::can_undo, source::undo;
+        "source.variable", "mod+alt+v", "", source::available, || source::start(ArkAction::Variable);
+        "source.constant", "mod+alt+c", "", source::available, || source::start(ArkAction::Constant);
+        "source.method", "mod+alt+m", "", source::available, || source::start(ArkAction::Method);
+        "source.builder", "", "", source::available, || source::start(ArkAction::Builder);
+        "source.component", "", "", source::available, || source::start(ArkAction::Component);
+        "source.resource", "", "", source::available, || source::start(ArkAction::Resource);
+    }
+    "menu.tools" {
+        "source.docs", "", "", always, source::reference::open_export;
+        "source.api", "", "", always, source::reference::open;
     }
     "menu.code" {
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
@@ -185,6 +212,10 @@ impl Action {
                 "navigation.goto" => "mod+l",
                 "navigation.mark" => "f3",
                 "navigation.next_match" => "mod+d",
+                // Option+A inserts a layout-specific character such as å
+                // before GPUI receives a shortcut. Preserve Option text input.
+                "source.show_api" => "ctrl+alt+a",
+                "source.types" => "ctrl+h",
                 "toolbar.run" => "ctrl+r",
                 "toolbar.debug" => "ctrl+d",
                 "tabs.project" => "mod+1",
@@ -232,12 +263,9 @@ impl Action {
                 "modals.rename_symbol_title" => keys.push("f2"),
                 "lookup.find" if apple => keys.push("ctrl+f"),
                 "navigation.goto" if apple => keys.extend(["mod+g", "ctrl+g"]),
-                "lookup.replace" => {
-                    keys.push("ctrl+h");
-                    if apple {
-                        keys.push("mod+h");
-                    }
-                }
+                "lookup.replace" if apple => keys.push("mod+h"),
+                "lookup.replace" => keys.push("ctrl+h"),
+                "source.show_api" if apple => keys.push("alt+a"),
                 "lookup.files" => keys.push("ctrl+shift+h"),
                 _ => {}
             }
@@ -296,6 +324,18 @@ pub(crate) fn bind(welcome: bool) {
     // Each effect owns its bindings. A preset change disposes the old ones first.
     effect(move || {
         for (action, key, _) in bindings() {
+            // These macOS shortcuts also have text-editing meanings. Only
+            // bind them in the focused source editor (editor::find).
+            if apple_keys()
+                && matches!(
+                    (action.id, key.as_str()),
+                    ("source.show_api", "alt+a")
+                        | ("source.this", "ctrl+t")
+                        | ("source.types", "ctrl+h")
+                )
+            {
+                continue;
+            }
             if !welcome || matches!(action.id, "menu.settings" | "menu.open_project") {
                 crate::bind_main_shortcut(&key, move || {
                     if (action.enabled)() {
@@ -388,6 +428,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hierarchy_and_replace_follow_platform_and_preset() {
+        let action = |id| ACTIONS.iter().find(|a| a.id == id).unwrap();
+        let replace = action("lookup.replace");
+        let types = action("source.types");
+        let mut prefs = KeymapSettings {
+            preset: KeymapPreset::DevEco,
+            ..Default::default()
+        };
+        assert_eq!(types.keys(&prefs, true), ["ctrl+h"]);
+        assert_eq!(replace.keys(&prefs, true), ["mod+r", "mod+h"]);
+        assert_eq!(types.keys(&prefs, false), ["ctrl+alt+t"]);
+        assert_eq!(replace.keys(&prefs, false), ["mod+r", "ctrl+h"]);
+        prefs.preset = KeymapPreset::VsCode;
+        for apple in [false, true] {
+            assert_eq!(replace.keys(&prefs, apple), ["ctrl+h"]);
+            assert!(types.keys(&prefs, apple).is_empty());
         }
     }
 

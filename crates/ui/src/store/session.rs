@@ -170,6 +170,8 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         RightPanelTab::Database,
         RightPanelTab::Obfuscation,
         RightPanelTab::DeviceFiles,
+        RightPanelTab::Hierarchy,
+        RightPanelTab::ApiReference,
     ]
     .into_iter()
     .find(|t| t.i18n_key() == saved.right.tab)

@@ -299,6 +299,22 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
     } else {
         Vec::new()
     };
+    if editor == EditorTarget::Primary {
+        if store::source::available() {
+            items.push(MenuItem::submenu(
+                nsh_core::t!("menu.refactor"),
+                crate::app_menu::source_actions(false, true),
+            ));
+            items.push(MenuItem::submenu(
+                nsh_core::t!("source.generate"),
+                crate::app_menu::source_actions(true, true),
+            ));
+        }
+        items.push(MenuItem::submenu(
+            nsh_core::t!("menu.navigate"),
+            crate::app_menu::navigation_actions(true),
+        ));
+    }
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
     }

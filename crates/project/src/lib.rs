@@ -197,6 +197,21 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn prepare_resource(
+        &self,
+        root: &Path,
+        edit: &open_deveco_core::ResourceEdit,
+    ) -> CoreResult<open_deveco_core::source::SourceChange> {
+        scanner::source::resource(root, edit)
+    }
+    fn apply_source_plan(
+        &self,
+        root: &Path,
+        plan: &open_deveco_core::source::SourcePlan,
+        undo: bool,
+    ) -> CoreResult<()> {
+        scanner::source::apply(self, root, plan, undo)
+    }
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()> {
         log::info!(
             "Renaming project file {} -> {}",

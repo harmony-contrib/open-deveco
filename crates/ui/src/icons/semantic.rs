@@ -200,6 +200,8 @@ impl RightPanelTab {
             Self::Notifications => Lucide::Bell,
             Self::Assistant => Lucide::Sparkles,
             Self::DeviceFiles => Lucide::FolderSearch,
+            Self::Hierarchy => Lucide::GitBranch,
+            Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
             Self::Database => Lucide::Database,
             Self::Inspector => Lucide::ScanEye,

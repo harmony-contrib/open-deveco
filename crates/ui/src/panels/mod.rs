@@ -16,6 +16,7 @@ pub mod references;
 pub mod resource_index;
 pub(crate) mod sandbox;
 pub mod search;
+pub(crate) mod source;
 pub mod structure_outline;
 #[cfg(feature = "terminal")]
 pub mod terminal;

@@ -8,6 +8,7 @@ mod outline;
 pub(crate) mod resource_edit;
 mod resources;
 pub(crate) mod search;
+pub(crate) mod source;
 pub(crate) mod structure;
 mod templates;
 pub(crate) mod unused;

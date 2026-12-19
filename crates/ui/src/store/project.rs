@@ -743,6 +743,7 @@ fn release_workspace_documents(services: &AppServices) {
         super::debug_stop();
     }
     super::requests::cancel_all();
+    super::source::reset();
     state().update(|s| {
         if s.screen != AppScreen::Workspace {
             return;

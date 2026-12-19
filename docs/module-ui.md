@@ -132,7 +132,7 @@
 
 ### 查找、替换与资源管理
 
-- 在主编辑器或分栏按 `Ctrl+F` 或 `Ctrl+H`（macOS 也可用 `⌘F` 或 `⌘R`）打开[查找条](../crates/ui/src/editor/find.rs)，单行选区自动带入。用 Enter 和 Shift+Enter 在匹配间移动，Esc 关闭。替换进入编辑器撤销栈。
+- 在主编辑器或分栏按 `Ctrl+F` 或 `Ctrl+H`（macOS 默认 DevEco 键位使用 `⌘F` 或 `⌘R`）打开[查找条](../crates/ui/src/editor/find.rs)，单行选区自动带入。用 Enter 和 Shift+Enter 在匹配间移动，Esc 关闭。替换进入编辑器撤销栈。
 - 在编辑菜单打开[文件搜索](../crates/ui/src/panels/search.rs)。可组合大小写、全词、正则与包含、排除模式。多个模式以逗号或分号分隔。点击文件名折叠结果，点击匹配项定位。列表最多显示 200 项，全部替换会预览完整查询。请核对文件和匹配总数再确认。涉及未保存文件时会阻止写入。
 - 在[资源面板](../crates/ui/src/panels/resource_index.rs)选择模块资源目录与类型，按名称或内容筛选。选择条目对照各限定符的值，点击铅笔编辑或用加号补充新值。缺失翻译依据工程中已有的语言目录判断。未引用提示依据静态扫描结果，刷新可重新计算。
 - 资源面板工具栏的表格按钮打开[资源对照表](../crates/ui/src/windows/resources/matrix.rs)，以限定符为列展示 string/color/float 条目，支持筛选、单元格编辑、保存与删除；媒体目录右键可打开[分层图标向导](../crates/ui/src/windows/resources/icon.rs)，选择前景图与可选背景图或背景色后生成前景、背景 PNG 与 `layered_image.json`。
@@ -312,3 +312,13 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从构建菜单或右侧工具栏打开 ObfuscationHelper。选择模块和规则文件，启用 Release 混淆。可切换属性、顶层作用域、文件名、导出名及紧凑格式，或直接编辑规则。用 `-keep ./src/main/ets/Api.ets` 保留指定文件。应用前可以重置，历史列表可取回本窗口先前保存的规则。
 
 「构建发布应用」显示当前产品的包名、签名绑定和适用的模块目标。可进入工程结构配置签名，或选择多个产品一起构建。构建期间在构建输出查看进度或取消。成功后打开[归档目录](module-build.md#多产品-release-归档)，或按模块选择「用于 FaultLog 反解」将同一批次的名称缓存和源码映射一起带入堆栈输入页。
+
+## ArkTS 重构与导航
+
+在主编辑器中选中 `build()` 内的完整组件表达式，右键选择 **重构**，再选 **提取 @Builder** 或 **提取 @Component**。输入名称后预览差异并确认。选中字符串或十六进制颜色字面量，选择 **提取资源** 可在当前模块 `resources/base/element` 下更新 `string.json` 或 `color.json`，并用 `$r(...)` 替换原文。**生成** 提供构造函数、字段访问方法、接口方法实现以及导出到模块 `Index.ets` 的操作。
+
+在项目树中选择文件或目录的 **移动**，填写相对于工程根目录的新路径。重命名 ArkTS 或 TypeScript 文件时也会显示预览。检查相对引用和页面配置后应用。单文件代码提取保留在编辑器中，可使用编辑器撤销。涉及磁盘的变更需要先保存相关文件，应用后可在 **重构** 中选择 **撤销文件重构**。
+
+从编辑器的 **导航** 菜单进入调用层级或类型层级。DevEco 键位下，`Ctrl+Alt+H` 打开调用层级，`Ctrl+Alt+T`（macOS 使用 `Ctrl+H`）打开类型层级。VS Code 键位下，`Ctrl+H` 仍打开替换。展开箭头逐级查看关系，使用工具栏切换方向，双击节点跳转源码。可开启单击跳转。将光标置于 API 名称后按 `Alt+A`（macOS 使用 `Ctrl+Option+A`）打开离线参考，或在右侧 **API 参考** 中搜索名称或 Kit。可用的参数、版本、权限、系统能力和示例来自当前 SDK 的声明注释。
+
+从 **工具 → 生成 ArkTSDoc** 选择工程、HAR/HSP 模块或当前文件。排除路径以分号分隔。选择空输出目录并生成 Markdown 或 HTML，也可选用随 DevEco Studio 安装的 ArkTSDoc。

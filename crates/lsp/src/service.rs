@@ -11,7 +11,90 @@ use crate::manager::LspManager;
 use crate::oxc_engine;
 use crate::registry::{Adapter, Method, Source};
 
+use crate::source::Target;
+use open_deveco_core::{LanguageBuildReport, LanguageBuildRequest, source::*};
+
 impl LspService for LspManager {
+    fn preview_move(&self, from: &Path, to: &Path) -> CoreResult<SourcePlan> {
+        self.move_plan(from, to)
+    }
+    fn ark_refactor(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        action: ArkAction,
+        name: &str,
+    ) -> CoreResult<SourcePlan> {
+        self.extract_source(file, text, range, action, name)
+    }
+    fn goto_implementation(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::Implementation)
+    }
+    fn goto_type_definition(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::TypeDefinition)
+    }
+    fn goto_super_method(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::Super)
+    }
+    fn prepare_type_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::TypeRoot)
+    }
+    fn prepare_call_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::CallRoot)
+    }
+    fn incoming_calls(&self, site: &SymbolSite) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(site, Hierarchy::Callers)
+    }
+    fn outgoing_calls(&self, site: &SymbolSite) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(site, Hierarchy::Callees)
+    }
+    fn type_hierarchy(&self, site: &SymbolSite, supertypes: bool) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(
+            site,
+            if supertypes {
+                Hierarchy::Supertypes
+            } else {
+                Hierarchy::Subtypes
+            },
+        )
+    }
+    fn api_reference(&self, query: &str) -> CoreResult<Vec<ApiEntry>> {
+        self.sdk_reference(query)
+    }
+    fn export_docs(
+        &self,
+        req: &DocExport,
+        job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        crate::source::export(req, job)
+    }
+
     fn name(&self) -> &'static str {
         "lsp-manager(oxc+json5+sidecar)"
     }

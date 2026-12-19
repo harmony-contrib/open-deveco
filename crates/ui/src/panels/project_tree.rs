@@ -429,6 +429,21 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 .into_element(),
                             );
                         }
+                        if !folder_header
+                            && (is_dir || store::source::script(&path))
+                            && path.starts_with(store::current_project_root())
+                        {
+                            menu_items.push(
+                                context_menu_action(
+                                    None,
+                                    tr("source.move"),
+                                    Some("F6"),
+                                    || false,
+                                    move || store::source::move_entry(path.clone(), None),
+                                )
+                                .into_element(),
+                            );
+                        }
                         if !folder_header {
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(

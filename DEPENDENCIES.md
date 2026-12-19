@@ -85,6 +85,8 @@
 
 ### 3.2 语言服务层（LSP、语法分析、Lint、Formatting）
 
+ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`。API Reference 读取用户配置的 SDK 声明文件。Markdown 和 HTML 在本地生成，选择 ArkTSDoc 格式时通过 `open-deveco-toolchain` 启动已安装的 Node.js 与 DevEco Studio 提供的 `tools/arktsdoc/index.js`。构建产物不包含该工具或 SDK 文档。
+
 语法着色独立于语言服务器。ArkTS 语义分析使用 [oxk-zed 的原生服务](docs/arkts-server.md)，通过独立二进制隔离不同版本的 OXC。
 
 | 语言 / 文件类型 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 缺失标注 |

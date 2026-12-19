@@ -235,3 +235,11 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 
 - IDL 通过 `toolchains/idl` 分别生成 TypeScript 接口和 C++ Stub、Proxy。
 - Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 为独立函数生成 ArkTS 声明，支持基础数值、布尔、字符串、数组和可选类型。自定义类型、注解和类接口需要对应 SDK 的完整语言后端。
+
+## ArkTS 编辑与 SDK 文档
+
+[`source`](../crates/lsp/src/source/) 在一次请求内解析 OXC 语法树并收集组件、方法、字段和词法绑定。提取组件时，普通字段作为属性传入，读取的状态生成 `@Prop`，需要回写的状态生成 `@Link`。无法确定类型的局部变量须先显式标注。移动时调整相对导入、导出和动态导入的字面量，保留原先省略扩展名的写法。路由和模块配置通过 JSON5 结构补丁更新。
+
+实现和类型跳转、调用与类型层级使用当前语言启用的原生 LSP 服务。在没有服务结果时，ArkTS 和 TypeScript 使用本地声明、继承与调用关系。离线匹配不具备完整的跨模块类型推导，同名方法可能有多个候选项。
+
+API Reference 从 SDK 的 `ets/kits` 和 `ets/api` 加载声明及 Kit 关联。首次查询生成内存索引，后续按名称和模块匹配，优先显示精确命中和前缀命中，最多返回 100 项。切换 SDK 目录后重新建立索引。

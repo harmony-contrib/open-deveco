@@ -218,3 +218,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 发布服务
 
 工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。
+
+## 源码重构与导航
+
+[`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
+
+`LspService` 用 UTF-16 坐标定位实现、类型、父方法与调用关系。API 检索返回 `ApiEntry`，文档导出通过 `DocExport` 指定范围、排除路径、输出目录和格式，沿用 `LanguageBuildRequest` 的取消和输出回调。

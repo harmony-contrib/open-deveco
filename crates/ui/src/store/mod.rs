@@ -45,6 +45,7 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+pub(crate) mod source;
 #[cfg(feature = "terminal")]
 pub(crate) mod terminal;
 pub(crate) mod testing;
@@ -195,6 +196,8 @@ pub enum RightPanelTab {
     Database,
     DeviceFiles,
     Obfuscation,
+    Hierarchy,
+    ApiReference,
     Previewer,
     Inspector,
 }
@@ -206,6 +209,8 @@ impl RightPanelTab {
             Self::Assistant => "ai.title",
             Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
+            Self::Hierarchy => "source.hierarchy",
+            Self::ApiReference => "source.api",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
             Self::Obfuscation => "release.helper",

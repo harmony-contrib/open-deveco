@@ -84,6 +84,14 @@ pub fn workspace_shell() -> impl IntoElement {
             store::migration::settings_open,
             crate::panels::migration::settings,
         ))
+        .child(when(
+            store::source::visible,
+            crate::panels::source::editor_popup,
+        ))
+        .child(when(
+            || store::source::reference::form().with(|f| f.visible),
+            crate::panels::source::doc_popup,
+        ))
         .child(local_history_modal())
         .child(when(crate::plugins::vcs::merge::listing, || {
             dynamic(crate::plugins::vcs::merge::conflicts)
@@ -229,6 +237,26 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     store::begin_rename_symbol_at_cursor,
                 )
                 .into_element(),
+                context_submenu(
+                    None,
+                    tr("menu.refactor"),
+                    crate::panels::source::actions(false),
+                )
+                .into_element(),
+                context_submenu(
+                    None,
+                    tr("source.generate"),
+                    crate::panels::source::actions(true),
+                )
+                .into_element(),
+                context_submenu(
+                    None,
+                    tr("menu.navigate"),
+                    crate::panels::source::navigation_actions(),
+                )
+                .into_element(),
+                menu_action(tr("source.docs"), store::source::reference::open_export)
+                    .into_element(),
                 when(store::refactor::available, || {
                     menu_action(tr("refactor.open"), store::refactor::open)
                 })
@@ -1610,16 +1638,29 @@ fn auxiliary_tools() -> View {
         )
         .child(
             when(
-                || store::active_right_tab() == RightPanelTab::Inspector,
-                || {
-                    scroll()
-                        .flex_1()
-                        .w_full()
-                        .min_h(px(0.0))
-                        .child(view().w_full().p_3().flex_col().child(inspector_body()))
-                },
+                || store::active_right_tab() == RightPanelTab::Obfuscation,
+                crate::windows::signing::rules_panel,
             )
-            .otherwise(crate::windows::signing::rules_panel),
+            .otherwise(|| {
+                scroll().flex_1().w_full().min_h(px(0.0)).child(
+                    view()
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .child(when(
+                            move || store::active_right_tab() == RightPanelTab::Inspector,
+                            inspector_body,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::Hierarchy,
+                            crate::panels::source::hierarchy,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::ApiReference,
+                            crate::panels::source::api,
+                        )),
+                )
+            }),
         )
 }
 
@@ -1650,6 +1691,8 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(right(RightPanelTab::Previewer))
         .child(right(RightPanelTab::Inspector))
         .child(right(RightPanelTab::Obfuscation))
+        .child(right(RightPanelTab::Hierarchy))
+        .child(right(RightPanelTab::ApiReference))
         .child(
             view()
                 .w(px(20.0))

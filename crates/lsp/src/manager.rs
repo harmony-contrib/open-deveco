@@ -82,6 +82,7 @@ impl Sidecars {
 pub struct LspManager {
     pub(super) api_catalog: crate::migration::catalog::Catalog,
     pub(crate) in_process_only: bool,
+    pub(super) api_index: Mutex<crate::source::ApiIndex>,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
     pub(super) workspace_root: RwLock<Option<PathBuf>>,

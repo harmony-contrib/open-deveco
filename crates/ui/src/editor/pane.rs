@@ -482,7 +482,7 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let source = computed(store::active_content);
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Primary);
     reveal_on_keyboard(EditorTarget::Primary, focused);
     effect(move || {
         if !focused.get() {
@@ -789,7 +789,7 @@ fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
     let source = computed(store::split_content);
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Split);
     reveal_on_keyboard(EditorTarget::Split, focused);
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);

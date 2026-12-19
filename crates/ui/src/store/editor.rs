@@ -893,6 +893,23 @@ pub fn cancel_rename_tab() {
 }
 
 pub fn commit_rename_tab() {
+    let script_move = state().with_untracked(|s| {
+        let file = s.files.get(s.rename_target?)?;
+        let name = s.rename_draft.trim();
+        if name.contains(['/', '\\'])
+            || name == file.display_name.as_str()
+            || !source::script(&file.full_path)
+        {
+            return None;
+        }
+        let to = file.full_path.parent()?.join(name);
+        source::script(&to).then(|| (file.full_path.clone(), to))
+    });
+    if let Some((from, to)) = script_move {
+        cancel_rename_tab();
+        source::move_entry(from, Some(to));
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.rename_target else {
