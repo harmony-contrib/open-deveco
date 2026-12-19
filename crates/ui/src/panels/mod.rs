@@ -9,6 +9,7 @@ pub(crate) mod faultlog;
 pub mod hilog;
 pub(crate) mod hvigor;
 pub mod inspector;
+pub(crate) mod kit;
 pub(crate) mod migration;
 pub mod previewer;
 pub mod problems;

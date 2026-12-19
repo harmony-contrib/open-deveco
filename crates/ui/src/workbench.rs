@@ -132,6 +132,9 @@ actions! {
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "hvigor.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Hvigor);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "kit.title", "alt+k", "", always, || store::select_right_stripe_tab(RightPanelTab::Kits);
+        "kit.partner", "", "", always, store::kit::open_partners;
+        "kit.ohpm", "", "", always, store::open_ohpm_window;
         "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
         "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
         "tabs.inspector", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Inspector);

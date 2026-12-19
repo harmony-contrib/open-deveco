@@ -21,14 +21,24 @@ pub fn toggle_ohpm_window() {
     if will_open {
         refresh_ohpm_modules();
     }
-    state().update(|s| s.show_ohpm_window = will_open);
+    state().update(|s| {
+        s.show_ohpm_window = will_open;
+        if !will_open {
+            s.ohpm_confirmation = None;
+        }
+    });
 }
 
 pub fn set_ohpm_window_open(open: bool) {
     if open {
         refresh_ohpm_modules();
     }
-    state().update(|s| s.show_ohpm_window = open);
+    state().update(|s| {
+        s.show_ohpm_window = open;
+        if !open {
+            s.ohpm_confirmation = None;
+        }
+    });
 }
 
 pub fn ohpm_modules() -> Vec<OhpmModuleDeps> {
@@ -80,7 +90,10 @@ pub fn toggle_ohpm_custom_host() {
     let _ = app_services()
         .project
         .save_ohpm_custom_host(next_host.as_deref());
-    state().update(|s| s.ohpm_use_custom_host = !s.ohpm_use_custom_host);
+    state().update(|s| {
+        s.ohpm_use_custom_host = !s.ohpm_use_custom_host;
+        s.ohpm_confirmation = None;
+    });
 }
 
 pub fn ohpm_custom_host() -> String {
@@ -92,12 +105,18 @@ pub fn set_ohpm_custom_host(host: String) {
     let _ = app_services()
         .project
         .save_ohpm_custom_host((!trimmed.is_empty()).then_some(trimmed.as_str()));
-    state().update(|s| s.ohpm_custom_host = host);
+    state().update(|s| {
+        s.ohpm_custom_host = host;
+        s.ohpm_confirmation = None;
+    });
 }
 
 pub fn ohpm_select_module(index: usize) {
     state().update(|s| {
         if index < s.ohpm_modules.len() {
+            if index != s.ohpm_selected_module {
+                s.ohpm_confirmation = None;
+            }
             s.ohpm_selected_module = index;
         }
     });
@@ -106,6 +125,7 @@ pub fn ohpm_select_module(index: usize) {
 pub fn ohpm_ensure_initial_search() {
     let should_search = state().with(|s| {
         !s.ohpm_busy
+            && s.ohpm_confirmation.is_none()
             && s.ohpm_results.is_empty()
             && s.ohpm_auto_loaded_root.as_ref() != Some(&s.project.root)
     });
@@ -254,6 +274,7 @@ pub fn ohpm_search(next_page: bool) {
             .search_ohpm_registry(host.as_deref(), &query, page)
             .map_err(|e| e.to_string());
         let _ = tx.send(OhpmSearchOutcome {
+            source: host,
             append: next_page,
             result,
         });
@@ -273,15 +294,92 @@ pub(super) fn registry(s: &IdeState) -> Option<String> {
     (s.ohpm_use_custom_host && !host.is_empty()).then(|| host.to_owned())
 }
 
+#[derive(Clone)]
+pub(super) struct Confirmation {
+    root: PathBuf,
+    manifest: PathBuf,
+    op: OhpmOperation,
+    source: String,
+    host: Option<String>,
+}
+
+pub(crate) fn pending_registry() -> Option<String> {
+    state().with(|s| s.ohpm_confirmation.as_ref().map(|p| p.source.clone()))
+}
+
+pub(crate) fn confirm_registry(add: bool) {
+    crate::plugins::app_owner().run(|| resolve_registry(add))
+}
+
+fn resolve_registry(add: bool) {
+    let Some(pending) = state().with(|s| s.ohpm_confirmation.clone()) else {
+        return;
+    };
+    state().update(|s| s.ohpm_confirmation = None);
+    if add
+        && pending.root == current_project_root()
+        && ohpm_active_module().is_some_and(|m| m.oh_package_path == pending.manifest)
+    {
+        install_from(pending.op, pending.host, true);
+    }
+}
+
+pub(crate) fn add_partner(item: &open_deveco_core::kit::PartnerSdk) {
+    // Closing the native partner window disposes its action owner. Resolve
+    // the module and open OHPM on the originating project throughout.
+    crate::plugins::app_owner().run(|| {
+        kit::set_partners(false);
+        add_partner_dependency(item);
+    })
+}
+
+fn add_partner_dependency(item: &open_deveco_core::kit::PartnerSdk) {
+    // Opening the window mounts the package search view. Resolve the
+    // selected SDK first, so the initial search cannot occupy the same
+    // package job or replace a repository confirmation or error.
+    refresh_ohpm_modules();
+    state().update(|s| s.ohpm_auto_loaded_root = Some(s.project.root.clone()));
+    install_from(
+        OhpmOperation::Add {
+            scope: OhpmDepScope::Dependencies,
+            name: item.package.clone(),
+            version: item.version.clone(),
+        },
+        item.registry.clone(),
+        false,
+    );
+    state().update(|s| s.show_ohpm_window = true);
+}
+
 fn package_operation(op: OhpmOperation) {
-    run_package(op, None)
+    let host = state().with(|s| match &op {
+        OhpmOperation::Add { name, .. } if s.ohpm_results.iter().any(|r| r.name == *name) => {
+            s.ohpm_result_source.clone()
+        }
+        _ => registry(s),
+    });
+    install_from(op, host, false)
+}
+
+fn install_from(op: OhpmOperation, host: Option<String>, confirm: bool) {
+    run_package(op, host, confirm, None);
 }
 
 pub(crate) fn pin_ohpm_version(conflict: open_deveco_core::OhpmVersionConflict, version: String) {
-    run_package(OhpmOperation::InstallAll, Some((conflict, version)))
+    run_package(
+        OhpmOperation::InstallAll,
+        state().with(registry),
+        false,
+        Some((conflict, version)),
+    )
 }
 
-fn run_package(op: OhpmOperation, pin: Option<(open_deveco_core::OhpmVersionConflict, String)>) {
+fn run_package(
+    op: OhpmOperation,
+    host: Option<String>,
+    confirm: bool,
+    pin: Option<(open_deveco_core::OhpmVersionConflict, String)>,
+) {
     if ohpm_busy() || build_busy() {
         return;
     }
@@ -316,8 +414,46 @@ fn run_package(op: OhpmOperation, pin: Option<(open_deveco_core::OhpmVersionConf
     if pkg_name.is_empty() {
         return;
     }
-    let host = state().with(registry);
+    if let OhpmOperation::Add { .. } = &op {
+        let root = current_project_root();
+        let source = host
+            .as_deref()
+            .unwrap_or("https://ohpm.openharmony.cn/ohpm/")
+            .to_owned();
+        let rc = root.join(".ohpmrc");
+        if state().with(|s| s.files.iter().any(|f| f.full_path == rc && f.dirty)) {
+            state().update(|s| s.ohpm_notice = Some(nsh_core::t!("kit.dirty").into()));
+            return;
+        }
+        match app_services()
+            .project
+            .ohpm_repository(&root, &source, confirm)
+        {
+            Ok(false) => {
+                state().update(|s| {
+                    s.ohpm_confirmation = Some(Confirmation {
+                        root,
+                        manifest,
+                        op,
+                        source,
+                        host,
+                    })
+                });
+                return;
+            }
+            Err(e) => {
+                state().update(|s| s.ohpm_notice = Some(e.to_string().into()));
+                return;
+            }
+            Ok(true) => {
+                if confirm {
+                    sync_open_file_from_disk(&rc);
+                }
+            }
+        }
+    }
     state().update(|s| {
+        s.ohpm_confirmation = None;
         s.ohpm_busy = true;
         s.job = Some(execution::Job::new(Activity::Packages));
         let msg = format!("{}{}", nsh_core::t!("status.ohpm_installing"), pkg_name);
@@ -367,4 +503,53 @@ pub fn ohpm_open_detail_url(pkg_name: String, pkg_id: Option<String>) {
         format!("https://ohpm.openharmony.cn/#/cn/detail/{encoded}")
     };
     drop(nsh_core::element::open_url(url));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::primary_button;
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RegistryPrompt() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        state().update(|s| {
+            s.ohpm_confirmation = Some(Confirmation {
+                root: "previous-project".into(),
+                manifest: "previous-project/oh-package.json5".into(),
+                op: OhpmOperation::Add {
+                    scope: OhpmDepScope::Dependencies,
+                    name: "demo".into(),
+                    version: "1.0.0".into(),
+                },
+                source: "https://packages.example.org/ohpm".into(),
+                host: Some("https://packages.example.org/ohpm".into()),
+            })
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                pending_registry().unwrap_or_else(|| format!("Closed / busy {}", ohpm_busy()))
+            }))
+            .child(primary_button("Cancel", || confirm_registry(false)))
+            .child(primary_button("Approve", || confirm_registry(true)))
+    }
+
+    #[test]
+    fn cancel_or_stale_project_does_not_start_an_install() -> Result<(), String> {
+        for action in ["Cancel", "Approve"] {
+            let mut ui =
+                Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+                    RegistryPrompt,
+                >()))
+                .unwrap();
+            ui.wait_for("text:https://packages.example.org/ohpm")?;
+            ui.press(action)?;
+            ui.wait_for("Closed / busy false")?;
+        }
+        Ok(())
+    }
 }

@@ -23,6 +23,7 @@ pub(crate) mod analysis;
 mod build;
 pub(crate) mod cloud;
 pub(crate) mod configurations;
+pub(crate) mod kit;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
 mod device;
@@ -209,6 +210,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Kits,
     Notifications,
     Assistant,
     Database,
@@ -226,6 +228,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Kits => "kit.title",
             Self::Notifications => "interaction.notices",
             Self::Assistant => "ai.title",
             Self::Database => "sandbox.title",
@@ -412,6 +415,9 @@ pub(super) struct IdeState {
     ohpm_page: u32,
     ohpm_pages: usize,
     ohpm_total: usize,
+    kit: kit::State,
+    ohpm_confirmation: Option<ohpm::Confirmation>,
+    ohpm_result_source: Option<String>,
     ohpm_results: Vec<OhpmRegistryPackage>,
     ohpm_busy: bool,
     ohpm_notice: Option<SharedString>,
@@ -495,6 +501,7 @@ pub(super) fn build_rx_slot() -> std::rc::Rc<Mutex<Option<Receiver<BuildJobOutco
 }
 
 pub(super) struct OhpmSearchOutcome {
+    source: Option<String>,
     append: bool,
     result: Result<OhpmSearchResult, String>,
 }
@@ -712,6 +719,9 @@ impl Default for IdeState {
             ohpm_page: 1,
             ohpm_pages: 1,
             ohpm_total: 0,
+            kit: Default::default(),
+            ohpm_confirmation: None,
+            ohpm_result_source: None,
             ohpm_results: Vec::new(),
             ohpm_busy: false,
             ohpm_notice: None,

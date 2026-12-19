@@ -224,3 +224,30 @@
 | `<module>/src/main/ets/cloud` | 当前模块的 ArkTS 类型与函数调用接口 |
 
 端侧接口接受调用方提供的异步调用函数。实际部署、目标应用和认证由[外部适配器](module-build.md#agc-云服务适配器)管理。项目中不写入登录令牌。
+
+## Kit 目录与插入条件
+
+目录从所选 SDK 的 `ets/kits` 声明读取公开导出。HMS 扩展依赖相应 SDK，OpenHarmony 产品不展示 HMS 分类。随 IDE 提供的示例位于 `crates/project/src/kit/snippets.toml`。每个示例指定所属 Kit、导出符号、成员、插入位置、支持的设备和 API 范围。片段按 Stage 工程、元服务、卡片配置、设备类型、产品最低 API 及 `syscap.json` 的排除列表检查。
+
+权限只按模板明确列出的需求补齐。现有权限条目会保留，新条目使用模块现有的 `src/main/resources/base/element/string.json`。当同名理由已有其他内容时，会分配新的资源名。请先补齐缺失的基础资源文件，再预览需要权限的片段。
+
+## 合作伙伴 SDK 目录
+
+在用户配置目录下的 `open-deveco/partner-sdks.toml` 中维护 `[[partners]]` 列表。目录由本机用户提供，工程不能通过同名文件自动注册 SDK。每个包名只能出现一次。以下条目展示字段格式，实际接入时请替换为可信仓库和对应产品的信息。
+
+```toml
+[[partners]]
+name = "Maps"
+publisher = "Example"
+category = "Maps"
+package = "@example/maps"
+version = "1.0.0"
+description = "Map components for ArkUI"
+guide = "Add the package to the module that displays the map."
+permissions = ["ohos.permission.INTERNET"]
+compatibility = "Stage, API 12+"
+api = "MapView"
+registry = "https://packages.example.org/ohpm/"
+```
+
+`permissions`、`compatibility`、`api` 和 `registry` 可以省略。未指定仓库时使用 OHPM 默认来源。自定义仓库使用无凭据的 HTTPS 地址，回环测试服务也支持 `http://127.0.0.1`。安装前核对包的实际来源，确认后将其追加到工程根目录 `.ohpmrc` 的 `registry` 列表。已有顺序、作用域、注释和其他配置会保留。

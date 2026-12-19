@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Default, Clone, Debug)]
-pub(super) struct Api {
+pub(crate) struct Api {
     pub since: u32,
     pub deprecated: Option<u32>,
     pub replace: Option<String>,
@@ -161,7 +161,7 @@ impl Catalog {
         }
         None
     }
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         &self,
         dirs: &[PathBuf],
         module: &str,

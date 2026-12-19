@@ -262,3 +262,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 端云服务边界
 
 [cloud](../crates/core/src/cloud.rs) 定义 `CloudProject`、`CloudRuntime`、`CredentialStore`、`CloudProvider`、`ApmProvider` 和 `AppDistributionProvider`。`ProjectService::cloud_project` 与 `BuildService::cloud_runtime` 是可选入口。运行时可以只提供本地执行，返回 `None` 表示没有远程提供者。主机仅传递外部进程报告的本机调试端口和目标标识。界面通过 `DapService::attach_node` 和 `ProfilerService::symbolicate_cloud_fault` 复用调试与反解能力。
+
+## Kit 与依赖来源
+
+`kit` 模块中的 `KitCatalog` 描述可用分类、片段和合作伙伴 SDK。`ProjectService::kit_catalog` 读取配置的 SDK，`LspService::kit_metadata` 补充声明约束。`KitTarget` 保留活动产品、目标文件、光标和打开的缓冲区。`ProjectService::kit_plan` 生成适用性原因和资源编辑，`LspService::kit_code` 生成 ArkTS 编辑。两步都只修改 `KitPlan`，调用方负责确认和应用其中的 `WorkspaceEdit`。
+
+`ProjectService::ohpm_repository` 检查当前工程是否已配置指定来源。只检查时返回 `false` 表示需用户确认。只有针对已确认地址的调用才允许更新配置。

@@ -443,6 +443,12 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         s.ohpm_modules = ohpm_modules;
         s.ohpm_selected_module = 0;
         s.ohpm_notice = None;
+        s.ohpm_confirmation = None;
+        s.ohpm_result_source = None;
+        s.ohpm_results.clear();
+        let next = s.kit.revision + 1;
+        s.kit = super::kit::State::default();
+        s.kit.revision = next;
         s.ohpm_auto_loaded_root = None;
         s.folders = folders;
         s.git_branch = None;

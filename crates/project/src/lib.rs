@@ -5,6 +5,7 @@ mod cloud;
 mod db;
 mod diagnostics;
 mod git;
+mod kit;
 mod manifest;
 
 pub use git::vcs::edit_rebase_sequence;
@@ -599,6 +600,26 @@ impl ProjectService for ProjectManager {
         scanner::resolve_resource(workspace_root, resource_expr)
     }
 
+    fn kit_catalog(&self, sdk: &Path) -> CoreResult<open_deveco_core::kit::KitCatalog> {
+        kit::catalog(
+            sdk,
+            Some(
+                &open_deveco_core::AppPaths::discover()
+                    .config_dir
+                    .join("partner-sdks.toml"),
+            ),
+        )
+    }
+    fn kit_plan(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+    ) -> CoreResult<open_deveco_core::kit::KitPlan> {
+        kit::plan(target, snippet)
+    }
+    fn ohpm_repository(&self, root: &Path, registry: &str, confirm: bool) -> CoreResult<bool> {
+        kit::repository(root, registry, confirm)
+    }
     fn list_ohpm_modules(&self, workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
         ohpm::list_ohpm_modules(workspace_root)
     }

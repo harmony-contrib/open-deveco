@@ -228,6 +228,35 @@ fn ohpm_window_content() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(window_title_bar(Lucide::Package, tr("tabs.ohpm"), None))
+        .child(dynamic(|| {
+            let Some(url) = store::pending_registry() else {
+                return Vec::new();
+            };
+            vec![
+                view()
+                    .w_full()
+                    .p_3()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        view()
+                            .flex_1()
+                            .flex_col()
+                            .gap_1()
+                            .child(text(tr("kit.registry")).text_size(px(13.)))
+                            .child(text(SharedString::from(url)).text_size(px(12.))),
+                    )
+                    .child(crate::controls::secondary_button(tr("kit.cancel"), || {
+                        store::confirm_registry(false)
+                    }))
+                    .child(primary_button(tr("kit.add_registry"), || {
+                        store::confirm_registry(true)
+                    }))
+                    .into_element(),
+            ]
+        }))
         .child(
             view()
                 .w_full()

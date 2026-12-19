@@ -168,6 +168,7 @@ fn shell() -> impl IntoElement {
             .child(windows::resources::table_window())
             .child(windows::resources::layered_icon_window())
             .child(windows::ohpm_window())
+            .child(panels::kit::partners_window())
             .child(windows::device_window())
             .child(windows::settings_window())
             .child(windows::settings::mcp::approval_window())

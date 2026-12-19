@@ -6,8 +6,9 @@
 pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
-#[cfg(feature = "ide")]
 pub mod cloud;
+#[cfg(feature = "ide")]
+pub mod kit;
 #[cfg(feature = "ide")]
 pub mod mcp;
 pub mod plugin;

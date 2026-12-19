@@ -15,6 +15,19 @@ use crate::source::Target;
 use open_deveco_core::{LanguageBuildReport, LanguageBuildRequest, source::*};
 
 impl LspService for LspManager {
+    fn kit_metadata(&self, items: &mut open_deveco_core::kit::KitCatalog) {
+        oxc_engine::kit::enrich(items, &self.api_catalog);
+    }
+
+    fn kit_code(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+        plan: &mut open_deveco_core::kit::KitPlan,
+    ) -> CoreResult<()> {
+        oxc_engine::kit::append(target, snippet, plan)
+    }
+
     fn preview_move(&self, from: &Path, to: &Path) -> CoreResult<SourcePlan> {
         self.move_plan(from, to)
     }

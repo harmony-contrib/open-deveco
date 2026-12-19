@@ -1166,8 +1166,8 @@ fn publish_actions(
     })
 }
 
-pub(crate) fn binding_history_available(redo: bool) -> bool {
-    history::binding_history_available(redo)
+pub(crate) fn editor_history_available(redo: bool) -> bool {
+    history::editor_history_available(redo)
 }
 
 pub fn showing_actions() -> bool {
@@ -1216,7 +1216,7 @@ fn apply_binding(edit: open_deveco_core::BindingEdit) -> bool {
             was_open: true,
         })
     });
-    if !change.is_some_and(|buffer| apply_buffers(vec![buffer], Some(edit.cursor))) {
+    if !change.is_some_and(|buffer| apply_buffers(vec![buffer], EditOrigin::Binding(edit.cursor))) {
         return false;
     }
     super::open_diagnostic_location(edit.file, edit.cursor.line + 1, edit.cursor.column + 1);
@@ -1436,9 +1436,16 @@ pub(super) struct PluginBuffer {
     pub(super) was_open: bool,
 }
 
+#[derive(Clone, Copy)]
+enum EditOrigin {
+    Workspace,
+    Binding(TextPosition),
+    Kit,
+}
+
 #[derive(Clone)]
 pub(super) struct PluginUndo {
-    binding_cursor: Option<TextPosition>,
+    origin: EditOrigin,
     generation: u64,
     inventory: Option<i64>,
     root: PathBuf,
@@ -1533,14 +1540,31 @@ impl PluginUndo {
             root: s.project.root.clone(),
             generation: snapshot.generation,
             inventory: snapshot.inventory_revision,
-            binding_cursor: None,
+            origin: EditOrigin::Workspace,
             changes,
         })
     }
 
     /// No fallible work or external side effects between buffer assignments.
     fn commit(&self, s: &mut IdeState, undo: bool) {
-        if let Some(cursor) = self.binding_cursor
+        if matches!(self.origin, EditOrigin::Kit) {
+            s.status_message = StatusText::Key(if undo {
+                "inspection.undone"
+            } else {
+                "kit.applied"
+            });
+        }
+        if matches!(self.origin, EditOrigin::Kit)
+            && self
+                .changes
+                .iter()
+                .any(|b| Some(b.index) == s.active_file_index)
+        {
+            // Recreate the controlled editor so the same replacement cannot
+            // be undone a second time by its single-file undo history.
+            s.binding_revision = s.binding_revision.wrapping_add(1);
+        }
+        if let EditOrigin::Binding(cursor) = self.origin
             && s.active_file_index == Some(self.changes[0].index)
         {
             // The controlled editor records replacements as local edits. A binding
@@ -1643,9 +1667,14 @@ impl PluginUndo {
 /// Publish local fixes as a single undo step. Leave unopened files in
 /// editor buffers for review without ever writing to disk.
 pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
-    apply_buffers(changes, None)
+    apply_buffers(changes, EditOrigin::Workspace)
 }
-fn apply_buffers(changes: Vec<PluginBuffer>, binding_cursor: Option<TextPosition>) -> bool {
+
+pub(super) fn apply_kit(changes: Vec<PluginBuffer>) -> bool {
+    apply_buffers(changes, EditOrigin::Kit)
+}
+
+fn apply_buffers(changes: Vec<PluginBuffer>, origin: EditOrigin) -> bool {
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let mut applied = false;
@@ -1666,7 +1695,7 @@ fn apply_buffers(changes: Vec<PluginBuffer>, binding_cursor: Option<TextPosition
             return;
         }
         let batch = PluginUndo {
-            binding_cursor,
+            origin,
             generation,
             root: s.project.root.clone(),
             inventory: None,
@@ -1685,6 +1714,7 @@ fn apply_buffers(changes: Vec<PluginBuffer>, binding_cursor: Option<TextPosition
     applied
 }
 
+pub(crate) use history::can_undo_kit;
 pub use history::{
     can_redo_plugin_workspace_edit, can_undo_plugin_workspace_edit, redo_plugin_workspace_edit,
     undo_plugin_workspace_edit,

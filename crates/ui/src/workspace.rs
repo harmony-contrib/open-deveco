@@ -1494,6 +1494,8 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         px(store::session::sizes().right.unwrap_or(510.))
                                     } else if let Some(width) = store::session::sizes().right {
                                         px(width)
+                                    } else if store::active_right_tab() == RightPanelTab::Kits {
+                                        px(464.)
                                     } else if matches!(
                                         store::active_right_tab(),
                                         RightPanelTab::Assistant | RightPanelTab::AppAnalyzer
@@ -1719,7 +1721,13 @@ fn right_auxiliary_panel() -> View {
                                 || store::active_right_tab() == RightPanelTab::Hvigor,
                                 crate::panels::hvigor::panel,
                             )
-                            .otherwise(auxiliary_tools)
+                            .otherwise(|| {
+                                when(
+                                    || store::active_right_tab() == RightPanelTab::Kits,
+                                    crate::panels::kit::panel,
+                                )
+                                .otherwise(auxiliary_tools)
+                            })
                         })
                     })
                 })
@@ -1811,6 +1819,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .border_color(move || theme().sidebar_border)
         .child(right(RightPanelTab::Notifications))
         .child(right(RightPanelTab::Assistant))
+        .child(right(RightPanelTab::Kits))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Database))
         .child(right(RightPanelTab::Hvigor))

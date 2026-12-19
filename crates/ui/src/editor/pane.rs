@@ -489,7 +489,7 @@ fn primary_editor_view() -> impl IntoElement {
             return;
         }
         for (key, redo) in [("mod+z", false), ("mod+shift+z", true), ("mod+y", true)] {
-            if store::binding_history_available(redo) {
+            if store::editor_history_available(redo) {
                 nsh_core::element::on_key_with(
                     key,
                     nsh_core::element::KeyOptions {

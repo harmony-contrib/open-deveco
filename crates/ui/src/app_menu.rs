@@ -201,6 +201,7 @@ fn view_menu() -> Item {
     for tab in [
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
+        RightPanelTab::Kits,
         RightPanelTab::Database,
         RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
@@ -212,6 +213,8 @@ fn view_menu() -> Item {
             store::select_right_stripe_tab(tab)
         }));
     }
+    items.push(action("kit.partner", store::kit::open_partners));
+    items.push(action("kit.ohpm", store::open_ohpm_window));
     menu(
         "menu.view",
         [
