@@ -193,6 +193,8 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 构建与部署契约
 
+`BuildBackend` 区分默认的 Arkdown 和兼容工程脚本的 Hvigor。运行配置通过 `build_backend` 覆盖工具链默认值，`auto_apply` 控制是否在保存后自动推送补丁。任务面板通过 `BuildService::hvigor_tasks` 和 `BuildService::run_hvigor_task` 读取及执行 `HvigorTask`。设备绑定签名请求使用 `DeviceService::signing_udid` 与 `RemoteSigner::provision_debug`。
+
 `BuildTask` 区分构建、清理、重建和热重载监听，`BuildTarget` 区分 HAP、HSP、HAR、APP。`RunConfigurations` 同时持有运行配置和活动索引。`ProjectService` 加载与保存配置，`BuildService` 接收请求快照，`OhpmOperation` 明确区分模块安装、全工程同步、指定包安装、更新和卸载。`DeviceService::install_packages` 一次接收路径列表、替换策略和安装选项。
 
 `DeviceService::emulators(&self) -> Option<&dyn EmulatorService>` 向支持本地模拟器的宿主开放可选服务。[`EmulatorInventory`](../crates/core/src/model/emulator.rs) 保存实例、镜像、目录、下载进度和扫描警告。`inventory` 读取内存快照，`execute` 接收 `EmulatorCommand` 并在后台执行，`cancel_download` 请求中止传输，`startup_log` 读取日志尾部，`shutdown` 结束托管会话。`EmulatorSpec` 保存持久化的硬件配置，`EmulatorInstance` 补充当前进程和连接状态。

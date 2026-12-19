@@ -266,6 +266,13 @@ pub fn set_draft_ohpm_path(v: String) {
     state().update(|s| s.toolchain_draft.ohpm_path = (!v.trim().is_empty()).then_some(v));
 }
 
+pub(crate) fn draft_backend() -> open_deveco_core::BuildBackend {
+    state().with(|s| s.toolchain_draft.build_backend)
+}
+pub(crate) fn set_draft_backend(backend: open_deveco_core::BuildBackend) {
+    state().update(|s| s.toolchain_draft.build_backend = backend);
+}
+
 pub fn draft_hvigorw_path() -> String {
     state().with(|s| s.toolchain_draft.hvigorw_path.clone().unwrap_or_default())
 }
@@ -325,6 +332,7 @@ pub fn detect_toolchain_draft() {
                 cangjie_home: s.toolchain_draft.cangjie_home.clone(),
                 cmake: s.toolchain_draft.cmake.clone(),
                 clangd: s.toolchain_draft.clangd.clone(),
+                build_backend: s.toolchain_draft.build_backend,
                 build_jobs: s.toolchain_draft.build_jobs,
                 disable_build_cache: s.toolchain_draft.disable_build_cache,
                 ..detected

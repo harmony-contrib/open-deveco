@@ -186,6 +186,7 @@ fn view_menu() -> Item {
         RightPanelTab::Notifications,
         RightPanelTab::Assistant,
         RightPanelTab::Database,
+        RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
         RightPanelTab::Obfuscation,

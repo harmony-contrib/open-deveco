@@ -164,7 +164,7 @@ fn check_profile(doc: &Value, certificate: &CertificateInfo, signed: bool) -> Co
 
 // Stage files alongside their destination with owner-only permissions. Never
 // overwrite an existing key or follow a symlink in the final path component.
-fn create(path: &Path, data: &[u8]) -> CoreResult<()> {
+pub(super) fn create(path: &Path, data: &[u8]) -> CoreResult<()> {
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| invalid("Missing directory"))?)
             .map_err(io_error)?;
@@ -173,7 +173,7 @@ fn create(path: &Path, data: &[u8]) -> CoreResult<()> {
     Ok(())
 }
 
-fn store(
+pub(super) fn store(
     alias: &str,
     password: &str,
     key_password: &str,

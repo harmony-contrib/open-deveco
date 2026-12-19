@@ -129,6 +129,7 @@ actions! {
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
+        "hvigor.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Hvigor);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
         "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);

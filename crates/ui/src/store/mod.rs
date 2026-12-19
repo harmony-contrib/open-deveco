@@ -31,6 +31,7 @@ mod execution;
 pub(crate) mod format;
 pub(crate) mod git;
 pub(crate) mod hilog;
+pub(crate) mod hvigor;
 pub(crate) mod inspection;
 mod lsp;
 pub(crate) mod migration;
@@ -200,6 +201,7 @@ pub enum RightPanelTab {
     Notifications,
     Assistant,
     Database,
+    Hvigor,
     DeviceFiles,
     Obfuscation,
     Hierarchy,
@@ -218,6 +220,7 @@ impl RightPanelTab {
             Self::DeviceFiles => "device_tools.files",
             Self::Hierarchy => "source.hierarchy",
             Self::ApiReference => "source.api",
+            Self::Hvigor => "hvigor.title",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
             Self::Obfuscation => "release.helper",
@@ -376,6 +379,7 @@ pub(super) struct IdeState {
     formats: format::Formats,
     binding_revision: u64,
     pending_jump: Option<(u32, u32)>,
+    hvigor: Option<hvigor::Listing>,
     reload: Option<build::ReloadTarget>,
     watches: Vec<String>,
     exceptions: open_deveco_core::ExceptionBreakpoints,
@@ -445,12 +449,16 @@ pub(super) enum BuildJobKind {
     Build,
     Run {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
     },
     Debug {
         request: open_deveco_core::BuildRequest,
+        launch_pid: Option<u32>,
+        profile: String,
         device_id: String,
         bundle_name: String,
         ability_name: String,
@@ -667,6 +675,7 @@ impl Default for IdeState {
             formats: Default::default(),
             binding_revision: 0,
             pending_jump: None,
+            hvigor: None,
             reload: None,
             watches: Vec::new(),
             exceptions: Default::default(),

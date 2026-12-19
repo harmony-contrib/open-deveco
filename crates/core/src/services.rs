@@ -821,6 +821,17 @@ pub trait ProjectService: Send + Sync {
 /// Only public certificates and signed attributes cross the signing boundary.
 pub trait RemoteSigner: Send + Sync {
     fn provision(&self, team: &str, bundle: &str, name: &str) -> CoreResult<SigningConfig>;
+    /// Device-bound provisioning. Existing adapters can keep their own device management.
+    fn provision_debug(
+        &self,
+        team: &str,
+        bundle: &str,
+        name: &str,
+        _udid: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<SigningConfig> {
+        self.provision(team, bundle, name)
+    }
     fn certificates(&self, alias: &str) -> CoreResult<Vec<Vec<u8>>>;
     fn sign(&self, alias: &str, attributes_der: &[u8], algorithm: &str) -> CoreResult<Vec<u8>>;
     fn distribute(&self, team: &str, app: &Path) -> CoreResult<()>;
@@ -841,6 +852,20 @@ pub trait SigningProvider: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn hvigor_tasks(
+        &self,
+        _req: &BuildRequest,
+        _modules: &[(String, String)],
+    ) -> CoreResult<Vec<crate::HvigorTask>> {
+        Err(crate::CoreError::NotImplemented("Hvigor tasks"))
+    }
+    fn run_hvigor_task(
+        &self,
+        _req: &BuildRequest,
+        _task: &crate::HvigorTask,
+    ) -> CoreResult<BuildReport> {
+        Err(crate::CoreError::NotImplemented("Hvigor task"))
+    }
     fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
         Err(crate::CoreError::NotImplemented("package analysis"))
     }
@@ -1065,6 +1090,10 @@ pub trait DeviceService: Send + Sync {
     }
     fn send_device_input(&self, _device_id: &str, _input: DeviceInput) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("send_device_input"))
+    }
+    /// Read the debug device identifier only when the user requests provisioning.
+    fn signing_udid(&self, _device_id: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("signing UDID"))
     }
     fn apply_patch(&self, _device_id: &str, _patch: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("apply HQF"))

@@ -80,7 +80,7 @@
 | 编辑、搜索与资源 | [编辑器](docs/module-ui.md)支持标签和分栏。[工程搜索](docs/module-project.md)支持正则、限定范围、批量替换和资源索引 [#12](https://github.com/harmony-contrib/open-deveco/issues/12)。[编辑器](docs/module-ui.md)提供文件内查找、多光标和导航历史 [#31](https://github.com/harmony-contrib/open-deveco/issues/31) | 媒体与资源表格 [#32](https://github.com/harmony-contrib/open-deveco/issues/32)、Markdown 等通用编辑工具 [#94](https://github.com/harmony-contrib/open-deveco/issues/94) |
 | ArkTS 和配置检查 | [语言服务](docs/module-lsp.md)提供引用、重命名、签名提示 [#1](https://github.com/harmony-contrib/open-deveco/issues/1)、工程检查 [#13](https://github.com/harmony-contrib/open-deveco/issues/13) 和 JSON5 校验补全 [#14](https://github.com/harmony-contrib/open-deveco/issues/14)。支持 SDK Schema 与跨文件配置检查 [#72](https://github.com/harmony-contrib/open-deveco/issues/72)、API 迁移与设备能力检查 [#73](https://github.com/harmony-contrib/open-deveco/issues/73)、ArkUI 重构、层级导航和离线 API 文档 [#75](https://github.com/harmony-contrib/open-deveco/issues/75)、增量检查与 SARIF 报告 [#76](https://github.com/harmony-contrib/open-deveco/issues/76) | 国际化 [#90](https://github.com/harmony-contrib/open-deveco/issues/90)、导入优化与联动编辑 [#93](https://github.com/harmony-contrib/open-deveco/issues/93) |
 | 多语言开发 | [工具链](docs/module-toolchain.md)编排[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C++](docs/module-cpp.md) 子工程的构建与诊断 [#2](https://github.com/harmony-contrib/open-deveco/issues/2)。支持 NAPI 绑定生成、跨语言跳转与多 ABI 构建 [#74](https://github.com/harmony-contrib/open-deveco/issues/74) | C++ 编辑辅助 [#91](https://github.com/harmony-contrib/open-deveco/issues/91) |
-| 构建和签名 | [构建服务](docs/module-build.md)支持多目标配置 [#3](https://github.com/harmony-contrib/open-deveco/issues/3)、签名向导和本地签名 [#4](https://github.com/harmony-contrib/open-deveco/issues/4)。可分析任务耗时与包体 [#22](https://github.com/harmony-contrib/open-deveco/issues/22)。支持混淆配置与发布包校验 [#37](https://github.com/harmony-contrib/open-deveco/issues/37) | 自定义 Hvigor 任务和热重载补丁 [#79](https://github.com/harmony-contrib/open-deveco/issues/79)、AGC 云服务 [#87](https://github.com/harmony-contrib/open-deveco/issues/87) |
+| 构建和签名 | [构建服务](docs/module-build.md)支持多目标配置 [#3](https://github.com/harmony-contrib/open-deveco/issues/3)、签名向导和本地签名 [#4](https://github.com/harmony-contrib/open-deveco/issues/4)。可分析任务耗时与包体 [#22](https://github.com/harmony-contrib/open-deveco/issues/22)。支持混淆配置与发布包校验 [#37](https://github.com/harmony-contrib/open-deveco/issues/37)、自定义 Hvigor 任务与热重载补丁 [#79](https://github.com/harmony-contrib/open-deveco/issues/79) | AGC 云服务 [#87](https://github.com/harmony-contrib/open-deveco/issues/87) |
 | 预览与布局检查 | [预览器](docs/module-preview.md)可在匹配的 SDK 上运行像素预览 [#5](https://github.com/harmony-contrib/open-deveco/issues/5)。[布局检查器](docs/module-device.md)可联动截屏和组件树 [#15](https://github.com/harmony-contrib/open-deveco/issues/15)。支持实时布局、状态绑定、渲染树、3D 图层及离线快照 [#77](https://github.com/harmony-contrib/open-deveco/issues/77)、多设备同屏与保留状态的热重载 [#78](https://github.com/harmony-contrib/open-deveco/issues/78) | — |
 | 设备与模拟器 | [设备工具](docs/module-device.md)支持 QEMU 管理 [#7](https://github.com/harmony-contrib/open-deveco/issues/7)、文件传输、无线连接、应用管理、投屏与 HiLog [#17](https://github.com/harmony-contrib/open-deveco/issues/17)。[应用检查器](docs/module-device.md)可读取可调试应用的数据并检查网络事件 [#34](https://github.com/harmony-contrib/open-deveco/issues/34) | 虚拟传感器、轨迹及快照控制 [#86](https://github.com/harmony-contrib/open-deveco/issues/86) |
 | 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启，可拆分终端并为每个会话注入工程环境 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) | — |
@@ -193,7 +193,7 @@
 3. **测试与代码质量体系**：
    - 集成 Hypium 单元测试与 UI 自动化测试运行器、测试树/结果面板与覆盖率报告；扩展 ArkTS 深度 Code Linter、安全与合规检查。
 4. **签名、模拟器与设备进阶能力（`PLACEHOLDER-03` / `PLACEHOLDER-06`）**：
-   - 通过宿主注入的 `RemoteSigner` 接入实际 AGC 账号、自动申请与分发服务，完善多 Target App Pack 打包；
+   - [x] [#79](https://github.com/harmony-contrib/open-deveco/issues/79) [Hvigor 构建与签名](docs/module-build.md)支持按运行配置切换后端、发现并执行自定义任务、保存时自动推送 HQF、通过外部 AGC 适配器申请调试材料和 APP 发布预检。
    - [#7](https://github.com/harmony-contrib/open-deveco/issues/7) [本地模拟器](docs/module-device.md)已接入 OpenHarmony QEMU 镜像下载、虚拟设备管理、HDC 自动连接和本地 DevEco 实例启动。
    - [x] [#17](https://github.com/harmony-contrib/open-deveco/issues/17) [设备工具](docs/module-device.md)支持浏览和传输设备文件、无线连接、已安装应用管理、截屏与投屏控制、GIF 录制。HiLog 支持跟踪当前应用进程、组合筛选、导出和点击堆栈跳转。
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
@@ -214,7 +214,7 @@
 
 - 工程按 product、target 和模式构建，支持四种产物、清理、重建、缓存与签名选择。依赖操作与工程同步使用嵌入式 ohpm-core。
 - 运行与调试共用多套配置。按项目保存活动项，按需共享，安装多个 HAP/HSP 后再启动 Ability。
-- 工具栏、菜单、状态栏和底部面板共享前台任务与调试会话状态。调试 HAP 支持监听源码保存并生成本地补丁，设备推送待接入。
+- 工具栏、菜单、状态栏和底部面板共享前台任务与调试会话状态。调试 HAP 支持监听源码保存并生成本地补丁，可按运行配置自动签名并推送至当前运行设备。
 - [上游限制](docs/module-build.md#当前工具边界)涉及原子化服务、自定义模式、签名开关、DebugLine 和原子保存时的文件监听。真机联调另需有效设备、签名和调试服务。
 
 ### 应用检查（[#34](https://github.com/harmony-contrib/open-deveco/issues/34)）
