@@ -114,6 +114,7 @@
 - [x] 测试用例发现、保存后自动刷新、单项运行、用户配置的单项调试绑定。
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
+- [x] [ArkTS 结构化重构和层级导航](docs/module-ui.md#arkts-重构与导航) 支持组件提取、资源写入、工程内文件移动、API Reference 和 ArkTSDoc 导出。
 - [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。市场和 MCP 另行跟踪，AI 助手仍由 #23 单独跟踪。
 
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：

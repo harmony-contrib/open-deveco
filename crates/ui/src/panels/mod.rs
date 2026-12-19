@@ -12,6 +12,7 @@ pub mod project_tree;
 pub mod references;
 pub mod resource_index;
 pub mod search;
+pub(crate) mod source;
 pub mod structure_outline;
 pub mod terminal;
 pub(crate) mod testing;

@@ -100,7 +100,25 @@ pub(crate) fn upsert(
     edit: &ResourceEdit,
 ) -> CoreResult<PathBuf> {
     let root = root.canonicalize().map_err(io)?;
-    if !directories(&root).iter().any(|(_, p)| *p == edit.directory)
+    let change = prepare(&root, edit, true)?;
+    let path = change.path.clone();
+    commit(service, &root, &[change], "Edit Resource")?;
+    Ok(path)
+}
+
+pub(super) fn prepare(root: &Path, edit: &ResourceEdit, create: bool) -> CoreResult<Change> {
+    let root = root.canonicalize().map_err(io)?;
+    // An otherwise valid Stage module may not have created its first
+    // resource directory yet. Only preview may defer its creation to commit.
+    let initial = !create
+        && !edit.directory.exists()
+        && !edit.directory.is_symlink()
+        && edit.directory.starts_with(&root)
+        && edit.directory.ends_with("src/main/resources")
+        && edit.directory.parent().is_some_and(|p| {
+            p.join("module.json5").is_file() && p.canonicalize().as_deref().ok() == Some(p)
+        });
+    if !(initial || directories(&root).iter().any(|(_, p)| *p == edit.directory))
         || !valid_id(&edit.qualifier)
         || matches!(edit.qualifier.as_str(), "rawfile" | "resfile")
         || !matches!(edit.kind.as_str(), "string" | "color" | "float")
@@ -117,6 +135,9 @@ pub(crate) fn upsert(
         if !dir.try_exists().map_err(io)? {
             if edit.expected.is_some() {
                 return Err(invalid("Missing resource directory"));
+            }
+            if !create {
+                continue;
             }
             fs::create_dir(&dir).map_err(io)?;
         }
@@ -150,17 +171,11 @@ pub(crate) fn upsert(
         .then(|| super::files::read_project_file(&path))
         .transpose()?;
     let next = patch(original.as_deref().unwrap_or("{\n}\n"), edit)?;
-    commit(
-        service,
-        &root,
-        &[Change {
-            path: path.clone(),
-            original,
-            next,
-        }],
-        "Edit Resource",
-    )?;
-    Ok(path)
+    Ok(Change {
+        path,
+        original,
+        next,
+    })
 }
 
 pub(crate) fn thumbnail(root: &Path, path: &Path) -> CoreResult<ResourceThumbnail> {

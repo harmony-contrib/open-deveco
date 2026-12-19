@@ -39,6 +39,7 @@ pub(crate) mod scaffold;
 mod sdk;
 pub(crate) mod session;
 mod settings;
+pub(crate) mod source;
 pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
@@ -179,6 +180,8 @@ impl BottomTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     DeviceFiles,
+    Hierarchy,
+    ApiReference,
     Previewer,
     Inspector,
 }
@@ -187,6 +190,8 @@ impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::DeviceFiles => "device_tools.files",
+            Self::Hierarchy => "source.hierarchy",
+            Self::ApiReference => "source.api",
             Self::Previewer => "tabs.previewer",
             Self::Inspector => "tabs.inspector",
         }

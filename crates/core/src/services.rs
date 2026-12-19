@@ -21,6 +21,88 @@ use crate::model::{
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
+    fn preview_move(&self, _from: &Path, _to: &Path) -> CoreResult<crate::source::SourcePlan> {
+        Err(crate::CoreError::NotImplemented("move refactoring"))
+    }
+    fn ark_refactor(
+        &self,
+        _file: &Path,
+        _text: &str,
+        _range: TextRange,
+        _action: crate::source::ArkAction,
+        _name: &str,
+    ) -> CoreResult<crate::source::SourcePlan> {
+        Err(crate::CoreError::NotImplemented("ArkTS refactoring"))
+    }
+    fn goto_implementation(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn goto_type_definition(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn goto_super_method(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn prepare_type_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        self.goto_type_definition(path, text, pos)
+    }
+    fn prepare_call_hierarchy(
+        &self,
+        _path: &Path,
+        _text: &str,
+        _pos: TextPosition,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn incoming_calls(
+        &self,
+        _site: &crate::source::SymbolSite,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn outgoing_calls(
+        &self,
+        _site: &crate::source::SymbolSite,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn type_hierarchy(
+        &self,
+        _site: &crate::source::SymbolSite,
+        _supertypes: bool,
+    ) -> CoreResult<Vec<crate::source::SymbolSite>> {
+        Ok(vec![])
+    }
+    fn api_reference(&self, _query: &str) -> CoreResult<Vec<crate::source::ApiEntry>> {
+        Ok(vec![])
+    }
+    fn export_docs(
+        &self,
+        _req: &crate::source::DocExport,
+        _job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        Err(crate::CoreError::NotImplemented("ArkTSDoc"))
+    }
     fn name(&self) -> &'static str;
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
     /// Warm enabled native servers for detected project manifests. After a
@@ -165,6 +247,21 @@ pub trait ProjectService: Send + Sync {
     fn list_project_files(&self, workspace_root: &Path) -> CoreResult<Vec<ProjectTreeItem>>;
     fn read_project_file(&self, file_path: &Path) -> CoreResult<String>;
     fn write_project_file(&self, file_path: &Path, content: &str) -> CoreResult<()>;
+    fn prepare_resource(
+        &self,
+        _root: &Path,
+        _edit: &crate::ResourceEdit,
+    ) -> CoreResult<crate::source::SourceChange> {
+        Err(crate::CoreError::NotImplemented("resource preview"))
+    }
+    fn apply_source_plan(
+        &self,
+        _root: &Path,
+        _plan: &crate::source::SourcePlan,
+        _undo: bool,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("source changes"))
+    }
     fn rename_project_file(&self, old_path: &Path, new_path: &Path) -> CoreResult<()>;
     fn create_project_entry(
         &self,

@@ -32,6 +32,10 @@ pub(super) enum Query {
     References,
     Rename,
     Refactor,
+    Transform,
+    Hierarchy,
+    Api,
+    Documentation,
     Actions,
     Workspace,
     SearchText,
@@ -41,7 +45,7 @@ impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
             Self::Analysis | Self::Annotations => 90,
-            Self::Workspace => 70,
+            Self::Workspace | Self::Api => 70,
             Self::Inspection | Self::SearchText => 150,
             Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,

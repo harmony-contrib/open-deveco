@@ -79,6 +79,7 @@ impl Sidecars {
 /// 多语言 LSP 管理器。
 #[derive(Default)]
 pub struct LspManager {
+    pub(super) api_index: Mutex<crate::source::ApiIndex>,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
     pub(super) workspace_root: RwLock<Option<PathBuf>>,

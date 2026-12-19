@@ -47,15 +47,22 @@ pub(crate) fn open(replace: bool) {
         }
     });
 }
-// The focused macOS editor normally consumes Ctrl+H as Backspace and
-// Ctrl+F as cursor movement. Leave other controls' own bindings alone.
-pub(super) fn source_focus() -> Signal<bool> {
+// macOS uses Ctrl+H for Backspace, Ctrl+F for cursor movement and
+// Ctrl+T for transposition. Override these only in the intended editor.
+pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
     if nsh_core::element::apple_keys() {
+        let scripts = computed(store::source::available);
         effect(move || {
             if focused.get() {
                 for (action, key, stroke) in crate::workbench::bindings() {
-                    if !["ctrl+h", "ctrl+f"]
+                    if action.id.starts_with("source.")
+                        && (target != EditorTarget::Primary
+                            || action.id == "source.this" && !scripts.get())
+                    {
+                        continue;
+                    }
+                    if !["ctrl+h", "ctrl+f", "ctrl+t", "alt+a"]
                         .iter()
                         .any(|k| nsh_core::keymap::Keystroke::parse_with(k, true) == Ok(stroke))
                     {

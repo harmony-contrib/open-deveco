@@ -402,6 +402,27 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 .into_element(),
                             );
                         }
+                        if !folder_header
+                            && (is_dir
+                                || store::source::script(std::path::Path::new(&rel_for_delete)))
+                        {
+                            let relative = rel_for_delete.clone();
+                            menu_items.push(
+                                context_menu_action(
+                                    None,
+                                    tr("source.move"),
+                                    Some("F6"),
+                                    || false,
+                                    move || {
+                                        store::source::move_entry(
+                                            store::current_project_root().join(&relative),
+                                            None,
+                                        )
+                                    },
+                                )
+                                .into_element(),
+                            );
+                        }
                         if !folder_header {
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(

@@ -245,6 +245,33 @@ fn build_menu(busy: bool) -> Item {
     menu("menu.build", items)
 }
 
+pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
+    use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
+    let commands = if generate { GENERATE } else { REFACTOR };
+    let mut items: Vec<_> = commands
+        .iter()
+        .map(|&(action, key, _)| action_if(available, key, move || start(action)))
+        .collect();
+    if !generate {
+        items.insert(0, action_if(available, "source.this", || picker(false)));
+        items.push(action_if(available, "source.move", move_active));
+        items.push(action_if(can_undo(), "source.undo", undo));
+    }
+    items
+}
+pub(crate) fn navigation_actions(document: bool) -> Vec<Item> {
+    use store::source::navigation::*;
+    let mut items: Vec<_> = NAVIGATION
+        .iter()
+        .map(|&(key, op)| action_if(document, key, move || go(op)))
+        .collect();
+    items.push(action_if(
+        document,
+        "source.show_api",
+        store::source::reference::open,
+    ));
+    items
+}
 fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     let mut refactorings = vec![
         action_if(
@@ -258,6 +285,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             }
         }),
     ];
+    refactorings.extend(source_actions(
+        false,
+        document && store::source::available(),
+    ));
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }
@@ -272,6 +303,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.navigate",
             [
+                menu("source.hierarchy", navigation_actions(document)),
                 action("workbench.everywhere", plugins::open_everywhere),
                 action("workbench.commands", plugins::open_palette),
                 action_if(
@@ -294,6 +326,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
+                menu(
+                    "source.generate",
+                    source_actions(true, document && store::source::available()),
+                ),
                 action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
@@ -444,7 +480,11 @@ pub(crate) fn install() {
             store::split_mode().is_some(),
             (store::selected_module_label(), profiles::sign_action()),
             store::native::projects(),
-            workspace && store::refactor::available(),
+            (
+                workspace && store::refactor::available(),
+                workspace && store::source::available(),
+                workspace && store::source::can_undo(),
+            ),
             workspace && plugins::vcs::commit_available(),
             store::other_recent_projects(),
             crate::modals::is_open(),
@@ -462,7 +502,7 @@ pub(crate) fn install() {
             ];
             if workspace {
                 bar.extend(
-                    workspace_menus(document, busy.0.is_some(), refactor)
+                    workspace_menus(document, busy.0.is_some(), refactor.0)
                         .map(|item| item.disabled(blocked)),
                 );
             }
@@ -475,6 +515,8 @@ pub(crate) fn install() {
             ];
             if workspace {
                 tools.extend([
+                    action("source.docs", store::source::reference::open_export),
+                    action("source.api", store::source::reference::open),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),

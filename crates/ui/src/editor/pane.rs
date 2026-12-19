@@ -377,7 +377,7 @@ fn to_editor_decorations(
 
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Primary);
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -662,7 +662,7 @@ fn signature_help_popup() -> impl IntoElement {
 
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Split);
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
     let hypium = store::testing::decorations(true);

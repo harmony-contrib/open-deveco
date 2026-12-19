@@ -195,6 +195,8 @@ impl RightPanelTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
             Self::DeviceFiles => Lucide::FolderSearch,
+            Self::Hierarchy => Lucide::GitBranch,
+            Self::ApiReference => Lucide::BookOpen,
             Self::Previewer => Lucide::Eye,
             Self::Inspector => Lucide::ScanEye,
         }

@@ -22,6 +22,8 @@ pub use profile::{
 #[cfg(feature = "ide")]
 pub mod services;
 #[cfg(feature = "ide")]
+pub mod source;
+#[cfg(feature = "ide")]
 mod workbench;
 #[cfg(feature = "ide")]
 pub use workbench::{
