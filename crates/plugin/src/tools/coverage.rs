@@ -50,8 +50,25 @@ pub(super) fn normalize(files: &mut [CoverageFile]) -> Result<(), String> {
     Ok(())
 }
 
+// canonicalize() returns a verbatim drive path on Windows while LCOV tools
+// often report the ordinary spelling of the same directory. Compare the
+// prefixes lexically. Never canonicalize a source supplied by the report.
+#[cfg(windows)]
+fn drive_path(path: &Path) -> &Path {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(prefix)) = path.components().next()
+        && matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+        && let Some(ordinary) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        return Path::new(ordinary);
+    }
+    path
+}
+
 fn relative(source: &str, root: &Path) -> Result<String, String> {
     let path = Path::new(source);
+    #[cfg(windows)]
+    let (path, root) = (drive_path(path), drive_path(root));
     let stripped = if path.is_absolute() {
         path.strip_prefix(root)
             .map_err(|_| "Coverage source outside workspace")?
@@ -319,6 +336,22 @@ mod tests {
         ] {
             let report = serde_json::from_value(json!({"kind":"coverage","files":files})).unwrap();
             assert!(validate_report("test.runner", report).is_err());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn lcov_accepts_drive_aliases_but_preserves_workspace_boundaries() {
+        let root = Path::new(r"\\?\C:\demo");
+        assert_eq!(
+            relative(r"C:\demo\src\sample.rs", root).unwrap(),
+            "src/sample.rs"
+        );
+        for path in [
+            r"C:\demo2\test.rs",
+            r"C:\demo\..\test.rs",
+            r"D:\demo\test.rs",
+        ] {
+            assert!(relative(path, root).is_err());
         }
     }
 }

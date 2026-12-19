@@ -73,6 +73,7 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "h" | "hh" | "hpp" | "hxx" | "inl" => icon(Lucide::FileCodeCorner, Data),
         "yaml" | "yml" => icon(Lucide::ListTree, Success),
         "toml" | "properties" | "ini" => icon(Lucide::FileCog, Neutral),
+        "hap" | "hsp" | "har" | "app" => icon(Lucide::Package, Data),
         "md" | "mdx" => icon(Lucide::FileText, Accent),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => icon(Lucide::FileImage, Success),
         "svg" => icon(Lucide::PenTool, Data),

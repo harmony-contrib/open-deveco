@@ -61,6 +61,7 @@
 ### Phase 3：构建、签名与设备/日志全链路闭环（已完成）
 
 - **构建与签名流水线（`crates/build`）**：统一流式命令执行器（超时/取消）、内置 `ohpm-core` 安装、Arkdown 检查和构建、诊断提取。本地签名已由 `hap-sign-tool.jar` 演进为纯 Rust 零 JRE 的 `hapsigner`（`harmony-contrib/hapsigner-rs`，支持 V2/V3 与 `fs-verity`，按产品绑定签名配置，支持图形化密钥和 CSR 向导、OpenHarmony 调试套件、验签与 `ExternalSigner` 回调）。
+- [构建与包体分析](docs/module-build.md)支持导入 Hvigor 报告、比较任务耗时、查看并行时间轴、检查 HAP/HSP/HAR/APP 文件大小、模块信息与签名。
 - **设备通信与 HiLog（`crates/device`）**：`hdc` CLI 封装（设备枚举、端口转发、安装、`aa start`、`pidof`）与 `HiLogStream` 实时过滤着色。
 
 ---
@@ -114,7 +115,7 @@
 - [x] 测试用例发现、保存后自动刷新、单项运行、用户配置的单项调试绑定。
 - [x] [API 1.6](docs/phase-7-platform.md) 支持基于 Tree-sitter 节点的可写 PSI、跨文档重构预览、冲突检查和多级撤销重做。Demo Tools 提供五种有明确适用范围的变换。
 - [x] Wasm 和原生测试覆盖率、LCOV 合并与编辑器标注。扩展 Git 提供方、差异、逐行追溯、暂存、提交、分支、快进合并和冲突审阅。
-- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。插件市场另行跟踪。
+- [ ] 完整语义解析、跨语言类型与引用推导、通用文件移动重构、非快进合并编排和第三方仓库写入。扩展能力由插件市场 [#85](https://github.com/harmony-contrib/open-deveco/issues/85) 和 IDE MCP 服务端 [#84](https://github.com/harmony-contrib/open-deveco/issues/84) 跟踪。
 - [x] [#23](https://github.com/harmony-contrib/open-deveco/issues/23) [AI 助手](docs/module-ai.md)提供可选模型服务、代码上下文、行内补全与手动调用 MCP 工具。[声明式插件](docs/module-plugin.md)可扩展工程首页和 JSON5 校验。
 
 1. **[Previewer 像素渲染与交互](docs/module-preview.md)**：
@@ -133,8 +134,7 @@
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
-   - [GitHub Actions](.github/workflows/ci.yml) 已为 PR 和 `main` 推送启用全仓格式检查及 Windows / macOS / Linux 三端 Clippy 检查。
-   - [#21](https://github.com/harmony-contrib/open-deveco/issues/21) 继续跟踪三端无头测试（`cargo test --workspace -j 1 -- --test-threads=1`）和安装包发布。
+   - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
 
 ---
@@ -142,8 +142,8 @@
 ## 3. 工程执行规范提醒
 
 - **严守单模块隔离与依赖方向**：禁止在 `crates/ui` 中直接执行外部 CLI 或协议解析，跨模块协作一律通过 `crates/core` Trait / DTO 或 `crates/desktop` 编排完成。
-- **每个功能模块必须独立可测**：`core`、`project`、`build`、`device`、`lsp`、`dap`、`preview`、`profiler`、`log`、`cj`、`rs`、`cpp` 在无 GUI 状态下通过 `cargo test -p <crate> -j 1` 独立验证逻辑正确性。
-- **构建并发限制**：本地所有 `cargo` 编译、检查、测试统一附加 `-j 1` 防止内存溢出。
+- **每个功能模块必须独立可测**：`core`、`project`、`build`、`device`、`lsp`、`dap`、`preview`、`profiler`、`log`、`cj`、`rs`、`cpp` 在无 GUI 状态下通过 `cargo test -p <crate>` 独立验证逻辑正确性。
+- **编译并发**采用 Cargo 默认设置或用户配置。
 
 ### Issue #3 构建与运行配置
 

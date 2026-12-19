@@ -274,7 +274,7 @@ impl Target {
 }
 
 pub(crate) fn source_open() -> bool {
-    !super::custom_editor::is_open()
+    crate::store::analysis::active_package().is_none() && !super::custom_editor::is_open()
 }
 
 pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {

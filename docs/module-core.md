@@ -6,6 +6,10 @@
 
 ---
 
+## 构建分析
+
+[分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
+
 ## 工作区代码检查
 
 `LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
@@ -104,14 +108,14 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 
 - **只放契约，不放实现**：禁止在 `crates/core` 中引入文件解析库、数据库驱动或子进程调用。
 - **演进 Trait 时优先提供默认方法或同步更新所有实现方**：修改 Trait 签名后需检查 `crates/ui/src/services.rs` 中的 `FallbackStub` 以及对应业务 Crate。
-- **测试命令**：`cargo test -p open-deveco-core -j 1`
+- **测试命令**：`cargo test -p open-deveco-core`
 
 ## 4. 插件协议
 
 `open_deveco_core::plugin` 统一定义共享 DTO 和服务契约。`ide` 特性默认启用，包含通用 IDE 领域模型、服务聚合和需要调试模型的 `ToolService`。工作区依赖关闭默认特性，各 IDE crate 显式启用 `ide`。独立[宿主](module-plugin.md)与 [SDK](module-plugin-sdk.md) 只使用插件协议，彼此独立。单独检查插件目标可避免桌面构建时的 Cargo 特性合并。
 
 ```bash
-cargo test -p open-deveco-core --no-default-features -j 1
+cargo test -p open-deveco-core --no-default-features
 cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ```
 

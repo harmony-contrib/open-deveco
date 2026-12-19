@@ -471,6 +471,15 @@ pub trait SigningProvider: Send + Sync {
 
 /// 构建与签名流水线抽象接口（由 `crates/build` 实现）。
 pub trait BuildService: Send + Sync {
+    fn analyze_package(&self, _path: &Path) -> CoreResult<crate::PackageAnalysisReport> {
+        Err(crate::CoreError::NotImplemented("package analysis"))
+    }
+    fn build_history(&self, _root: &Path) -> CoreResult<Vec<crate::BuildAnalysis>> {
+        Ok(Vec::new())
+    }
+    fn analyze_trace(&self, _path: &Path) -> CoreResult<crate::BuildAnalysis> {
+        Err(crate::CoreError::NotImplemented("build trace"))
+    }
     fn signing_provider(&self) -> Option<&dyn SigningProvider> {
         None
     }

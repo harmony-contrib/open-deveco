@@ -28,4 +28,4 @@
 
 [核心协议](../crates/core/src/ai.rs)定义 `AiProvider`、`AiService`、请求与上下文。[独立服务](../crates/ai/src/lib.rs)负责构造提示词、传输、响应上限和超时。[工作区状态](../crates/ui/src/store/ai.rs)将后台增量交给界面，取消时停止接收并阻止后续结果写入。正在阻塞的网络读取会在返回或超时后退出。[桌面宿主](../crates/desktop/src/main.rs)负责装配，可通过 `AppServices.ai = None` 省略服务。
 
-协议测试可运行 `cargo test -p open-deveco-ai -j 1`。
+协议测试可运行 `cargo test -p open-deveco-ai`。

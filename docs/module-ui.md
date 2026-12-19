@@ -53,6 +53,8 @@
 
 [项目结构与签名向导](../crates/ui/src/windows/signing/mod.rs) 从文件菜单或工具栏进入。选择产品，使用「+」新增配置，浏览密钥库、证书和描述文件，或生成 OpenHarmony 本地调试签名。勾选「构建时签名」后点击「应用」或「确定」。取消仅放弃未保存的配置，已经生成的密钥文件保留。构建、运行与调试共用所选产品。
 
+[构建分析器](../crates/ui/src/panels/analyzer.rs)和构建输出共用底部工具窗口，按工程隔离历史记录。[包分析](../crates/ui/src/editor/package.rs)在只读编辑器页签展示构建服务返回的目录和元数据，跳过文本读取和 LSP 注册。操作与统计口径见[构建模块](module-build.md)。
+
 构建菜单提供「生成密钥和 CSR」和「上传产品」。向导可创建密钥库或复用已有密钥，第二步选择 CSR 的保存位置。上传窗口可检查 HAP、HSP 和 APP 的签名块、有效期与 SHA-256 指纹。只有验签有效的发布版 APP 才能通过已接入的远端服务分发。
 
 ### 全局导航和键盘映射
@@ -92,7 +94,7 @@
 2. **新增界面文案**：
    - 必须同步添加到 [../locales/zh-CN.yaml](../locales/zh-CN.yaml)、[../locales/zh-TW.yaml](../locales/zh-TW.yaml)、[../locales/en.yaml](../locales/en.yaml)、[../locales/ru.yaml](../locales/ru.yaml) 4 份文件。
    - `i18n::tests::all_four_locale_yaml_files_parse_with_matching_keys` 会校验四语种键名完全对齐。
-3. **测试命令**：`cargo test -p open-deveco-ui -j 1`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
+3. **测试命令**：`cargo test -p open-deveco-ui`（包含无头界面、4 语种实时切换与独立设置窗口测试）。
 4. **LSP 深度交互入口**：`Code` 菜单与快捷键提供查找引用（`Shift+F12`，结果进入底部 `References` 面板）、符号重命名（`F2`，弹窗输入后多文件安全应用 `WorkspaceEdit` 并写入本地历史快照）、Code Actions（编辑器 `Mod+.` 或菜单）、Signature Help（输入 `(` / `,` 自动浮层）与工作区符号跳转（`Ctrl+Shift+O`）；资源索引在工程打开与工作区刷新时通过 `LspService::update_resource_index` 同步给 LSP。
 
 [工具窗口](../crates/ui/src/windows/mod.rs) 在渲染时绑定发起操作的真实窗口。项目中从文件菜单或快捷键打开设置时，macOS 应只显示原项目与设置窗口。关闭设置后原项目保持可见。

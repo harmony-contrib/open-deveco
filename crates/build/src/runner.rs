@@ -29,6 +29,8 @@ pub(crate) struct CommandOutput {
     pub timed_out: bool,
     pub cancelled: bool,
     pub lines: Vec<String>,
+    /// The final Arkdown summary on stdout, isolated from concurrent stderr.
+    pub outputs: Vec<String>,
     pub elapsed_ms: u64,
 }
 
@@ -189,11 +191,23 @@ pub(crate) fn run_streaming_command(
         let secrets = secrets.clone();
         thread::spawn(move || {
             let reader = BufReader::new(out);
+            let mut outputs = Vec::new();
+            let mut listing = false;
             for line in reader.lines().map_while(Result::ok) {
                 let line = redact(line, &secrets);
+                if crate::parser::output_header(&line) {
+                    listing = true;
+                    outputs.clear();
+                } else if !line.starts_with("  ") {
+                    listing = false;
+                }
+                if listing {
+                    outputs.push(line.clone());
+                }
                 push_stream_line(&stream, line.clone());
                 all.lock().unwrap_or_else(|e| e.into_inner()).push(line);
             }
+            outputs
         })
     });
 
@@ -264,11 +278,14 @@ pub(crate) fn run_streaming_command(
         }
     }
 
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
-    }
+    let outputs = stdout_handle
+        .map(thread::JoinHandle::join)
+        .transpose()
+        .map_err(|_| CoreError::ProcessFailed("Build stdout reader panicked".into()))?
+        .unwrap_or_default();
     if let Some(h) = stderr_handle {
-        let _ = h.join();
+        h.join()
+            .map_err(|_| CoreError::ProcessFailed("Build stderr reader panicked".into()))?;
     }
 
     let lines = collected.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -277,6 +294,7 @@ pub(crate) fn run_streaming_command(
         timed_out,
         cancelled,
         lines,
+        outputs,
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
 }

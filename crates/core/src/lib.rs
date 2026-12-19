@@ -4,7 +4,11 @@
 
 #[cfg(feature = "ide")]
 pub mod ai;
+#[cfg(feature = "ide")]
+mod analysis;
 pub mod plugin;
+#[cfg(feature = "ide")]
+pub use analysis::*;
 
 #[cfg(feature = "ide")]
 pub mod error;
