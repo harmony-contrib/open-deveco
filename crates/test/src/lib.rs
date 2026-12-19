@@ -341,6 +341,7 @@ fn build_args(req: &TestRunRequest, plan: &Plan<'_>) -> CoreResult<Vec<String>> 
 }
 
 struct Instrument {
+    build_started: SystemTime,
     device: String,
     bundle: String,
     module: String,
@@ -483,6 +484,7 @@ impl HypiumRunner {
         self.device.configure_toolchain(&req.toolchain);
         self.device.install_package(&device, &package)?;
         Ok(Instrument {
+            build_started: started,
             device,
             bundle,
             module,
@@ -551,13 +553,10 @@ impl TestService for HypiumRunner {
                             });
                             if req.coverage {
                                 args.extend(["-s".into(), "coverage".into(), "true".into()]);
+                                instrument::execute(&mut run, &plan, app, &hdc, &args)
+                            } else {
+                                run.execute(&plan, &hdc, &args, session)
                             }
-                            run.execute(&plan, &hdc, &args, session).and_then(|()| {
-                                if req.coverage {
-                                    instrument::collect(&mut run, &plan, app, &hdc)?;
-                                }
-                                Ok(())
-                            })
                         }
                     }
                 }

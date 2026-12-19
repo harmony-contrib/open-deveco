@@ -154,6 +154,20 @@ pub fn selected_device_id() -> Option<String> {
     state().with(|s| s.selected_device_id.clone())
 }
 
+/// Consumers that can access a device must not pick an unchecked fallback.
+pub(crate) fn selected_online_device() -> Option<String> {
+    state().with(|s| {
+        let id = s.selected_device_id.as_ref()?;
+        if s.run_devices.as_ref().is_some_and(|ids| !ids.contains(id)) {
+            return None;
+        }
+        s.devices
+            .iter()
+            .find(|d| d.id == *id && d.state == DeviceState::Online)
+            .map(|d| d.id.clone())
+    })
+}
+
 pub fn select_device(device_id: String) {
     state().update(|s| {
         s.run_devices = None;

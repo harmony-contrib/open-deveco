@@ -156,7 +156,11 @@ pub fn find_clangd_binary(toolchain: &ToolchainSettings) -> Option<(PathBuf, Vec
     if let Some(ndk) = env::var_os("OHOS_NDK_HOME") {
         directories.push(PathBuf::from(ndk).join("llvm/bin"));
     }
-    let clangd = resolve("clangd", directories)?;
+    let clangd = if let Some(bin) = &toolchain.clangd {
+        PathBuf::from(bin)
+    } else {
+        resolve("clangd", directories)?
+    };
     Some((clangd, vec!["--background-index=false".into()]))
 }
 
@@ -197,17 +201,28 @@ pub(crate) fn start_native(
             }
             (
                 "rust-analyzer",
-                program.or_else(|| resolve("rust-analyzer", []))?,
+                program.or_else(|| {
+                    resolve(
+                        "rust-analyzer",
+                        settings.cargo_home.iter().map(|h| Path::new(h).join("bin")),
+                    )
+                })?,
             )
         }
         Adapter::Cangjie => {
             if let Some(dir) = files.first().and_then(|p| p.parent()) {
                 cwd = dir;
             }
-            let dirs = env::var_os("CANGJIE_HOME").into_iter().flat_map(|home| {
-                let home = PathBuf::from(home);
-                [home.join("tools/bin"), home.join("bin")]
-            });
+            let dirs = settings
+                .cangjie_home
+                .as_ref()
+                .map(std::ffi::OsString::from)
+                .or_else(|| env::var_os("CANGJIE_HOME"))
+                .into_iter()
+                .flat_map(|home| {
+                    let home = PathBuf::from(home);
+                    [home.join("tools/bin"), home.join("bin")]
+                });
             ("LSPServer", program.or_else(|| resolve("LSPServer", dirs))?)
         }
         _ => return None,
@@ -217,8 +232,13 @@ pub(crate) fn start_native(
     }
     let mut command = std::process::Command::new(bin);
     command.args(args);
+    if route == Adapter::Rust
+        && let Some(dir) = &settings.cargo_home
+    {
+        command.env("CARGO_HOME", dir);
+    }
     if route == Adapter::Cangjie
-        && let Some(home) = home
+        && let Some(home) = settings.cangjie_home.as_ref().map(PathBuf::from).or(home)
     {
         command.env("CANGJIE_HOME", home);
     }

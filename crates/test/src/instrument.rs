@@ -75,12 +75,72 @@ impl Filter {
     }
 }
 
-pub(super) fn collect(
+const REPORT: &str = "/data/storage/el2/base/js_coverage.json";
+
+/// Hypium writes a fixed sandbox file. Compare the device's own inode,
+/// length and high-resolution mtime without deleting a previous report or
+/// comparing clocks across machines.
+fn revision(run: &Run<'_>, app: &Instrument, hdc: &Path) -> CoreResult<Option<(u64, u64, String)>> {
+    // shell -b is rooted at the debug sandbox. The path is fixed by Hypium.
+    let path = REPORT.trim_start_matches('/');
+    let script = format!(
+        r#"if [ -L {path} ]; then echo indirect; elif [ ! -e {path} ]; then echo absent; elif [ -f {path} ] && [ "$(realpath {path})" = "$PWD/{path}" ]; then stat -c '%s:%i:%y' {path}; fi"#
+    );
+    let args = ["-t", &app.device, "shell", "-b", &app.bundle, &script].map(String::from);
+    let mut output = None;
+    let mut extra = false;
+    let status = process::run(run.req, hdc, &args, run.cancel, |line| {
+        if !line.trim().is_empty() {
+            extra |= output.replace(line).is_some();
+        }
+    })?;
+    let invalid = || failure("Cannot verify the debug sandbox coverage file");
+    let raw = output.as_deref().ok_or_else(invalid)?.trim();
+    if !status.success() || extra {
+        return Err(invalid());
+    }
+    if raw == "absent" {
+        return Ok(None);
+    }
+    let mut fields = raw.splitn(3, ':');
+    let size = fields
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let inode = fields
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let modified = fields
+        .next()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(invalid)?;
+    Ok(Some((size, inode, modified.to_owned())))
+}
+
+pub(super) fn execute(
     run: &mut Run<'_>,
     plan: &Plan<'_>,
     app: &Instrument,
     hdc: &Path,
+    args: &[String],
 ) -> CoreResult<()> {
+    let before = revision(run, app, hdc);
+    // A failed metadata probe must not suppress the test result.
+    run.execute(plan, hdc, args, None)?;
+    let before = before?;
+    let current = revision(run, app, hdc)?;
+    let Some((size, _, _)) = &current else {
+        return Err(failure("Hypium did not produce js_coverage.json"));
+    };
+    if current == before {
+        return Err(failure(
+            "Hypium did not update js_coverage.json for this test",
+        ));
+    }
+    if *size == 0 || *size > 32 * 1024 * 1024 {
+        return Err(failure("Invalid device coverage report size"));
+    }
     let dir = tempfile::tempdir().map_err(failure)?;
     let destination = dir.path().join("js_coverage.json");
     let args = [
@@ -90,14 +150,19 @@ pub(super) fn collect(
         "recv",
         "-b",
         &app.bundle,
-        "/data/storage/el2/base/js_coverage.json",
+        REPORT,
         destination
             .to_str()
             .ok_or_else(|| invalid("Invalid coverage path"))?,
     ]
     .map(String::from);
     let status = process::run(run.req, hdc, &args, run.cancel, |line| run.log(line))?;
-    if !status.success() || !destination.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if !status.success()
+        || !destination
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == *size)
+        || revision(run, app, hdc)? != current
+    {
         return Err(failure(
             "Unable to receive Hypium js_coverage.json from the debug application",
         ));
@@ -110,9 +175,7 @@ pub(super) fn collect(
             .join("build")
             .join(&run.req.product)
             .join("outputs/ohosTest/mapping/sourceMaps.map");
-        let source = if map.try_exists().map_err(failure)?
-            && map.canonicalize().map_err(failure)?.starts_with(&root)
-        {
+        let source = if super::fresh(&map, &root, app.build_started) {
             coverage::map_lcov(&content, &reports::load(&map)?)?
         } else {
             content
@@ -129,9 +192,7 @@ pub(super) fn collect(
         .join(".test")
         .join(&run.req.product)
         .join("intermediates/ohosTest/init_coverage.json");
-    if outline.try_exists().map_err(failure)?
-        && outline.canonicalize().map_err(failure)?.starts_with(&root)
-    {
+    if super::fresh(&outline, &root, app.build_started) {
         files.extend(coverage::json(&root, module, &reports::load(&outline)?)?);
     }
     Filter::read(&root, plan.module)?.apply(run.req, plan.module, &mut files);

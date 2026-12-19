@@ -473,6 +473,10 @@ fn generated_suites_register_once_and_follow_the_selected_export() {
     )
     .unwrap();
     let generated = generate::create(&req.project, &src, 1, TestKind::LocalTest, false).unwrap();
+    assert_eq!(
+        generated.with_file_name("List.test.ets"),
+        open_deveco_core::path::normalize_workspace_path(&list)
+    );
     let text = fs::read_to_string(&generated).unwrap();
     assert!(text.contains("import { add } from '../main/ets/Sample'"));
     assert!(text.contains("v: number"), "{text}");
@@ -558,8 +562,7 @@ fn device_coverage_maps_merges_and_filters_original_lines() {
 }
 
 #[cfg(unix)]
-#[test]
-fn instrument_coverage_uses_the_target_sandbox_and_preserves_selected_scope() {
+fn coverage_fixture() -> (tempfile::TempDir, HypiumRunner, TestRunRequest) {
     let (_dir, mut req) = fixture();
     let runner = HypiumRunner::new(Arc::new(Host), Arc::new(Host), Arc::new(Host));
     let suite = &runner.discover(&req.project).unwrap()[1];
@@ -586,16 +589,73 @@ echo test > "$d/ui-signed.hap""#,
         "device",
         r#"
 case "$*" in
-  *"class UI#adds"*"-s coverage true") echo "[PASS] UI#adds (5 ms)";;
-  "-t usb1 file recv -b org.demo /data/storage/el2/base/js_coverage.json "*) printf 'SF:src/test/Demo.test.ets\nDA:2,1\nend_of_record\n' > "$8";;
+  *"class UI#adds"*"-s coverage true")
+    printf 'SF:src/test/Demo.test.ets\nDA:2,1\nend_of_record\n' > sandbox
+    echo "[PASS] UI#adds (5 ms)";;
+  *"class UI#断言"*"-s coverage true") echo "[PASS] UI#断言 (5 ms)";;
+  "-t usb1 shell -b org.demo "*"stat -c "*data/storage/el2/base/js_coverage.json*)
+    if [ -f sandbox ]; then echo "$(wc -c < sandbox | tr -d ' '):100:2026-01-01 11:34:00.555"; else echo absent; fi;;
+  "-t usb1 file recv -b org.demo /data/storage/el2/base/js_coverage.json "*)
+    cp sandbox "$8"
+    echo pull >> transfers
+    if [ -f replace ]; then echo newer >> sandbox; fi;;
   *) exit 1;;
 esac"#,
     ));
+    (_dir, runner, req)
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_coverage_uses_the_target_sandbox_and_preserves_selected_scope() {
+    let (_dir, runner, req) = coverage_fixture();
+    let outline = req.project.modules[0]
+        .root
+        .join(".test/demo/intermediates/ohosTest/init_coverage.json");
+    fs::create_dir_all(outline.parent().unwrap()).unwrap();
+    fs::write(&outline, "stale").unwrap();
+    fs::File::open(outline)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .unwrap();
     let report = runner
         .run(&req, &AtomicBool::new(false), &mut |_| {})
         .unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(report.coverage[0].lines[0].hits, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_case_without_new_report_does_not_count_previous_hits() {
+    let (dir, runner, mut req) = coverage_fixture();
+    let suite = &runner.discover(&req.project).unwrap()[1];
+    req.targets.push(suite.id(Some(&suite.cases[1])));
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(report.results.len(), 2);
+    assert_eq!(report.errors.len(), 1);
+    assert!(report.errors[0].contains("did not update js_coverage.json"));
+    assert_eq!(report.coverage[0].lines[0].hits, 1);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("transfers")).unwrap(),
+        "pull\n"
+    );
+    assert!(dir.path().join("sandbox").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn instrument_rejects_report_replaced_during_transfer() {
+    let (dir, runner, req) = coverage_fixture();
+    fs::write(dir.path().join("replace"), "").unwrap();
+    let report = runner
+        .run(&req, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert!(report.coverage.is_empty());
+    assert!(!report.errors.is_empty());
 }
 
 #[cfg(unix)]

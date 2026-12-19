@@ -11,7 +11,7 @@ open-deveco-core = { workspace = true, features = ["ide"] }
 serde.workspace = true
 serde_json.workspace = true
 onig.workspace = true
-tree-sitter = { workspace = true, features = ["wasm"] }
+tree-sitter.workspace = true
 tree-sitter-arkts.workspace = true
 tree-sitter-bash.workspace = true
 tree-sitter-c.workspace = true
@@ -26,3 +26,7 @@ tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-yaml.workspace = true
+
+# A sandboxed application has no separate Wasm grammar worker.
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+tree-sitter = { workspace = true, features = ["wasm"] }

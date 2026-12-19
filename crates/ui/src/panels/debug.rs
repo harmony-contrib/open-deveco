@@ -151,9 +151,9 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                     store::debug_step_out,
                 ))
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::CircleDot,
-                        tr("debugger.view"),
+                        "debugger.view",
                         breakpoints::is_open,
                         breakpoints::open,
                     )

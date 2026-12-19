@@ -1,6 +1,6 @@
 //! Generate a test for the selected exported declaration and register it in List.test.ets.
 use super::{failure, invalid};
-use open_deveco_core::{CoreResult, ProjectInfo, TestKind};
+use open_deveco_core::{CoreResult, ProjectInfo, TestKind, path::canonicalize_clean};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Class, ClassElement, Declaration, ExportDefaultDeclarationKind as DefaultDecl, Function,
@@ -235,12 +235,12 @@ pub(super) fn create(
     kind: TestKind,
     mock: bool,
 ) -> CoreResult<PathBuf> {
-    let root = project.root.canonicalize().map_err(failure)?;
-    let path = root.join(file).canonicalize().map_err(failure)?;
+    let root = canonicalize_clean(&project.root).map_err(failure)?;
+    let path = canonicalize_clean(&root.join(file)).map_err(failure)?;
     let module = project
         .modules
         .iter()
-        .filter_map(|m| m.root.canonicalize().ok())
+        .filter_map(|m| canonicalize_clean(&m.root).ok())
         .find(|p| p.starts_with(&root) && path.starts_with(p.join("src/main")))
         .ok_or_else(|| invalid("Select a file under src/main"))?;
     let source = path

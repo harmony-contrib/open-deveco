@@ -30,10 +30,10 @@ pub(crate) struct Tree {
 struct Console(VecDeque<String>);
 
 pub(crate) fn tree() -> Signal<Tree> {
-    global::<Tree>()
+    crate::projects::local::<Tree>()
 }
 pub(crate) fn logs() -> String {
-    global::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
+    crate::projects::local::<Console>().with(|c| c.0.iter().cloned().collect::<Vec<_>>().join("\n"))
 }
 
 enum Update {
@@ -42,13 +42,13 @@ enum Update {
     Finished(CoreResult<TestRunReport>),
 }
 
-thread_local! {
-    static INBOX:RefCell<Option<mpsc::Receiver<Update>>>=const{RefCell::new(None)};
+fn inbox() -> Signal<RefCell<Option<mpsc::Receiver<Update>>>> {
+    crate::projects::local()
 }
 
 fn channel() -> mpsc::SyncSender<Update> {
     let (tx, rx) = mpsc::sync_channel(512);
-    INBOX.with(|slot| slot.replace(Some(rx)));
+    inbox().with_untracked(|slot| slot.replace(Some(rx)));
     tx
 }
 
@@ -57,9 +57,9 @@ pub(super) fn reset() {
         super::cancel_active_build();
         state().update(|s| s.job = None);
     }
-    INBOX.with(|s| s.take());
+    inbox().with_untracked(|s| s.take());
     tree().set(Tree::default());
-    global::<Console>().set(Console::default());
+    crate::projects::local::<Console>().set(Console::default());
 }
 
 pub(super) fn open() {
@@ -326,7 +326,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
                 })
         });
     });
-    global::<Console>().set(Console::default());
+    crate::projects::local::<Console>().set(Console::default());
     let tx = channel();
     let service = app_services().tests;
     std::thread::spawn(move || {
@@ -338,7 +338,7 @@ fn start(group: Option<(String, TestKind)>, targets: Vec<TestId>, mode: Mode) {
 }
 
 pub(super) fn poll() {
-    let events = INBOX.with(|slot| {
+    let events = inbox().with_untracked(|slot| {
         let mut slot = slot.borrow_mut();
         let mut events = vec![];
         if let Some(rx) = slot.as_ref() {
@@ -439,7 +439,7 @@ pub(super) fn poll() {
         }
     }
     if !lines.is_empty() {
-        global::<Console>().update(|c| {
+        crate::projects::local::<Console>().update(|c| {
             c.0.extend(lines);
             while c.0.len() > 600 {
                 c.0.pop_front();

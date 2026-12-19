@@ -979,19 +979,17 @@ impl CdpClient {
                 if let Some((file, pos)) = self.maps.lock().unwrap().original(&url, pos) {
                     (Some(file), pos)
                 } else {
-                    let path = Path::new(url.trim_start_matches("file://"));
-                    let file = if url.is_empty() {
-                        None
-                    } else if let Some(root) = root {
-                        let path = root.join(path);
-                        (path.starts_with(root)
-                            && !path
-                                .components()
-                                .any(|c| c == std::path::Component::ParentDir))
-                        .then_some(path)
-                    } else {
-                        Some(path.into())
-                    };
+                    let file = crate::source_map::source_path(&url)
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .and_then(|path| {
+                            let Some(root) = root else { return Some(path) };
+                            let path = root.join(path);
+                            (path.starts_with(root)
+                                && !path
+                                    .components()
+                                    .any(|c| c == std::path::Component::ParentDir))
+                            .then_some(path)
+                        });
                     (file, pos)
                 };
             let mut scopes = Vec::new();

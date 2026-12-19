@@ -1,183 +1,129 @@
-//! 文件与目录管理弹窗：重命名、新建文件/目录、删除确认。
-
+//! Project tree edits live next to the affected row.
+use crate::{
+    controls::{confirm_delete, selected_input},
+    store,
+};
 use nsh_base::theme;
-use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
-use crate::controls::{modal_layer, modal_shell, primary_button, secondary_button, text_field};
-use crate::i18n::{tr, tr_string};
-use crate::store;
-
-pub fn rename_modal() -> impl IntoElement {
-    super::dismiss_on_escape(store::cancel_rename_tab);
-    modal_layer(100).child(
-        modal_shell(420.0)
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        text(tr("modals.rename_title"))
-                            .text_size(px(14.0))
-                            .line_height(LineHeight::Normal)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || theme().popover_foreground),
-                    )
-                    .child(
-                        text(store::rename_target_rel_path)
-                            .truncate()
-                            .text_size(px(11.5))
-                            .line_height(LineHeight::Normal)
-                            .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .child(
-                text_field()
-                    .auto_focus(true)
-                    .on_submit(|_: &str| store::commit_rename_tab())
-                    .w_full()
-                    .h(px(32.0))
-                    .value(store::rename_draft)
-                    .on_change(move |val: &str| store::set_rename_draft(val.to_owned()))
-                    .placeholder(tr_string("modals.rename_placeholder")),
-            )
-            .child(when(
-                move || store::rename_error().is_some(),
-                || {
-                    text(move || store::rename_error().unwrap_or_default())
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().destructive)
-                },
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(secondary_button(
-                        tr("modals.cancel"),
-                        store::cancel_rename_tab,
-                    ))
-                    .child(primary_button(tr("modals.ok"), store::commit_rename_tab)),
-            ),
-    )
+fn stem_end(name: &str) -> u32 {
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(s, _)| !s.is_empty())
+        .map_or(name, |(s, _)| s);
+    stem.encode_utf16().count() as u32
 }
 
-pub fn new_entry_modal() -> impl IntoElement {
-    super::dismiss_on_escape(store::cancel_new_entry);
-    modal_layer(110).child(
-        modal_shell(420.0)
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        text(move || -> SharedString {
-                            if store::new_entry_is_dir() {
-                                nsh_core::t!("modals.new_folder_title").into()
-                            } else {
-                                nsh_core::t!("modals.new_file_title").into()
-                            }
-                        })
-                        .text_size(px(14.0))
-                        .line_height(LineHeight::Normal)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().popover_foreground),
-                    )
-                    .child(
-                        text(move || {
-                            format!(
-                                "{}{}",
-                                nsh_core::t!("modals.parent_dir_prefix"),
-                                store::new_entry_parent_dir()
-                            )
-                        })
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .child(
-                text_field()
-                    .auto_focus(true)
-                    .on_submit(|_: &str| store::commit_new_entry())
-                    .w_full()
-                    .h(px(32.0))
-                    .value(store::new_entry_draft)
-                    .on_change(move |val: &str| store::set_new_entry_draft(val.to_owned()))
-                    .placeholder(move || {
-                        if store::new_entry_is_dir() {
-                            nsh_core::t!("modals.new_folder_placeholder")
-                        } else {
-                            nsh_core::t!("modals.new_file_placeholder")
-                        }
-                    }),
-            )
-            .child(when(
-                move || store::new_entry_error().is_some(),
-                || {
-                    text(move || store::new_entry_error().unwrap_or_default())
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().destructive)
-                },
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(secondary_button(
-                        tr("modals.cancel"),
-                        store::cancel_new_entry,
-                    ))
-                    .child(primary_button(tr("modals.create"), store::commit_new_entry)),
-            ),
-    )
-}
-
-pub fn delete_confirm_modal() -> impl IntoElement {
-    super::dismiss_on_escape(store::cancel_delete_entry);
-    modal_layer(110).child(
-        modal_shell(420.0)
-            .child(
-                text(tr("modals.delete_title"))
-                    .text_size(px(14.0))
-                    .line_height(LineHeight::Normal)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || theme().popover_foreground),
-            )
-            .child(
-                text(move || {
-                    format!(
-                        "{}{}{}",
-                        nsh_core::t!("modals.delete_confirm_prefix"),
-                        store::delete_target_rel().unwrap_or_default(),
-                        nsh_core::t!("modals.delete_confirm_suffix"),
-                    )
+pub(crate) fn field(depth: usize, rename: bool) -> impl IntoElement {
+    let cancel = if rename {
+        store::cancel_rename_tab as fn()
+    } else {
+        store::cancel_new_entry
+    };
+    let commit = if rename {
+        store::commit_rename_tab as fn()
+    } else {
+        store::commit_new_entry
+    };
+    let error = if rename {
+        store::rename_error as fn() -> Option<SharedString>
+    } else {
+        store::new_entry_error
+    };
+    let draft = if rename {
+        store::rename_draft as fn() -> String
+    } else {
+        store::new_entry_draft
+    };
+    let edit = if rename {
+        store::set_rename_draft as fn(String)
+    } else {
+        store::set_new_entry_draft
+    };
+    let name = draft();
+    let (input, field) = selected_input(name.clone(), stem_end(&name));
+    let closed = signal(false);
+    nsh_core::element::on_key_with(
+        "escape",
+        nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..Default::default()
+        },
+        move |_| {
+            closed.set(true);
+            cancel();
+        },
+    );
+    input.on_focus_out(move || {
+        if !closed.get_untracked() {
+            if draft().trim().is_empty() {
+                cancel()
+            } else if error().is_none() {
+                commit()
+            }
+        }
+    });
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_col()
+        .pl(px((depth as f32 * 18. + 18.).min(96.)))
+        .child(
+            field
+                .test_id("tree-edit")
+                .h(px(23.))
+                .w_full()
+                .placeholder(|| {
+                    if store::new_entry_is_dir() {
+                        nsh_core::t!("modals.new_folder_placeholder")
+                    } else {
+                        nsh_core::t!("modals.new_file_placeholder")
+                    }
                 })
-                .text_size(px(12.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().muted_foreground),
-            )
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(secondary_button(
-                        tr("modals.cancel"),
-                        store::cancel_delete_entry,
-                    ))
-                    .child(primary_button(
-                        tr("modals.delete"),
-                        store::commit_delete_entry,
-                    )),
-            ),
+                .on_change(move |value: &str| edit(value.to_owned()))
+                .on_submit(move |_: &str| {
+                    closed.set(true);
+                    commit();
+                    if error().is_some() {
+                        closed.set(false)
+                    }
+                }),
+        )
+        .child(when(
+            move || error().is_some(),
+            move || {
+                text(move || error().unwrap_or_default())
+                    .text_size(px(12.))
+                    .text_color(|| theme().destructive)
+            },
+        ))
+}
+
+pub(crate) fn delete(anchor: ElementRef, rel: &str) -> impl IntoElement + use<> {
+    let message = format!(
+        "{}{rel}{}",
+        nsh_core::t!("modals.delete_confirm_prefix"),
+        nsh_core::t!("modals.delete_confirm_suffix")
+    );
+    confirm_delete(
+        anchor,
+        message,
+        store::commit_delete_entry,
+        store::cancel_delete_entry,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn select_stem_in_utf16() {
+        for (name, end) in [
+            (".gitignore", 10),
+            ("书📚.ets", 3),
+            ("main.test.ts", 9),
+            ("LICENSE", 7),
+        ] {
+            assert_eq!(super::stem_end(name), end);
+        }
+    }
 }

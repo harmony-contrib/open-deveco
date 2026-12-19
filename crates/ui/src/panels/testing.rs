@@ -87,9 +87,9 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
             row()
                 .child(super::panel_title(store::BottomTab::Tests))
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::Play,
-                        tr("testing.run_all"),
+                        "testing.run_all",
                         || false,
                         testing::run_all,
                     )
@@ -97,9 +97,9 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                     .test_id("hypium.run"),
                 )
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::RotateCcw,
-                        tr("testing.rerun"),
+                        "testing.rerun",
                         || false,
                         testing::rerun_failed,
                     )
@@ -116,9 +116,9 @@ fn toolbar(query: Signal<String>, failures: Signal<bool>) -> View {
                     .disabled(|| !testing::running()),
                 )
                 .child(
-                    icon_button(
+                    crate::controls::command_button(
                         Lucide::ChartNoAxesColumn,
-                        tr("testing.with_coverage"),
+                        "testing.with_coverage",
                         || false,
                         testing::run_coverage,
                     )

@@ -35,6 +35,6 @@
 - 失败过滤只保留失败的用例，重跑时沿用用例标识。右侧显示当前用例的耗时、输出与错误信息。源码链接优先指向工程内的断言帧，缺少有效帧时转到用例声明。
 - 工具栏的覆盖率操作只执行本地测试。要单独统计设备测试的覆盖率，在相应用例或套件旁选择「运行测试并统计覆盖率」。本地覆盖率读取本轮生成的 `coverageReport.json`，也支持 Istanbul JSON 与 LCOV。[覆盖率解析器](../crates/test/src/coverage.rs) 按可执行行和分支分别统计，复用 Core 的 `CoverageFile`。点击文件跳至未覆盖位置，编辑器同时标识未覆盖、部分覆盖和已覆盖的行。
 - 测试和构建共用工作区任务状态。停止任务时取消当前子进程并放弃后续任务。切换工程后，旧任务的事件不能覆盖新工程的结果。
-- 设备覆盖率通过 Hvigor 的 `ohos-test-coverage` 启用插桩。HDC 从指定调试应用的沙箱接收 `js_coverage.json`。BJC 使用原始源码位置，生成脚本的 LCOV 记录通过 `outputs/ohosTest/mapping/sourceMaps.map` 映射到源码，再按工程相对路径合并计数。目标设备需支持对调试应用使用 `hdc file recv -b`。
+- 设备覆盖率通过 Hvigor 的 `ohos-test-coverage` 启用插桩。HDC 从指定调试应用的沙箱接收 `js_coverage.json`。BJC 使用原始源码位置，生成脚本的 LCOV 记录通过 `outputs/ohosTest/mapping/sourceMaps.map` 映射到源码，再按工程相对路径合并计数。设备需支持调试应用的 `hdc shell -b` 和 `hdc file recv -b`。每个用例执行前后都会检查报告的文件编号、大小与修改时间。文件未更新、传输时变化或无法校验时，保留测试结果并报告覆盖率错误，不会删除设备上的文件。
 - 模块或工程根目录可放置 `coverage-filter.json` 或 `coverage-filter.json5`。模块配置优先，`include` 和 `exclude` 接受目录、文件或 glob 路径数组，排除规则优先。例如 `{"include":["src/main"],"exclude":["**/generated/**"]}`。
 - 测试结束后，可在测试工具栏将当前结果导出为 JUnit XML 或 HTML。报告写入工程下的 `build/reports/tests`，每次使用独立文件。
