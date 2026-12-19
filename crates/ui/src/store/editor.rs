@@ -81,6 +81,14 @@ pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
 }
 
+pub fn active_file_path() -> Option<PathBuf> {
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|idx| s.files.get(idx))
+            .map(|f| f.full_path.clone())
+    })
+}
+
 pub fn active_content() -> SharedString {
     state().with(|s| {
         s.active_file_index
@@ -331,7 +339,7 @@ pub(super) fn select(index: usize, record: bool) {
     }
     let services = app_services();
     state().update(|s| {
-        let (full_path, rel_path, language, loaded_text) = {
+        let (full_path, rel_path, language, loaded_text, media) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
@@ -346,7 +354,12 @@ pub(super) fn select(index: usize, record: bool) {
                 super::project::reveal_active_ancestors(s);
                 return;
             }
-            if entry.content.is_none()
+            let media = open_deveco_core::MediaKind::from_path(&entry.full_path).is_some();
+            if media {
+                if entry.content.is_none() {
+                    entry.content = Some(SharedString::default());
+                }
+            } else if entry.content.is_none()
                 || (!s.open_tabs.contains(&index)
                     && !entry.dirty
                     && super::lsp::plugin_target(entry, &services.plugins.catalog()))
@@ -372,6 +385,7 @@ pub(super) fn select(index: usize, record: bool) {
                 entry.path.clone(),
                 entry.language,
                 entry.content.clone().unwrap_or_default(),
+                media,
             )
         };
 
@@ -391,10 +405,16 @@ pub(super) fn select(index: usize, record: bool) {
         }
         s.active_file_index = Some(index);
         super::project::reveal_active_ancestors(s);
-        let _ = services
-            .lsp
-            .open_document(&full_path, language, loaded_text.as_str());
-        refresh_active_lsp_analysis(&services, s);
+        if !media {
+            let _ = services
+                .lsp
+                .open_document(&full_path, language, loaded_text.as_str());
+            refresh_active_lsp_analysis(&services, s);
+        } else {
+            s.diagnostics.clear();
+            s.folding_ranges.clear();
+            s.outline.clear();
+        }
         s.status_message =
             StatusText::Custom(format!("{}{rel_path}", nsh_core::t!("status.opened_file")).into());
     });
@@ -596,7 +616,9 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
             };
-            if entry.content.is_none() {
+            if entry.content.is_none()
+                && open_deveco_core::MediaKind::from_path(&entry.full_path).is_none()
+            {
                 match services.project.read_project_file(&entry.full_path) {
                     Ok(text) => entry.content = Some(text.into()),
                     Err(err) => {
@@ -615,11 +637,13 @@ pub fn split_tab(index: usize, dir: SplitDirection) {
         };
         if !s.open_tabs.contains(&index) {
             let entry = &s.files[index];
-            if let Err(err) = services.lsp.open_document(
-                &entry.full_path,
-                entry.language,
-                entry.content.as_deref().unwrap_or(""),
-            ) {
+            if open_deveco_core::MediaKind::from_path(&entry.full_path).is_none()
+                && let Err(err) = services.lsp.open_document(
+                    &entry.full_path,
+                    entry.language,
+                    entry.content.as_deref().unwrap_or(""),
+                )
+            {
                 log::warn!("LSP split editor open: {err}");
             }
             s.open_tabs.push(index);
@@ -772,6 +796,7 @@ pub fn commit_rename_tab() {
             None => new_name.clone().into(),
         };
         let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
+        let new_media = open_deveco_core::MediaKind::from_path(&new_full_path).is_some();
 
         if let Some(entry) = s.files.get_mut(idx) {
             s.navigation.rename(&entry.full_path, &new_full_path);
@@ -782,7 +807,9 @@ pub fn commit_rename_tab() {
             entry.path = new_rel.clone();
             entry.display_name = new_name.clone().into();
             entry.language = new_lang;
-            if let Some(text) = &entry.content {
+            if new_media {
+                let _ = services.lsp.close_document(&file.full_path);
+            } else if let Some(text) = &entry.content {
                 s.workspace_symbol_results
                     .retain(|symbol| symbol.file != file.full_path);
                 let _ = services.lsp.close_document(&file.full_path);
@@ -928,6 +955,11 @@ pub(super) fn write_active_file() {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
             };
+            // Media files are rendered from disk; never overwrite them with the
+            // empty placeholder buffer that keeps the tab model uniform.
+            if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+                return;
+            }
             let Some(content) = file.content.as_ref() else {
                 return;
             };
@@ -1028,9 +1060,15 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     }
     let services = app_services();
     state().update(|s| {
-        if file.is_file()
-            && let Ok(text) = services.project.read_project_file(&file)
-        {
+        let media = open_deveco_core::MediaKind::from_path(&file).is_some();
+        let readable = if media {
+            file.is_file().then(String::new)
+        } else if file.is_file() {
+            services.project.read_project_file(&file).ok()
+        } else {
+            None
+        };
+        if let Some(text) = readable {
             let rel = file
                 .strip_prefix(&s.project.root)
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -1055,8 +1093,10 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             s.open_tabs.push(idx);
             s.active_file_index = Some(idx);
             super::navigation::request(s, line, column);
-            let _ = services.lsp.open_document(&file, language, &text);
-            refresh_active_lsp_analysis(&services, s);
+            if !media {
+                let _ = services.lsp.open_document(&file, language, &text);
+                refresh_active_lsp_analysis(&services, s);
+            }
             s.status_message =
                 StatusText::Custom(format!("{}:{line}:{column}", file.display()).into());
         }

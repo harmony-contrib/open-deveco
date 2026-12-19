@@ -79,3 +79,92 @@ pub struct ResourceThumbnail {
     pub height: u32,
     pub rgba: Vec<u8>,
 }
+
+/// Kind of visual media the editor can render directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Raster,
+    Svg,
+}
+
+impl MediaKind {
+    /// Recognise supported image and SVG extensions (case-insensitive).
+    pub fn from_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "gif" => Some(Self::Raster),
+            "svg" => Some(Self::Svg),
+            _ => None,
+        }
+    }
+}
+
+/// Decoded preview for an image or SVG document inside the project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaPreview {
+    pub kind: MediaKind,
+    pub width: u32,
+    pub height: u32,
+    pub byte_len: u64,
+    /// Straight RGBA pixels for raster images.
+    pub rgba: Option<Vec<u8>>,
+    /// SVG markup for vector documents.
+    pub svg: Option<String>,
+}
+
+/// One cell in the multi-qualifier resource matrix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceTableCell {
+    pub qualifier: String,
+    pub value: Option<String>,
+    pub file_path: Option<std::path::PathBuf>,
+    pub line: u32,
+}
+
+/// One resource key row across every qualifier column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceTableRow {
+    pub name: String,
+    pub cells: Vec<ResourceTableCell>,
+}
+
+/// Multi-qualifier string/color resource table for one resources directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResourceTable {
+    pub directory: std::path::PathBuf,
+    pub kind: String,
+    pub qualifiers: Vec<String>,
+    pub rows: Vec<ResourceTableRow>,
+}
+
+/// Remove one scalar resource value from a qualifier's element file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceDelete {
+    pub directory: std::path::PathBuf,
+    pub qualifier: String,
+    pub kind: String,
+    pub name: String,
+    pub expected: Option<String>,
+}
+
+/// Inputs for generating a HarmonyOS layered icon asset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayeredIconRequest {
+    /// Absolute path to a `resources/<qualifier>/media` directory.
+    pub media_dir: std::path::PathBuf,
+    /// Resource name; `layered_image` produces `layered_image.json`.
+    pub name: String,
+    /// Foreground SVG or raster image selected by the user.
+    pub foreground: std::path::PathBuf,
+    /// Optional background SVG/raster image.
+    pub background: Option<std::path::PathBuf>,
+    /// Solid background color (`#RRGGBB`) used when no background image is given.
+    pub background_color: Option<String>,
+}
+
+/// Files written by the layered icon generator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayeredIconResult {
+    pub config_path: std::path::PathBuf,
+    pub files: Vec<std::path::PathBuf>,
+}

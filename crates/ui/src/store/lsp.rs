@@ -216,6 +216,9 @@ fn format_current(save: bool) {
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&path).is_some() {
+        return;
+    }
     query_document(
         Query::Format,
         &path,
@@ -527,6 +530,10 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
         Query::Analysis.cancel();
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+        Query::Analysis.cancel();
+        return;
+    }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
         return;

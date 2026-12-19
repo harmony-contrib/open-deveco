@@ -378,6 +378,11 @@ impl open_deveco_core::TestService for FallbackStub {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_services() -> AppServices {
+    fallback_services()
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
