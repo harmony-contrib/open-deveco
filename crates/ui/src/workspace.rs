@@ -592,7 +592,27 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
             "menu.help",
             vec![
                 menu_action(tr("welcome.learn"), crate::welcome::show_learn).into_element(),
-                menu_action(tr("health.title"), crate::welcome::show_diagnostics).into_element(),
+                menu_action(tr("maintenance.check"), crate::maintenance::manual_check)
+                    .into_element(),
+                menu_action(tr("maintenance.logs"), crate::maintenance::logs).into_element(),
+                menu_action(tr("maintenance.export"), crate::maintenance::export).into_element(),
+                menu_action(tr("maintenance.issue"), crate::maintenance::report).into_element(),
+                context_submenu(
+                    None,
+                    tr("maintenance.tools"),
+                    [
+                        menu_action(tr("health.title"), crate::welcome::show_diagnostics)
+                            .into_element(),
+                        menu_action(tr("maintenance.plugins"), crate::plugins::show_diagnosis)
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
+                menu_action(
+                    tr("maintenance.memory_settings"),
+                    crate::maintenance::open_system,
+                )
+                .into_element(),
                 crate::plugins::main_menu("menu.help"),
             ],
         ),
@@ -2078,6 +2098,7 @@ fn status_items() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
+                .child(crate::maintenance::status())
                 .child(
                     crate::controls::popup_menu()
                         .placement(Placement::Top)

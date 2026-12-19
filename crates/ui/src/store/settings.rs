@@ -60,6 +60,8 @@ pub enum SettingsPage {
     Toolchains,
     Sdk,
     Logging,
+    System,
+    Updates,
     Editor,
     Font,
     Languages,
@@ -492,7 +494,7 @@ fn sync_windows(reload_sdk: bool) {
     })
 }
 
-pub(crate) fn quick_font(change: impl Fn(&mut IdePreferences)) {
+pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
     let mut next = preferences();
     change(&mut next);
     match app_services().project.save_preferences(&next) {

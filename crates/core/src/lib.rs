@@ -12,10 +12,14 @@ pub mod cpp;
 #[cfg(feature = "ide")]
 pub mod kit;
 #[cfg(feature = "ide")]
+mod maintenance;
+#[cfg(feature = "ide")]
 pub mod mcp;
 pub mod plugin;
 #[cfg(feature = "ide")]
 pub use analysis::*;
+#[cfg(feature = "ide")]
+pub use maintenance::*;
 
 #[cfg(feature = "ide")]
 pub mod path;

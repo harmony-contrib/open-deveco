@@ -8060,6 +8060,7 @@ dependencies = [
 name = "open-deveco-desktop"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "log",
  "nsh-core",
  "nsh-platform-gpui",
@@ -8081,10 +8082,13 @@ dependencies = [
  "open-deveco-syntax",
  "open-deveco-test",
  "open-deveco-ui",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8152,7 +8156,10 @@ version = "0.1.0"
 dependencies = [
  "log",
  "open-deveco-core",
+ "regex",
  "serde",
+ "tempfile",
+ "zip 9.9.0",
 ]
 
 [[package]]

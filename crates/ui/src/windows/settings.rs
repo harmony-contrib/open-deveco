@@ -242,6 +242,14 @@ fn settings_window_content() -> impl IntoElement {
                                 || page(logging()),
                             ))
                             .child(when(
+                                || store::settings_page() == SettingsPage::System,
+                                || page(crate::maintenance::system_settings()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Updates,
+                                || page(crate::maintenance::update_settings()),
+                            ))
+                            .child(when(
                                 || store::settings_page() == SettingsPage::Editor,
                                 move || page(options::controls(SettingsPage::Editor, query)),
                             ))
@@ -333,6 +341,7 @@ fn logging() -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(crate::maintenance::logging())
 }
 
 fn toolchains() -> impl IntoElement {

@@ -80,6 +80,7 @@ tar = "0.4"
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
 libc = "0.2"
+windows-sys = "0.61"
 # Keep the OHOS revision in sync with oxk-zed. scripts/build-arkts-lsp.sh checks both locks.
 oxc_allocator = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }
 oxc_parser = { git = "https://github.com/ohos-rs/oxc", rev = "1526b2c932d211c25d85dd172018889d0aeda776" }

@@ -38,6 +38,7 @@
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
 | **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单，解包已验证摘要的插件市场 ZIP | 关闭默认功能，构建和插件模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
+| **IDE 运维** | 工作区 `zip` 9.9（MIT）、`regex`、`tempfile`、`ureq`、`semver`、`serde_json`、`libc` 和 `windows-sys` 0.61（MIT 或 Apache-2.0） | crates.io | 日志脱敏与诊断包、版本检查及进程内存读数 |
 | **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |

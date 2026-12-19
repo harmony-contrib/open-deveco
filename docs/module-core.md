@@ -278,3 +278,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ## 调试会话契约
 
 `DebugExecutionControl` 使用当前暂停时的帧标识和从 1 起的源码行号。`DebugCapabilities` 与 `VariableDisplayOptions` 随会话快照返回。`LaunchJsonImport` 封装本机运行配置、程序、工作目录、入口暂停和忽略字段。`PreviewService::start_debug_preview` 发起异步调试预览，`preview_debug_target` 返回就绪的本机端口和 `DebugSessionHandle`。
+
+## 桌面维护接口
+
+`AppMaintenanceService` 供桌面宿主提供更新检查、最近错误、诊断包导出、上次崩溃报告和进程内存采样。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。

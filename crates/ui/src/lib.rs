@@ -10,6 +10,8 @@ mod editor;
 mod highlighter;
 mod i18n;
 mod icons;
+mod maintenance;
+pub use maintenance::set_maintenance;
 mod modals;
 mod notices;
 mod panels;
@@ -123,6 +125,7 @@ fn root_content() -> impl IntoElement {
     store::emulator::refresh(false);
     let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
     app_menu::install();
+    maintenance::start();
     shell()
 }
 
@@ -172,6 +175,8 @@ fn shell() -> impl IntoElement {
             .child(panels::kit::partners_window())
             .child(windows::device_window())
             .child(windows::settings_window())
+            .child(maintenance::notice_window())
+            .child(plugins::diagnosis_window())
             .child(windows::settings::mcp::approval_window())
             .child(windows::configurations::window())
             .child(windows::scaffold::module_window())

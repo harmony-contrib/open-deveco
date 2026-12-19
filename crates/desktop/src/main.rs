@@ -5,6 +5,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod maintenance;
 mod plugins;
 mod tools;
 mod vcs;
@@ -218,6 +219,8 @@ fn main() -> ExitCode {
         };
     }
 
+    let log_dir = services.log.log_dir();
+    maintenance::install(log_dir.clone());
     let device = services.device.clone();
     let profiler = services.profiler.clone();
     let log = services.log.clone();
@@ -244,6 +247,7 @@ fn main() -> ExitCode {
     if let Some(emulators) = device.emulators() {
         emulators.shutdown();
     }
+    maintenance::normal_exit(&log_dir);
     status
 }
 

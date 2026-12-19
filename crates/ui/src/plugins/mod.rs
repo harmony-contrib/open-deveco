@@ -2,6 +2,8 @@
 
 pub(crate) mod annotations;
 mod commands;
+mod diagnosis;
+pub(super) use diagnosis::{plugin_window as diagnosis_window, show as show_diagnosis};
 mod contributions;
 mod controller;
 mod custom_editor;

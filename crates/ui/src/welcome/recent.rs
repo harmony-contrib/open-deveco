@@ -434,7 +434,7 @@ pub(super) fn customize() -> impl IntoElement {
                 .into_iter()
                 .map(|name| {
                     menu_action(name, move || {
-                        store::quick_font(|p| {
+                        store::quick_preference(|p| {
                             p.editor_font = if name == "monospace" {
                                 String::new()
                             } else {
@@ -457,7 +457,7 @@ pub(super) fn customize() -> impl IntoElement {
                     .into_iter()
                     .map(|n| {
                         menu_action(format!("{n} px"), move || {
-                            store::quick_font(|p| p.font_size = n)
+                            store::quick_preference(|p| p.font_size = n)
                         })
                         .into_element()
                     })

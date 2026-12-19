@@ -429,6 +429,10 @@ pub(super) fn installed() -> impl IntoElement {
                         .disabled(busy),
                 ),
         )
+        .child(secondary_button(
+            tr("maintenance.plugins"),
+            super::show_diagnosis,
+        ))
         .child(releases(query))
         .child(
             view()

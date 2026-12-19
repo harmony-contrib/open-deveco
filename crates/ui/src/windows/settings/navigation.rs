@@ -7,8 +7,10 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 18] = [
+const PAGES: [SettingsPage; 20] = [
     Appearance,
+    System,
+    Updates,
     Network,
     Logging,
     Sdk,
@@ -35,6 +37,8 @@ fn label(page: SettingsPage) -> &'static str {
         Exposed => "mcp.exposed",
         Appearance => "settings.appearance",
         Network => "prefs.proxy",
+        System => "maintenance.system",
+        Updates => "maintenance.updates",
         Logging => "settings.logging",
         Sdk => "settings.sdk_manager",
         Keymap => "workbench.keymap",
@@ -53,7 +57,8 @@ fn label(page: SettingsPage) -> &'static str {
 
 fn parent(page: SettingsPage) -> Option<SettingsPage> {
     match page {
-        Network | Logging => Some(Appearance),
+        System | Network | Logging => Some(Appearance),
+        Updates => Some(System),
         Font => Some(Editor),
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
@@ -75,7 +80,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Exposed => "mcp server exposed tools filter",
         Appearance => "appearance theme language color",
         Network => "network http proxy https",
-        Logging => "log error warning info",
+        System => "memory usage warning threshold",
+        Updates => "updates channel stable preview beta release",
+        Logging => "log error warning info diagnostics",
         Sdk => "sdk manager api download mirror install",
         Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵",
         Editor => "editor tab spaces indent wrap format on save inlay hints",
