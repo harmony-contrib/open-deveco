@@ -26,7 +26,7 @@
 - **多语言智能编辑与深度 LSP（`crates/lsp`）**
   - **第一层（Rust 原生离线引擎）**：基于 [`oxc_parser` / `oxc_formatter`](https://github.com/ohos-rs/oxc/tree/1526b2c932d211c25d85dd172018889d0aeda776) 与 [`tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts) 提供 `.ets` / `.ts` 解析诊断、ArkTS Code Linter、语法折叠范围、格式化、`$r()` / `$rawfile()` 资源与 ArkUI Live Templates 补全、查找引用、跨文档重命名、Code Actions / Auto-Import、签名帮助、Inlay Hints 与工作区符号索引；基于 `json5` 校验 `app.json5` / `module.json5` / `build-profile.json5` / `oh-package.json5`。
   - **原生语言服务**使用 [oxk-zed 的 `arkts-lsp`](docs/arkts-server.md) 提供 OHOS OXC 与 tsrs 语义分析。可选 `oxk` 提供格式化与 lint，C/C++ 使用 `clangd`。
-  - **[独立语法高亮](docs/module-syntax.md)** 包含 17 种 Tree-sitter 模式和仓颉、CMake 两种词法高亮模式。插件可自带 Wasm 语法和查询。
+  - **[独立语法高亮](docs/module-syntax.md)** 使用 Tree-sitter 高亮 ArkTS、TypeScript、C++ 等语言，并为仓颉和 CMake 提供 TextMate 词法规则。插件可自带 Wasm 语法和查询。
   - 从构建菜单或工具栏模块下拉菜单选择清单，独立构建[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C/C++](docs/module-cpp.md) 子工程。Rust 原生构建需要支持 `build` 的 `ohpm-rs` 0.7.0 或更新版本。
 - **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
   - [端云一体化](docs/module-project.md#端云一体化)支持本地创建、运行与调试 Node.js 云函数，以及生成云数据库模型。配置[外部 AGC 适配器](docs/module-build.md#agc-云服务适配器)后，可部署资源、查看运维报告及上传发布映射。
@@ -45,7 +45,9 @@
 
 ### 后续演进（Phase 7 对标路线）
 
-- Heap/HiTrace/帧率/能耗 Profiler 与符号反解、AGC 云签名、`ohos-qemu` 模拟器管理、新建项目分步向导、主题系统、Ghostty 终端渲染及 HarmonyOS 原生宿主等规划任务持续跟踪于 [PLAN.md](./PLAN.md) 与 [Roadmap Issue #25](https://github.com/harmony-contrib/open-deveco/issues/25)。
+桌面版已支持分步建项、主题配色、本地模拟器、堆快照、帧时间轴和崩溃符号反解。首轮任务见[开发路线图 #25](https://github.com/harmony-contrib/open-deveco/issues/25)。[DevEco Studio 能力矩阵](./PLAN.md#deveco-studio-能力矩阵)列出各功能入口和后续任务，包括通用编辑工具与能耗分析。
+
+[设备采样](./docs/module-profiler.md)依赖设备提供的采集服务和权限。[AGC 远程签名](./docs/module-build.md)需要宿主接入签名服务并完成授权。[HarmonyOS 原生宿主](./docs/module-harmonyos.md)目前支持离线编辑与 ArkUI 结构预览，设备桥接、终端和远程构建仍需接入。
 
 ---
 
@@ -116,7 +118,7 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 23 个独立模块
+└── crates/                       # 按功能域隔离的独立模块
     ├── mcp/                      # 工程级 MCP 服务端、工具授权与审计
     ├── ai/                       # 可选的流式 AI 助手与 MCP 工具客户端
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
@@ -126,6 +128,7 @@ open-deveco/
     ├── syntax/                   # Tree-sitter 内置语法、Wasm 语法工作进程及查询
     ├── lsp/                      # 多语言 LSP：oxc 引擎、tree-sitter-arkts 折叠、json5 校验与 LSP 3.17 Sidecar
     ├── toolchain/                # 原生语言构建进程、输出流与取消
+    ├── interop/                  # NAPI、Rust 和仓颉导出符号与源码位置
     ├── cj/                       # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
     ├── rs/                       # 鸿蒙 Rust 原生工具链（ohpm-rs / rust-analyzer）适配
     ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
