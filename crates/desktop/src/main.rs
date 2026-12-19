@@ -132,6 +132,23 @@ fn main() -> ExitCode {
         };
     }
     let (services, dap) = assemble_services();
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
+        let Some(root) = args.next() else {
+            eprintln!("Expected --mcp-stdio <workspace>");
+            return ExitCode::FAILURE;
+        };
+        let flags = args
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        return match open_deveco_mcp::Host(services).stdio(std::path::Path::new(&root), &flags) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     log::info!(
         "Open-DevEco initialized (log level: {}, log dir: {})",
         services.log.level().as_str(),
@@ -177,6 +194,7 @@ fn main() -> ExitCode {
 
     let device = services.device.clone();
     let profiler = services.profiler.clone();
+    open_deveco_ui::set_mcp_factory(|services| Arc::new(open_deveco_mcp::Host(services)));
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(

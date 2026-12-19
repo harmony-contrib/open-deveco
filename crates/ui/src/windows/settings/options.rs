@@ -21,6 +21,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.height",
             "prefs.ligatures",
         ],
+        Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         Assistant => &[
             "ai.enable",
             "ai.inline",

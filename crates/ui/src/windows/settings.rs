@@ -1,4 +1,5 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+pub(crate) mod mcp;
 mod navigation;
 mod options;
 use std::path::{Path, PathBuf};
@@ -341,6 +342,18 @@ fn settings_window_content() -> impl IntoElement {
                                 .child(when(
                                     || store::settings_page() == SettingsPage::Plugins,
                                     || page(crate::plugins::settings_plugins()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Tools,
+                                    || page(mcp::tools()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Mcp,
+                                    || page(mcp::settings()),
+                                ))
+                                .child(when(
+                                    || store::settings_page() == SettingsPage::Exposed,
+                                    || page(mcp::exposed()),
                                 ))
                                 .child(when(
                                     || store::settings_page() == SettingsPage::Assistant,
@@ -1221,6 +1234,26 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    #[test]
+    fn mcp_settings_search_preserves_the_tools_hierarchy() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "MCP Server")?;
+        app.wait_for("id:mcp.tools")?;
+        app.wait_for("id:mcp.title")?;
+        app.wait_for("id:mcp.exposed")?;
+        app.press("id:mcp.exposed")?;
+        app.clear("id:settings-search")?;
+        app.wait_for("id:mcp.exposed")?;
+        app.press("取消")
+    }
 
     #[test]
     fn search_edits_stay_in_the_dialog_until_applied() -> Result<(), String> {

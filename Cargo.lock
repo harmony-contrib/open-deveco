@@ -8011,6 +8011,7 @@ dependencies = [
  "open-deveco-device",
  "open-deveco-log",
  "open-deveco-lsp",
+ "open-deveco-mcp",
  "open-deveco-plugin",
  "open-deveco-preview",
  "open-deveco-profiler",
@@ -8105,6 +8106,27 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-arkts",
  "walkdir",
+]
+
+[[package]]
+name = "open-deveco-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "cap-fs-ext",
+ "cap-std",
+ "dirs 6.0.0",
+ "getrandom 0.3.4",
+ "globset",
+ "json5 1.3.8",
+ "libc",
+ "log",
+ "open-deveco-core",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

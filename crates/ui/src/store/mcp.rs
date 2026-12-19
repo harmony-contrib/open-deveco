@@ -1,0 +1,282 @@
+//! One active server per IDE workspace. The host supplies a stateless factory.
+use super::*;
+use open_deveco_core::{
+    AppServices, CoreError, CoreResult,
+    mcp::{Approval, Audit, Service, Session, Settings, Transport, View},
+};
+use std::sync::Arc;
+
+type Factory = fn(AppServices) -> Arc<dyn Service>;
+static FACTORY: OnceLock<Factory> = OnceLock::new();
+
+pub fn set_mcp_factory(factory: Factory) {
+    FACTORY.set(factory).expect("MCP factory already installed");
+}
+pub(crate) fn service() -> Option<Arc<dyn Service>> {
+    FACTORY.get().map(|factory| factory(app_services()))
+}
+
+#[derive(Default, Clone)]
+pub(super) struct ServerState {
+    settings: Settings,
+    draft: Option<Settings>,
+    port: Option<String>,
+    live: Option<Arc<dyn Session>>,
+    audit: Vec<Audit>,
+    pending: Option<Approval>,
+}
+impl ServerState {
+    fn config(&self) -> CoreResult<Settings> {
+        let mut config = self.draft.as_ref().unwrap_or(&self.settings).clone();
+        // The port field is hidden while disabled. An incomplete draft must
+        // never prevent the current listener from being stopped.
+        if !config.enabled {
+            config.allow.clear();
+        } else if let Some(port) = &self.port {
+            config.port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| CoreError::InvalidInput(nsh_core::t!("mcp.port_error")))?;
+        }
+        Ok(config)
+    }
+}
+pub(super) fn discard(s: &mut IdeState) {
+    s.mcp.draft = None;
+    s.mcp.port = None;
+}
+pub(crate) fn changed() -> bool {
+    state().with(|s| {
+        s.mcp.draft.as_ref().is_some_and(|d| d != &s.mcp.settings)
+            || s.mcp
+                .port
+                .as_ref()
+                .is_some_and(|p| p != &s.mcp.settings.port.to_string())
+    })
+}
+pub(crate) fn draft<T>(get: impl FnOnce(&Settings) -> T) -> T {
+    state().with(|s| get(s.mcp.draft.as_ref().unwrap_or(&s.mcp.settings)))
+}
+pub(crate) fn edit(f: impl FnOnce(&mut Settings)) {
+    state().update(|s| {
+        s.preference_error = None;
+        f(s.mcp.draft.get_or_insert_with(|| s.mcp.settings.clone()))
+    })
+}
+pub(crate) fn port() -> String {
+    state().with(|s| {
+        s.mcp
+            .port
+            .clone()
+            .unwrap_or_else(|| s.mcp.settings.port.to_string())
+    })
+}
+pub(crate) fn set_port(value: &str) {
+    state().update(|s| {
+        s.preference_error = None;
+        s.mcp.port = Some(value.to_string());
+    })
+}
+pub(crate) fn active_port() -> Option<u16> {
+    state().with(|s| s.mcp.live.as_ref().map(|l| l.port()))
+}
+fn live() -> Option<Arc<dyn Session>> {
+    state().with(|s| s.mcp.live.clone())
+}
+pub(crate) fn copy(client: &str, mode: Transport) -> bool {
+    if changed() {
+        return false;
+    }
+    if let Some(live) = live() {
+        match live.snippet(client, mode) {
+            Ok(snippet) => {
+                drop(set_clipboard_text(snippet));
+                return true;
+            }
+            Err(e) => state().update(|s| s.preference_error = Some(e.to_string().into())),
+        }
+    }
+    false
+}
+
+pub(super) fn stop() {
+    if let Some(old) = live() {
+        old.stop();
+    }
+    state().update(|s| s.mcp = ServerState::default());
+}
+pub(super) fn apply() -> CoreResult<()> {
+    if !changed() {
+        return Ok(());
+    }
+    let config = state().with(|s| s.mcp.config())?;
+    let next = if config.enabled {
+        if current_screen() != AppScreen::Workspace {
+            return Err(CoreError::InvalidInput(nsh_core::t!("mcp.project")));
+        }
+        let host = service().ok_or(CoreError::NotImplemented("MCP"))?;
+        let project = state().with(|s| s.project.clone());
+        if let Some(old) = live() {
+            old.stop();
+            state().update(|s| {
+                s.mcp.live = None;
+                s.mcp.pending = None;
+                s.mcp.settings.enabled = false;
+                s.mcp.draft = Some(config.clone());
+            });
+        }
+        Some(host.start(project, config.clone())?)
+    } else {
+        if let Some(old) = live() {
+            old.stop()
+        }
+        None
+    };
+    state().update(|s| {
+        discard(s);
+        s.mcp.settings = config;
+        s.mcp.live = next;
+        s.mcp.pending = None;
+    });
+    Ok(())
+}
+
+fn snapshot() -> View {
+    let busy = build_busy() || debug_active();
+    let diagnostics = diagnostics();
+    // The general output pane may still contain messages from a previous
+    // project. Build analysis is reset on each project switch.
+    let build_log = analysis::history()
+        .first()
+        .map(|r| {
+            r.logs[r.logs.len().saturating_sub(100)..]
+                .iter()
+                .map(|(_, line)| line.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    state().with(|s| View {
+        editors: s
+            .open_tabs
+            .iter()
+            .chain(s.split_file_index.iter())
+            .filter_map(|i| s.files.get(*i))
+            .map(|f| f.full_path.clone())
+            .collect(),
+        active: s
+            .active_file_index
+            .and_then(|i| s.files.get(i))
+            .map(|f| f.full_path.clone()),
+        profiles: Some(s.profiles.clone()),
+        diagnostics,
+        busy,
+        build_log,
+    })
+}
+pub(super) fn poll() {
+    if let Some(session) = live() {
+        let (pending, events) = session.poll(&mut snapshot);
+        if !events.is_empty() || state().with(|s| s.mcp.pending != pending) {
+            state().update(|s| {
+                s.mcp.pending = pending;
+                s.mcp.audit.extend(events);
+                let extra = s.mcp.audit.len().saturating_sub(100);
+                s.mcp.audit.drain(..extra);
+            });
+        }
+    }
+}
+pub(crate) fn approval() -> Option<Approval> {
+    state().with(|s| s.mcp.pending.clone())
+}
+pub(crate) fn decide(id: u64, allow: bool) {
+    if let Some(session) = live()
+        && approval().is_some_and(|p| p.id == id)
+    {
+        session.decide(id, allow);
+        state().update(|s| s.mcp.pending = None);
+    }
+}
+pub(crate) fn audit() -> Vec<Audit> {
+    state().with(|s| s.mcp.audit.clone())
+}
+
+#[test]
+fn stopping_ignores_the_hidden_port_draft_and_clears_privileges() {
+    let mut server = ServerState::default();
+    server.settings.enabled = true;
+    server.settings.allow.insert("build_project".into());
+    server.draft = Some(Settings {
+        enabled: false,
+        ..server.settings.clone()
+    });
+    server.port = Some(String::new());
+    let disabled = server.config().unwrap();
+    assert!(!disabled.enabled);
+    assert!(disabled.allow.is_empty());
+    assert_eq!(disabled.port, server.settings.port);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_engine::{EngineConfig, Root, Size};
+    use nsh_testing::Headless;
+
+    static DECISION: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+    struct Prompt;
+    impl Session for Prompt {
+        fn port(&self) -> u16 {
+            64342
+        }
+        fn snippet(&self, _: &str, _: Transport) -> CoreResult<String> {
+            unreachable!()
+        }
+        fn poll(&self, _: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>) {
+            (
+                Some(Approval {
+                    id: 73,
+                    tool: "create_new_file",
+                    details: r#"{"path":"Demo.ets","text":"example"}"#.into(),
+                }),
+                vec![],
+            )
+        }
+        fn decide(&self, id: u64, allow: bool) {
+            *DECISION.lock().unwrap() = Some((id, allow));
+        }
+        fn stop(&self) {}
+    }
+
+    #[component]
+    fn ApprovalHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        state().update(|s| {
+            s.project.root = PathBuf::from("/samples/Mercury");
+            s.mcp.live = Some(Arc::new(Prompt));
+        });
+        poll();
+        view()
+            .size_full()
+            .child(crate::windows::settings::mcp::approval_window())
+    }
+
+    #[test]
+    fn mcp_approval_buttons_answer_only_the_displayed_request() -> Result<(), String> {
+        for (button, permit) in [("id:mcp-deny", false), ("id:mcp-allow", true)] {
+            let mut app = Headless::start(EngineConfig {
+                viewport: Size::new(px(800.), px(560.)),
+                ..EngineConfig::new(Root::of::<ApprovalHarness>())
+            })
+            .expect("approval window");
+            app.wait_for("create_new_file")?;
+            app.wait_for("/samples/Mercury")?;
+            app.wait_for(r#"{"path":"Demo.ets","text":"example"}"#)?;
+            app.press(button)?;
+            assert_eq!(DECISION.lock().unwrap().take(), Some((73, permit)));
+        }
+        Ok(())
+    }
+}

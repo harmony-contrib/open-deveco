@@ -191,6 +191,7 @@ pub fn poll_runtime_streams() {
     super::testing::poll();
     native::poll();
     super::ai::poll();
+    super::mcp::poll();
     let services = app_services();
     let mut streamed = services.build.drain_output();
     streamed.extend(services.device.drain_launch_messages());

@@ -33,6 +33,7 @@ pub(crate) mod git;
 pub(crate) mod hilog;
 pub(crate) mod inspection;
 mod lsp;
+pub(crate) mod mcp;
 pub(crate) mod native;
 pub(crate) mod navigation;
 mod ohpm;
@@ -311,6 +312,7 @@ pub(super) struct IdeState {
     toolchain_draft: ToolchainSettings,
     show_settings_modal: bool,
     settings_page: SettingsPage,
+    mcp: mcp::ServerState,
     show_ohpm_window: bool,
     show_device_window: bool,
     show_new_entry_modal: bool,
@@ -602,6 +604,7 @@ impl Default for IdeState {
             toolchain,
             show_settings_modal: false,
             settings_page: SettingsPage::Appearance,
+            mcp: Default::default(),
             show_ohpm_window: false,
             show_device_window: false,
             show_new_entry_modal: false,

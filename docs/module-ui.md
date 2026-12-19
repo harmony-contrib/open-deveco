@@ -251,3 +251,7 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面和组件沿用所选 `ets` 子目录，显示预期文件路径。回车执行当前主操作，Esc 放弃草稿。
 
 [状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService`。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+
+## [MCP 服务端](module-mcp.md)
+
+在设置中搜索「MCP Server」，可按项目启用回环访问、调整开放工具、复制客户端配置和查阅最近调用。取消设置丢弃草稿，应用更改时更新服务。授权窗口关闭或按 Escape 时拒绝请求。

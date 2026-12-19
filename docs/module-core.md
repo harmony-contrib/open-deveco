@@ -188,3 +188,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+## [MCP 服务端](module-mcp.md)
+
+`mcp::Service` 负责列出客户端和工具、启动单个工作区的服务。`mcp::Session` 在 IDE 和协议工作线程之间传递快照、一次性审批和调用摘要。服务端凭据不进入共享设置模型。
