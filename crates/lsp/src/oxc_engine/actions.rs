@@ -178,6 +178,13 @@ pub fn code_actions_local(
     )
 }
 
+pub(super) fn import_edit(word: &str, spec: &str) -> TextEdit {
+    TextEdit {
+        range: TextRange::default(),
+        new_text: format!("import {{ {word} }} from '{spec}';\n"),
+    }
+}
+
 pub(crate) fn configured_actions(
     current_path: &Path,
     language: LanguageId,
@@ -231,10 +238,7 @@ pub(crate) fn configured_actions(
                         snapshot: None,
                         file_edits: vec![FileEdit {
                             file: current_path.to_path_buf(),
-                            edits: vec![TextEdit {
-                                range: TextRange::default(),
-                                new_text: format!("import {{ {word} }} from '{spec}';\n"),
-                            }],
+                            edits: vec![import_edit(&word, &spec)],
                         }],
                     }),
                     is_preferred: false,
@@ -353,7 +357,7 @@ fn signature_from_line(
     let is_function_decl = trimmed.contains("function ");
     let after_ok = after_trim.starts_with('{')
         || after_trim.starts_with(':')
-        || after_trim.is_empty()
+        || (is_function_decl && after_trim.is_empty())
         || (is_function_decl && after_trim.starts_with(';'));
     if !after_ok {
         return None;
@@ -373,29 +377,37 @@ fn signature_from_line(
     })
 }
 
-fn find_signature(
+fn find_signatures(
     callee: &str,
     current_path: &Path,
     content: &str,
     open_docs: &[(PathBuf, String)],
-) -> Option<SignatureInfo> {
+) -> Vec<SignatureInfo> {
     if let Some(sig) = builtin_signature(callee) {
-        return Some(sig);
+        return vec![sig];
     }
-    let mut docs = vec![(current_path.to_path_buf(), content.to_owned())];
-    for (path, text) in open_docs {
-        if path != current_path {
-            docs.push((path.clone(), text.clone()));
-        }
-    }
-    for (path, text) in &docs {
+    // Keep overloads within a single source. A similarly named function
+    // in a different module does not extend this overload set.
+    let docs = std::iter::once((current_path, content)).chain(
+        open_docs
+            .iter()
+            .filter(|(path, _)| path != current_path)
+            .map(|(p, s)| (p.as_path(), s.as_str())),
+    );
+    for (path, text) in docs {
+        let mut found = Vec::<SignatureInfo>::new();
         for (line_idx, line) in text.lines().enumerate() {
-            if let Some(sig) = signature_from_line(callee, line, path, line_idx) {
-                return Some(sig);
+            if let Some(sig) = signature_from_line(callee, line, path, line_idx)
+                && !found.iter().any(|other| other.label == sig.label)
+            {
+                found.push(sig);
             }
         }
+        if !found.is_empty() {
+            return found;
+        }
     }
-    None
+    vec![]
 }
 
 fn callee_before(chars: &[char], open_idx: usize) -> Option<String> {
@@ -422,7 +434,14 @@ fn active_call(content: &str, pos: TextPosition) -> Option<(String, u32)> {
         }
         let chars: Vec<char> = line.chars().collect();
         let limit = if line_idx == pos.line as usize {
-            (pos.column as usize).min(chars.len())
+            let mut units = 0;
+            chars
+                .iter()
+                .take_while(|ch| {
+                    units += ch.len_utf16();
+                    units <= pos.column as usize
+                })
+                .count()
         } else {
             chars.len()
         };
@@ -482,9 +501,9 @@ pub fn signature_help_local(
     if callee.is_empty() {
         return None;
     }
-    let signature = find_signature(&callee, current_path, content, open_docs)?;
-    Some(SignatureHelp {
-        signatures: vec![signature],
+    let signatures = find_signatures(&callee, current_path, content, open_docs);
+    (!signatures.is_empty()).then_some(SignatureHelp {
+        signatures,
         active_signature: 0,
         active_parameter,
     })

@@ -27,7 +27,7 @@
    - `LogLevel::Error`：**默认模式**，仅记录 `Error`
    - 通过 `AtomicU8` 存储当前等级，切级实时生效且同步更新 `log::set_max_level(...)`。
 2. **文件组织与轮转**：
-   - 默认目录：`default_log_dir()` -> `<data_local_dir>/open-deveco/logs/`。
+   - 默认目录：`default_log_dir()` -> `<data_local_dir>/open-deveco/logs/`。使用[便携配置](module-core.md)时写入 `OPEN_DEVECO_HOME/logs`，目录不可用时桌面宿主尝试同一配置的缓存目录。
    - 文件命名：`open-deveco-YYYY-MM-DD.log`（按天合并）；单文件超过 `max_file_bytes`（默认 `10 MiB`）自动轮转为 `.1.log` ~ `.5.log`。
    - 写入格式：`[2026-12-16T01:59:45.123Z] [ERROR] [target] message`，每次写入后立即 `flush()`。
 3. **协同使用方式**：

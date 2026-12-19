@@ -33,6 +33,7 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "prefs.height",
             "prefs.ligatures",
         ],
+        Mcp => &["mcp.enable", "mcp.exposed", "mcp.port", "mcp.audit"],
         Assistant => &[
             "ai.enable",
             "ai.inline",
@@ -42,6 +43,13 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
             "ai.mcp_url",
             "ai.rules",
         ],
+        ActionsOnSave => &[
+            "vision.reformat",
+            "vision.optimize_save",
+            "vision.cleanup",
+            "vision.changed",
+        ],
+        Tools => &[],
         Terminal => &["prefs.shell", "prefs.env"],
         Git => &["prefs.git_path", "prefs.pull"],
         Languages => &[
@@ -181,6 +189,98 @@ fn editor(query: Signal<String>) -> View {
             |p| p.inlay_hints,
             |p, v| p.inlay_hints = v,
         ))
+}
+
+fn save_options() -> open_deveco_core::SaveActions {
+    let root = store::current_project_root();
+    store::draft_pref(|prefs| prefs.actions_for(&root))
+}
+
+fn update_save(f: impl FnOnce(&mut open_deveco_core::SaveActions)) {
+    let root = store::current_project_root();
+    store::edit_pref(|p| {
+        let mut draft = p.actions_for(&root);
+        f(&mut draft);
+        p.save_actions.insert(root, draft);
+    });
+}
+
+fn actions_on_save(query: Signal<String>) -> View {
+    use open_deveco_core::SaveActions;
+    let row = |key: &'static str, get: fn(SaveActions) -> bool, set: fn(&mut SaveActions, bool)| {
+        let mut line = view()
+            .flex_row()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .h(px(38.))
+            .px_2()
+            .child(option_checkbox(
+                key,
+                move || get(save_options()),
+                move |v| update_save(|a| set(a, v)),
+            ))
+            .child(view().flex_1());
+        if key == "vision.reformat" {
+            line = line.child(config_menu(
+                Lucide::Code,
+                || {
+                    tr(if save_options().changed_lines_only {
+                        "vision.changed"
+                    } else {
+                        "vision.whole"
+                    })()
+                },
+                || px(172.),
+                [("vision.whole", false), ("vision.changed", true)]
+                    .into_iter()
+                    .map(|(key, val)| {
+                        menu_action(tr(key), move || update_save(|p| p.changed_lines_only = val))
+                            .into_element()
+                    })
+                    .collect(),
+            ));
+        }
+        let detail = if key == "vision.cleanup" {
+            "vision.profile"
+        } else {
+            "vision.types"
+        };
+        highlight(
+            query,
+            key,
+            line.child(
+                text(tr(detail))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            )
+            .child(
+                text(tr("vision.any"))
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
+            ),
+        )
+    };
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(
+            text(tr("vision.project"))
+                .text_size(px(12.))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(row(
+            "vision.reformat",
+            |s| s.reformat,
+            |s, v| s.reformat = v,
+        ))
+        .child(row(
+            "vision.optimize_save",
+            |s| s.optimize_imports,
+            |s, v| s.optimize_imports = v,
+        ))
+        .child(row("vision.cleanup", |s| s.cleanup, |s, v| s.cleanup = v))
 }
 
 fn font(query: Signal<String>) -> View {
@@ -488,6 +588,7 @@ pub(super) fn controls(p: SettingsPage, query: Signal<String>) -> View {
     use SettingsPage::*;
     match p {
         Editor => editor(query),
+        ActionsOnSave => actions_on_save(query),
         Font => font(query),
         Git => git(),
         Terminal => terminal(),

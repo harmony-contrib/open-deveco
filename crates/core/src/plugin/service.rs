@@ -1,3 +1,4 @@
+use super::marketplace::*;
 use super::{Catalog, Release, Request, Response};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -36,6 +37,41 @@ pub trait PluginService: Send + Sync {
     }
     /// Blocking I/O. Only a verified release can update a pinned installation.
     fn install_release(&self, _release: &Release) -> Result<(), String> {
+        unavailable()
+    }
+    /// Host-only marketplace management. Settings and queries are in-memory reads.
+    fn marketplace_settings(&self) -> MarketplaceSettings {
+        MarketplaceSettings::default()
+    }
+    fn configure_marketplace(&self, _settings: MarketplaceSettings) -> Result<(), String> {
+        unavailable()
+    }
+    fn marketplace(&self, _query: &MarketplaceQuery) -> MarketplaceCatalog {
+        MarketplaceCatalog::default()
+    }
+    fn marketplace_installation(&self, _id: &str) -> Option<MarketplaceInstall> {
+        None
+    }
+    /// Blocking, cancellable at the transport timeout. Never installs an update.
+    fn refresh_marketplace(&self, _proxy: Option<&str>) -> Result<(), String> {
+        unavailable()
+    }
+    fn install_marketplace(
+        &self,
+        _entry: &MarketplaceEntry,
+        _proxy: Option<&str>,
+    ) -> Result<(), String> {
+        unavailable()
+    }
+    fn rollback_marketplace(&self, _id: &str, _installed: &str) -> Result<(), String> {
+        unavailable()
+    }
+    fn marketplace_image(
+        &self,
+        _entry: &MarketplaceEntry,
+        _index: usize,
+        _proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         unavailable()
     }
     /// Enabling explicitly authorizes the permissions displayed in PluginInfo.

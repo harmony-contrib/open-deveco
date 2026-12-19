@@ -7,13 +7,34 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 16] = [
-    Appearance, System, Updates, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant,
-    Git, Build, Toolchains, Languages, Terminal,
+const PAGES: [SettingsPage; 20] = [
+    Appearance,
+    System,
+    Updates,
+    Network,
+    Logging,
+    Sdk,
+    Keymap,
+    Editor,
+    Font,
+    Plugins,
+    Assistant,
+    Git,
+    Build,
+    Toolchains,
+    Languages,
+    Terminal,
+    Tools,
+    ActionsOnSave,
+    Mcp,
+    Exposed,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
     match page {
+        Tools => "mcp.tools",
+        Mcp => "mcp.title",
+        Exposed => "mcp.exposed",
         Appearance => "settings.appearance",
         Network => "prefs.proxy",
         System => "maintenance.system",
@@ -29,6 +50,7 @@ fn label(page: SettingsPage) -> &'static str {
         Build => "prefs.build",
         Toolchains => "welcome.toolchain_title",
         Languages => "prefs.languages",
+        ActionsOnSave => "vision.save",
         Terminal => "prefs.terminal",
     }
 }
@@ -39,6 +61,9 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
         Updates => Some(System),
         Font => Some(Editor),
         Toolchains => Some(Build),
+        Exposed => Some(Mcp),
+        Mcp => Some(Tools),
+        ActionsOnSave => Some(Tools),
         _ => None,
     }
 }
@@ -46,22 +71,13 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
 fn parents(page: SettingsPage) -> impl Iterator<Item = SettingsPage> {
     std::iter::successors(parent(page), |p| parent(*p))
 }
-
-fn expand_selection(expanded: Signal<Vec<SettingsPage>>) {
-    expanded.update(|v| {
-        for p in parents(store::settings_page()) {
-            if !v.contains(&p) {
-                v.push(p);
-            }
-        }
-    });
-}
-
 fn matches_page(page: SettingsPage, q: &str) -> bool {
     if q.is_empty() || nsh_core::t!(label(page)).to_lowercase().contains(q) {
         return true;
     }
     let tags = match page {
+        Mcp => "mcp server clients approval audit",
+        Exposed => "mcp server exposed tools filter",
         Appearance => "appearance theme language color",
         Network => "network http proxy https",
         System => "memory usage warning threshold",
@@ -77,6 +93,8 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Build => "build execution deployment jobs cache",
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
         Languages => "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++",
+        Tools => "tools",
+        ActionsOnSave => "actions on save reformat changed lines optimize imports cleanup linter",
         Terminal => "terminal shell environment variables",
     };
     tags.contains(q)
@@ -95,9 +113,9 @@ fn item(
     let expanded_here =
         move || expanded.with(|v| v.contains(&page)) || query.with(|s| !s.is_empty());
     let mut line = view()
+        .pl(px(17. * parents(page).count() as f32))
         .w_full()
         .h(px(29.))
-        .pl(px(17. * parents(page).count() as f32))
         .items_center()
         .flex_row()
         .bg(move || item_background(selected(), false))
@@ -172,12 +190,12 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
             move || {
                 let q = term();
                 if q.is_empty() {
-                    expanded.with(|v| parents(page).all(|p| v.contains(&p)))
+                    parents(page).all(|p| expanded.with(|v| v.contains(&p)))
                 } else {
                     matches_page(page, &q)
-                        || PAGES.iter().any(|p| {
-                            parents(*p).any(|ancestor| ancestor == page) && matches_page(*p, &q)
-                        })
+                        || PAGES
+                            .iter()
+                            .any(|p| parents(*p).any(|p| p == page) && matches_page(*p, &q))
                 }
             },
             move || item(page, expanded, query),
@@ -217,7 +235,13 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 query.set(v.to_owned());
                                 let q = term();
                                 if q.is_empty() {
-                                    expand_selection(expanded);
+                                    for p in parents(store::settings_page()) {
+                                        expanded.update(|v| {
+                                            if !v.contains(&p) {
+                                                v.push(p)
+                                            }
+                                        });
+                                    }
                                 } else if let Some(p) =
                                     PAGES.into_iter().find(|p| matches_page(*p, &q))
                                 {
@@ -234,7 +258,13 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 || false,
                                 move || {
                                     query.set(String::new());
-                                    expand_selection(expanded);
+                                    for p in parents(store::settings_page()) {
+                                        expanded.update(|v| {
+                                            if !v.contains(&p) {
+                                                v.push(p)
+                                            }
+                                        });
+                                    }
                                 },
                             )
                         },
@@ -257,13 +287,12 @@ pub(super) fn heading() -> impl IntoElement {
         .child(
             text(|| {
                 let page = store::settings_page();
-                let mut path = parents(page).collect::<Vec<_>>();
-                path.reverse();
-                path.push(page);
-                path.into_iter()
+                let mut trail = std::iter::once(page)
+                    .chain(parents(page))
                     .map(|p| nsh_core::t!(label(p)))
-                    .collect::<Vec<_>>()
-                    .join("  ›  ")
+                    .collect::<Vec<_>>();
+                trail.reverse();
+                trail.join("  ›  ")
             })
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD),

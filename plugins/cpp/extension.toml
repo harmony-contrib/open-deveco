@@ -14,4 +14,4 @@ name = "clangd"
 targets = ["cpp"]
 priority = 0
 adapter = "clangd"
-methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "references", "rename", "codeAction", "inlayHint", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]
+methods = ["diagnostics", "completion", "hover", "signatureHelp", "definition", "implementation", "references", "rename", "codeAction", "inlayHint", "documentHighlight", "codeLens", "linkedEditingRange", "foldingRange", "documentSymbol", "workspaceSymbol", "format"]

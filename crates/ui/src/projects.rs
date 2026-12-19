@@ -38,6 +38,18 @@ struct Scope {
     services: AppServices,
 }
 
+// A non-focused project deliberately differs from both the surface globals
+// and the focused window. Actions outliving a transient row must stay here.
+#[cfg(test)]
+pub(crate) fn test_scope() {
+    provide_context(Rc::new(Scope {
+        id: WorkspaceId(8),
+        owner: Owner::current(),
+        signals: RefCell::new(HashMap::new()),
+        services: default_services(),
+    }));
+}
+
 fn scope() -> Option<Rc<Scope>> {
     use_context::<Rc<Scope>>()
 }

@@ -1,0 +1,401 @@
+//! Kit Assistant tree and the editable, multi-file preview. These views
+//! consume declarations from the configured SDK through the core services.
+mod partners;
+pub(crate) use partners::partners_window;
+
+use crate::{
+    controls::{
+        icon_button, lucide_icon, primary_button, secondary_button, text_field, tool_title,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    store::{self, kit},
+};
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use open_deveco_core::kit::*;
+use std::collections::BTreeSet;
+
+fn title(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    text(label)
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(|| theme().foreground)
+}
+
+fn note(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    text(label)
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+
+fn row(label: String, icon: Lucide, active: bool, press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .py_1p5()
+        .px_1()
+        .items_center()
+        .gap_1()
+        .bg(move || {
+            if active {
+                theme().sidebar_primary
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(|| theme().accent))
+        .selected(active)
+        .on_press(press)
+        .child(lucide_icon(icon, 14., || color(theme().sidebar_foreground)))
+        .child(
+            text(SharedString::from(label))
+                .text_size(px(12.5))
+                .truncate()
+                .min_w(px(0.)),
+        )
+}
+
+fn reason(item: &KitApplicability) -> String {
+    use KitApplicability::*;
+    match item {
+        OpenHarmony => nsh_core::t!("kit.open_harmony"),
+        FaModel => nsh_core::t!("kit.fa"),
+        Widget => nsh_core::t!("kit.widget"),
+        Atomic => nsh_core::t!("kit.atomic"),
+        Device(names) => format!("{} · {names}", nsh_core::t!("kit.devices")),
+        Api(min, max) => format!(
+            "{} · {min}–{}",
+            nsh_core::t!("kit.api"),
+            max.map(|v| v.to_string()).unwrap_or_else(|| "∞".into())
+        ),
+        Capability(cap) => format!("{} · {cap}", nsh_core::t!("kit.capability")),
+        ArkUi => nsh_core::t!("kit.arkui"),
+        AlreadyPresent => nsh_core::t!("kit.duplicate"),
+        ImportConflict(name) => format!("{} · {name}", nsh_core::t!("kit.conflict")),
+    }
+}
+
+fn preview(p: &kit::Preview) -> AnyElement {
+    let mut view = view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .child(title(SharedString::from(p.name.clone())))
+        .child(note(tr(if p.plan.issues.is_empty() {
+            "kit.review"
+        } else {
+            "kit.unavailable"
+        })));
+    if p.plan.issues.is_empty() {
+        view = view.child(primary_button(tr("kit.insert"), kit::apply));
+    }
+    view = view.child(secondary_button(tr("kit.back"), kit::dismiss));
+    for issue in &p.plan.issues {
+        view = view.child(
+            text(SharedString::from(reason(issue)))
+                .text_color(|| theme().destructive)
+                .text_size(px(12.)),
+        );
+    }
+    for (name, next) in &p.files {
+        view = view
+            .child(title(SharedString::from(name.clone())))
+            .child(note(SharedString::from(next.clone())));
+    }
+    view.into_element()
+}
+
+fn detail(item: &KitSnippet, purpose: Signal<String>) -> AnyElement {
+    let example = item.clone();
+    let mut body = view()
+        .w_full()
+        .min_w(px(0.))
+        .p_2()
+        .flex_col()
+        .gap_2()
+        .child(title(SharedString::from(item.name.clone())))
+        .child(note(SharedString::from(format!("@kit.{}", item.kit))))
+        .child(note(tr(if item.component {
+            "kit.component"
+        } else {
+            "kit.member"
+        })));
+    if !item.provider.is_empty() {
+        body = body.child(note(SharedString::from(item.provider.clone())));
+    }
+    body = body.child(note(SharedString::from(reason(&KitApplicability::Api(
+        item.since,
+        item.max_api,
+    )))));
+    if !item.devices.is_empty() {
+        body = body.child(note(SharedString::from(reason(&KitApplicability::Device(
+            item.devices.join(", "),
+        )))));
+    }
+    if !item.syscap.is_empty() {
+        body = body.child(note(SharedString::from(item.syscap.clone())));
+    }
+    for name in &item.documented_permissions {
+        if !item.permissions.contains(name) {
+            body = body.child(note(SharedString::from(format!("@permission {name}"))));
+        }
+    }
+    if !item.permissions.is_empty() {
+        body = body.child(title(tr("kit.permissions")));
+        for name in &item.permissions {
+            body = body.child(note(SharedString::from(name.clone())));
+        }
+        body = body.child(note(tr("kit.reason"))).child(
+            text_field()
+                .w_full()
+                .test_id("kit-reason")
+                .value(move || purpose.get())
+                .on_change(move |s: &str| purpose.set(s.into())),
+        );
+    }
+    let required = !item.permissions.is_empty();
+    body.child(
+        view().w_full().flex_row().child(
+            primary_button(tr("kit.preview"), move || {
+                kit::prepare(example.clone(), purpose.get())
+            })
+            .disabled(move || kit::busy() || required && purpose.with(|s| s.trim().is_empty())),
+        ),
+    )
+    .child(title(tr("kit.snippet")))
+    .child(
+        view()
+            .w_full()
+            .p_2()
+            .bg(|| theme().muted)
+            .child(text(SharedString::from(item.code.clone())).text_size(px(12.))),
+    )
+    .into_element()
+}
+
+type Selected = Signal<Option<(usize, Option<usize>)>>;
+
+fn tree(
+    query: Signal<String>,
+    expanded: Signal<BTreeSet<usize>>,
+    selected: Selected,
+) -> AnyElement {
+    let data = kit::catalog();
+    let search = query.get().trim().to_lowercase();
+    let mut tree = view().w_full().flex_col().gap_1();
+    let mut any = false;
+    let active = selected.get();
+    let open = expanded.get();
+    for (i, group) in data.groups.iter().enumerate() {
+        let whole = search.is_empty() || group.name.to_lowercase().contains(&search);
+        let matched = |s: &str| s.to_lowercase().contains(&search);
+        let snippets = group
+            .snippets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| whole || matched(&s.name) || matched(&s.symbol))
+            .collect::<Vec<_>>();
+        if !whole && snippets.is_empty() && !group.exports.iter().any(|e| matched(e)) {
+            continue;
+        }
+        any = true;
+        let visible = open.contains(&i) || !search.is_empty();
+        let icon = if group.snippets.is_empty() {
+            Lucide::Folder
+        } else if visible {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        };
+        tree = tree.child(row(
+            group.name.clone(),
+            icon,
+            active == Some((i, None)),
+            move || {
+                kit::dismiss();
+                expanded.update(|s| {
+                    if !s.remove(&i) {
+                        s.insert(i);
+                    }
+                });
+                selected.set(Some((i, None)));
+            },
+        ));
+        if visible {
+            for (j, s) in snippets {
+                tree = tree.child(view().pl_2().w_full().child(row(
+                    s.name.clone(),
+                    Lucide::Code,
+                    active == Some((i, Some(j))),
+                    move || {
+                        kit::dismiss();
+                        selected.set(Some((i, Some(j))));
+                    },
+                )));
+            }
+        }
+    }
+    if !any && !kit::busy() {
+        tree = tree.child(note(tr(if data.groups.is_empty() {
+            "kit.sdk"
+        } else {
+            "kit.no_match"
+        })));
+    }
+    tree.into_element()
+}
+
+pub(crate) fn undo_button() -> impl IntoElement {
+    when(store::can_undo_kit, || {
+        icon_button(
+            Lucide::Undo2,
+            tr("inspection.undo"),
+            || false,
+            || {
+                if store::can_undo_kit() {
+                    crate::plugins::app_owner().run(store::undo_plugin_workspace_edit);
+                }
+            },
+        )
+        .test_id("kit-undo")
+    })
+}
+
+pub(crate) fn panel() -> impl IntoElement {
+    let query = signal(String::new());
+    let expanded = signal(BTreeSet::<usize>::new());
+    let selected = signal(None::<(usize, Option<usize>)>);
+    let purpose = signal(nsh_core::t!("kit.location_reason"));
+    spawn(async { kit::load() });
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .child(
+            view()
+                .h(px(36.))
+                .w_full()
+                .px_2()
+                .flex_row()
+                .items_center()
+                .child(tool_title(Lucide::Puzzle, tr("kit.title")).flex_1())
+                .child(undo_button())
+                .child(icon_button(
+                    Lucide::ChevronsUpDown,
+                    tr("kit.expand"),
+                    || false,
+                    move || expanded.set((0..kit::catalog().groups.len()).collect()),
+                ))
+                .child(icon_button(
+                    Lucide::ChevronsDownUp,
+                    tr("kit.collapse"),
+                    || false,
+                    move || expanded.set(BTreeSet::new()),
+                ))
+                .child(icon_button(
+                    Lucide::RefreshCw,
+                    tr("kit.refresh"),
+                    || false,
+                    move || {
+                        selected.set(None);
+                        kit::load();
+                    },
+                ))
+                .child(icon_button(
+                    Lucide::Minus,
+                    tr("explorer.hide_right_panel"),
+                    || false,
+                    store::toggle_right_panel,
+                )),
+        )
+        .child(dynamic(|| {
+            let msg = if kit::busy() {
+                Some(nsh_core::t!("kit.loading"))
+            } else {
+                kit::notice()
+            };
+            msg.map(|s| note(SharedString::from(s)).into_element())
+                .into_iter()
+                .collect::<Vec<_>>()
+        }))
+        .child(
+            view()
+                .w_full()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_row()
+                .child(
+                    view()
+                        .w(relative(0.34))
+                        .h_full()
+                        .flex_col()
+                        .gap_1()
+                        .px_1()
+                        .border_r_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            text_field()
+                                .w_full()
+                                .test_id("kit-search")
+                                .placeholder(tr_string("kit.search"))
+                                .value(move || query.get())
+                                .on_change(move |s: &str| {
+                                    query.set(s.into());
+                                    selected.set(None);
+                                    kit::dismiss();
+                                }),
+                        )
+                        .child(
+                            scroll()
+                                .w_full()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(dynamic(move || vec![tree(query, expanded, selected)])),
+                        ),
+                )
+                .child(view().flex_1().h_full().min_w(px(0.)).child(
+                    scroll().w_full().h_full().child(dynamic(move || {
+                        if let Some(p) = kit::preview() {
+                            return vec![preview(&p)];
+                        }
+                        let data = kit::catalog();
+                        let choice = selected.get().or_else(|| {
+                            let search = query.get().to_lowercase();
+                            data.groups.iter().enumerate().find_map(|(i, g)| {
+                                g.snippets
+                                    .iter()
+                                    .position(|s| {
+                                        s.name.to_lowercase().contains(&search)
+                                            || g.name.to_lowercase().contains(&search)
+                                    })
+                                    .map(|j| (i, Some(j)))
+                            })
+                        });
+                        if let Some((i, j)) = choice
+                            && let Some(group) = data.groups.get(i)
+                        {
+                            if let Some(item) = j.and_then(|j| group.snippets.get(j)) {
+                                return vec![detail(item, purpose)];
+                            }
+                            return vec![
+                                view()
+                                    .w_full()
+                                    .p_2()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(title(SharedString::from(group.name.clone())))
+                                    .child(note(tr("kit.exports")))
+                                    .child(note(SharedString::from(group.exports.join("\n"))))
+                                    .into_element(),
+                            ];
+                        }
+                        vec![view().p_2().child(note(tr("kit.select"))).into_element()]
+                    })),
+                )),
+        )
+}

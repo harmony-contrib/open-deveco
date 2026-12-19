@@ -77,6 +77,18 @@ fn file(workspace: bool, document: bool) -> Item {
                 .into_iter()
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
+        if store::cpp::available() {
+            new.extend(
+                store::cpp::CREATE
+                    .map(|(key, kind)| action(key, move || store::cpp::new_file(kind, None))),
+            );
+        }
+        new.push(menu(
+            "transfer.import",
+            store::transfer::Mode::IMPORTS
+                .into_iter()
+                .map(|mode| action(mode.key(), move || store::transfer::open(mode, None))),
+        ));
         new.push(menu(
             "widget.title",
             crate::windows::scaffold::Kind::WIDGETS
@@ -97,6 +109,13 @@ fn file(workspace: bool, document: bool) -> Item {
         menu("menu.new", new),
         action("menu.open_project", store::open_project_dialog),
     ];
+    if workspace {
+        items.extend(
+            store::transfer::Mode::ACTIONS
+                .into_iter()
+                .map(|mode| action(mode.key(), move || store::transfer::open(mode, None))),
+        );
+    }
     let recent = store::other_recent_projects();
     if !recent.is_empty() {
         items.push(menu(
@@ -154,6 +173,7 @@ fn view_menu() -> Item {
     })];
     for tab in [
         LeftToolTab::Structure,
+        LeftToolTab::Cloud,
         LeftToolTab::Resource,
         LeftToolTab::Search,
     ] {
@@ -168,29 +188,41 @@ fn view_menu() -> Item {
         BottomTab::Tests,
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
+        BottomTab::Inspector,
         BottomTab::Profiler,
+        BottomTab::Operation,
+        BottomTab::Requestor,
         BottomTab::Problems,
+        BottomTab::CodeLinter,
         BottomTab::References,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_bottom_stripe_tab(tab)
         }));
     }
+    items.push(action("migration.title", store::migration::open));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
     items.push(Item::separator());
     for tab in [
+        RightPanelTab::Notifications,
         RightPanelTab::Assistant,
+        RightPanelTab::Kits,
         RightPanelTab::Database,
+        RightPanelTab::Hvigor,
         RightPanelTab::DeviceFiles,
         RightPanelTab::Previewer,
-        RightPanelTab::Inspector,
+        RightPanelTab::AppAnalyzer,
+        RightPanelTab::Obfuscation,
+        RightPanelTab::Hierarchy,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
         }));
     }
+    items.push(action("kit.partner", store::kit::open_partners));
+    items.push(action("kit.ohpm", store::open_ohpm_window));
     menu(
         "menu.view",
         [
@@ -220,6 +252,12 @@ fn build_menu(busy: bool) -> Item {
             "signing.wizard",
             crate::windows::signing::open_wizard,
         ),
+        action_if(
+            !busy,
+            "release.title",
+            crate::windows::signing::open_release,
+        ),
+        action_if(!busy, "release.helper", crate::windows::signing::open_rules),
         action_if(
             !busy,
             "signing.upload",
@@ -253,15 +291,54 @@ fn build_menu(busy: bool) -> Item {
         items.push(Item::separator());
     }
     for project in projects {
-        let entries = project.actions().map(|(action, key)| {
+        let mut entries: Vec<_> = project
+            .actions()
+            .map(|(action, key)| {
+                let target = project.clone();
+                action_if(!busy, key, move || store::native::start(&target, action))
+            })
+            .collect();
+        if project.language == open_deveco_core::LanguageId::Cpp {
             let target = project.clone();
-            action_if(!busy, key, move || store::native::start(&target, action))
-        });
+            entries.insert(
+                0,
+                action_if(!busy, "cpp.refresh", move || {
+                    store::native::refresh(&target)
+                }),
+            );
+        }
         items.push(Item::submenu(project.label.to_string(), entries));
     }
     menu("menu.build", items)
 }
 
+pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
+    use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
+    let commands = if generate { GENERATE } else { REFACTOR };
+    let mut items: Vec<_> = commands
+        .iter()
+        .map(|&(action, key, _)| action_if(available, key, move || start(action)))
+        .collect();
+    if !generate {
+        items.insert(0, action_if(available, "source.this", || picker(false)));
+        items.push(action_if(available, "source.move", move_active));
+        items.push(action_if(can_undo(), "source.undo", undo));
+    }
+    items
+}
+pub(crate) fn navigation_actions(document: bool) -> Vec<Item> {
+    use store::source::navigation::*;
+    let mut items: Vec<_> = NAVIGATION
+        .iter()
+        .map(|&(key, op)| action_if(document, key, move || go(op)))
+        .collect();
+    items.push(action_if(
+        document,
+        "source.show_api",
+        store::source::reference::open,
+    ));
+    items
+}
 fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
     let mut refactorings = vec![
         action_if(
@@ -275,6 +352,10 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             }
         }),
     ];
+    refactorings.extend(source_actions(
+        false,
+        document && store::source::available(),
+    ));
     if refactor {
         refactorings.push(action("refactor.open", store::refactor::open));
     }
@@ -300,6 +381,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     store::navigation::forward,
                 ),
                 action_if(document, "navigation.goto", crate::editor::navigation::open),
+                action_if(store::cpp::is_cpp(), "cpp.switch", store::cpp::switch),
+                action_if(store::cpp::is_cpp(), "cpp.import", store::cpp::hierarchy),
                 action_if(
                     document,
                     "navigation.mark",
@@ -310,12 +393,18 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "navigation.next",
                     store::navigation::next_bookmark,
                 ),
+                menu("source.hierarchy", navigation_actions(document)),
                 action("workbench.everywhere", plugins::open_everywhere),
                 action("workbench.commands", plugins::open_palette),
                 action_if(
                     document,
                     "workbench.definition",
                     crate::workbench::definition,
+                ),
+                action_if(
+                    store::lite_companion().is_some(),
+                    "workbench.lite_companion",
+                    store::open_lite_companion,
                 ),
                 action(
                     "modals.workspace_symbol_title",
@@ -332,10 +421,71 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
         menu(
             "menu.code",
             [
+                menu(
+                    "inspection.linter",
+                    [
+                        action("inspection.full", store::inspection::linter::full),
+                        action_if(
+                            store::inspection::linter::git_available(),
+                            "inspection.incremental",
+                            store::inspection::linter::incremental,
+                        ),
+                        action("inspection.generate", store::inspection::linter::generate),
+                        Item::separator(),
+                        action("inspection.import", store::inspection::linter::import),
+                    ],
+                ),
+                if store::cpp::is_cpp() {
+                    menu(
+                        "cpp.generate",
+                        store::cpp::ACTIONS.map(|kind| {
+                            action(store::cpp::generate_key(kind), move || {
+                                store::cpp::generate(kind)
+                            })
+                        }),
+                    )
+                } else {
+                    menu(
+                        "source.generate",
+                        source_actions(true, document && store::source::available()),
+                    )
+                },
+                action_if(store::cpp::cmake(), "cpp.insert", store::cpp::insert),
                 action_if(document, "menu.code_format", store::format_active_file),
+                action_if(document, "vision.optimize", store::optimize_imports),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
                 action_if(document, "inspection.fix", store::inspection::fix_current),
+                action_if(
+                    store::testing::can_generate(),
+                    "testing.create_local",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::LocalTest,
+                            false,
+                        )
+                    },
+                ),
+                action_if(
+                    store::testing::can_generate(),
+                    "testing.create_instrument",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::OhosInstrumentTest,
+                            false,
+                        )
+                    },
+                ),
+                action_if(
+                    store::testing::can_generate(),
+                    "testing.create_mock",
+                    || {
+                        store::testing::generate_current(
+                            open_deveco_core::TestKind::LocalTest,
+                            true,
+                        )
+                    },
+                ),
                 action_if(
                     document,
                     "modals.code_actions_title",
@@ -349,6 +499,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             "menu.run",
             [
                 run_item("toolbar.run", store::trigger_run),
+                action_if(
+                    !busy && !store::debug_active(),
+                    "debugger.launch",
+                    crate::windows::launch::open,
+                ),
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
@@ -370,6 +525,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             "panels.debug_step_into",
                             store::debug_step_into,
                         ),
+                        action_if(store::can_resume(), "debugger.smart", store::smart_step),
                         action_if(
                             store::can_resume(),
                             "panels.debug_step_out",
@@ -381,7 +537,28 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             store::debug_continue,
                         ),
                         action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
-                    ],
+                        action_if(store::can_resume(), "debugger.cursor", store::run_to_cursor),
+                        action_if(
+                            store::can_resume(),
+                            "debugger.force_cursor",
+                            store::force_to_cursor,
+                        ),
+                    ]
+                    .into_iter()
+                    .chain(
+                        store::read_debug(|s| s.capabilities.restart_frame)
+                            .unwrap_or(false)
+                            .then(|| {
+                                action_if(
+                                    store::can_restart(),
+                                    "debugger.restart",
+                                    store::restart_current,
+                                )
+                            }),
+                    )
+                    .chain(
+                        store::can_jump().then(|| action("debugger.goto", store::jump_to_cursor)),
+                    ),
                 ),
                 menu(
                     "debugger.toggle_point",
@@ -418,6 +595,12 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "attach.menu",
                     crate::windows::attach::open,
                 ),
+                action_if(
+                    !busy && !store::debug_active(),
+                    "debugger.dump",
+                    crate::windows::debug_targets::core,
+                ),
+                action("debugger.multiple", crate::windows::debug_targets::devices),
                 action("debugger.view", crate::windows::breakpoints::open),
                 action_if(store::can_reload(), "debugger.apply", store::apply_changes),
                 action_if(
@@ -471,6 +654,9 @@ pub(crate) fn install() {
                 store::navigation::can_back(),
                 store::navigation::can_forward(),
                 store::navigation::has_marks(),
+                store::cpp::is_cpp(),
+                store::cpp::cmake(),
+                store::cpp::available(),
             ),
             workspace,
             workspace && store::active_file_index().is_some(),
@@ -488,7 +674,11 @@ pub(crate) fn install() {
             store::split_mode().is_some(),
             (store::selected_module_label(), profiles::sign_action()),
             store::native::projects(),
-            workspace && store::refactor::available(),
+            (
+                workspace && store::refactor::available(),
+                workspace && store::source::available(),
+                workspace && store::source::can_undo(),
+            ),
             workspace && plugins::vcs::commit_available(),
             store::other_recent_projects(),
             crate::modals::is_open(),
@@ -509,7 +699,7 @@ pub(crate) fn install() {
             ];
             if workspace {
                 bar.extend(
-                    workspace_menus(document, busy.0.is_some(), refactor)
+                    workspace_menus(document, busy.0.is_some(), refactor.0)
                         .map(|item| item.disabled(blocked)),
                 );
             }
@@ -521,7 +711,11 @@ pub(crate) fn install() {
                 action("menu.refresh_devices", store::refresh_devices),
             ];
             if workspace {
+                tools.insert(0, action("quality.title", crate::panels::quality::open));
                 tools.extend([
+                    action("migration.title", store::migration::open),
+                    action("source.docs", store::source::reference::open_export),
+                    action("source.api", store::source::reference::open),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),
@@ -529,9 +723,51 @@ pub(crate) fn install() {
             }
             bar.push(menu("menu.tools", tools).disabled(blocked));
             if workspace {
-                let mut items = vec![action("vcs.open", plugins::vcs::graph::toggle)];
+                use plugins::vcs::workflows::{self, Dialog};
+                let entry = |page: Dialog| action(page.key(), move || workflows::show(page));
+                let mut items = Vec::new();
                 if git {
-                    items.push(action("vcs.commit_tab", plugins::vcs::open));
+                    items.extend([
+                        action("vcs.commit_tab", plugins::vcs::open),
+                        action("vcs.push", workflows::push),
+                        Item::separator(),
+                        entry(Dialog::Update),
+                        action("vcs.pull", workflows::pull),
+                        action("vcs.fetch", workflows::fetch),
+                        entry(Dialog::Rebase),
+                        action("vcs.branches", || plugins::vcs::graph::open(None)),
+                        entry(Dialog::Tag),
+                        entry(Dialog::Reset),
+                        entry(Dialog::Checkout),
+                        entry(Dialog::NewWorktree),
+                        entry(Dialog::Worktrees),
+                        Item::separator(),
+                    ]);
+                }
+                items.push(action("vcs.open", plugins::vcs::graph::toggle));
+                if git {
+                    items.extend([
+                        menu(
+                            "vcs.patch_group",
+                            [
+                                entry(Dialog::Export),
+                                entry(Dialog::Apply),
+                                action("vcs.clipboard", workflows::clipboard),
+                            ],
+                        ),
+                        menu(
+                            "vcs.uncommitted_group",
+                            [
+                                entry(Dialog::Shelve),
+                                action("vcs.show_shelf", || workflows::saved_list(true)),
+                                entry(Dialog::Stash),
+                                action("vcs.unstash", || workflows::saved_list(false)),
+                            ],
+                        ),
+                        Item::separator(),
+                        entry(Dialog::Remotes),
+                        entry(Dialog::Operations),
+                    ]);
                 }
                 bar.push(menu("vcs.git", items).disabled(blocked));
             }

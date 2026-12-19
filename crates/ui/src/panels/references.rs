@@ -9,6 +9,7 @@ use crate::i18n::tr;
 use crate::store;
 
 pub fn references_panel() -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     view()
         .w_full()
         .h_full()
@@ -66,7 +67,7 @@ pub fn references_panel() -> impl IntoElement {
                         loc.range.start.column
                     )
                 },
-                |item, _| {
+                move |item, rank| {
                     let loc = item.get_untracked();
                     let file_name = loc
                         .file
@@ -84,7 +85,7 @@ pub fn references_panel() -> impl IntoElement {
                     let file = loc.file.clone();
                     let line = loc.range.start.line + 1;
                     let column = loc.range.start.column + 1;
-                    nsh_base::button()
+                    rows.leaf(move || rank.get(), 0)
                         .w_full()
                         .flex_row()
                         .items_center()

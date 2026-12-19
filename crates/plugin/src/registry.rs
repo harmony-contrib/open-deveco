@@ -16,6 +16,8 @@ use crate::runtime::Compiled;
 pub(super) struct Record {
     pub source: OsString,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market: Option<crate::marketplace::Tracked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<crate::source::Pin>,
     pub digest: String,
     pub enabled: bool,
@@ -39,6 +41,8 @@ impl Record {
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Index {
     pub records: BTreeMap<String, Record>,
+    #[serde(default)]
+    pub marketplace: crate::marketplace::Preferences,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_builtins: BTreeSet<String>,
     pub theme: Option<String>,
@@ -141,6 +145,10 @@ impl Registry {
                     if package.digest != record.digest || package.manifest.id != *id {
                         return Err("Package fingerprint mismatch".into());
                     }
+                    if let Some(market) = &record.market {
+                        let pin = record.pin.as_ref().ok_or("Missing marketplace signature")?;
+                        pin.check_key(&market.source.public_key)?;
+                    }
                     if let Some(pin) = &record.pin {
                         pin.verify(&package)?;
                     }
@@ -165,6 +173,25 @@ impl Registry {
         registry.rebuild()?;
         registry.index.theme = saved;
         Ok(registry)
+    }
+
+    pub(super) fn exclude_shadowed(&mut self) {
+        // Ignore only the colliding package for this host. Preserve the
+        // installation and approvals on disk for unrelated embedding hosts.
+        let conflicts: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let package = entry.package.as_ref().ok()?;
+                self.check_reserved(&package.manifest)
+                    .err()
+                    .map(|reason| (id.clone(), reason))
+            })
+            .collect();
+        for (id, reason) in conflicts {
+            log::warn!("Ignoring installed plugin {id}: {reason}");
+            self.entries.insert(id, Entry::new(Err(reason)));
+        }
     }
 
     pub fn check_reserved(&self, manifest: &PluginManifest) -> Result<(), String> {
@@ -242,11 +269,12 @@ impl Registry {
             };
             let m = &loaded.manifest;
             let record = &self.index.records[id];
-            let authorized = record.enabled
-                || self
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|dir| record.workspaces.contains(dir));
+            let authorized = !record.withdrawn()
+                && (record.enabled
+                    || self
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|dir| record.workspaces.contains(dir)));
             let values = m.effective_settings(&record.settings);
             let error = values.as_ref().err().cloned();
             let enabled = authorized && error.is_none();
@@ -282,7 +310,7 @@ impl Registry {
             let m = &loaded.manifest;
             // Reserve identifiers across authorized scopes before publishing.
             // A later workspace switch cannot introduce new conflicts.
-            if !record.enabled && record.workspaces.is_empty() {
+            if record.withdrawn() || (!record.enabled && record.workspaces.is_empty()) {
                 continue;
             }
             for cmd in &m.commands {
@@ -376,13 +404,13 @@ pub(super) fn writer_lock(dir: &Path, expected: &Index) -> Result<File, String> 
     Ok(file)
 }
 
-pub(super) fn remove_copy(dir: &Path, record: &Record) {
-    if record.valid_digest() {
-        let path = dir.join("packages").join(&record.digest);
+pub(super) fn remove_copy(dir: &Path, digest: &str) {
+    if crate::source::hex::<32>(digest).is_ok() {
+        let path = dir.join("packages").join(digest);
         if let Err(e) = fs::remove_dir_all(&path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            log::warn!("Could not retire plugin {}: {e}", record.digest);
+            log::warn!("Could not retire plugin {digest}: {e}");
         }
     }
 }

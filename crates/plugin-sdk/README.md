@@ -276,3 +276,43 @@ public_key = "<64 hexadecimal digits>"
 - `Extension::refactor` 接收带选区和可选跨文件快照的输入。使用 `PsiEditor::new(&request.text, &nodes).replace(i, name).finish()?` 和 `refactor::Plan::current` 返回节点编辑。参见[权限、注册和预览](../../docs/module-plugin-sdk.md#api-16-的节点级重构)。
 - `test.runner` 声明 `coverage = true` 后可以处理 `TestRequest::Coverage` 并返回 `ToolReport::Coverage { files }`。详见[覆盖率计数](../../docs/module-plugin.md#测试覆盖率)。
 - `Extension::vcs` 可返回只读数据或 `vcs::Response::DelegateGit`。详见[授权和 Git 操作](../../docs/module-plugin.md#版本控制提供方api-16)。
+
+## 发布到静态插件仓库
+
+仓库只需提供 HTTPS 静态文件。索引、签名、ZIP 和截图必须同源，且直接返回文件，不能依赖重定向、查询参数、URL 凭据或 HTTP 内容编码。回环调试可使用 `http://127.0.0.1`。索引以 UTF-8 JSON 保存，在地址后追加 `.sig` 即为独立签名地址。请使用受保护的 Ed25519 签名密钥，另行分发 32 字节原始公钥的 64 位十六进制表示。客户端在验签前不信任索引中的发布者信息。
+
+- `schema_version` 固定为 `1`。`revision` 为严格递增的正整数，每次改动都要提高。`releases` 最多包含 4096 条记录，同一插件的同一版本只能出现一次。整个索引上限为 2 MiB。
+- `id`、`name`、`version`、`api_version`、`permissions`、`host` 必须与 ZIP 中的清单对应。`version` 是 SemVer 版本，`api_version` 是宿主 API 范围，可选的 `ide_version` 是 IDE 版本范围。`host` 省略时采用空的宿主访问配置。`publisher`、`category`、`description` 和 `license` 描述发布者、分类、说明和 SPDX 许可证。
+- `url` 指向含根目录 `extension.toml` 和 `extension.sig` 的 ZIP，`sha256` 是最终 ZIP 原始字节的 SHA-256，`key_sha256` 是仓库原始公钥字节的 SHA-256，均为小写十六进制。ZIP 上限为 34 MiB、512 项，插件资源合计上限为 32 MiB。
+- `yanked` 必填。撤回时保留旧版本记录并改为 `true`，发布新的索引修订。不要直接移除记录或覆盖相同版本的包。已知撤回的本地版本不能重新启用或用于回滚，需要发布更高版本。
+- `released_at` 是可选的 Unix 秒时间戳，`notes` 是版本说明。`screenshots` 是可选的 `[{"url":"https://plugins.example.org/theme.png","sha256":"…"}]`，最多八张 PNG，每张不超过 2 MiB，宽和高不超过 4096。
+
+### CI 发布示例
+
+下例展示在受保护的 Linux 发布任务中生成一份单插件索引，要求 OpenSSL 3、`xxd`、`zip`、`jq` 和 `ode-plugin`。`SIGNING_KEY` 指向临时挂载的私钥文件，`PUBLIC_KEY_HEX` 由独立渠道核实。`BASE_URL` 是静态目录的 HTTPS 地址，末尾不带斜线。`REVISION` 由发布流水线递增。示例清单声明主题 `studio.aqua`、版本 `1.0.0`、API 范围 `1` 和空权限。
+
+```bash
+set -euo pipefail
+mkdir -p public
+ode-plugin pack theme package > pack.log
+digest=$(awk '/^SHA-256 / { print $2 }' pack.log)
+test "${#digest}" = 64
+printf '%s' "$digest" > package.digest
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in package.digest |
+  xxd -p -c 64 > package/extension.sig
+(cd package && zip -q -X -r ../public/aqua-1.0.0.zip .)
+zip_hash=$(sha256sum public/aqua-1.0.0.zip | cut -d' ' -f1)
+key_hash=$(printf '%s' "$PUBLIC_KEY_HEX" | xxd -r -p | sha256sum | cut -d' ' -f1)
+jq -n --argjson revision "$REVISION" --arg hash "$zip_hash" \
+  --arg key "$key_hash" --arg url "$BASE_URL/aqua-1.0.0.zip" \
+  '{schema_version:1,revision:$revision,releases:[
+     {id:"studio.aqua",name:"Aqua",version:"1.0.0",api_version:"1",
+      publisher:"Studio",category:"Themes",description:"Light editor theme",
+      license:"MIT",permissions:[],yanked:false,
+      url:$url,sha256:$hash,key_sha256:$key}
+  ]}' > public/index.json
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in public/index.json |
+  xxd -p -c 64 > public/index.json.sig
+```
+
+仅发布 `public` 中的文件。先上传不可变的版本包和截图，再成对发布索引与签名。多版本仓库应从已验证的上一修订合并记录。索引签名覆盖原始 JSON 字节，签名后不能重排或重新格式化。包签名覆盖 `ode-plugin pack` 打印的 64 位小写十六进制摘要的 ASCII 字节，不含换行。两种签名均编码为 128 个十六进制字符。

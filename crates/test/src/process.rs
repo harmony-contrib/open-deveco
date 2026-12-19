@@ -83,7 +83,7 @@ pub(super) fn run(
     cancel: &AtomicBool,
     mut output: impl FnMut(String),
 ) -> CoreResult<ExitStatus> {
-    stream(req, program, args, cancel, |event| {
+    stream(req, program, args, cancel, None, |event| {
         if let Event::Line(line) = event {
             output(line);
         }
@@ -102,6 +102,7 @@ pub(super) fn stream(
     program: &Path,
     args: &[String],
     cancel: &AtomicBool,
+    debug_port: Option<u16>,
     mut emit: impl FnMut(Event) -> CoreResult<()>,
 ) -> CoreResult<ExitStatus> {
     if cancel.load(Ordering::Acquire) {
@@ -111,6 +112,24 @@ pub(super) fn stream(
         return Err(invalid("Invalid test argument"));
     }
     let mut cmd = Command::new(program);
+    // Keep the adapter private to this process tree. No SDK or project file is modified.
+    let _local = debug_port
+        .map(|port| -> CoreResult<_> {
+            let dir = tempfile::tempdir().map_err(failure)?;
+            let script = dir.path().join("local-test.cjs");
+            std::fs::write(&script, include_str!("local_test.cjs")).map_err(failure)?;
+            let path = script
+                .to_str()
+                .filter(|s| !s.contains(['"', '\r', '\n']))
+                .ok_or_else(|| invalid("Invalid local debugger path"))?
+                .replace('\\', "/");
+            let mut options = env::var_os("NODE_OPTIONS").unwrap_or_default();
+            options.push(format!(" --require=\"{path}\""));
+            cmd.env("NODE_OPTIONS", options)
+                .env("OPEN_DEVECO_HYPIUM_PORT", port.to_string());
+            Ok(dir)
+        })
+        .transpose()?;
     let tc = &req.toolchain;
     if let Some(sdk) = &tc.sdk_path {
         cmd.env("DEVECO_SDK_HOME", sdk);

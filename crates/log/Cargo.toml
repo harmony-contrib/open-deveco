@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
 log.workspace = true
-dirs.workspace = true
 serde.workspace = true
 regex.workspace = true
 zip.workspace = true

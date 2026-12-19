@@ -1,0 +1,87 @@
+# Only templates for kits present in the selected SDK are offered.
+[[snippets]]
+kit = "AVSessionKit"
+name = "AVCastPicker"
+symbol = "AVCastPicker"
+code = "AVCastPicker()"
+component = true
+since = 11
+max_api = 17
+devices = ["phone", "tablet"]
+
+[[snippets]]
+kit = "ArkUI"
+name = "ListItemComponent"
+component = true
+since = 12
+devices = ["phone", "tablet", "2in1"]
+code = """
+List() {
+  ListItem() {
+    Text('Item')
+  }
+}
+"""
+
+[[snippets]]
+kit = "ArkUI"
+name = "GridItemComponent"
+component = true
+since = 12
+devices = ["phone", "tablet", "2in1"]
+code = """
+Grid() {
+  GridItem() {
+    Text('Item')
+  }
+}.columnsTemplate('1fr')
+"""
+
+[[snippets]]
+kit = "ArkUI"
+name = "WaterFlowItemComponent"
+component = true
+since = 12
+devices = ["phone", "tablet", "2in1"]
+code = """
+WaterFlow() {
+  FlowItem() {
+    Text('Item')
+  }
+}
+"""
+
+[[snippets]]
+kit = "ArkWeb"
+name = "WebviewController"
+symbol = "webview"
+member = "WebviewController"
+since = 12
+code = "private webController: webview.WebviewController = new webview.WebviewController()"
+
+[[snippets]]
+kit = "LocationKit"
+name = "getCurrentLocation"
+symbol = "geoLocationManager"
+member = "getCurrentLocation"
+since = 12
+devices = ["phone", "tablet", "2in1", "wearable"]
+permissions = ["ohos.permission.APPROXIMATELY_LOCATION"]
+syscap = "SystemCapability.Location.Location.Core"
+code = """
+private async readLocation(): Promise<geoLocationManager.Location> {
+  return geoLocationManager.getCurrentLocation()
+}
+"""
+
+[[snippets]]
+kit = "MediaKit"
+name = "createAVPlayer"
+symbol = "media"
+member = "createAVPlayer"
+since = 12
+code = """
+private async createPlayer(): Promise<media.AVPlayer> {
+  return media.createAVPlayer()
+}
+"""

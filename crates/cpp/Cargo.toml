@@ -6,8 +6,11 @@ license.workspace = true
 
 [dependencies]
 open-deveco-core = { workspace = true, features = ["ide"] }
+json5.workspace = true
+serde_json.workspace = true
+shell-words.workspace = true
 log.workspace = true
-open-deveco-toolchain.workspace = true
-
-[dev-dependencies]
+open-deveco-interop.workspace = true
+regex.workspace = true
 tempfile.workspace = true
+open-deveco-toolchain.workspace = true

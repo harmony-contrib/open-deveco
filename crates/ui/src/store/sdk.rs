@@ -396,7 +396,7 @@ pub fn project_missing_sdk_notice(
     )
 }
 
-fn extract_api_number(raw: &str) -> Option<String> {
+pub(super) fn extract_api_number(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.split('(').nth(1) {
         let digits: String = inner.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -425,7 +425,9 @@ pub fn set_active_sdk_version(api_version: String) {
     state().update(|s| s.sdk_active_version = Some(version.api_version.clone()));
     persist_sdk_config();
     let mut toolchain = state().with(|s| s.toolchain.clone());
-    apply_version_paths(&mut toolchain, &root, &version);
+    app_services()
+        .project
+        .sdk_version_paths(&mut toolchain, &root, &version);
     let _ = services.project.save_toolchain_settings(&toolchain);
     services.device.configure_toolchain(&toolchain);
     let workspace_root = state().with(|s| s.project.root.clone());
@@ -444,41 +446,7 @@ pub fn set_active_sdk_version(api_version: String) {
             .into(),
         );
     });
-}
-
-fn apply_version_paths(
-    toolchain: &mut ToolchainSettings,
-    root: &std::path::Path,
-    version: &SdkInstalledVersion,
-) {
-    toolchain.sdk_path = Some(root.display().to_string());
-    let hdc_names: &[&str] = if cfg!(target_os = "windows") {
-        &["hdc.exe", "hdc"]
-    } else {
-        &["hdc", "hdc.exe"]
-    };
-    let toolchains_dir = version.root.join("toolchains");
-    for name in hdc_names {
-        let candidate = toolchains_dir.join(name);
-        if candidate.is_file() {
-            toolchain.hdc_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
-    for rel in ["previewer", "previewer/common/bin", "ide/tools/previewer"] {
-        let candidate = version.root.join(rel);
-        if candidate.is_dir() {
-            toolchain.previewer_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
-    for rel in ["native", "default/openharmony/native"] {
-        let candidate = version.root.join(rel);
-        if candidate.is_dir() {
-            toolchain.ndk_path = Some(candidate.display().to_string());
-            break;
-        }
-    }
+    super::settings::sync_sdk();
 }
 
 fn api_level(api_version: &str) -> u32 {
@@ -517,7 +485,9 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
             .iter()
             .find(|version| version.api_version.eq_ignore_ascii_case(active))
     }) {
-        apply_version_paths(&mut toolchain, &root, version);
+        app_services()
+            .project
+            .sdk_version_paths(&mut toolchain, &root, version);
     } else if toolchain.sdk_path.is_none() {
         toolchain.sdk_path = Some(root.display().to_string());
     }
@@ -557,6 +527,7 @@ fn apply_installed_toolchain(installed: &[SdkInstalledVersion]) {
         s.toolchain = toolchain.clone();
         s.toolchain_draft = toolchain;
     });
+    super::settings::sync_sdk();
 }
 
 /// 由 UI 定时轮询调用：处理 SDK 后台任务的进度与完成事件。

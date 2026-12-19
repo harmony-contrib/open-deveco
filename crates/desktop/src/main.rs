@@ -21,7 +21,7 @@ use open_deveco_core::{AppServices, DeviceService, LogRecordLevel, ProjectServic
 use open_deveco_cpp::CppNdkManager;
 use open_deveco_dap::DapManager;
 use open_deveco_device::{DeviceManager, PtyTerminalManager};
-use open_deveco_log::{FileLogger, LogConfig, LogLevel, init_global_logger};
+use open_deveco_log::{LogConfig, LogLevel, init_global_logger};
 use open_deveco_preview::ArkPreviewService;
 use open_deveco_profiler::ArkProfilerService;
 use open_deveco_project::ProjectManager;
@@ -30,7 +30,7 @@ use open_deveco_ui::{inspect_shell_state, set_app_services};
 
 const APP_ID: &str = "com.opendeveco.desktop";
 
-fn assemble_services() -> (AppServices, Arc<DapManager>) {
+fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapManager>)> {
     let project = Arc::new(ProjectManager::new());
     let initial_level = project
         .load_log_level()
@@ -44,27 +44,23 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         level: initial_level,
         ..LogConfig::default()
     };
-    let logger = init_global_logger(cfg).unwrap_or_else(|err| {
-        eprintln!("Warning: falling back to temp log directory ({err})");
-        let fallback_dir = std::env::temp_dir().join("open-deveco-logs");
+    // A failed portable profile must not redirect private logs outside it.
+    let logger = init_global_logger(cfg).or_else(|err| {
+        let fallback = open_deveco_core::AppPaths::discover()
+            .cache_dir
+            .join("logs");
+        eprintln!(
+            "Cannot open log directory ({err}), trying {}",
+            fallback.display()
+        );
         init_global_logger(LogConfig {
-            log_dir: fallback_dir.clone(),
+            log_dir: fallback,
             level: initial_level,
             ..LogConfig::default()
         })
-        .unwrap_or_else(|_| {
-            Arc::new(
-                FileLogger::new(LogConfig {
-                    log_dir: std::env::temp_dir(),
-                    level: initial_level,
-                    ..LogConfig::default()
-                })
-                .expect("temp dir logger should initialize"),
-            )
-        })
-    });
+    })?;
 
-    assemble_workspace(project, logger)
+    Ok(assemble_workspace(project, logger))
 }
 
 fn assemble_workspace(
@@ -91,9 +87,17 @@ fn assemble_workspace(
         [cj.clone(), rs.clone(), cpp.clone()],
     );
     let sdk: Arc<dyn SdkService> = project.clone();
-    let build = Arc::new(BuildRunner::new());
-    let ai = dirs::config_dir().map(|dir| {
-        let path = dir.join("open-deveco/assistant.json");
+    let mut build = BuildRunner::new();
+    if let Some(path) = std::env::var_os("OPEN_DEVECO_AGC_CLI").filter(|p| !p.is_empty()) {
+        build = build
+            .with_agc_cli(path.clone().into())
+            .with_cloud_cli(path.into());
+    }
+    let build = Arc::new(build);
+    let ai = Some({
+        let path = open_deveco_core::AppPaths::discover()
+            .config_dir
+            .join("assistant.json");
         Arc::new(
             open_deveco_ai::Assistant::open(path).unwrap_or_else(|error| {
                 log::error!("Cannot load assistant settings: {error}");
@@ -117,7 +121,7 @@ fn assemble_workspace(
         build,
         device: device.clone(),
         dap: dap.clone(),
-        preview: Arc::new(ArkPreviewService::new()),
+        preview: Arc::new(ArkPreviewService::with_debugger(dap.clone())),
         profiler: Arc::new(ArkProfilerService::with_sources(device, dap.clone())),
         terminal: Arc::new(PtyTerminalManager::new()),
         log: logger,
@@ -130,6 +134,15 @@ fn assemble_workspace(
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    if let Some(result) = open_deveco_project::edit_rebase_sequence() {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--syntax-worker")) {
         return match open_deveco_syntax::serve_worker() {
             Ok(()) => ExitCode::SUCCESS,
@@ -139,7 +152,30 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (services, dap) = assemble_services();
+    let (services, dap) = match assemble_services() {
+        Ok(services) => services,
+        Err(err) => {
+            eprintln!("Failed to start Open-DevEco: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio")) {
+        let Some(root) = args.next() else {
+            eprintln!("Expected --mcp-stdio <workspace>");
+            return ExitCode::FAILURE;
+        };
+        let flags = args
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        return match open_deveco_mcp::Host(services).stdio(std::path::Path::new(&root), &flags) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     log::info!(
         "Open-DevEco initialized (log level: {}, log dir: {})",
         services.log.level().as_str(),
@@ -191,6 +227,7 @@ fn main() -> ExitCode {
     open_deveco_ui::set_workspace_factory(move || {
         assemble_workspace(Arc::new(ProjectManager::new()), log.clone()).0
     });
+    open_deveco_ui::set_mcp_factory(|services| Arc::new(open_deveco_mcp::Host(services)));
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(
@@ -229,7 +266,7 @@ mod tests {
 
     #[test]
     fn desktop_assembles_all_independent_modules() {
-        let (services, _) = assemble_services();
+        let (services, _) = assemble_services().expect("desktop services");
         let state = inspect_shell_state(&services).expect("assembled shell should inspect");
         assert_eq!(state.lsp_backend, "lsp-manager(oxc+json5+sidecar)");
         assert_eq!(state.cj_backend, "cj-manager(cjc+cjpm+LSPServer)");

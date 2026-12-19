@@ -34,6 +34,7 @@ pub(super) struct Options {
     bom: Option<bool>,
     indent: Option<(u32, bool)>,
     locked: bool,
+    pub(super) language: Option<open_deveco_core::LanguageId>,
 }
 pub(super) type Formats = HashMap<PathBuf, Options>;
 
@@ -44,12 +45,18 @@ fn file(s: &IdeState, split: bool) -> Option<&FileEntry> {
         s.active_file_index
     }?)
 }
+pub(crate) fn is_text(path: &std::path::Path) -> bool {
+    !super::analysis::is_package(path) && open_deveco_core::MediaKind::from_path(path).is_none()
+}
 fn options(s: &IdeState, f: &FileEntry) -> Options {
     s.formats.get(&f.full_path).copied().unwrap_or_default()
 }
 fn edit(apply: impl FnOnce(&mut Options)) {
     state().update(|s| {
-        if let Some(path) = file(s, false).map(|f| f.full_path.clone()) {
+        if let Some(path) = file(s, false)
+            .filter(|f| is_text(&f.full_path))
+            .map(|f| f.full_path.clone())
+        {
             apply(s.formats.entry(path).or_default());
         }
     });
@@ -131,7 +138,7 @@ pub(crate) fn set_indent(value: Option<(u32, bool)>) {
     edit(|o| o.indent = value)
 }
 pub(crate) fn locked(split: bool) -> bool {
-    state().with(|s| file(s, split).is_some_and(|f| options(s, f).locked))
+    state().with(|s| file(s, split).is_some_and(|f| !is_text(&f.full_path) || options(s, f).locked))
 }
 pub(crate) fn toggle_lock() {
     edit(|o| o.locked = !o.locked);
@@ -140,6 +147,44 @@ pub(crate) fn toggle_lock() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[component]
+    fn PreviewControls() -> impl IntoElement {
+        use crate::store;
+        use open_deveco_core::LanguageId;
+        store::seed_plugin_editor();
+        assert!(store::active_file_path().as_deref().is_some_and(is_text));
+        for name in ["image.png", "icon.svg", "entry.hap"] {
+            state().update(|s| {
+                let f = &mut s.files[0];
+                f.full_path = name.into();
+                f.content = Some(SharedString::default());
+                f.language = LanguageId::PlainText;
+            });
+            assert!(!store::active_file_path().as_deref().is_some_and(is_text));
+            toggle_bom();
+            set_ending(Ending::Crlf);
+            toggle_lock();
+            store::set_language(Some(LanguageId::ArkTs));
+            assert!(locked(false));
+            state().with_untracked(|s| {
+                let f = &s.files[0];
+                assert_eq!(f.language, LanguageId::PlainText);
+                assert!(!f.dirty);
+                assert_eq!(f.content.as_deref(), Some(""));
+                assert!(s.formats.is_empty());
+            });
+        }
+        text("Read-only preview")
+    }
+
+    #[test]
+    fn preview_tabs_never_apply_text_options_to_placeholders() -> Result<(), String> {
+        let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<PreviewControls>());
+        nsh_testing::Headless::start(config)
+            .unwrap()
+            .wait_for("Read-only preview")
+    }
+
     #[test]
     fn normalize_only_the_editor_view() {
         assert_eq!(display("\u{feff}a\r\nb\r\n".into()).as_str(), "a\nb\n");

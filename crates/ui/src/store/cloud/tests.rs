@@ -1,0 +1,438 @@
+use super::*;
+use crate::{
+    i18n::{LanguageOption, init_i18n},
+    panels::cloud as panel,
+    services::set_app_services,
+    store,
+};
+use nsh_testing::Headless;
+use open_deveco_core::{
+    BuildArtifact, BuildService, BuildTarget, CertificateInfo, KeyRequest, SignatureVerification,
+    SigningConfig, SigningProvider, SigningSettings, cloud::Resource,
+};
+use std::{path::Path, time::Duration};
+
+#[derive(Default)]
+struct Mock {
+    uploaded: AtomicBool,
+    deployed: AtomicBool,
+    mappings: std::sync::atomic::AtomicUsize,
+    pause: Mutex<Option<Pause>>,
+}
+
+struct Pause {
+    after: usize,
+    entered: mpsc::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+impl Mock {
+    fn pause_after(&self, completed: usize) {
+        let mut slot = self.pause.lock().unwrap();
+        if let Some(gate) = slot.as_ref()
+            && gate.after == completed
+        {
+            gate.entered.send(()).unwrap();
+            gate.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            *slot = None;
+        }
+    }
+}
+impl BuildService for Mock {
+    fn name(&self) -> &'static str {
+        "offline"
+    }
+    fn build(&self, _: &Path, _: BuildTarget, _: bool) -> CoreResult<BuildArtifact> {
+        unreachable!()
+    }
+    fn sync_project(&self, _: &Path) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn cloud_runtime(&self) -> Option<&dyn CloudRuntime> {
+        Some(self)
+    }
+    fn signing_provider(&self) -> Option<&dyn SigningProvider> {
+        Some(self)
+    }
+}
+impl SigningProvider for Mock {
+    fn settings(&self, _: &Path) -> CoreResult<SigningSettings> {
+        unreachable!()
+    }
+    fn save(&self, _: &Path, _: &SigningSettings) -> CoreResult<SigningSettings> {
+        unreachable!()
+    }
+    fn generate_key_and_csr(&self, _: &KeyRequest) -> CoreResult<()> {
+        unreachable!()
+    }
+    fn generate_debug(&self, _: &str, _: &str) -> CoreResult<SigningConfig> {
+        unreachable!()
+    }
+    fn certificate(&self, _: &Path) -> CoreResult<CertificateInfo> {
+        unreachable!()
+    }
+    fn verify(&self, path: &Path) -> CoreResult<SignatureVerification> {
+        Ok(SignatureVerification {
+            block_version: 3,
+            algorithm: "mock-signature".into(),
+            certificate: CertificateInfo {
+                subject: "Demo".into(),
+                issuer: "Demo".into(),
+                valid_from: "2026".into(),
+                valid_until: "2036".into(),
+                valid_now: true,
+                sha256: "abc".into(),
+            },
+            package_sha256: [1; 32],
+            debug: path.ends_with("debug.app"),
+        })
+    }
+}
+impl CloudRuntime for Mock {
+    fn provider(&self) -> Option<&dyn Agc> {
+        Some(self)
+    }
+    fn invoke(
+        &self,
+        request: &Invocation,
+        _: Arc<AtomicBool>,
+        _: &mut dyn FnMut(Inspector) -> CoreResult<()>,
+    ) -> CoreResult<String> {
+        Ok(format!("{} replied {}", request.function, request.body))
+    }
+}
+impl CredentialStore for Mock {
+    fn account(&self, _: &AtomicBool) -> CoreResult<Option<String>> {
+        self.pause_after(0);
+        Ok(Some("Offline".into()))
+    }
+    fn sign_in(&self, _: &AtomicBool) -> CoreResult<String> {
+        unreachable!()
+    }
+    fn sign_out(&self, _: &AtomicBool) -> CoreResult<()> {
+        Ok(())
+    }
+}
+fn app() -> App {
+    App {
+        id: "sample".into(),
+        name: "Demo".into(),
+        bundle: "org.demo".into(),
+    }
+}
+fn resource() -> Resource {
+    Resource {
+        kind: Kind::Function,
+        name: "hello".into(),
+        path: "workspace/CloudProgram/cloudfunctions/hello".into(),
+    }
+}
+impl CloudProvider for Mock {
+    fn projects(&self, _: &AtomicBool) -> CoreResult<Vec<App>> {
+        Ok(vec![app()])
+    }
+    fn deploy(&self, a: &App, root: &Path, r: &Resource, _: &AtomicBool) -> CoreResult<()> {
+        assert_eq!(a, &app());
+        assert_eq!(root, Path::new("workspace"));
+        assert_eq!(r, &resource());
+        self.deployed.store(true, Ordering::Release);
+        Ok(())
+    }
+    fn sync_schema(&self, _: &App, _: &Path, _: &AtomicBool) -> CoreResult<()> {
+        unreachable!()
+    }
+}
+impl ApmProvider for Mock {
+    fn faults(&self, _: &App, days: u16, _: &AtomicBool) -> CoreResult<Vec<Fault>> {
+        assert_eq!(days, 7);
+        Ok(vec![
+            Fault {
+                kind: "Crash".into(),
+                title: "Unexpected error".into(),
+                fingerprint: "CRASH-1".into(),
+                ..Default::default()
+            },
+            Fault {
+                kind: "ANR".into(),
+                title: "Blocked UI".into(),
+                fingerprint: "ANR-2".into(),
+                ..Default::default()
+            },
+        ])
+    }
+    fn metrics(&self, _: &App, _: u16, _: &AtomicBool) -> CoreResult<Vec<Metric>> {
+        Ok(vec![Metric {
+            name: "Frame rate".into(),
+            value: 60.,
+            unit: "fps".into(),
+            timestamp: "12:00".into(),
+        }])
+    }
+    fn upload_mapping(&self, _: &App, _: &Path, _: &AtomicBool) -> CoreResult<()> {
+        let completed = self.mappings.fetch_add(1, Ordering::AcqRel) + 1;
+        self.pause_after(completed);
+        Ok(())
+    }
+}
+impl AppDistributionProvider for Mock {
+    fn upload(
+        &self,
+        team: &str,
+        file: &Path,
+        _: &AtomicBool,
+        progress: &mut dyn FnMut(u8),
+    ) -> CoreResult<()> {
+        assert_eq!(team, "example");
+        assert!(file.ends_with("release.app"));
+        progress(42);
+        self.uploaded.store(true, Ordering::Release);
+        progress(100);
+        Ok(())
+    }
+    fn review_status(&self, _: &App, _: &AtomicBool) -> CoreResult<String> {
+        Ok("In review".into())
+    }
+}
+struct Restore(AppServices);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_app_services(self.0.clone())
+    }
+}
+#[component]
+fn Harness() -> impl IntoElement {
+    init_i18n(LanguageOption::En);
+    crate::theme::apply_ide_theme();
+    crate::plugins::initialize();
+    store::seed_plugin_editor();
+    state().update(|s| {
+        s.project.root = "workspace".into();
+        s.project.bundle_name = Some("org.demo".into());
+        s.project.products.clear();
+        s.cloud.loaded = true;
+        s.cloud.range = 1;
+        s.cloud.selected = Some(resource());
+        s.cloud.update_inventory(
+            Inventory {
+                resources: vec![resource()],
+                ..Default::default()
+            },
+            None,
+        );
+        s.active_bottom_tab = BottomTab::Requestor;
+    });
+    let _timer = set_interval(Duration::from_millis(20), poll);
+    view()
+        .size_full()
+        .flex_col()
+        .child(crate::controls::secondary_button(
+            "Show operation reports",
+            || store::select_bottom_stripe_tab(BottomTab::Operation),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.))
+                .flex_row()
+                .child(view().w(px(314.)).flex_col().child(panel::sidebar()))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(when(
+                            || active_bottom_tab() == BottomTab::Requestor,
+                            panel::requestor,
+                        ))
+                        .child(when(
+                            || active_bottom_tab() == BottomTab::Operation,
+                            panel::analyzer,
+                        )),
+                ),
+        )
+        .child(crate::controls::secondary_button(
+            "Standalone release",
+            || {
+                allow_upload(true);
+                begin_release();
+                package_built(Some(&BuildArtifact {
+                    target: BuildTarget::App,
+                    output_path: "workspace/build/outputs/default/example.app".into(),
+                    signed: true,
+                }));
+                assert!(!busy());
+            },
+        ))
+        .child(crate::windows::signing::upload())
+}
+fn start_mock() -> (Restore, Arc<Mock>, Headless) {
+    let original = app_services();
+    let restore = Restore(original.clone());
+    let build = Arc::new(Mock::default());
+    set_app_services(AppServices {
+        build: build.clone(),
+        ..original
+    });
+    let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+    cfg.viewport = nsh_engine::Size::new(px(1600.), px(840.));
+    (restore, build, Headless::start(cfg).unwrap())
+}
+#[test]
+fn local_requests_need_no_account_and_remote_deployment_needs_confirmation() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.run")?;
+    ui.press("id:cloud.run")?;
+    ui.wait_for("hello replied {}")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("id:cloud.deploy")?;
+    ui.wait_for("id:cloud.confirm")?;
+    assert!(!backend.deployed.load(Ordering::Acquire));
+    ui.press("id:cloud.confirm")?;
+    ui.wait_for("Operation completed")?;
+    assert!(backend.deployed.load(Ordering::Acquire));
+    ui.press("Review Status")?;
+    ui.wait_for("In review")
+}
+#[test]
+fn reports_filter_freezes_by_fingerprint_and_show_metrics() -> Result<(), String> {
+    let (_restore, _backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.run")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("Show operation reports")?;
+    ui.wait_for("id:cloud.refresh")?;
+    ui.press("id:cloud.refresh")?;
+    ui.wait_for("Unexpected error")?;
+    ui.press("id:cloud.freeze")?;
+    ui.wait_for("Blocked UI")?;
+    ui.wait_for_gone("Unexpected error", Duration::from_secs(1))?;
+    ui.type_text("id:cloud.fingerprint", "abc")?;
+    ui.wait_for_gone("Blocked UI", Duration::from_secs(1))?;
+    ui.press("id:cloud.metrics")?;
+    ui.wait_for("60 fps")
+}
+#[test]
+fn upload_product_requires_a_verified_release_and_reports_completion() -> Result<(), String> {
+    let (_restore, backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.run")?;
+    ui.press("Upload Product")?;
+    ui.wait_for("id:signing.team")?;
+    ui.type_text("id:signing.team", "example")?;
+    ui.type_text("id:signing.package", "release.app")?;
+    ui.press("id:cloud.verify")?;
+    ui.wait_for("V3 · mock-signature")?;
+    assert!(!backend.uploaded.load(Ordering::Acquire));
+    ui.press("id:cloud.upload")?;
+    ui.wait_for("Upload Product  100%")?;
+    assert!(backend.uploaded.load(Ordering::Acquire));
+    Ok(())
+}
+#[test]
+fn standalone_release_reports_missing_archive_instead_of_using_an_older_mapping()
+-> Result<(), String> {
+    let (_restore, _backend, mut ui) = start_mock();
+    ui.wait_for("id:cloud.connect")?;
+    ui.press("id:cloud.connect")?;
+    ui.wait_for("Offline")?;
+    ui.press("Standalone release")?;
+    ui.wait_for("No matching mapping archive. Create a release archive before uploading mappings.")
+}
+
+#[test]
+fn release_matching_accepts_only_the_current_workspace_and_product() {
+    let release = ReleaseTarget {
+        root: r"C:\work\demo".into(),
+        account: "Offline".into(),
+        app: app(),
+        product: "dev".into(),
+    };
+    let native = Path::new(r"\\?\C:\work\demo");
+    assert!(release.matches(&native.join("build/releases/batch/dev")));
+    assert!(!release.matches(&native.join("build/releases/batch/prod")));
+    assert!(!release.matches(&native.join("other/build/releases/batch/dev")));
+    assert!(!release.matches(&Path::new(r"\\?\C:\work\demo2").join("build/releases/batch/dev")));
+}
+
+#[test]
+fn changing_apps_drops_report_data_and_revokes_every_pending_grant() {
+    let release = ReleaseTarget {
+        root: "workspace".into(),
+        account: "Offline".into(),
+        app: app(),
+        product: "dev".into(),
+    };
+    assert!(release.matches(Path::new("workspace/build/releases/batch/dev")));
+    assert!(!release.matches(Path::new("another/build/releases/batch/dev")));
+    assert!(!release.matches(Path::new("workspace/build/releases/batch/test")));
+    let mut s = State {
+        app: Some(app()),
+        pending: Some(Action::Sync),
+        faults: vec![Fault::default()],
+        release: Some(release),
+        auto_upload: true,
+        ..Default::default()
+    };
+    s.select_app(None);
+    assert!(!s.auto_upload && s.pending.is_none() && s.release.is_none() && s.faults.is_empty());
+}
+
+#[test]
+fn revoking_upload_during_account_check_or_first_mapping_blocks_later_requests() {
+    for after in [0, 1] {
+        let (entered, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let backend = Arc::new(Mock {
+            pause: Mutex::new(Some(Pause {
+                after,
+                entered,
+                resume,
+            })),
+            ..Default::default()
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut state = State {
+            auto_upload: true,
+            operation: Some(Operation {
+                kind: Job::AutomaticMapping,
+                receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+                cancel: cancel.clone(),
+            }),
+            ..Default::default()
+        };
+        let worker = backend.clone();
+        let task = std::thread::spawn(move || {
+            let target = ReleaseTarget {
+                root: "workspace".into(),
+                account: "Offline".into(),
+                app: app(),
+                product: "dev".into(),
+            };
+            let dir = target.root.join("build/releases/batch/dev");
+            let files = Inventory {
+                archives: vec![dir.join("entry"), dir.join("shared")],
+                ..Default::default()
+            };
+            send_mappings(worker.as_ref(), &target, &dir, files, &cancel)
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        state.allow_upload(false);
+        state.allow_upload(true); // A new opt-in cannot revive the old task.
+        release.send(()).unwrap();
+        assert!(matches!(task.join().unwrap().unwrap(), Event::Interrupted));
+        assert_eq!(backend.mappings.load(Ordering::Acquire), after);
+    }
+}
+
+#[test]
+fn revoking_upload_preserves_other_cloud_work() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut state = State {
+        operation: Some(Operation {
+            kind: Job::Other,
+            receiver: Arc::new(Mutex::new(mpsc::channel().1)),
+            cancel: cancel.clone(),
+        }),
+        ..Default::default()
+    };
+    state.allow_upload(false);
+    assert!(!cancel.load(Ordering::Acquire));
+}

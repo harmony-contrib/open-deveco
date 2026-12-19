@@ -1,7 +1,48 @@
 use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU8, Ordering},
+};
+
+#[derive(Clone, Default)]
+pub(super) struct Transfer {
+    progress: Arc<AtomicU8>,
+    cancel: Arc<AtomicBool>,
+}
+pub(super) fn cancel_upload() {
+    state().with_untracked(|s| {
+        if let Some(t) = &s.transfer {
+            t.cancel.store(true, Ordering::Release)
+        }
+    });
+}
+fn progress() -> impl IntoElement {
+    let percent = signal(0u8);
+    let _poll = set_interval(std::time::Duration::from_millis(120), move || {
+        let value = state().with_untracked(|s| {
+            s.transfer
+                .as_ref()
+                .map_or(0, |t| t.progress.load(Ordering::Acquire))
+        });
+        if percent.get_untracked() != value {
+            percent.set(value)
+        }
+    });
+    when(
+        || state().with(|s| s.transfer.is_some() && !s.failed),
+        move || {
+            text(move || format!("{}  {}%", tr("signing.upload")(), percent.get()))
+                .text_size(px(12.))
+                .text_color(|| theme().foreground)
+        },
+    )
+}
 
 fn verify() {
-    state().update(|s| s.report = None);
+    state().update(|s| {
+        s.report = None;
+        s.transfer = None
+    });
     let path = PathBuf::from(state().with_untracked(|s| s.field("signing.package")));
     let selected = path.clone();
     run(
@@ -16,8 +57,14 @@ fn verify() {
     );
 }
 
+fn can_distribute() -> bool {
+    let build = app_services().build;
+    build.signing_provider().is_some()
+        && (available() || build.cloud_runtime().and_then(|r| r.provider()).is_some())
+}
 fn disabled() -> bool {
-    !available()
+    busy()
+        || !can_distribute()
         || state().with(|s| {
             s.report.as_ref().is_none_or(|r| r.debug)
                 || !s.field("signing.package").ends_with(".app")
@@ -35,6 +82,9 @@ fn upload() {
             s.report.clone(),
         )
     });
+    let service = app_services().build;
+    let transfer = Transfer::default();
+    state().update(|s| s.transfer = Some(transfer.clone()));
     run(
         move |p| {
             let current = p.verify(&path)?;
@@ -43,11 +93,24 @@ fn upload() {
                     "APP changed".into(),
                 ));
             }
-            p.remote()
-                .ok_or(open_deveco_core::CoreError::NotImplemented(
-                    "AGC RemoteSigner",
-                ))?
-                .distribute(&team, &path)
+            if transfer.cancel.load(Ordering::Acquire) {
+                return Err(open_deveco_core::CoreError::ProcessFailed(
+                    "Upload cancelled".into(),
+                ));
+            }
+            if let Some(provider) = service.cloud_runtime().and_then(|r| r.provider()) {
+                provider.upload(&team, &path, &transfer.cancel, &mut |n| {
+                    transfer.progress.store(n.min(99), Ordering::Release)
+                })?;
+            } else {
+                p.remote()
+                    .ok_or(open_deveco_core::CoreError::NotImplemented(
+                        "AGC RemoteSigner",
+                    ))?
+                    .distribute(&team, &path)?;
+            }
+            transfer.progress.store(100, Ordering::Release);
+            Ok(())
         },
         |()| note("signing.sent"),
     );
@@ -73,7 +136,11 @@ pub(super) fn body() -> AnyElement {
                         .gap_2()
                         .flex_col()
                         .child(label("signing.team"))
-                        .child(input("signing.team", "", false)),
+                        .child(input("signing.team", "", false))
+                        .child(when(
+                            || !store::cloud::configured() && !available(),
+                            || label("cloud.setup"),
+                        )),
                 )
                 .child(
                     view()
@@ -88,7 +155,11 @@ pub(super) fn body() -> AnyElement {
                                     "hap|hsp|app",
                                     false,
                                 )))
-                                .child(secondary_button(tr("signing.verify"), verify)),
+                                .child(
+                                    secondary_button(tr("signing.verify"), verify)
+                                        .disabled(busy)
+                                        .test_id("cloud.verify"),
+                                ),
                         )
                         .child(
                             row()
@@ -149,9 +220,11 @@ pub(super) fn body() -> AnyElement {
                         .border_color(|| theme().border)
                         .child(
                             primary_button(tr("signing.distribute"), upload)
+                                .test_id("cloud.upload")
                                 .disabled(disabled)
                                 .style_when(disabled, |s| s.opacity(0.45)),
                         )
+                        .child(progress())
                         .child(label("signing.detail"))
                         .child(dynamic(|| {
                             state().with(|s| s.report.clone()).map(|r| {
@@ -166,7 +239,7 @@ pub(super) fn body() -> AnyElement {
                                     .child(certificate_details(r.certificate))
                             })
                         }))
-                        .child(when(|| !available(), || label("signing.agc"))),
+                        .child(when(|| !can_distribute(), || label("signing.agc"))),
                 ),
         )
         .child(footer().child(status()).child(cancel()))

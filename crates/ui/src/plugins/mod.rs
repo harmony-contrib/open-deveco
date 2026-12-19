@@ -12,6 +12,7 @@ mod events;
 pub(crate) use events::{build_finished, build_started, debug_event, saved};
 mod form;
 mod manager;
+mod marketplace;
 mod search;
 mod settings;
 mod tools;

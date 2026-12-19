@@ -31,8 +31,9 @@ pub fn redact(line: &str) -> String {
     if SECRET.is_match(&text) {
         return "[redacted]".into();
     }
-    if let Some(home) = dirs::home_dir()
-        .and_then(|p| p.to_str().map(str::to_owned))
+    if let Some(home) = open_deveco_core::path::expand_user_input_path("~")
+        .to_str()
+        .map(str::to_owned)
         .filter(|p| p.len() > 1)
     {
         text = text
