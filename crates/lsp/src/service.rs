@@ -127,12 +127,13 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_json5_with(
+                LanguageId::Json5 => json5_validator::lint_with_plugins(
                     path,
                     content,
                     &self.resources_snapshot(),
                     self.workspace_root_snapshot().as_deref(),
                     self.sdk_root_snapshot().as_deref(),
+                    &route.registry.catalog.extensions,
                 ),
                 kind => policy
                     .as_ref()

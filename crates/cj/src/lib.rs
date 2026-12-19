@@ -25,6 +25,9 @@ impl CangjieManager {
     }
 
     pub fn cangjie_home(toolchain: &ToolchainSettings) -> Option<PathBuf> {
+        if let Some(dir) = &toolchain.cangjie_home {
+            return Some(PathBuf::from(dir));
+        }
         if let Some(sdk) = toolchain
             .sdk_path
             .as_deref()

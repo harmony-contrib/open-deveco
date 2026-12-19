@@ -1,8 +1,10 @@
 //! 主工作区停靠功能面板（一面板一文件）。
 
+mod analyzer;
+pub(crate) mod assistant;
 pub mod build_logs;
 pub mod debug;
-mod faultlog;
+pub(crate) mod faultlog;
 pub mod hilog;
 pub mod inspector;
 pub mod previewer;
@@ -11,8 +13,10 @@ pub mod profiler;
 pub mod project_tree;
 pub mod references;
 pub mod resource_index;
+pub(crate) mod sandbox;
 pub mod search;
 pub mod structure_outline;
+#[cfg(feature = "terminal")]
 pub mod terminal;
 pub(crate) mod testing;
 
@@ -24,6 +28,7 @@ pub use previewer::previewer_body;
 pub use problems::problems_panel;
 pub use project_tree::left_explorer_panel;
 pub use references::references_panel;
+#[cfg(feature = "terminal")]
 pub use terminal::terminal_panel;
 
 use nsh_base::theme;
@@ -33,6 +38,20 @@ use nsh_core::prelude::*;
 use crate::controls::lucide_icon;
 use crate::i18n::tr;
 use crate::icons::Lucide;
+
+#[cfg(not(feature = "terminal"))]
+pub(crate) fn terminal_panel() -> impl IntoElement {
+    use crate::store::{self, BottomTab};
+    when(
+        || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
+        || {
+            view()
+                .flex_1()
+                .p_3()
+                .child(text(tr("terminal.unavailable")))
+        },
+    )
+}
 
 pub(crate) fn profiler_panel() -> impl IntoElement {
     use crate::store::{self, BottomTab};
@@ -145,5 +164,33 @@ pub(super) fn error_banner(message: impl Fn() -> SharedString + 'static) -> impl
                 .text_size(px(11.5))
                 .line_height(LineHeight::Normal)
                 .text_color(move || theme().foreground),
+        )
+}
+
+pub(super) fn tool_tab(
+    key: &'static str,
+    selected: impl Fn() -> bool + Copy + 'static,
+    action: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    nsh_base::button()
+        .selected(selected)
+        .on_press(action)
+        .h(px(32.))
+        .px_2p5()
+        .items_center()
+        .justify_center()
+        .border_b(px(2.))
+        .border_color(move || {
+            if selected() {
+                theme().ring
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(|| theme().foreground.opacity(0.05)))
+        .child(
+            text(tr(key))
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
         )
 }

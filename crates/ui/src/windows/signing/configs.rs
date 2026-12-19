@@ -1,10 +1,10 @@
 use super::*;
 
-fn changed() -> bool {
+pub(super) fn changed() -> bool {
     state().with(|s| s.draft != s.original)
 }
 
-fn save(exit: bool) {
+pub(super) fn save(exit: bool) {
     if !changed() {
         if exit {
             close()
@@ -23,7 +23,7 @@ fn save(exit: bool) {
                     s.original = saved.clone();
                     s.draft = saved
                 });
-                note("signing.saved");
+                structure::load(&store::current_project_root());
             }
         },
     );
@@ -133,7 +133,7 @@ fn products() -> Vec<String> {
     state().with(|s| s.draft.products.iter().map(|p| p.name.clone()).collect())
 }
 
-fn modal() -> View {
+pub(super) fn modal() -> View {
     let dismiss = || {
         state().update(|s| {
             s.adding = false;
@@ -503,93 +503,25 @@ fn editor() -> View {
         .child(when(|| state().with(|s| s.automatic), agc).otherwise(manual))
 }
 
-pub(super) fn body() -> AnyElement {
+pub(super) fn pane() -> View {
     view()
         .flex_1()
-        .w_full()
         .min_h(px(0.))
-        .relative()
-        .flex_col()
-        .child(
-            view()
-                .flex_1()
-                .w_full()
-                .min_h(px(0.))
-                .flex_row()
-                .child(
+        .flex_row()
+        .child(list())
+        .child(scroll().flex_1().min_h(px(0.)).min_w(px(0.)).child(
+            view().flex_col().w_full().px_5().py_3().child(
+                when(|| state().with(|s| !s.draft.configs.is_empty()), editor).otherwise(|| {
                     view()
-                        .w(px(168.))
-                        .p_2()
-                        .border_r_1()
-                        .border_color(|| theme().border)
-                        .child(entry(nsh_core::t!("signing.project"), None)),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.))
                         .flex_col()
-                        .child(
-                            row()
-                                .h(px(36.))
-                                .pl_4()
-                                .border_b_1()
-                                .border_color(|| theme().border)
-                                .child(
-                                    view()
-                                        .h_full()
-                                        .justify_center()
-                                        .px_2()
-                                        .border_b(px(2.))
-                                        .border_color(|| theme().ring)
-                                        .child(label("signing.configs")),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_h(px(0.))
-                                .flex_row()
-                                .child(list())
-                                .child(
-                                    scroll().flex_1().min_h(px(0.)).min_w(px(0.)).child(
-                                        view().flex_col().w_full().px_5().py_3().child(
-                                            when(
-                                                || state().with(|s| !s.draft.configs.is_empty()),
-                                                editor,
-                                            )
-                                            .otherwise(|| {
-                                                view()
-                                                    .flex_col()
-                                                    .items_center()
-                                                    .py_5()
-                                                    .gap_4()
-                                                    .child(label("signing.empty"))
-                                                    .child(secondary_button(
-                                                        tr("signing.debug"),
-                                                        generate,
-                                                    ))
-                                            }),
-                                        ),
-                                    ),
-                                ),
-                        ),
-                ),
-        )
-        .child(
-            footer()
-                .child(status())
-                .child(cancel())
-                .child(
-                    secondary_button(tr("settings.apply"), || save(false))
-                        .min_w(px(82.))
-                        .disabled(|| !changed())
-                        .style_when(|| !changed(), |s| s.opacity(0.45)),
-                )
-                .child(primary_button(tr("modals.ok"), || save(true)).min_w(px(82.))),
-        )
-        .child(when(|| state().with(|s| s.adding), modal))
-        .into_element()
+                        .items_center()
+                        .py_5()
+                        .gap_4()
+                        .child(label("signing.empty"))
+                        .child(secondary_button(tr("signing.debug"), generate))
+                }),
+            ),
+        ))
 }
 
 #[cfg(test)]

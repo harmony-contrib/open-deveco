@@ -2,6 +2,8 @@
 
 - **路径**：[../crates/lsp/](../crates/lsp/)
 - **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + JSON-RPC 2.0 Sidecar 第二层”的混合多语言智能引擎，支持离线零依赖响应与外挂完整语义服务扩展。
+受应用沙箱限制的宿主可调用 `LspManager::in_process()`，只使用应用内解析和语义检查，避免启动外部语言服务器。
+
 [原生服务构建说明](arkts-server.md)记录了 OXC 锁定规则。IDE 离线解析和原生服务都使用 OHOS OXC 提交 `1526b2c9`。`oxc_span`、`oxc_allocator`、`oxc_parser` 为 0.159.0。`oxc_formatter` 的包版本为 0.79.0，与解析器来自同一提交。`cargo tree --locked -i oxc_span` 可检查工作区中的实际使用方。
 
 - **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_ast` / `oxc_semantic` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`jsonschema` 0.66.1（MIT）、`serde`、`serde_json`、`toml`、`log`。
@@ -44,7 +46,9 @@
 
 1. **第一层（毫秒级本地离线能力）**：
    - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
-   - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
+   - ArkTS 的本地引用和重命名优先使用 OXC 的声明和引用关系，区分不同作用域中的同名变量。跨文件查询限于已打开文档中的直接命名导入与对应导出。无法绑定的成员表达式只在当前文档回退到全词匹配，仍需核对同名成员。
+   - 本地签名帮助按 UTF-16 列定位调用点，优先使用内置签名，随后查找当前文件与其余已打开文件。只收集首个匹配文件内的不同重载，避免合并其他模块里的同名声明。
+   - **深度 LSP 交互本地兜底**：`references` / `rename`（按已解析的引用生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
    - JSON 与 JSON5 共用配置文件校验、补全和悬浮提示。工程检查还会根据配置引用检查资源名称、源码路径和本地依赖。
 2. **第二层（JSON-RPC 2.0 Stdio）**
 
@@ -192,7 +196,7 @@ patterns = { "constant.numeric" = '[0-9]+' }
 ## 3. 独立测试验证
 
 ```bash
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
+cargo test -p open-deveco-lsp -- --test-threads=1
 ```
 
 
@@ -201,9 +205,9 @@ cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
 [协议回归测试](../crates/lsp/tests/builtin_sidecar.rs) 通过测试程序本身模拟两个真实子进程，覆盖语言标识、服务端配置回调、进程复用、切换工程与文本同步，无需 SDK。真实服务测试需要先准备对应的可执行文件，然后分别执行以下命令。
 
 ```bash
-ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -j 1 -- --ignored --test-threads=1
-cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -j 1 -- --ignored --test-threads=1
-OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --ignored --test-threads=1
+ARKTS_LSP_PATH="$PWD/target/debug/arkts-lsp" cargo test -p open-deveco-lsp --test arkts_lsp -- --ignored --test-threads=1
+cargo test -p open-deveco-lsp --test rust_analyzer --test clangd -- --ignored --test-threads=1
+OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignored --test-threads=1
 ```
 
 ## 插件 API 1.6

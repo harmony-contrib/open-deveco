@@ -88,24 +88,50 @@ impl LanguageToolchainService for CppNdkManager {
                 &["clang++"]
             },
         );
-        let cmake = Self::resolve_ndk_tool(
-            ndk.as_deref(),
-            &["build-tools/cmake/bin"],
-            if cfg!(target_os = "windows") {
-                &["cmake.exe", "cmake"]
-            } else {
-                &["cmake"]
-            },
-        );
-        let clangd = Self::resolve_ndk_tool(
-            ndk.as_deref(),
-            &["llvm/bin"],
-            if cfg!(target_os = "windows") {
-                &["clangd.exe", "clangd"]
-            } else {
-                &["clangd"]
-            },
-        );
+        let cmake = toolchain
+            .cmake
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .or_else(|| {
+                toolchain
+                    .cmake
+                    .is_none()
+                    .then(|| {
+                        Self::resolve_ndk_tool(
+                            ndk.as_deref(),
+                            &["build-tools/cmake/bin"],
+                            if cfg!(target_os = "windows") {
+                                &["cmake.exe", "cmake"]
+                            } else {
+                                &["cmake"]
+                            },
+                        )
+                    })
+                    .flatten()
+            });
+        let clangd = toolchain
+            .clangd
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .or_else(|| {
+                toolchain
+                    .clangd
+                    .is_none()
+                    .then(|| {
+                        Self::resolve_ndk_tool(
+                            ndk.as_deref(),
+                            &["llvm/bin"],
+                            if cfg!(target_os = "windows") {
+                                &["clangd.exe", "clangd"]
+                            } else {
+                                &["clangd"]
+                            },
+                        )
+                    })
+                    .flatten()
+            });
         let project_files = workspace_root
             .map(Self::discover_cpp_files)
             .unwrap_or_default();
@@ -195,11 +221,15 @@ impl LanguageToolchainService for CppNdkManager {
 const OUT: &str = "build/ohos-cpp";
 fn configure(root: &Path, settings: &ToolchainSettings) -> CoreResult<Command> {
     let ndk = CppNdkManager::ndk_root(settings);
-    let cmake = CppNdkManager::resolve_ndk_tool(
-        ndk.as_deref(),
-        &["build-tools/cmake/bin"],
-        &["cmake", "cmake.exe"],
-    )
+    let cmake = if let Some(path) = &settings.cmake {
+        Some(PathBuf::from(path)).filter(|p| p.is_absolute() && p.is_file())
+    } else {
+        CppNdkManager::resolve_ndk_tool(
+            ndk.as_deref(),
+            &["build-tools/cmake/bin"],
+            &["cmake", "cmake.exe"],
+        )
+    }
     .ok_or_else(|| tools::failure("cmake not found in NDK or PATH"))?;
     let mut cmd = Command::new(cmake);
     cmd.arg("-S")

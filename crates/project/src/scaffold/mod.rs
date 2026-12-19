@@ -1,6 +1,8 @@
 //! Incremental Stage-model scaffolding for existing workspaces.
 mod plan;
 mod templates;
+mod widget;
+pub(crate) use widget::add_widget;
 
 use crate::scanner;
 use open_deveco_core::{

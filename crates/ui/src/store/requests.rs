@@ -1,7 +1,7 @@
 //! Per-engine scheduling for independent syntax, editor and workspace queries. Keep one in-flight
 //! call and the most recent pending call per operation. Never queue an unbounded
 //! backlog of obsolete completions behind a slow native server.
-use nsh_core::prelude::{Spawned, global, set_timeout};
+use nsh_core::prelude::{Spawned, set_timeout};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -18,6 +18,8 @@ pub(super) enum Query {
     Annotations,
     GitRoots,
     GitStatus,
+    InlayPrimary,
+    InlaySplit,
     GitPrimary,
     GitSplit,
     Lint,
@@ -43,7 +45,7 @@ impl Query {
             Self::Analysis | Self::Annotations => 90,
             Self::Workspace => 70,
             Self::Inspection | Self::SearchText => 150,
-            Self::GitPrimary | Self::GitSplit => 180,
+            Self::InlayPrimary | Self::InlaySplit | Self::GitPrimary | Self::GitSplit => 180,
             Self::GitStatus | Self::GitRoots => 100,
             Self::Hover | Self::DefinitionHover => 45,
             Self::Signature | Self::Completion => 20,
@@ -91,7 +93,7 @@ type Queues = RefCell<BTreeMap<Query, Lane>>;
 
 impl Query {
     fn lane<R>(self, change: impl FnOnce(&mut Lane) -> R) -> R {
-        global::<Queues>()
+        crate::projects::local::<Queues>()
             .with_untracked(|queues| change(queues.borrow_mut().entry(self).or_default()))
     }
     pub(super) fn cancel(self) {
@@ -146,7 +148,7 @@ impl Query {
 }
 
 pub(super) fn cancel_all() {
-    global::<Queues>().with_untracked(|queues| {
+    crate::projects::local::<Queues>().with_untracked(|queues| {
         for lane in queues.borrow_mut().values_mut() {
             lane.reset();
         }
