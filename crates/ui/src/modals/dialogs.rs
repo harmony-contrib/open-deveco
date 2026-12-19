@@ -1496,6 +1496,7 @@ mod tests {
         let prev = app_services();
         let mock = Arc::new(MockServices(state));
         set_app_services(AppServices {
+            ai: None,
             tests: app_services().tests,
             plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
             plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),

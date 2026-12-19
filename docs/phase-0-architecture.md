@@ -16,7 +16,7 @@
    - 架构约束见 [../AGENTS.md](../AGENTS.md)：
      - `crates/core` 仅包含薄抽象（`error.rs`、`model/`、`services.rs`），严禁依赖业务 Crate；
      - 业务 Crate 之间禁止直接互相依赖，跨模块协作通过 `core` Trait 或 `desktop` 装配层完成；
-     - 每个业务 Crate 须支持 `cargo test -p <crate> -j 1` 无头独立编译测试。
+     - 每个业务 Crate 须支持 `cargo test -p <crate>` 无头独立编译测试。
 3. **技术栈与占位盘点**：
    - 已在 [../DEPENDENCIES.md](../DEPENDENCIES.md) 整理来自 `ohos-rs`（如 `oxc-ark`）、`ohosvscode`（如 `@arkts/language-server`、`project-detector`、`arkts-dap`）及 Rust 生态的选型清单与 `PLACEHOLDER-01 ~ 08` 占位标注。
 
@@ -25,4 +25,4 @@
 ## 2. 协作者注意事项
 
 - 新增第三方 Crate 时，请先在 [../Cargo.toml](../Cargo.toml) `[workspace.dependencies]` 统一声明版本并同步更新 [../DEPENDENCIES.md](../DEPENDENCIES.md)。
-- 本地所有编译、检查与测试命令必须遵守 `-j 1` 并发限制（详见 [../AGENTS.md](../AGENTS.md)）。
+- 本地编译、检查与测试使用 Cargo 默认编译并发或用户配置（详见 [../AGENTS.md](../AGENTS.md)）。

@@ -7,7 +7,7 @@ mod events;
 mod host_api;
 mod lifecycle;
 mod package;
-pub mod point;
+pub use open_deveco_core::plugin::point;
 mod refactor;
 mod registry;
 mod runtime;
@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use api::{Catalog, Context, PluginService, Release, Request, Response};
 pub use lifecycle::{Lifecycle, LifecycleKind};
 pub use open_deveco_core::plugin as api;
-use package::Package;
 pub use package::PluginManifest;
+use package::{Package, ValidateManifest};
 use registry::{Entry, Record, Registry, remove_copy, writer_lock};
 use runtime::Runtime;
 pub use source::package_digest;
@@ -51,6 +51,66 @@ pub struct PluginHost {
 }
 
 impl PluginHost {
+    /// Import a user-owned directory of data-only plugins. Privileged and
+    /// executable packages still require explicit installation and consent.
+    pub fn discover_declarative(&self, directory: &Path) -> Result<Vec<String>, String> {
+        let entries = match fs::read_dir(directory) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            other => other.map_err(|e| e.to_string())?,
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
+        let mut found = vec![];
+        for dir in paths {
+            let import = match self.sources.local(&dir) {
+                Ok(import) => import,
+                Err(e) => {
+                    log::warn!("Skipping plugin {}: {e}", dir.display());
+                    continue;
+                }
+            };
+            let m = &import.package.manifest;
+            if m.component.is_some()
+                || !m.permissions.is_empty()
+                || !m.languages.is_empty()
+                || !m.commands.is_empty()
+                || m.extensions
+                    .iter()
+                    .any(|e| !matches!(e.point.as_str(), "project.template" | "json5.schema"))
+                || m.themes.is_empty() && m.extensions.is_empty()
+            {
+                continue;
+            }
+            let id = m.id.clone();
+            if self.snapshot().index.records.get(&id).is_some_and(|r| {
+                r.digest == import.package.digest && Path::new(&r.source) == import.source
+            }) {
+                continue;
+            }
+            let result = self.update(|state| {
+                let replace = if let Some(record) = state.index.records.get(&id) {
+                    if record.pin.is_some() || Path::new(&record.source) != import.source {
+                        return Err(format!("Cannot shadow existing plugin {id}"));
+                    }
+                    Some(id.as_str())
+                } else {
+                    None
+                };
+                self.import(state, import, replace)
+            });
+            match result {
+                Ok(id) => found.push(id),
+                Err(e) => log::warn!("Skipping plugin {}: {e}", dir.display()),
+            }
+        }
+        Ok(found)
+    }
     pub fn open(dir: PathBuf) -> Result<Self, String> {
         Self::open_with_sources(dir, &[])
     }
