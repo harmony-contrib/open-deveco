@@ -241,6 +241,16 @@ impl ProjectService for ProjectManager {
         scanner::index_resources(workspace_root)
     }
 
+    fn unused_resources(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::UnusedResource>> {
+        scanner::unused::inspect(root)
+    }
+    fn clean_unused_resources(
+        &self,
+        root: &Path,
+        selected: &[open_deveco_core::UnusedResource],
+    ) -> CoreResult<PathBuf> {
+        scanner::unused::clean(self, root, selected)
+    }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>> {
         scanner::extract_outline(file_path, content)
     }

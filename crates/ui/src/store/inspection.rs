@@ -3,7 +3,7 @@ use super::{
     BottomTab, active_file_snapshot, app_services, requests::Query, set_status_custom, state,
 };
 use nsh_core::{file_dialog::SaveDialog, prelude::*};
-use open_deveco_core::{Diagnostic, LanguageId, TextEdit};
+use open_deveco_core::{Diagnostic, DiagnosticSeverity, LanguageId, TextEdit, UnusedResource};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -16,6 +16,10 @@ pub(crate) struct Report {
     pub busy: bool,
     pub items: Option<Arc<Vec<Diagnostic>>>,
     pub error: Option<String>,
+    pub unused: Arc<Vec<UnusedResource>>,
+    pub pending: Vec<UnusedResource>,
+    pub cleaning: bool,
+    pub editor_actions: Vec<(usize, UnusedResource)>,
 }
 pub(crate) fn report() -> Signal<Report> {
     crate::projects::local::<Report>()
@@ -59,7 +63,10 @@ pub(crate) fn stop() {
 }
 
 fn scan() {
-    let lsp = app_services().lsp;
+    let services = app_services();
+    let primary = super::current_project_root();
+    let saved = !super::has_dirty_path(|p| p.starts_with(&primary));
+    let label = nsh_core::t!("inspection.unused").to_string();
     let roots = state().with_untracked(|s| {
         if s.folders.is_empty() {
             vec![s.project.root.clone()]
@@ -74,25 +81,42 @@ fn scan() {
     Query::Inspection.schedule(
         move |_, ticket| {
             let mut rows = Vec::new();
+            let mut unused = Vec::new();
             for root in roots {
                 if ticket.cancelled() {
                     break;
                 }
-                rows.extend(lsp.lint_workspace(&root).map_err(|e| e.to_string())?);
+                rows.extend(
+                    services
+                        .lsp
+                        .lint_workspace(&root)
+                        .map_err(|e| e.to_string())?,
+                );
+                if saved && root == primary && !ticket.cancelled() {
+                    unused = services
+                        .project
+                        .unused_resources(&root)
+                        .map_err(|e| e.to_string())?;
+                    rows.extend(unused.iter().map(|r| finding(r, &label)));
+                }
             }
             rows.sort_by(|a, b| {
                 (&a.file, a.line, a.column, &a.code).cmp(&(&b.file, b.line, b.column, &b.code))
             });
             rows.dedup();
-            Ok(rows)
+            Ok((rows, unused))
         },
         |reply| {
             report().update(|s| {
                 s.busy = false;
                 match reply {
-                    Ok(rows) => s.items = Some(Arc::new(rows)),
+                    Ok((rows, unused)) => {
+                        s.items = Some(Arc::new(rows));
+                        s.unused = Arc::new(unused);
+                    }
                     Err(e) => {
                         s.items = None;
+                        s.unused = Arc::default();
                         s.error = Some(e);
                     }
                 }
@@ -101,11 +125,12 @@ fn scan() {
     );
 }
 
-pub(crate) fn script(path: &Path) -> bool {
-    matches!(
-        LanguageId::builtin(path),
-        Some(LanguageId::ArkTs | LanguageId::TypeScript)
-    )
+pub(crate) fn fixable(path: &Path) -> bool {
+    path.ends_with("module.json5")
+        || matches!(
+            LanguageId::builtin(path),
+            Some(LanguageId::ArkTs | LanguageId::TypeScript)
+        )
 }
 pub(crate) fn fix_file(path: &Path) {
     super::open_tab_by_path(path);
@@ -116,7 +141,7 @@ pub(crate) fn fix_file(path: &Path) {
 
 pub(crate) fn fix_current() {
     if let Some((path, _)) = active_file_snapshot()
-        && script(&path)
+        && fixable(&path)
     {
         fix([path].into());
     }
@@ -127,7 +152,7 @@ pub(crate) fn fix_project() {
         r.items
             .iter()
             .flat_map(|ds| ds.iter())
-            .filter(|d| script(&d.file))
+            .filter(|d| fixable(&d.file))
             .map(|d| d.file.clone())
             .collect()
     });
@@ -217,12 +242,118 @@ fn fix(files: BTreeSet<PathBuf>) {
     );
 }
 
+fn finding(resource: &UnusedResource, label: &str) -> Diagnostic {
+    Diagnostic {
+        file: resource.file.clone(),
+        line: resource.line,
+        column: 1,
+        severity: DiagnosticSeverity::Warning,
+        code: Some("ohos-unused-resource".into()),
+        message: format!("{label} · {}.{}", resource.kind, resource.name),
+        range: None,
+    }
+}
+
+pub(crate) fn unused_entry(d: &Diagnostic) -> Option<UnusedResource> {
+    if d.code.as_deref() != Some("ohos-unused-resource") {
+        return None;
+    }
+    let label = nsh_core::t!("inspection.unused");
+    report().with_untracked(|s| {
+        s.unused
+            .iter()
+            .find(|r| r.file == d.file && finding(r, &label) == *d)
+            .cloned()
+    })
+}
+
+pub(crate) fn prepare_cleanup(selected: Vec<UnusedResource>) {
+    if selected.is_empty() {
+        return;
+    }
+    state().update(|s| {
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Problems;
+    });
+    report().update(|s| {
+        if !s.cleaning {
+            s.pending = selected
+        }
+    });
+}
+pub(crate) fn cancel_cleanup() {
+    report().update(|s| s.pending.clear());
+}
+
+pub(crate) fn clean() {
+    let root = super::current_project_root();
+    if super::has_dirty_path(|p| p.starts_with(&root)) {
+        set_status_custom(nsh_core::t!("inspection.save_first").to_string());
+        return;
+    }
+    let rows = report().with_untracked(|s| s.pending.clone());
+    if rows.is_empty() {
+        return;
+    }
+    report().update(|s| {
+        s.pending.clear();
+        s.cleaning = true;
+    });
+    let original = root.clone();
+    let project = app_services().project;
+    let elements = rows
+        .iter()
+        .filter(|r| matches!(r.kind.as_str(), "string" | "color"))
+        .map(|r| r.file.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    crate::plugins::background_task(
+        move |_| {
+            project
+                .clean_unused_resources(&root, &rows)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if original != super::current_project_root() {
+                return;
+            }
+            report().update(|s| s.cleaning = false);
+            match result {
+                Ok(backup) => {
+                    super::files_written(&elements);
+                    super::refresh_workspace_tree();
+                    set_status_custom(format!(
+                        "{} · {}",
+                        nsh_core::t!("inspection.recovery"),
+                        backup.display()
+                    ));
+                }
+                Err(e) => {
+                    set_status_custom(e);
+                    scan();
+                }
+            }
+        },
+    );
+}
+
 pub(crate) fn rows() -> Arc<Vec<Diagnostic>> {
     report().with(|r| {
         if r.workspace {
             r.items.clone().unwrap_or_default()
         } else {
-            Arc::new(super::diagnostics())
+            let mut rows = super::diagnostics();
+            if let Some((file, _)) = active_file_snapshot() {
+                let label = nsh_core::t!("inspection.unused");
+                rows.extend(
+                    r.unused
+                        .iter()
+                        .filter(|r| r.file == file)
+                        .map(|r| finding(r, &label)),
+                );
+            }
+            Arc::new(rows)
         }
     })
 }
@@ -418,6 +549,54 @@ mod tests {
         ui.wait_for("Buffers xyz xyz")?;
         ui.press("id:inspection.undo")?;
         ui.wait_for("Buffers abc abc")
+    }
+
+    #[component]
+    fn CleanupScreen() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let entries = ["old_caption", "old_label"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| UnusedResource {
+                file: "workspace/entry/src/main/resources/base/element/string.json".into(),
+                line: i as u32 + 1,
+                kind: "string".into(),
+                name: name.into(),
+                revision: [0; 32],
+            })
+            .collect::<Vec<_>>();
+        let items = entries
+            .iter()
+            .map(|r| finding(r, &nsh_core::t!("inspection.unused")))
+            .collect();
+        report().set(Report {
+            workspace: true,
+            items: Some(Arc::new(items)),
+            unused: Arc::new(entries),
+            ..Report::default()
+        });
+        crate::panels::problems_panel()
+    }
+    #[test]
+    fn resource_preview_obeys_filters_and_cancel_leaves_the_report_intact() -> Result<(), String> {
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            CleanupScreen,
+        >()))
+        .unwrap();
+        ui.wait_for("Unused resource · string.old_label")?;
+        ui.press("id:inspection.remove_all")?;
+        ui.wait_for("Back up and remove these resources? Check for dynamic references first. (2)")?;
+        ui.press("id:inspection.cancel_cleanup")?;
+        ui.type_text("id:inspection.filter", "old_caption")?;
+        ui.wait_for_gone("Unused resource · string.old_label", Duration::from_secs(2))?;
+        ui.press("id:inspection.remove_all")?;
+        ui.wait_for("Back up and remove these resources? Check for dynamic references first. (1)")?;
+        ui.press("id:inspection.cancel_cleanup")?;
+        ui.press("id:inspection.clear")?;
+        ui.wait_for("Unused resource · string.old_label")
     }
 
     #[test]

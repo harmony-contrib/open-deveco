@@ -1026,14 +1026,66 @@ pub fn request_code_actions(range: TextRange) {
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
+    let project = app_services().project;
+    let root = super::current_project_root();
+    let resource = full_path.components().any(|c| c.as_os_str() == "resources")
+        && !super::has_dirty_path(|p| p.starts_with(&root));
     query_document(
         Query::Actions,
         &full_path,
         &content,
-        move |lsp, path, text| lsp.code_actions(path, text, range),
+        move |lsp, path, text| {
+            let actions = lsp.code_actions(path, text, range)?;
+            let unused = if resource {
+                project
+                    .unused_resources(&root)?
+                    .into_iter()
+                    .filter(|r| {
+                        r.file == path
+                            && (range.start.line..=range.end.line)
+                                .contains(&r.line.saturating_sub(1))
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            Ok((actions, unused))
+        },
         move |result| {
+            let (mut actions, unused) = match result {
+                Ok(data) => data,
+                Err(e) => {
+                    super::set_status_custom(e.to_string());
+                    return;
+                }
+            };
+            for action in &mut actions {
+                if action.kind.as_deref() == Some("quickfix.ohos.permission")
+                    && let Some(permission) = action
+                        .title
+                        .strip_prefix("Complete reason and usedScene for ")
+                {
+                    action.title =
+                        format!("{} · {permission}", nsh_core::t!("inspection.permission"));
+                }
+            }
+            let mut entries = Vec::new();
+            for row in unused {
+                entries.push((actions.len(), row.clone()));
+                actions.push(CodeAction {
+                    title: format!(
+                        "{} · {}.{}",
+                        nsh_core::t!("inspection.remove_unused"),
+                        row.kind,
+                        row.name
+                    ),
+                    kind: Some("quickfix.ohos.unused".into()),
+                    edit: None,
+                    is_preferred: false,
+                });
+            }
+            super::inspection::report().update(|s| s.editor_actions = entries);
             state().update(|s| {
-                let actions = result.unwrap_or_default();
                 if actions.is_empty() {
                     s.status_message = StatusText::Key("status.no_code_actions");
                     s.showing_actions = false;
@@ -1070,6 +1122,7 @@ pub fn code_actions() -> Vec<CodeAction> {
 
 pub fn close_code_actions() {
     Query::Actions.cancel();
+    super::inspection::report().update(|s| s.editor_actions.clear());
     state().update(|s| {
         s.showing_actions = false;
         s.code_actions.clear();
@@ -1080,7 +1133,17 @@ pub fn apply_code_action(index: usize) {
     let Some(action) = state().with(|s| s.code_actions.get(index).cloned()) else {
         return;
     };
+    let row = super::inspection::report().with_untracked(|s| {
+        s.editor_actions
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, r)| r.clone())
+    });
     close_code_actions();
+    if let Some(row) = row {
+        super::inspection::prepare_cleanup(vec![row]);
+        return;
+    }
     let Some(edit) = action.edit else {
         state().update(|s| {
             s.status_message = StatusText::Custom(

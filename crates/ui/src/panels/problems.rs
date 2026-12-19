@@ -1,6 +1,8 @@
 //! File and project diagnostics use the same filter and navigation controls.
 use crate::{
-    controls::{icon_button, lucide_icon, semantic_icon, text_field},
+    controls::{
+        icon_button, lucide_icon, primary_button, secondary_button, semantic_icon, text_field,
+    },
     i18n::{tr, tr_string},
     icons::{Lucide, diagnostic_icon, file_icon_for_path},
     store::{
@@ -35,12 +37,13 @@ impl Filter {
             Some(level) => level == d.severity,
             None => true,
         };
+        let query = self.rule.trim().to_lowercase();
         level
-            && (self.rule.is_empty()
-                || d.code.as_ref().is_some_and(|code| {
-                    code.to_lowercase()
-                        .contains(&self.rule.trim().to_lowercase())
-                }))
+            && (query.is_empty()
+                || d.message.to_lowercase().contains(&query)
+                || d.code
+                    .as_ref()
+                    .is_some_and(|code| code.to_lowercase().contains(&query)))
     }
 }
 
@@ -51,8 +54,9 @@ fn scope(project: bool, key: &'static str) -> impl IntoElement {
         .px_2()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .style_when(selected, |s| s.bg(|| theme().accent))
+        .style_when(selected, |s| {
+            s.border_b_1().border_color(|| theme().primary)
+        })
         .hover(|s| s.bg(|| theme().accent))
         .on_press(move || {
             if project {
@@ -143,7 +147,7 @@ fn toolbar(filter: Signal<Filter>) -> View {
                         inspection::fix_current,
                     )
                     .disabled(|| {
-                        !store::active_file_snapshot().is_some_and(|(p, _)| inspection::script(&p))
+                        !store::active_file_snapshot().is_some_and(|(p, _)| inspection::fixable(&p))
                     })
                     .test_id("inspection.fix"),
                 )
@@ -158,6 +162,27 @@ fn toolbar(filter: Signal<Filter>) -> View {
                         )
                         .disabled(move || busy() || inspection::rows().is_empty())
                         .test_id("inspection.fix_project")
+                    },
+                ))
+                .child(when(
+                    || report().with(|s| s.workspace && !s.unused.is_empty()),
+                    move || {
+                        icon_button(
+                            Lucide::Eraser,
+                            tr("inspection.remove_all"),
+                            || false,
+                            move || {
+                                let active = filter.get_untracked();
+                                let rows = inspection::rows()
+                                    .iter()
+                                    .filter(|d| active.accepts(d))
+                                    .filter_map(inspection::unused_entry)
+                                    .collect();
+                                inspection::prepare_cleanup(rows);
+                            },
+                        )
+                        .disabled(|| report().with(|s| s.busy || s.cleaning))
+                        .test_id("inspection.remove_all")
                     },
                 ))
                 .child(when(store::can_undo_plugin_workspace_edit, || {
@@ -216,49 +241,88 @@ fn toolbar(filter: Signal<Filter>) -> View {
         )
 }
 
-fn issue(d: &Diagnostic, row: nsh_base::ButtonElement) -> impl IntoElement {
+fn issue(d: &Diagnostic, item: nsh_base::ButtonElement) -> impl IntoElement {
     let (icon, sev) = diagnostic_icon(d.severity);
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
     let diagnostic = d.clone();
     let message = d.message.clone();
     let code = d.code.clone().unwrap_or_default();
-    row.w_full()
-        .min_w(px(0.))
-        .h(px(25.))
-        .pl(px(38.))
-        .pr_3()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .test_id("inspection.problem")
-        .hover(|s| s.bg(|| theme().accent))
-        .on_press(move || store::open_diagnostic_location(file.clone(), line, col))
+    let mut line_view = row().w_full();
+    if let Some(entry) = inspection::unused_entry(d) {
+        line_view = line_view.child(
+            icon_button(
+                Lucide::Trash,
+                tr("inspection.remove_unused"),
+                || false,
+                move || inspection::prepare_cleanup(vec![entry.clone()]),
+            )
+            .disabled(|| report().with(|s| s.busy || s.cleaning))
+            .test_id("inspection.remove_unused"),
+        );
+    } else if matches!(
+        code.as_str(),
+        "ohos-permission-reason" | "ohos-permission-scene"
+    ) && let Some(range) = d.range
+    {
+        let path = file.clone();
+        line_view = line_view.child(
+            icon_button(
+                Lucide::Lightbulb,
+                tr("inspection.permission"),
+                || false,
+                move || {
+                    store::open_diagnostic_location(path.clone(), line, col);
+                    if store::active_file_snapshot().is_some_and(|(p, _)| p == path) {
+                        store::request_code_actions(range)
+                    }
+                },
+            )
+            .test_id("inspection.permission"),
+        );
+    } else {
+        line_view = line_view.child(view().w(px(30.)));
+    }
+    line_view
         .child(
-            view()
-                .accessible(true)
-                .label(tr(sev))
-                .child(semantic_icon(icon, 14.)),
-        )
-        .child(
-            text(message.clone())
-                .text_size(px(12.))
-                .flex_1()
+            item.flex_1()
                 .min_w(px(0.))
-                .truncate()
-                .text_color(|| theme().foreground),
-        )
-        .child(
-            text(code.clone())
-                .text_size(px(11.))
-                .max_w(px(240.))
-                .truncate()
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            text(format!("{line}:{col}"))
-                .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground),
+                .h(px(25.))
+                .pl(px(4.))
+                .pr_3()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .test_id("inspection.problem")
+                .hover(|s| s.bg(|| theme().accent))
+                .on_press(move || store::open_diagnostic_location(file.clone(), line, col))
+                .child(
+                    view()
+                        .accessible(true)
+                        .label(tr(sev))
+                        .child(semantic_icon(icon, 14.)),
+                )
+                .child(
+                    text(message.clone())
+                        .text_size(px(12.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(code.clone())
+                        .text_size(px(11.))
+                        .max_w(px(240.))
+                        .truncate()
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(
+                    text(format!("{line}:{col}"))
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}")))),
         )
         .child(
             icon_button(
@@ -276,7 +340,6 @@ fn issue(d: &Diagnostic, row: nsh_base::ButtonElement) -> impl IntoElement {
             )
             .test_id("assistant-fix-problem"),
         )
-        .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}"))))
 }
 
 fn file_header(
@@ -347,7 +410,7 @@ fn file_header(
                 .text_color(|| theme().muted_foreground),
         ),
     );
-    if inspection::script(&path) {
+    if inspection::fixable(&path) {
         header = header.child(
             icon_button(
                 Lucide::Wrench,
@@ -426,6 +489,57 @@ fn list(filter: Signal<Filter>, rows: crate::controls::rows::Rows) -> View {
     content
 }
 
+fn cleanup_preview() -> View {
+    let pending = report().with(|s| s.pending.clone());
+    let root = store::current_project_root();
+    let mut files = view().flex_col().w_full();
+    for item in &pending {
+        files = files.child(
+            text(format!(
+                "{}.{} · {}",
+                item.kind,
+                item.name,
+                item.file
+                    .strip_prefix(&root)
+                    .unwrap_or(&item.file)
+                    .display()
+            ))
+            .text_size(px(12.))
+            .text_color(|| theme().muted_foreground),
+        );
+    }
+    view()
+        .flex_col()
+        .px_3()
+        .py_1()
+        .gap_1()
+        .bg(|| theme().accent)
+        .child(
+            row()
+                .w_full()
+                .child(
+                    text(format!(
+                        "{} ({})",
+                        nsh_core::t!("inspection.confirm_cleanup"),
+                        pending.len()
+                    ))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(12.))
+                    .text_color(|| theme().foreground),
+                )
+                .child(
+                    secondary_button(tr("modals.cancel"), inspection::cancel_cleanup)
+                        .test_id("inspection.cancel_cleanup"),
+                )
+                .child(
+                    primary_button(tr("inspection.remove_unused"), inspection::clean)
+                        .test_id("inspection.confirm_cleanup"),
+                ),
+        )
+        .child(scroll().w_full().max_h(px(72.)).child(files))
+}
+
 pub fn problems_panel() -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
     let filter = signal(Filter::default());
@@ -434,6 +548,10 @@ pub fn problems_panel() -> impl IntoElement {
         .min_h(px(0.))
         .flex_col()
         .child(toolbar(filter))
+        .child(when(
+            || report().with(|s| !s.pending.is_empty()),
+            || dynamic(cleanup_preview),
+        ))
         .child(
             scroll()
                 .flex_1()

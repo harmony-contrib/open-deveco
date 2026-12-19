@@ -182,6 +182,18 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<()>;
     fn delete_project_entry(&self, workspace_root: &Path, relative_path: &Path) -> CoreResult<()>;
     fn index_resources(&self, workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>>;
+    /// Inspect static resource usage in saved project files.
+    fn unused_resources(&self, _root: &Path) -> CoreResult<Vec<crate::UnusedResource>> {
+        Ok(Vec::new())
+    }
+    /// Recheck the selected revisions and references. Return the recovery directory.
+    fn clean_unused_resources(
+        &self,
+        _root: &Path,
+        _selected: &[crate::UnusedResource],
+    ) -> CoreResult<PathBuf> {
+        Err(crate::CoreError::NotImplemented("resource cleanup"))
+    }
     fn extract_outline(&self, file_path: &Path, content: &str) -> CoreResult<Vec<OutlineSymbol>>;
     fn load_run_configurations(&self, _root: &Path) -> CoreResult<Option<RunConfigurations>> {
         Ok(None)

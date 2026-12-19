@@ -135,20 +135,6 @@ impl<'a> Editor<'a> {
                 return Ok(());
             }
         };
-        if add.is_empty()
-            && self.index > 0
-            && &self.input[self.tokens[self.index - 1].clone()] != ","
-            && let Some(last) = self.tokens[..self.index].iter().rev().find(|t| {
-                !self
-                    .changes
-                    .iter()
-                    .any(|(span, s)| s.is_empty() && span.contains(&t.start))
-            })
-            && &self.input[last.clone()] == ","
-        {
-            // Removing the final member must not turn strict JSON into JSON5.
-            self.changes.push((last.clone(), String::new()));
-        }
         if !add.is_empty() {
             // Insert before the closing token. Deleted members
             // may include their following comma, so use the last live token.
@@ -205,12 +191,32 @@ impl<'a> Editor<'a> {
         } else {
             self.skip()?
         }
-        if self.peek() == "," {
+        let has_separator = self.peek() == ",";
+        if has_separator {
             self.index += 1
         }
         if new.is_none() {
+            let mut from = start;
+            // The final member has no following separator in strict JSON. Remove
+            // the preceding live comma, skipping any earlier deleted members.
+            if !has_separator
+                && let Some(comma) = self.tokens[..self.index].iter().rev().find(|t| {
+                    t.end <= start
+                        && !self
+                            .changes
+                            .iter()
+                            .any(|(s, text)| text.is_empty() && s.contains(&t.start))
+                })
+                && &self.input[comma.clone()] == ","
+            {
+                if self.input[comma.end..start].trim().is_empty() {
+                    from = comma.start;
+                } else {
+                    self.changes.push((comma.clone(), String::new()));
+                }
+            }
             self.changes
-                .push((start..self.tokens[self.index - 1].end, String::new()));
+                .push((from..self.tokens[self.index - 1].end, String::new()));
         }
         Ok(())
     }
@@ -263,6 +269,26 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("/* stay */ {actions:['b']}"));
+    }
+
+    #[test]
+    fn removing_final_members_keeps_strict_json_and_preserves_adjacent_comments() {
+        for input in [
+            r#"{"string":[{"name":"keep"},{"name":"b"},{"name":"c"}]}"#,
+            r#"{"string":[{"name":"keep"},/* keep */ {"name":"b"},{"name":"c"}]}"#,
+        ] {
+            let old = json5::from_str::<Value>(input).unwrap();
+            for count in 0..3 {
+                let mut new = old.clone();
+                new["string"].as_array_mut().unwrap().truncate(count);
+                let result = patch(input, &old, &new).unwrap();
+                if input.contains("/*") {
+                    assert!(result.contains("/* keep */"))
+                } else {
+                    assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), new);
+                }
+            }
+        }
     }
 
     #[test]
