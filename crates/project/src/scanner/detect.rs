@@ -88,6 +88,7 @@ struct ModuleJson5 {
 struct ModuleJson5Inner {
     #[serde(rename = "type")]
     kind: Option<String>,
+    #[serde(alias = "deviceType")]
     device_types: Option<Vec<String>>,
     abilities: Option<Vec<ModuleAbility>>,
 }
@@ -109,18 +110,34 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
     {
         return Some(AtomicService);
     }
-    for (path, kind) in [
-        ("native/Cargo.toml", RustNative),
-        ("entry/src/main/cangjie/cjpm.toml", CangjieInterop),
-        ("entry/src/main/cpp/CMakeLists.txt", NativeCpp),
-    ] {
-        if root.join(path).is_file() {
-            return Some(kind);
+    if root.join("native/Cargo.toml").is_file() {
+        return Some(RustNative);
+    }
+    let mut modules = parse_modules(root);
+    if modules.is_empty() {
+        return root
+            .join("entry/src/main/ets")
+            .is_dir()
+            .then_some(EmptyAbility);
+    }
+    modules.sort_by_key(|m| m.kind != ModuleKind::Entry);
+    for module in modules {
+        let main = module.root.join("src/main");
+        for (path, kind) in [
+            ("cangjie/cjpm.toml", CangjieInterop),
+            ("cpp/CMakeLists.txt", NativeCpp),
+            ("resources/base/profile/form_config.json", ServiceWidget),
+            ("resources/rawfile/index.html", WebAbility),
+        ] {
+            if main.join(path).is_file() {
+                return Some(kind);
+            }
+        }
+        if main.join("ets").is_dir() || main.join("config.json").is_file() {
+            return Some(EmptyAbility);
         }
     }
-    root.join("entry/src/main/ets")
-        .is_dir()
-        .then_some(EmptyAbility)
+    None
 }
 
 /// 识别并解析本地鸿蒙 / OpenHarmony 工程配置。
@@ -271,6 +288,7 @@ fn modules_from_profile(root: &Path, profile: BuildProfileJson5) -> Vec<ModuleIn
 fn parse_module_metadata(module_root: &Path) -> (ModuleKind, Vec<String>, Vec<String>) {
     let inner =
         parse_json5::<ModuleJson5>(&module_root.join("src").join("main").join("module.json5"))
+            .or_else(|| parse_json5::<ModuleJson5>(&module_root.join("src/main/config.json")))
             .and_then(|m| m.module);
     let Some(inner) = inner else {
         return (ModuleKind::Entry, Vec::new(), Vec::new());

@@ -323,6 +323,19 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("custom project template"))
     }
+
+    /// Include read-only SDKs bundled with an IDE, without exposing them as uninstallable packages.
+    fn project_sdk_versions(&self, _root: &Path) -> Vec<crate::ProjectSdkVersion> {
+        Vec::new()
+    }
+    /// Check a draft without reserving a folder. Creation validates it again.
+    fn project_input_error(&self, _config: &NewProjectConfig) -> Option<crate::ProjectInputError> {
+        None
+    }
+    /// Load declarative presets from a user-selected directory, file or HTTPS URL.
+    fn project_templates(&self, _source: &str) -> CoreResult<Vec<crate::ProjectTemplateMeta>> {
+        Err(crate::CoreError::NotImplemented("project_templates"))
+    }
     fn create_project(&self, _config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         Err(crate::CoreError::NotImplemented("create project template"))
     }

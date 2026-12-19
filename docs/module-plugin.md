@@ -424,4 +424,4 @@ filename = "example.json5"
 schema = { type = "object", required = ["title"], properties = { title = { type = "string" } } }
 ```
 
-新建应用时可搜索模板标题。宿主创建 Empty Ability 工程，插件只提供 `entry/src/main/ets/pages/Index.ets` 内容。JSON5 规则精确匹配文件名，支持对象属性、必填字段、类型、枚举、常量、数组项、长度和数值边界。规则不允许远程引用或正则表达式。详见[清单类型](../crates/core/src/plugin/manifest.rs)。
+新建应用时可搜索模板标题。宿主按向导选择的模块名创建 Stage 模型的 Empty Ability 工程，插件只提供 `<模块名>/src/main/ets/pages/Index.ets` 内容。JSON5 规则精确匹配文件名，支持对象属性、必填字段、类型、枚举、常量、数组项、长度和数值边界。规则不允许远程引用或正则表达式。详见[清单类型](../crates/core/src/plugin/manifest.rs)。

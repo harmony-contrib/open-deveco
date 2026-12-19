@@ -20,7 +20,7 @@
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
-| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 5 套工程模板脚手架（`create_project`）与包名/目录校验 |
+| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 7 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
 | [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
@@ -41,7 +41,7 @@
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
-- **多模板脚手架（`create_project`）**：内置 5 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
+- **多模板脚手架（`create_project`）**：内置 7 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility` 和 `ServiceWidget`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
 - `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
@@ -102,3 +102,30 @@
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。
+
+### 创建选项
+
+`ProjectService::project_input_error` 和 `create_project` 使用同一套校验规则。前者只检查草稿，后者再次检查并独占创建目标目录。已有文件、目录或链接均会阻止创建，只有成功创建的项目才会加入最近列表。
+
+`NewProjectConfig.options` 中的编译版本和兼容版本写入根构建配置。向导从 SDK 组件清单和本地版本映射读取发行版名称及 API 级别，配置中的 SDK 值保留字符串形式。自定义完整保存路径时，`directory_name` 仅指定最后一级目录名，项目显示名称仍来自包清单。模块名决定模块相对路径、清单和原生库名称。Stage 模型使用 `module.json5` 的 `deviceTypes`。空白模板可为旧版 API 选择 FA 模型，生成 `config.json` 和 JS 页面。指定 Node.js 版本会写入 `.nvmrc`，C++ 标准写入原生编译选项与 CMake，仓颉编译器版本写入 `cjpm.toml`。Rust 模板使用 `ohpm-rs build` 构建原生库。
+
+### 外部模板清单
+
+在模板市场输入含 `templates.json` 的目录、JSON 文件的绝对路径或清单的 HTTPS 地址，点击加载。清单使用 UTF-8，大小不超过 1 MiB，包含 1 到 100 个预设。HTTPS 请求超时为 15 秒，不跟随重定向。只有主动加载时才读取外部清单。
+
+```json
+{
+  "templates": [
+    {
+      "id": "watch",
+      "name": "Watch",
+      "description": "A single-page app for wearables.",
+      "template": "empty_ability",
+      "devices": ["wearable"],
+      "greeting": "Hello Watch"
+    }
+  ]
+}
+```
+
+`id` 在清单内唯一，仅含 ASCII 字母、数字、连字符和下划线。`template` 可选 `empty_ability`、`atomic_service`、`native_cpp`、`rust_native`、`cangjie_interop`、`web_ability` 或 `service_widget`。`devices` 至少包含 `phone`、`tablet`、`2in1`、`car`、`wearable`、`tv` 之一。仅空白模板可设置可选的 `greeting`。生成器对该字符串转义。清单不能提供文件路径、脚本或命令。

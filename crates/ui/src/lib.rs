@@ -381,7 +381,7 @@ mod tests {
         app.wait_for("Open-DevEco")?;
 
         app.press("新建项目")?;
-        app.wait_for("新建 HarmonyOS / OpenHarmony 项目")?;
+        app.wait_for("创建项目")?;
         app.press("取消")?;
 
         app.press("克隆仓库")?;

@@ -112,6 +112,8 @@ pub(crate) fn dir_icon_for_name(name: &str, collapsed: bool) -> IconSpec {
 pub(crate) fn project_icon(kind: Option<ProjectTemplateKind>) -> IconSpec {
     use ProjectTemplateKind::*;
     match kind {
+        Some(WebAbility) => icon(Lucide::Globe, Tone::Code),
+        Some(ServiceWidget) => icon(Lucide::AppWindow, Tone::Data),
         Some(EmptyAbility) => icon(Lucide::AppWindow, Tone::Code),
         Some(AtomicService) => icon(Lucide::Orbit, Tone::Data),
         Some(NativeCpp) => icon(Lucide::CodeXml, Tone::Accent),

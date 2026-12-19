@@ -71,6 +71,11 @@ pub use model::{
     hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
+pub use model::{
+    ProjectDevice, ProjectInputError, ProjectModel, ProjectOptions, ProjectSdkVersion,
+    ProjectTemplateMeta,
+};
+#[cfg(feature = "ide")]
 pub use services::{
     AppServices, BuildService, DapService, DebugServer, DeviceService, EmulatorService,
     LanguageToolchainService, LogService, LspService, PreviewService, ProfilerService,
