@@ -120,6 +120,8 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 
 ## 4. 插件协议
 
+`plugin::marketplace` 定义宿主市场契约。`PluginService::marketplace_settings`、`marketplace` 和 `marketplace_installation` 从内存返回仓库设置、筛选结果和已安装版本来源。`MarketplaceCatalog` 区分每个源的错误、可用性、分类、详情与需要重新授权的更新。`configure_marketplace`、`refresh_marketplace`、`marketplace_image`、`install_marketplace` 与 `rollback_marketplace` 可能阻塞，由宿主在后台调用。未启用市场的实现可保留默认方法。这些接口不进入插件 WIT 或来宾权限表。
+
 `open_deveco_core::plugin` 统一定义共享 DTO 和服务契约。`ide` 特性默认启用，包含通用 IDE 领域模型、服务聚合和需要调试模型的 `ToolService`。工作区依赖关闭默认特性，各 IDE crate 显式启用 `ide`。独立[宿主](module-plugin.md)与 [SDK](module-plugin-sdk.md) 只使用插件协议，彼此独立。单独检查插件目标可避免桌面构建时的 Cargo 特性合并。
 
 ```bash

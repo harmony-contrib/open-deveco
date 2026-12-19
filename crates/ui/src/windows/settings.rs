@@ -329,7 +329,10 @@ fn settings_window_content() -> impl IntoElement {
                                 .min_w(px(0.0))
                                 .h_full()
                                 .flex_col()
-                                .child(navigation::heading())
+                                .child(when(
+                                    || store::settings_page() != SettingsPage::Plugins,
+                                    navigation::heading,
+                                ))
                                 .child(when(
                                     || store::settings_page() == SettingsPage::Appearance,
                                     || page(appearance()),
@@ -340,7 +343,7 @@ fn settings_window_content() -> impl IntoElement {
                                 ))
                                 .child(when(
                                     || store::settings_page() == SettingsPage::Plugins,
-                                    || page(crate::plugins::settings_plugins()),
+                                    crate::plugins::settings_plugins,
                                 ))
                                 .child(when(
                                     || store::settings_page() == SettingsPage::Assistant,

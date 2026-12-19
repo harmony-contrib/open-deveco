@@ -68,6 +68,11 @@ pub(crate) fn initialize() {
     theme::apply_plugin_theme(&catalog());
     super::events::watch();
     super::annotations::watch();
+    super::marketplace::start();
+}
+
+pub(super) fn service() -> Arc<dyn PluginService> {
+    global::<Host>().with_untracked(|h| h.service.clone())
 }
 
 pub(crate) fn catalog() -> Arc<Catalog> {

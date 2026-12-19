@@ -8126,6 +8126,7 @@ dependencies = [
  "ureq",
  "wasmtime",
  "wat",
+ "zip 9.9.0",
 ]
 
 [[package]]

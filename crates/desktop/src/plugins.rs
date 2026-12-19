@@ -145,6 +145,7 @@ pub(super) fn assemble(
         }
     })
     .expect("new plugin host has no previous callback");
+    host.link_windows();
     Services {
         plugins: host,
         syntax,
