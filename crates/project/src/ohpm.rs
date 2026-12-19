@@ -3,6 +3,8 @@
 //! - 读写/更新/移除 `dependencies` 条目；
 //! - 查询官方 `ohpm.openharmony.cn` 或自建私有 Registry 接口。
 
+pub(super) mod analysis;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

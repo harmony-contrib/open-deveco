@@ -25,6 +25,11 @@
 - [x] [设置窗口](docs/module-ui.md)支持分类搜索、分栏调整、跨页面草稿和应用偏好。
 - [x] [工程结构服务](docs/module-project.md)支持按产品编辑 SDK、签名关联、构建模式、模块、目标和包依赖。
 
+## 开发环境与依赖诊断（[#35](https://github.com/harmony-contrib/open-deveco/issues/35)）
+
+- [x] [工程服务](docs/module-project.md)实测环境、导出脱敏报告并分析根目录和模块的 OHPM 锁文件。
+- [x] [诊断页和包管理窗口](docs/module-ui.md)提供检查建议、设置跳转、依赖追踪与版本统一。
+
 ## 0. 总体里程碑总览
 
 | 阶段 | 名称 | 核心目标 | 涉及 Crate | 当前状态 |
@@ -48,7 +53,7 @@
 | --- | --- | --- |
 | 创建和导入 | [工程服务](docs/module-project.md)提供应用与元服务模板、最近项目、已有工程的模块和源码向导 [#10](https://github.com/harmony-contrib/open-deveco/issues/10)。双步向导可选择 SDK、设备与模块配置 [#27](https://github.com/harmony-contrib/open-deveco/issues/27)。还可创建服务卡片并编辑 Stage 清单 [#33](https://github.com/harmony-contrib/open-deveco/issues/33) | 欢迎页和样例库 [#36](https://github.com/harmony-contrib/open-deveco/issues/36)、扩展能力与 ArkUI-X [#81](https://github.com/harmony-contrib/open-deveco/issues/81)、导入导出与迁移 [#88](https://github.com/harmony-contrib/open-deveco/issues/88) |
 | 工作台 | [导航与快捷键](docs/module-ui.md)支持全局搜索入口、键位映射和会话恢复 [#20](https://github.com/harmony-contrib/open-deveco/issues/20)。已有图标和工具窗口布局 [#42](https://github.com/harmony-contrib/open-deveco/issues/42)。设置与项目结构可在独立对话框编辑 [#28](https://github.com/harmony-contrib/open-deveco/issues/28) | 主题和编辑器配色 [#29](https://github.com/harmony-contrib/open-deveco/issues/29)、原地菜单 [#40](https://github.com/harmony-contrib/open-deveco/issues/40)、安全区与软键盘 [#41](https://github.com/harmony-contrib/open-deveco/issues/41)、焦点与提示 [#43](https://github.com/harmony-contrib/open-deveco/issues/43) |
-| 工具链与依赖 | [SDK Manager](docs/module-project.md)支持组件下载和多版本切换 [#9](https://github.com/harmony-contrib/open-deveco/issues/9)。项目面板支持 OHPM 多作用域依赖 | 体检修复与冲突树 [#35](https://github.com/harmony-contrib/open-deveco/issues/35)、Kit Assistant 和 Partner SDK [#89](https://github.com/harmony-contrib/open-deveco/issues/89) |
+| 工具链与依赖 | [SDK Manager](docs/module-project.md)支持组件下载和多版本切换 [#9](https://github.com/harmony-contrib/open-deveco/issues/9)。项目面板支持 OHPM 多作用域依赖。诊断中心提供工具链检查与依赖冲突树 [#35](https://github.com/harmony-contrib/open-deveco/issues/35) | Kit Assistant 和 Partner SDK [#89](https://github.com/harmony-contrib/open-deveco/issues/89) |
 | 编辑、搜索与资源 | [编辑器](docs/module-ui.md)支持标签和分栏。[工程搜索](docs/module-project.md)支持正则、限定范围、批量替换和资源索引 [#12](https://github.com/harmony-contrib/open-deveco/issues/12)。[编辑器](docs/module-ui.md)提供文件内查找、多光标和导航历史 [#31](https://github.com/harmony-contrib/open-deveco/issues/31) | 媒体与资源表格 [#32](https://github.com/harmony-contrib/open-deveco/issues/32)、Markdown 等通用编辑工具 [#94](https://github.com/harmony-contrib/open-deveco/issues/94) |
 | ArkTS 和配置检查 | [语言服务](docs/module-lsp.md)提供引用、重命名、签名提示 [#1](https://github.com/harmony-contrib/open-deveco/issues/1)、工程检查 [#13](https://github.com/harmony-contrib/open-deveco/issues/13) 和 JSON5 校验补全 [#14](https://github.com/harmony-contrib/open-deveco/issues/14) | SDK Schema 与跨文件规则 [#72](https://github.com/harmony-contrib/open-deveco/issues/72)、API 迁移 [#73](https://github.com/harmony-contrib/open-deveco/issues/73)、结构重构与文档 [#75](https://github.com/harmony-contrib/open-deveco/issues/75)、Linter 与 SARIF [#76](https://github.com/harmony-contrib/open-deveco/issues/76)、国际化 [#90](https://github.com/harmony-contrib/open-deveco/issues/90)、导入优化与联动编辑 [#93](https://github.com/harmony-contrib/open-deveco/issues/93) |
 | 多语言开发 | [工具链](docs/module-toolchain.md)编排[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C++](docs/module-cpp.md) 子工程的构建与诊断 [#2](https://github.com/harmony-contrib/open-deveco/issues/2) | NAPI 绑定生成、跨语言跳转与多 ABI [#74](https://github.com/harmony-contrib/open-deveco/issues/74)、C++ 编辑辅助 [#91](https://github.com/harmony-contrib/open-deveco/issues/91) |

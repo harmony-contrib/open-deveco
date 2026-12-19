@@ -14,6 +14,10 @@
 
 [分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
 
+## 环境与依赖诊断
+
+[诊断模型](../crates/core/src/health.rs)区分环境检查的分组、结果和修复入口。`ProjectService::diagnose_environment` 接收工具链、仓库、代理和取消标志，返回 `EnvironmentReport`。`export_diagnostics` 将报告和经过筛选的日志写入 ZIP。`analyze_ohpm` 返回各模块的锁定依赖和版本冲突，`pin_ohpm_version` 根据当前冲突设置根清单版本覆盖。
+
 ## 工作区代码检查
 
 `LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。

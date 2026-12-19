@@ -2,6 +2,7 @@
 
 mod catalog;
 mod db;
+mod diagnostics;
 mod git;
 mod manifest;
 mod ohpm;
@@ -335,6 +336,40 @@ impl ProjectService for ProjectManager {
         })
     }
 
+    fn diagnose_environment(
+        &self,
+        settings: &ToolchainSettings,
+        registry: Option<&str>,
+        proxy: Option<&str>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::EnvironmentReport> {
+        diagnostics::check(
+            settings,
+            &self.db.load_preferences()?,
+            registry,
+            proxy,
+            cancel,
+        )
+    }
+    fn export_diagnostics(
+        &self,
+        report: &open_deveco_core::EnvironmentReport,
+        logs: &[String],
+        archive: &Path,
+    ) -> CoreResult<()> {
+        diagnostics::export(report, logs, archive)
+    }
+    fn analyze_ohpm(&self, root: &Path) -> CoreResult<open_deveco_core::OhpmAnalysis> {
+        ohpm::analysis::analyze(root)
+    }
+    fn pin_ohpm_version(
+        &self,
+        root: &Path,
+        conflict: &open_deveco_core::OhpmVersionConflict,
+        version: &str,
+    ) -> CoreResult<()> {
+        ohpm::analysis::pin(root, conflict, version)
+    }
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings> {
         Ok(toolchain::detect_toolchain_settings())
     }

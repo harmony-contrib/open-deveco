@@ -17,6 +17,8 @@ mod faultlog;
 #[cfg(feature = "ide")]
 pub use faultlog::{CrashStackFrame, FaultLogOptions, SymbolicatedFaultLog};
 #[cfg(feature = "ide")]
+mod health;
+#[cfg(feature = "ide")]
 pub mod model;
 #[cfg(feature = "ide")]
 pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, StructureModule};
@@ -24,6 +26,8 @@ pub use model::{IdePreferences, ProjectStructureSnapshot, PullStrategy, Structur
 pub use model::{ManifestCatalog, ManifestKind, NewWidgetConfig, WidgetTemplate};
 #[cfg(feature = "ide")]
 pub mod profile;
+#[cfg(feature = "ide")]
+pub use health::*;
 #[cfg(feature = "ide")]
 pub use profile::{
     FlameNode, FrameMetric, HeapClass, HeapDominator, HeapSnapshotReport, LaunchStage,

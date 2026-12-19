@@ -239,6 +239,34 @@ pub trait ProjectService: Send + Sync {
     fn load_log_level(&self) -> CoreResult<Option<String>>;
     fn save_log_level(&self, level: LogRecordLevel) -> CoreResult<()>;
     fn detect_toolchain_settings(&self) -> CoreResult<ToolchainSettings>;
+    fn diagnose_environment(
+        &self,
+        _settings: &ToolchainSettings,
+        _registry: Option<&str>,
+        _proxy: Option<&str>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::EnvironmentReport> {
+        Err(crate::CoreError::NotImplemented("environment diagnostics"))
+    }
+    fn export_diagnostics(
+        &self,
+        _report: &crate::EnvironmentReport,
+        _logs: &[String],
+        _archive: &Path,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("diagnostic archive"))
+    }
+    fn analyze_ohpm(&self, _root: &Path) -> CoreResult<crate::OhpmAnalysis> {
+        Err(crate::CoreError::NotImplemented("OHPM dependency analysis"))
+    }
+    fn pin_ohpm_version(
+        &self,
+        _root: &Path,
+        _conflict: &crate::OhpmVersionConflict,
+        _version: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("OHPM version override"))
+    }
     fn watch_workspace(&self, workspace_root: &Path) -> CoreResult<()>;
     fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
         match folders {
