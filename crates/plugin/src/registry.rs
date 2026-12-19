@@ -76,6 +76,7 @@ pub(super) struct Loaded {
 
 #[derive(Clone)]
 pub(super) struct Entry {
+    pub diagnostics: Arc<std::sync::Mutex<crate::api::PluginDiagnostic>>,
     pub package: Result<Arc<Loaded>, String>,
     pub compiled: Arc<OnceLock<Result<Compiled, String>>>,
 }
@@ -83,6 +84,7 @@ pub(super) struct Entry {
 impl Entry {
     pub fn new(package: Result<&Package, String>) -> Self {
         Self {
+            diagnostics: Default::default(),
             package: package.map(|p| {
                 Arc::new(Loaded {
                     grammars: p.grammars.clone(),
@@ -92,6 +94,24 @@ impl Entry {
             }),
             compiled: Arc::default(),
         }
+    }
+    pub fn loaded(&self, started: std::time::Instant) {
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        d.load_micros = d
+            .load_micros
+            .saturating_add(started.elapsed().as_micros() as u64);
+    }
+    pub fn runtime_failure(&self, failure: crate::runtime::RuntimeFailure) {
+        use crate::runtime::RuntimeFailure;
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        match failure {
+            RuntimeFailure::Timeout => d.timeouts = d.timeouts.saturating_add(1),
+            RuntimeFailure::Trap => d.traps = d.traps.saturating_add(1),
+        }
+    }
+    pub fn failure(&self, error: &str) {
+        let mut d = self.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
+        d.recent_error = Some(error.chars().take(1024).collect());
     }
     pub fn cancel(&self) {
         if let Some(Ok(compiled)) = self.compiled.get() {
@@ -115,6 +135,7 @@ impl Registry {
         let index = Index::read(dir)?;
         let mut entries = BTreeMap::new();
         for (id, record) in &index.records {
+            let started = std::time::Instant::now();
             let result = if record.valid_digest() {
                 Package::read(&dir.join("packages").join(&record.digest)).and_then(|package| {
                     if package.digest != record.digest || package.manifest.id != *id {
@@ -128,10 +149,9 @@ impl Registry {
             } else {
                 Err("Invalid package digest".into())
             };
-            entries.insert(
-                id.clone(),
-                Entry::new(result.as_ref().map_err(Clone::clone)),
-            );
+            let entry = Entry::new(result.as_ref().map_err(Clone::clone));
+            entry.loaded(started);
+            entries.insert(id.clone(), entry);
         }
         let mut registry = Self {
             index,
@@ -365,4 +385,22 @@ pub(super) fn remove_copy(dir: &Path, record: &Record) {
             log::warn!("Could not retire plugin {}: {e}", record.digest);
         }
     }
+}
+
+#[test]
+fn diagnostics_are_per_package_and_track_runtime_failures() {
+    let entry = Entry::new(Err("unavailable".into()));
+    let live = entry.clone();
+    entry.runtime_failure(crate::runtime::RuntimeFailure::Timeout);
+    live.runtime_failure(crate::runtime::RuntimeFailure::Trap);
+    live.failure("Plugin timed out"); // A guest-supplied message cannot increment host counters.
+    live.failure("Invalid plugin response");
+    let data = entry.diagnostics.lock().unwrap();
+    assert_eq!((data.timeouts, data.traps), (1, 1));
+    assert_eq!(
+        data.recent_error.as_deref(),
+        Some("Invalid plugin response")
+    );
+    let replacement = Entry::new(Err("unavailable".into()));
+    assert_eq!(replacement.diagnostics.lock().unwrap().traps, 0);
 }

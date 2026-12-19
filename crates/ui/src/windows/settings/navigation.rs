@@ -7,15 +7,17 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 14] = [
-    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant, Git, Build,
-    Toolchains, Languages, Terminal,
+const PAGES: [SettingsPage; 16] = [
+    Appearance, System, Updates, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant,
+    Git, Build, Toolchains, Languages, Terminal,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
     match page {
         Appearance => "settings.appearance",
         Network => "prefs.proxy",
+        System => "maintenance.system",
+        Updates => "maintenance.updates",
         Logging => "settings.logging",
         Sdk => "settings.sdk_manager",
         Keymap => "workbench.keymap",
@@ -33,11 +35,26 @@ fn label(page: SettingsPage) -> &'static str {
 
 fn parent(page: SettingsPage) -> Option<SettingsPage> {
     match page {
-        Network | Logging => Some(Appearance),
+        System | Network | Logging => Some(Appearance),
+        Updates => Some(System),
         Font => Some(Editor),
         Toolchains => Some(Build),
         _ => None,
     }
+}
+
+fn parents(page: SettingsPage) -> impl Iterator<Item = SettingsPage> {
+    std::iter::successors(parent(page), |p| parent(*p))
+}
+
+fn expand_selection(expanded: Signal<Vec<SettingsPage>>) {
+    expanded.update(|v| {
+        for p in parents(store::settings_page()) {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    });
 }
 
 fn matches_page(page: SettingsPage, q: &str) -> bool {
@@ -47,7 +64,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
     let tags = match page {
         Appearance => "appearance theme language color",
         Network => "network http proxy https",
-        Logging => "log error warning info",
+        System => "memory usage warning threshold",
+        Updates => "updates channel stable preview beta release",
+        Logging => "log error warning info diagnostics",
         Sdk => "sdk manager api download mirror install",
         Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵",
         Editor => "editor tab spaces indent wrap format on save inlay hints",
@@ -78,6 +97,7 @@ fn item(
     let mut line = view()
         .w_full()
         .h(px(29.))
+        .pl(px(17. * parents(page).count() as f32))
         .items_center()
         .flex_row()
         .bg(move || item_background(selected(), false))
@@ -112,7 +132,7 @@ fn item(
                 )),
         );
     } else {
-        line = line.child(view().w(px(if parent(page).is_some() { 46. } else { 29. })));
+        line = line.child(view().w(px(29.)));
     }
     line.child(
         button()
@@ -144,11 +164,7 @@ fn item(
 }
 
 pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
-    let expanded = signal(
-        parent(store::settings_page())
-            .into_iter()
-            .collect::<Vec<_>>(),
-    );
+    let expanded = signal(parents(store::settings_page()).collect::<Vec<_>>());
     let term = move || query.get().trim().to_lowercase();
     let mut tree = view().w_full().flex_col();
     for page in PAGES {
@@ -156,12 +172,12 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
             move || {
                 let q = term();
                 if q.is_empty() {
-                    parent(page).is_none_or(|p| expanded.with(|v| v.contains(&p)))
+                    expanded.with(|v| parents(page).all(|p| v.contains(&p)))
                 } else {
                     matches_page(page, &q)
-                        || PAGES
-                            .iter()
-                            .any(|p| parent(*p) == Some(page) && matches_page(*p, &q))
+                        || PAGES.iter().any(|p| {
+                            parents(*p).any(|ancestor| ancestor == page) && matches_page(*p, &q)
+                        })
                 }
             },
             move || item(page, expanded, query),
@@ -201,13 +217,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 query.set(v.to_owned());
                                 let q = term();
                                 if q.is_empty() {
-                                    if let Some(p) = parent(store::settings_page()) {
-                                        expanded.update(|v| {
-                                            if !v.contains(&p) {
-                                                v.push(p)
-                                            }
-                                        });
-                                    }
+                                    expand_selection(expanded);
                                 } else if let Some(p) =
                                     PAGES.into_iter().find(|p| matches_page(*p, &q))
                                 {
@@ -224,13 +234,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                 || false,
                                 move || {
                                     query.set(String::new());
-                                    if let Some(p) = parent(store::settings_page()) {
-                                        expanded.update(|v| {
-                                            if !v.contains(&p) {
-                                                v.push(p)
-                                            }
-                                        });
-                                    }
+                                    expand_selection(expanded);
                                 },
                             )
                         },
@@ -253,12 +257,13 @@ pub(super) fn heading() -> impl IntoElement {
         .child(
             text(|| {
                 let page = store::settings_page();
-                let title = nsh_core::t!(label(page));
-                if let Some(group) = parent(page) {
-                    format!("{}  ›  {title}", nsh_core::t!(label(group)))
-                } else {
-                    title
-                }
+                let mut path = parents(page).collect::<Vec<_>>();
+                path.reverse();
+                path.push(page);
+                path.into_iter()
+                    .map(|p| nsh_core::t!(label(p)))
+                    .collect::<Vec<_>>()
+                    .join("  ›  ")
             })
             .text_size(px(14.))
             .font_weight(FontWeight::SEMIBOLD),

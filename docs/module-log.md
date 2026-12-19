@@ -34,3 +34,11 @@
    - 各业务 Crate 只需依赖 `log.workspace = true` 并调用 `log::info!` / `log::warn!` / `log::error!`；
    - 宿主启动时调用 `init_global_logger` 统一接管（自动屏蔽第三方库 `Debug`/`Trace` 噪声）。
 4. **测试命令**：`cargo test -p open-deveco-log -- --test-threads=1`
+
+## 3. 本地诊断
+
+通过「设置 → 外观与行为 → 日志」查看最近 30 条错误，或从「帮助」打开日志目录和导出诊断包。`diagnostics::recent_errors` 先读当天活跃日志，再按轮转顺序向前查找，替换用户主目录并筛除疑似含凭据的行。
+
+`diagnostics::diagnostic_bundle` 在日志目录中创建 ZIP。查找范围仅限最近七个符合日期与轮转命名的常规日志文件，每个读取末尾至多 1 MiB。压缩包包含 IDE 版本、操作系统、架构、已启用插件的 ID 和版本，以及日志时间、级别和模块。自由文本可能含编译器输出或代码，因此不写入压缩包。工程文件、崩溃报告、其他文件和符号链接不参与收集。
+
+`diagnostics::record_panic` 将故障位置、脱敏的首行消息和不含路径的栈信息保存为本地报告。分享前应自行检查内容。导出完成后 IDE 在文件管理器中定位诊断包。

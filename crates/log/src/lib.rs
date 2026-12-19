@@ -7,6 +7,7 @@
 //! - 提供与标准 `log` crate 对接的全局 Logger 适配器，便于后续接入各独立业务模块。
 
 mod config;
+pub mod diagnostics;
 mod file_logger;
 mod global;
 mod level;

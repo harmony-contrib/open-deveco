@@ -4,6 +4,10 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 /// Blocking operations must be scheduled off the UI thread. Catalog access is I/O-free.
 pub trait PluginService: Send + Sync {
+    /// Runtime data for the currently installed package generations.
+    fn diagnostics(&self) -> Vec<PluginDiagnostic> {
+        Vec::new()
+    }
     fn catalog(&self) -> Arc<Catalog> {
         Arc::default()
     }
@@ -68,3 +72,12 @@ fn unavailable<T>() -> Result<T, String> {
 /// For headless consumers with no configured plugin host.
 pub struct NoPlugins;
 impl PluginService for NoPlugins {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginDiagnostic {
+    pub id: String,
+    pub load_micros: u64,
+    pub timeouts: u64,
+    pub traps: u64,
+    pub recent_error: Option<String>,
+}

@@ -406,6 +406,10 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
                         .disabled(busy),
                 ),
         )
+        .child(secondary_button(
+            tr("maintenance.plugins"),
+            super::show_diagnosis,
+        ))
         .child(operation_status())
         .child(releases(query))
         .child(

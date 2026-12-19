@@ -278,6 +278,7 @@ impl PluginHost {
         import: Import,
         replace: Option<&str>,
     ) -> Result<String, String> {
+        let started = std::time::Instant::now();
         let Import {
             source,
             package,
@@ -348,6 +349,7 @@ impl PluginHost {
         let packages = self.dir.join("packages");
         // Check the proposed registrations before publishing a copy.
         let mut entry = Entry::new(Ok(&package));
+        entry.loaded(started);
         if let Some(compiled) = compiled {
             entry.compiled = Arc::new(OnceLock::from(Ok(compiled)));
         }
@@ -366,13 +368,17 @@ impl PluginHost {
         snapshot.entries[id]
             .compiled
             .get_or_init(|| {
+                let started = std::time::Instant::now();
                 let digest = &snapshot.index.records[id].digest;
                 let package = Package::read(&self.dir.join("packages").join(digest))?;
                 if &package.digest != digest {
                     return Err("Package fingerprint mismatch".into());
                 }
-                self.runtime()?
-                    .compile(package.component().ok_or("Missing plugin component")?)
+                let result = self
+                    .runtime()?
+                    .compile(package.component().ok_or("Missing plugin component")?);
+                snapshot.entries[id].loaded(started);
+                result
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -572,6 +578,32 @@ impl PluginHost {
 }
 
 impl PluginService for PluginHost {
+    fn diagnostics(&self) -> Vec<api::PluginDiagnostic> {
+        let snapshot = self.snapshot();
+        snapshot
+            .catalog
+            .plugins
+            .iter()
+            .map(|p| {
+                let mut data = snapshot
+                    .entries
+                    .get(&p.id)
+                    .map(|entry| {
+                        entry
+                            .diagnostics
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                    })
+                    .unwrap_or_default();
+                data.id = p.id.clone();
+                if p.error.is_some() {
+                    data.recent_error.clone_from(&p.error);
+                }
+                data
+            })
+            .collect()
+    }
     fn workspace_matches(&self, root: &Path, generation: u64) -> bool {
         PluginHost::workspace_matches(self, root, generation)
     }

@@ -34,6 +34,7 @@ pub struct WelcomeSettings {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub maintenance: crate::MaintenanceSettings,
     pub editor_font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
@@ -53,6 +54,7 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            maintenance: Default::default(),
             editor_font: String::new(),
             font_size: 14,
             line_height_percent: 150,

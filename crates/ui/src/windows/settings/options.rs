@@ -7,7 +7,19 @@ pub(super) fn labels(page: SettingsPage) -> &'static [&'static str] {
     use SettingsPage::*;
     match page {
         Appearance => &["welcome.language_title", "plugins.colors"],
-        Logging => &["welcome.log_level_title"],
+        Logging => &[
+            "welcome.log_level_title",
+            "maintenance.recent",
+            "maintenance.export",
+            "maintenance.logs",
+        ],
+        System => &["maintenance.memory", "maintenance.threshold"],
+        Updates => &[
+            "maintenance.check",
+            "maintenance.automatic",
+            "maintenance.stable",
+            "maintenance.preview",
+        ],
         Editor => &[
             "prefs.tab",
             "prefs.spaces",

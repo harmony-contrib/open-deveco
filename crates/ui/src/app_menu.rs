@@ -51,6 +51,7 @@ fn application() -> Item {
         "Open-DevEco",
         [
             Item::role(Role::About),
+            action("maintenance.check", crate::maintenance::manual_check),
             Item::separator(),
             action("menu.settings", store::open_preferences),
             Item::separator(),
@@ -540,7 +541,21 @@ pub(crate) fn install() {
                     "menu.help",
                     [
                         action("welcome.learn", crate::welcome::show_learn),
-                        action("health.title", crate::welcome::show_diagnostics),
+                        action("maintenance.check", crate::maintenance::manual_check),
+                        action("maintenance.logs", crate::maintenance::logs),
+                        action("maintenance.export", crate::maintenance::export),
+                        action("maintenance.issue", crate::maintenance::report),
+                        menu(
+                            "maintenance.tools",
+                            [
+                                action("health.title", crate::welcome::show_diagnostics),
+                                action("maintenance.plugins", plugins::show_diagnosis),
+                            ],
+                        ),
+                        action(
+                            "maintenance.memory_settings",
+                            crate::maintenance::open_system,
+                        ),
                     ],
                 )
                 .disabled(blocked),

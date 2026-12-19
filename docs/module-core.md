@@ -204,3 +204,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 欢迎页数据
 
 `ProjectService` 通过 `load_welcome` 和 `save_welcome` 读写 `WelcomeSettings` 中的打开方式、外观、置顶和分组状态，通过 `project_directory_exists` 检查最近项目目录。`samples` 返回 `SampleProject` 元数据，`sample_readme` 按需读取说明，`clone_sample` 接收取消标记并返回可打开的工程根路径。
+
+## 桌面维护接口
+
+`AppMaintenanceService` 供桌面宿主提供更新检查、最近错误、诊断包导出、上次崩溃报告和进程内存采样。`AppUpdateInfo` 传递版本、说明与发布页地址，`DiagnosticBundle` 返回文件路径、条目数和字节数。`IdePreferences.maintenance` 持久化更新通道、自动检查、忽略版本、内存显示与提醒阈值。`PluginService::diagnostics` 按当前安装实例返回 `PluginDiagnostic`，缺省实现返回空列表。

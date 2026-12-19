@@ -35,4 +35,4 @@ pub use protocol::{
     GrammarQueries, HOST_API_VERSION, Language, Menu, PluginInfo, Release, Request, Response,
     SCHEMA_VERSION, Setting, Theme,
 };
-pub use service::{NoPlugins, PluginService};
+pub use service::{NoPlugins, PluginDiagnostic, PluginService};

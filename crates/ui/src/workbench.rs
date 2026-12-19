@@ -154,6 +154,15 @@ actions! {
         "settings.sdk_manager", "", "", always, store::open_sdk_settings;
         "settings.logging", "", "", always, || store::select_settings_page(SettingsPage::Logging);
     }
+    "menu.help" {
+        "maintenance.check", "", "", always, crate::maintenance::manual_check;
+        "maintenance.updates", "", "", always, || store::select_settings_page(SettingsPage::Updates);
+        "maintenance.logs", "", "", always, crate::maintenance::logs;
+        "maintenance.export", "", "", always, crate::maintenance::export;
+        "maintenance.issue", "", "", always, crate::maintenance::report;
+        "maintenance.plugins", "", "", always, crate::plugins::show_diagnosis;
+        "maintenance.memory_settings", "", "", always, crate::maintenance::open_system;
+    }
     "welcome.language_title" {
         "workbench.zh_cn", "", "", always, || store::set_ui_language(LanguageOption::ZhCn);
         "workbench.zh_tw", "", "", always, || store::set_ui_language(LanguageOption::ZhTw);

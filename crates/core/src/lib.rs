@@ -6,9 +6,13 @@
 pub mod ai;
 #[cfg(feature = "ide")]
 mod analysis;
+#[cfg(feature = "ide")]
+mod maintenance;
 pub mod plugin;
 #[cfg(feature = "ide")]
 pub use analysis::*;
+#[cfg(feature = "ide")]
+pub use maintenance::*;
 
 #[cfg(feature = "ide")]
 pub mod error;
