@@ -238,6 +238,7 @@ fn blocked() -> bool {
 }
 fn header() -> View {
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     let serial = computed(|| state().with(|s| s.focus));
     effect(move || {
         if serial.get() > 0 {

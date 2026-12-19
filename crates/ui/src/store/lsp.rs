@@ -395,8 +395,8 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
             state().update(|s| {
                 s.hover_tooltip = Some(HoverTooltip {
                     text: combined.into(),
-                    x: page_x + 12.0,
-                    y: page_y + 14.0,
+                    x: page_x,
+                    y: page_y,
                 });
                 s.status_message = StatusText::Custom(
                     format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),

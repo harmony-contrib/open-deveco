@@ -29,7 +29,7 @@ struct Overlay {
 pub(crate) fn show() {
     state().update(|s| {
         s.active_left_tab = LeftToolTab::Git;
-        s.show_left_sidebar = true;
+        s.open_left();
     });
 }
 

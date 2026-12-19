@@ -311,8 +311,12 @@ fn content() -> impl IntoElement {
                     },
                 ))
                 .child(
-                    when(move || configure.get(), settings::form)
-                        .otherwise(move || gallery::gallery(query, matches)),
+                    when(move || configure.get(), settings::form).otherwise(move || {
+                        crate::controls::viewport::horizontal(
+                            584.,
+                            gallery::gallery(query, matches),
+                        )
+                    }),
                 ),
         )
         .child(
@@ -339,6 +343,7 @@ fn content() -> impl IntoElement {
                         move || configure.get(),
                         move || {
                             primary_button(tr("wizard.finish"), submit)
+                                .test_id("wizard-finish")
                                 .min_w(px(80.))
                                 .disabled(invalid)
                                 .style_when(invalid, |s| s.opacity(0.48))
@@ -346,6 +351,7 @@ fn content() -> impl IntoElement {
                     )
                     .otherwise(move || {
                         primary_button(tr("modals.next"), move || configure.set(true))
+                            .test_id("wizard-next")
                             .min_w(px(80.))
                             .disabled(move || matches.with(Vec::is_empty))
                             .style_when(move || matches.with(Vec::is_empty), |s| s.opacity(0.48))

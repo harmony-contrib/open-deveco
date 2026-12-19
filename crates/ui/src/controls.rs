@@ -11,6 +11,7 @@ use nsh_base::{
     ButtonElement, button, context_menu, input, menu, menu_item, menu_separator, submenu, tab,
     theme,
 };
+pub(crate) mod viewport;
 use nsh_core::LineHeight;
 use nsh_core::element::{ImageSrc, Input, IntoChild, IntoProp};
 use nsh_core::prelude::*;
@@ -152,7 +153,10 @@ pub fn secondary_icon_button(
 
 /// 带前缀图标或清除按钮时，输入框由外层容器绘制边框。
 pub(crate) fn inline_input() -> Input {
+    let field = element_ref();
+    viewport::reveal_field(field);
     input()
+        .element_ref(&field)
         // Native text inputs consume editing keys before the workspace sees them.
         .on_key_press(|_: &str| crate::workbench::cancel_shift_tap())
         .min_w(px(0.0))
@@ -888,6 +892,7 @@ pub(crate) fn labeled_checkbox(
 /// Keep input offsets in the same UTF-16 units as NSH.
 pub(crate) fn selected_input(initial: String, end: u32) -> (ElementRef, Input) {
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     let first = signal(true);
     field.on_focus_in(move || {
         if first.get_untracked() {

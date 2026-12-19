@@ -142,6 +142,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
         move || state().with(|s| s.target == Some(target)),
         move || {
             let field = element_ref();
+            crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
             section.on_focus_in(move || editing.set(true));

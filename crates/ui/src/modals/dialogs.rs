@@ -211,20 +211,30 @@ pub(crate) fn dialog_footer() -> View {
 }
 
 pub(crate) fn form_row(key: &'static str, input: impl IntoElement) -> View {
+    let narrow = signal(false);
     view()
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 420.))
         .w_full()
         .min_w(px(0.))
         .flex_row()
         .items_center()
         .gap_3()
+        .style_when(move || narrow.get(), |s| s.flex_col().items_start().gap_1())
         .child(
             text(tr(key))
                 .w(px(146.))
+                .style_when(move || narrow.get(), |s| s.w_full())
                 .flex_shrink_0()
                 .text_size(px(13.5))
                 .text_color(|| theme().foreground),
         )
-        .child(view().flex_1().min_w(px(0.)).child(input))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .style_when(move || narrow.get(), |s| s.w_full().flex_none())
+                .child(input),
+        )
 }
 
 // ── 2. 克隆 Git 仓库弹窗 ─────────────────────────────────────────────────────

@@ -311,85 +311,84 @@ fn settings_window_content() -> impl IntoElement {
             tr("settings.title"),
             None,
         ))
-        .child(
-            view().flex_1().min_h(px(0.)).w_full().child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .fixed(true)
-                            .size(px(280.))
-                            .size_range(px(190.)..px(440.))
-                            .child(navigation::sidebar(query)),
-                    )
-                    .child(
-                        resizable_panel().min_size(px(380.)).child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .h_full()
-                                .flex_col()
-                                .child(navigation::heading())
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Appearance,
-                                    || page(appearance()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Keymap,
-                                    crate::workbench::settings_page,
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Plugins,
-                                    || page(crate::plugins::settings_plugins()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Assistant,
-                                    || page(crate::panels::assistant::settings()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Toolchains,
-                                    || page(toolchains()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Sdk,
-                                    || page(sdk_manager()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Logging,
-                                    || page(logging()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Editor,
-                                    move || page(options::controls(SettingsPage::Editor, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Font,
-                                    move || page(options::controls(SettingsPage::Font, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Git,
-                                    move || page(options::controls(SettingsPage::Git, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Terminal,
-                                    move || page(options::controls(SettingsPage::Terminal, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Languages,
-                                    move || page(options::controls(SettingsPage::Languages, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Network,
-                                    move || page(options::controls(SettingsPage::Network, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Build,
-                                    move || page(options::controls(SettingsPage::Build, query)),
-                                )),
-                        ),
+        .child(crate::controls::viewport::horizontal(
+            660.,
+            h_resizable()
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(
+                    resizable_panel()
+                        .fixed(true)
+                        .size(px(280.))
+                        .size_range(px(190.)..px(440.))
+                        .child(navigation::sidebar(query)),
+                )
+                .child(
+                    resizable_panel().min_size(px(380.)).child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .flex_col()
+                            .child(navigation::heading())
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Appearance,
+                                || page(appearance()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Keymap,
+                                crate::workbench::settings_page,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Plugins,
+                                || page(crate::plugins::settings_plugins()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Assistant,
+                                || page(crate::panels::assistant::settings()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Toolchains,
+                                || page(toolchains()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Sdk,
+                                || page(sdk_manager()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Logging,
+                                || page(logging()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Editor,
+                                move || page(options::controls(SettingsPage::Editor, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Font,
+                                move || page(options::controls(SettingsPage::Font, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Git,
+                                move || page(options::controls(SettingsPage::Git, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Terminal,
+                                move || page(options::controls(SettingsPage::Terminal, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Languages,
+                                move || page(options::controls(SettingsPage::Languages, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Network,
+                                move || page(options::controls(SettingsPage::Network, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Build,
+                                move || page(options::controls(SettingsPage::Build, query)),
+                            )),
                     ),
-            ),
-        )
+                ),
+        ))
         .child(settings_footer())
 }
 
@@ -1104,7 +1103,11 @@ fn settings_footer() -> impl IntoElement {
                 .disabled(|| !store::settings_changed())
                 .style_when(|| !store::settings_changed(), |s| s.opacity(0.48)),
         )
-        .child(primary_button(tr("prefs.ok"), store::save_toolchain_modal).min_w(px(72.)))
+        .child(
+            primary_button(tr("prefs.ok"), store::save_toolchain_modal)
+                .test_id("settings-ok")
+                .min_w(px(72.)),
+        )
 }
 
 fn field_row(

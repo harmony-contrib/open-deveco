@@ -247,7 +247,10 @@ fn ohpm_window_content() -> impl IntoElement {
         )
         .child(when(|| !graph::visible(), ohpm_top_toolbar))
         .child(status_notice_banner())
-        .child(when(graph::visible, graph::body).otherwise(package_columns))
+        .child(crate::controls::viewport::horizontal(
+            660.,
+            when(graph::visible, graph::body).otherwise(package_columns),
+        ))
 }
 
 fn package_columns() -> impl IntoElement {
