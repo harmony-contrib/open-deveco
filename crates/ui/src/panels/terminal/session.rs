@@ -145,7 +145,16 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
             for_focus: true,
             ..Default::default()
         };
-        on_key_with("ctrl+w", options, move |_| terminal::close_pane());
+        // Ghostty binds Ctrl+W on focus too. Give just the pane shortcut
+        // precedence regardless of the order in which the focus effects run.
+        on_key_with(
+            "ctrl+w",
+            KeyOptions {
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..options
+            },
+            move |_| terminal::close_pane(),
+        );
         let apple = apple_keys();
         on_key_with(
             if apple { "cmd+c" } else { "ctrl+shift+c" },
