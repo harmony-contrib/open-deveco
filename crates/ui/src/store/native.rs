@@ -19,14 +19,17 @@ pub(crate) struct NativeProject {
 
 impl NativeProject {
     pub(crate) fn actions(&self) -> impl Iterator<Item = (LanguageBuildAction, &'static str)> {
-        use LanguageBuildAction::{Build, Clean, Test};
+        use LanguageBuildAction::{Build, Clean, GenerateBindings, Test};
         [
             (Build, "menu.native_build"),
             (Test, "menu.native_test"),
+            (GenerateBindings, "menu.generate_bindings"),
             (Clean, "menu.native_clean"),
         ]
         .into_iter()
-        .filter(|(action, _)| *action != Test || self.language == LanguageId::Cangjie)
+        .filter(|(action, _)| {
+            *action != Test || matches!(self.language, LanguageId::Cangjie | LanguageId::Cpp)
+        })
     }
 }
 
@@ -121,6 +124,81 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
     }) else {
         return;
     };
+    if action == LanguageBuildAction::GenerateBindings
+        && state().with_untracked(|s| {
+            s.files.iter().any(|f| {
+                f.dirty
+                    && (f.full_path.starts_with(&project.root)
+                        || (project.language == LanguageId::Cangjie
+                            && f.full_path.ends_with("oh-package.json5")
+                            && f.full_path
+                                .parent()
+                                .is_some_and(|p| project.root.starts_with(p))))
+            })
+        })
+    {
+        state().update(|s| s.status_message = StatusText::Key("status.bindings_save"));
+        return;
+    }
+    launch(project, action, settings, move |job| {
+        if refresh {
+            tool.cpp_assistant()
+                .ok_or(open_deveco_core::CoreError::NotImplemented("CMake"))
+                .and_then(|cpp| cpp.refresh(job))
+        } else {
+            tool.run(action, job)
+        }
+    });
+}
+
+pub(crate) fn interface_file(index: usize) -> bool {
+    state().with(|s| {
+        s.files.get(index).is_some_and(|f| {
+            matches!(
+                f.full_path.extension().and_then(|x| x.to_str()),
+                Some("idl" | "taihe")
+            )
+        })
+    })
+}
+
+pub(crate) fn generate_interface(index: usize) {
+    if !interface_file(index) {
+        return;
+    }
+    let Some((target, file, settings, dirty)) = state().with_untracked(|s| {
+        if s.activity().is_some() {
+            return None;
+        }
+        let f = s.files.get(index)?;
+        let target = NativeProject {
+            language: f.language,
+            root: f.full_path.parent()?.to_owned(),
+            label: f.path.clone(),
+        };
+        Some((target, f.full_path.clone(), s.toolchain.clone(), f.dirty))
+    }) else {
+        return;
+    };
+    if dirty {
+        state().update(|s| s.status_message = StatusText::Key("status.bindings_save"));
+        return;
+    }
+    let lsp = app_services().lsp.clone();
+    launch(
+        &target,
+        LanguageBuildAction::GenerateBindings,
+        settings,
+        move |job| lsp.generate_interfaces(&file, job),
+    );
+}
+
+fn launch(
+    project: &NativeProject,
+    action: LanguageBuildAction,
+    settings: open_deveco_core::ToolchainSettings,
+    run: impl FnOnce(&mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> + Send + 'static,
+) {
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(512);
     let root = project.root.clone();
@@ -149,13 +227,7 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
                 let _ = tx.send(Event::Line(line));
             },
         };
-        let result = if refresh {
-            tool.cpp_assistant()
-                .ok_or(open_deveco_core::CoreError::NotImplemented("CMake"))
-                .and_then(|cpp| cpp.refresh(&mut job))
-        } else {
-            tool.run(action, &mut job)
-        };
+        let result = run(&mut job);
         let _ = tx.send(Event::Done(result));
     });
 }
@@ -192,6 +264,12 @@ pub(super) fn poll() {
             !job.cancel.load(Ordering::Acquire) && result.as_ref().is_ok_and(|r| r.success),
             false,
         );
+        if job.action == LanguageBuildAction::GenerateBindings
+            && let Ok(report) = result
+            && report.success
+        {
+            super::project::files_written(&report.artifacts);
+        }
         if job.language == LanguageId::Cpp
             && !job.cancel.load(Ordering::Acquire)
             && result.as_ref().is_ok_and(|r| r.success)
@@ -213,6 +291,11 @@ pub(super) fn poll() {
         } else {
             "status.build_failed"
         });
+        super::notices::job(
+            success,
+            job.cancel.load(Ordering::Acquire),
+            s.status_message.resolve(),
+        );
         match result {
             Ok(report) => {
                 for file in report.artifacts {

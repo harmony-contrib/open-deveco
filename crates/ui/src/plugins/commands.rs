@@ -31,8 +31,10 @@ pub(super) fn palette_actions() -> Vec<Action> {
 }
 
 pub(super) fn run_from_palette(id: &str) {
-    show(None);
-    dispatch(PALETTE, &Target::focused(), id);
+    super::app_owner().run(|| {
+        show(None);
+        dispatch(PALETTE, &Target::focused(), id);
+    });
 }
 
 /// Re-evaluate the current target rather than using whichever document was

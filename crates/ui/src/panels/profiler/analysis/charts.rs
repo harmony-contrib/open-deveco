@@ -31,7 +31,7 @@ struct Options {
     selected: Option<String>,
 }
 fn options() -> Signal<Options> {
-    global::<Options>()
+    crate::projects::local::<Options>()
 }
 pub(super) fn reset() {
     options().set(Options::default());

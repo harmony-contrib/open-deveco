@@ -39,7 +39,7 @@ fn asset(tag: &str, asset: Asset) -> Option<EmulatorImageInfo> {
         return None;
     }
     let kind = stem.strip_prefix(&format!("openharmony-qemu-{arch}-{arch}_virt-"))?;
-    if !matches!(kind, "phone" | "2in1" | "tablet" | "foldable") {
+    if !matches!(kind, "phone" | "2in1" | "tablet" | "foldable" | "wearable") {
         return None;
     }
     let hash = asset.digest.as_deref()?.strip_prefix("sha256:")?;

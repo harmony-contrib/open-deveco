@@ -20,7 +20,7 @@ fn invalid(e: impl std::fmt::Display) -> CoreError {
     CoreError::InvalidInput(e.to_string())
 }
 
-fn read(reader: impl Read, limit: u64) -> CoreResult<Vec<u8>> {
+pub(super) fn read(reader: impl Read, limit: u64) -> CoreResult<Vec<u8>> {
     let mut buf = vec![];
     reader
         .take(limit + 1)
@@ -64,7 +64,7 @@ pub(crate) fn analyze(path: &Path) -> CoreResult<PackageAnalysisReport> {
     })
 }
 
-fn signature(bytes: &[u8]) -> PackageSignature {
+pub(super) fn signature(bytes: &[u8]) -> PackageSignature {
     let verified = match ApplicationVerifier::new(bytes).verify(InputFormat::Zip) {
         Ok(v) => v,
         Err(SignError::InvalidZip("HAP has no signing block")) => {

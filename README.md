@@ -4,7 +4,7 @@
 
 一个致力于对标 **DevEco Studio** 的开源鸿蒙应用开发集成开发环境（IDE），基于 **Rust + [NSH (Native Shell)](https://nsh.dev/docs/)** 模块化架构打造，当前通过 **`nsh-platform-gpui`** 聚焦 **macOS / Windows / Linux** 桌面平台（`crates/desktop`），同时保持 `crates/ui` 平台无关，为后续接入 `nsh-platform-harmonyos` 运行到鸿蒙设备奠定跨端基础。
 
-> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **21** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 7 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
+> **当前状态**：已完成 **Phase 0 ~ Phase 6 + 深度 LSP**（全工作区共 **21** 个产品 Crate、Rust 插件与独立语法示例）。已落地欢迎页与 8 套工程模板、Git 克隆、YAML 四语言实时切换、三级文件日志、SQLite 持久化与本地历史、工作区全文检索、`notify` 文件监听、`$r()` / `$rawfile()` 资源索引、分作用域 OHPM 依赖窗口、`arkdown` 构建与纯 Rust `hapsigner` 本地签名、`hdc` / `hilog` / `portable-pty` 终端、带截屏叠加与源码定位的 `uitest dumpLayout` Inspector、ArkUI AST 预览器与 SDK 探测器、`.cpuprofile` / FaultLog 分析器、混合多语言 LSP（`oxc` + `tree-sitter-arkts` + LSP 3.17 Sidecar）以及双模式 DAP / ArkJS CDP 断点调试。各阶段与模块说明见 [docs/README.md](./docs/README.md)，远期规划见 [PLAN.md](./PLAN.md)。
 
 ---
 
@@ -29,7 +29,8 @@
   - **[独立语法高亮](docs/module-syntax.md)** 包含 17 种 Tree-sitter 模式和仓颉、CMake 两种词法高亮模式。插件可自带 Wasm 语法和查询。
   - 从构建菜单或工具栏模块下拉菜单选择清单，独立构建[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C/C++](docs/module-cpp.md) 子工程。Rust 原生构建需要支持 `build` 的 `ohpm-rs` 0.7.0 或更新版本。
 - **工程管理、VCS 与构建签名流水线（`crates/project` + `crates/build`）**
-  - 7 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
+  - [端云一体化](docs/module-project.md#端云一体化)支持本地创建、运行与调试 Node.js 云函数，以及生成云数据库模型。配置[外部 AGC 适配器](docs/module-build.md#agc-云服务适配器)后，可部署资源、查看运维报告及上传发布映射。
+  - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`）、工程模块与 Target 解析、`$r()` 资源索引、`notify` 磁盘监听、工作区全文检索、SQLite 最近项目 / 工具链设置 / 本地历史快照（Diff 对比与恢复）、安全封装系统 Git CLI 与多作用域 OHPM 依赖独立窗口。
   - 使用内置 `ohpm-core` 同步依赖，通过 [Arkdown](docs/module-build.md) 检查和构建 HAP、HSP、HAR 与 APP。本地签名使用纯 Rust 零 JRE 的 [`hapsigner`](https://github.com/harmony-contrib/hapsigner-rs)（支持 V2/V3 与 `fs-verity`）。
 - **[Hypium 测试](docs/module-test.md)（`crates/test`）**
   - 在测试窗口或编辑器中运行本地与设备测试，重跑失败用例并定位断言。支持设备端调试以及本地测试的行、分支覆盖率。
@@ -51,6 +52,8 @@
 ## Rust / WebAssembly 插件
 
 内置 ArkTS、C/C++、Rust 和仓颉语言服务可在插件页分别停用，高亮独立运行。API 1.5 支持给已有语言追加补全、诊断和代码操作，也可用只读语法树实现行内命令。API 1.6 新增节点编辑和跨文件重构、测试覆盖率及 Git 提供方。安装新版 [Demo Tools](examples/plugins/demo-tools/extension.toml) 后可通过「代码 → 插件重构」预览修改。新增权限需要重新授权。详见[能力与限制](docs/phase-7-platform.md)。
+
+可在「设置 → 工具 → MCP 服务器」向本机客户端开放工程工具。服务默认关闭，配置和授权方式见 [MCP Server](docs/module-mcp.md)。
 
 [AI 助手](docs/module-ai.md)默认关闭。可从右侧工具栏配置本机模型或 OpenAI 兼容端点，附加选中代码、解释问题和预览建议修改。
 
@@ -113,7 +116,8 @@ open-deveco/
 ├── DEPENDENCIES.md               # 技术栈选型、开源库清单与缺口占位分析
 ├── docs/                         # 协同开发文档中心（按 Phase 与 Crate 拆分）
 ├── locales/                      # 四语言 UI 翻译（zh-CN / en / zh-TW / ru）
-└── crates/                       # 按功能域隔离的 21 个独立模块
+└── crates/                       # 按功能域隔离的 23 个独立模块
+    ├── mcp/                      # 工程级 MCP 服务端、工具授权与审计
     ├── ai/                       # 可选的流式 AI 助手与 MCP 工具客户端
     ├── plugin-sdk/               # Rust 插件开发 SDK 与 WIT
     ├── plugin/                   # 包校验、注册表、权限与 Wasmtime 宿主
@@ -125,7 +129,7 @@ open-deveco/
     ├── cj/                       # 仓颉（cjc / cjpm / LSPServer）工具链与 @Interop 适配
     ├── rs/                       # 鸿蒙 Rust 原生工具链（ohpm-rs / rust-analyzer）适配
     ├── cpp/                      # C/C++ Native NDK（clang++ / cmake / clangd）工具链适配
-    ├── project/                  # HarmonyOS 工程模型、7 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
+    ├── project/                  # HarmonyOS 工程模型、8 套模板、全文检索、SQLite 本地历史、Git CLI 与 OHPM 管理
     ├── json5-edit/               # 工程与签名配置共用的 JSON5 编辑器，保留注释与未修改字段
     ├── build/                    # Arkdown / ohpm-core 与纯 Rust hapsigner 签名流水线
     ├── test/                     # Hypium 测试发现、执行、结果与覆盖率

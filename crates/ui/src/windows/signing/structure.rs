@@ -1031,3 +1031,6 @@ pub(super) fn body() -> AnyElement {
         .child(when(|| state().with(|s| s.adding), configs::modal))
         .into_element()
 }
+pub(super) fn signing_tab() {
+    select(Signing)
+}

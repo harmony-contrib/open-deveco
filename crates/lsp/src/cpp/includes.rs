@@ -34,8 +34,14 @@ pub(super) fn inventory(
 // are untrusted text, so never stat an arbitrary absolute or escaped path.
 fn project_path(root: &Path, base: &Path, value: &str) -> Option<PathBuf> {
     let path = base.join(value);
+    let Ok(relative) = path.strip_prefix(root) else {
+        // Compiler databases generally use drive paths, whereas the index
+        // uses native canonical paths. Check the alias without touching disk.
+        let relative = open_deveco_core::path::to_posix_rel_path(root, &path)?;
+        return open_deveco_core::path::from_posix_rel_path(root, &relative);
+    };
     let mut result = root.to_owned();
-    for component in path.strip_prefix(root).ok()?.components() {
+    for component in relative.components() {
         match component {
             Component::Normal(part) => result.push(part),
             Component::CurDir => {}

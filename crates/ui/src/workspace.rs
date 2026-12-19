@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::store::configurations as profiles;
-use nsh_base::{h_resizable, resizable_panel, theme, title_bar, v_resizable};
+use nsh_base::{h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
@@ -17,10 +17,7 @@ use crate::controls::{
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
 use crate::icons::Lucide;
-use crate::modals::{
-    code_actions_modal, delete_confirm_modal, local_history_modal, new_entry_modal, rename_modal,
-    rename_symbol_modal, workspace_symbol_modal,
-};
+use crate::modals::{actions_popup, local_history_modal, symbol_field, workspace_symbol_modal};
 use crate::panels::{
     debug_panel, hilog_panel, inspector_body, left_explorer_panel, logs_panel, previewer_body,
     problems_panel, profiler_panel, references_panel, terminal_panel,
@@ -46,7 +43,7 @@ pub fn workspace_shell() -> impl IntoElement {
     store::watch_inlay_hints(false);
     store::watch_inlay_hints(true);
     crate::plugins::bind_shortcuts();
-    let shift = global::<crate::workbench::DoubleShift>();
+    let shift = crate::projects::local::<crate::workbench::DoubleShift>();
     let _watch_poll = set_interval(Duration::from_millis(500), store::poll_workspace_fs_changes);
     let _stream_poll = set_interval(Duration::from_millis(120), store::poll_runtime_streams);
 
@@ -73,16 +70,9 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(menu_bar_row())
         .child(work_area())
         .child(status_bar())
-        .child(crate::editor::navigation::dialog())
-        .child(when(move || store::rename_target().is_some(), rename_modal))
-        .child(when(store::show_new_entry_modal, new_entry_modal))
+        .child(when(store::editing_symbol, symbol_field))
+        .child(when(store::showing_actions, actions_popup))
         .child(when(store::cpp::visible, crate::modals::cpp::dialog))
-        .child(when(
-            move || store::delete_target_rel().is_some(),
-            delete_confirm_modal,
-        ))
-        .child(when(store::show_rename_symbol_modal, rename_symbol_modal))
-        .child(when(store::show_code_actions_modal, code_actions_modal))
         .child(when(
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
@@ -91,7 +81,23 @@ pub fn workspace_shell() -> impl IntoElement {
             store::refactor::visible,
             crate::modals::refactor_dialog,
         ))
+        .child(when(
+            store::migration::settings_open,
+            crate::panels::migration::settings,
+        ))
+        .child(when(
+            store::source::visible,
+            crate::panels::source::editor_popup,
+        ))
+        .child(when(
+            || store::source::reference::form().with(|f| f.visible),
+            crate::panels::source::doc_popup,
+        ))
         .child(local_history_modal())
+        .child(when(crate::plugins::vcs::workflows::visible, || {
+            crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
+            dynamic(crate::plugins::vcs::workflows::dialog)
+        }))
         .child(when(crate::plugins::vcs::merge::listing, || {
             dynamic(crate::plugins::vcs::merge::conflicts)
         }))
@@ -102,24 +108,35 @@ pub fn workspace_shell() -> impl IntoElement {
 }
 
 fn hover_tooltip_popup() -> impl IntoElement {
-    view()
-        .absolute()
-        .z_index(200)
-        .left(move || Length::from(px(store::hover_tooltip().map(|t| t.x).unwrap_or(0.0))))
-        .top(move || Length::from(px(store::hover_tooltip().map(|t| t.y).unwrap_or(0.0))))
-        .max_w(px(460.0))
-        .p_2p5()
-        .rounded(move || theme().radius)
-        .bg(move || theme().popover)
-        .border_1()
-        .border_color(move || theme().border)
-        .shadow_lg()
-        .pointer_events(PointerEvents::None)
+    // NSH flips or shifts against the current safe, keyboard-free overlay area.
+    overlay()
+        .anchor_point(|| {
+            store::hover_tooltip()
+                .map(|t| Point::new(px(t.x), px(t.y)))
+                .unwrap_or_default()
+        })
+        .placement(Placement::Top)
+        .align(Align::Start)
+        .offset(px(12.))
+        .margin(px(5.))
         .child(
-            text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
-                .text_size(px(11.5))
-                .line_height(LineHeight::Normal)
-                .text_color(move || theme().popover_foreground),
+            view()
+                .test_id("editor-hover")
+                .overflow_hidden()
+                .max_w(px(460.0))
+                .p_2p5()
+                .rounded(move || theme().radius)
+                .bg(move || theme().popover)
+                .border_1()
+                .border_color(move || theme().border)
+                .shadow_lg()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
+                        .text_size(px(11.5))
+                        .line_height(LineHeight::Normal)
+                        .text_color(move || theme().popover_foreground),
+                ),
         )
 }
 
@@ -138,6 +155,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                         menu_divider().into_element(),
                     ];
                     entries.extend(crate::windows::scaffold::menu(None));
+                    entries.push(crate::windows::transfer::imports(None));
                     entries.extend([
                         menu_divider().into_element(),
                         menu_action(tr("explorer.new_file"), || {
@@ -153,6 +171,10 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 })
                 .into_element(),
                 menu_action(tr("menu.open_project"), store::open_project_dialog).into_element(),
+                crate::windows::transfer::entry(store::transfer::Mode::ExportModule, None),
+                crate::windows::transfer::entry(store::transfer::Mode::ExportScope, None),
+                crate::windows::transfer::entry(store::transfer::Mode::Pcid, None),
+                crate::windows::transfer::entry(store::transfer::Mode::Migrate, None),
                 menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),
@@ -220,6 +242,29 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.code",
             vec![
+                crate::controls::context_submenu(
+                    None,
+                    tr("inspection.linter"),
+                    [
+                        menu_action(tr("inspection.full"), store::inspection::linter::full)
+                            .into_element(),
+                        menu_action(
+                            tr("inspection.incremental"),
+                            store::inspection::linter::incremental,
+                        )
+                        .disabled(|| !store::inspection::linter::git_available())
+                        .into_element(),
+                        menu_action(
+                            tr("inspection.generate"),
+                            store::inspection::linter::generate,
+                        )
+                        .into_element(),
+                        menu_divider().into_element(),
+                        menu_action(tr("inspection.import"), store::inspection::linter::import)
+                            .into_element(),
+                    ],
+                )
+                .into_element(),
                 when(store::cpp::is_cpp, || {
                     context_submenu(
                         Some(Lucide::FileCode),
@@ -248,6 +293,26 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     store::begin_rename_symbol_at_cursor,
                 )
                 .into_element(),
+                context_submenu(
+                    None,
+                    tr("menu.refactor"),
+                    crate::panels::source::actions(false),
+                )
+                .into_element(),
+                context_submenu(
+                    None,
+                    tr("source.generate"),
+                    crate::panels::source::actions(true),
+                )
+                .into_element(),
+                context_submenu(
+                    None,
+                    tr("menu.navigate"),
+                    crate::panels::source::navigation_actions(),
+                )
+                .into_element(),
+                menu_action(tr("source.docs"), store::source::reference::open_export)
+                    .into_element(),
                 when(store::refactor::available, || {
                     menu_action(tr("refactor.open"), store::refactor::open)
                 })
@@ -274,10 +339,31 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("workbench.commands"), crate::plugins::open_palette).into_element(),
                 menu_action(tr("workbench.definition"), crate::workbench::definition)
                     .into_element(),
+                menu_action(tr("workbench.lite_companion"), store::open_lite_companion)
+                    .disabled(|| store::lite_companion().is_none())
+                    .into_element(),
                 menu_action(
                     tr("modals.workspace_symbol_title"),
                     store::open_workspace_symbol_modal,
                 )
+                .into_element(),
+                menu_action(tr("testing.create_local"), || {
+                    store::testing::generate_current(open_deveco_core::TestKind::LocalTest, false)
+                })
+                .disabled(|| !store::testing::can_generate())
+                .into_element(),
+                menu_action(tr("testing.create_instrument"), || {
+                    store::testing::generate_current(
+                        open_deveco_core::TestKind::OhosInstrumentTest,
+                        false,
+                    )
+                })
+                .disabled(|| !store::testing::can_generate())
+                .into_element(),
+                menu_action(tr("testing.create_mock"), || {
+                    store::testing::generate_current(open_deveco_core::TestKind::LocalTest, true)
+                })
+                .disabled(|| !store::testing::can_generate())
                 .into_element(),
                 crate::plugins::main_menu("menu.code"),
             ],
@@ -305,6 +391,12 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 .into_element(),
                 menu_divider().into_element(),
                 menu_action(tr("signing.wizard"), crate::windows::signing::open_wizard)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("release.title"), crate::windows::signing::open_release)
+                    .disabled(store::build_busy)
+                    .into_element(),
+                menu_action(tr("release.helper"), crate::windows::signing::open_rules)
                     .disabled(store::build_busy)
                     .into_element(),
                 menu_action(tr("signing.upload"), crate::windows::signing::open_upload)
@@ -363,6 +455,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                         menu_action(tr("panels.debug_step_into"), store::debug_step_into)
                             .disabled(|| !store::can_resume())
                             .into_element(),
+                        menu_action(tr("debugger.smart"), store::smart_step)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
                         menu_action(tr("panels.debug_step_out"), store::debug_step_out)
                             .disabled(|| !store::can_resume())
                             .into_element(),
@@ -403,6 +498,14 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("attach.menu"), crate::windows::attach::open)
                     .disabled(|| store::build_busy() || store::debug_active())
                     .into_element(),
+                menu_action(tr("debugger.dump"), crate::windows::debug_targets::core)
+                    .disabled(|| store::build_busy() || store::debug_active())
+                    .into_element(),
+                menu_action(
+                    tr("debugger.multiple"),
+                    crate::windows::debug_targets::devices,
+                )
+                .into_element(),
                 menu_action(tr("debugger.view"), crate::windows::breakpoints::open).into_element(),
                 menu_action(tr("debugger.apply"), store::apply_changes)
                     .disabled(|| !store::can_reload())
@@ -418,6 +521,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
         (
             "menu.tools",
             vec![
+                menu_action(tr("quality.title"), crate::panels::quality::open).into_element(),
                 menu_action(tr("plugins.title"), crate::plugins::open_manager).into_element(),
                 menu_action(tr("vcs.commit_tab"), crate::plugins::vcs::open).into_element(),
                 menu_action(tr("vcs.open"), || crate::plugins::vcs::graph::open(None))
@@ -434,6 +538,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     crate::windows::device::open_mirror,
                 )
                 .into_element(),
+                menu_action(tr("migration.title"), store::migration::open).into_element(),
                 menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                 menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
                 menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),
@@ -494,7 +599,7 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::
     nsh_base::button()
         .test_id(key)
         .accessibility_label(tr(key))
-        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .tooltip(nsh_base::tooltip().child(text(crate::controls::action_hint(key))))
         .on_press(on_press)
         .w(px(30.))
         .h(px(30.))
@@ -543,12 +648,14 @@ fn project_menu_entry(name: SharedString, path: SharedString) -> View {
                         .text_color(|| theme().foreground),
                 )
                 .child(
-                    text(path)
-                        .w_full()
-                        .number_of_lines(1u32)
-                        .text_overflow(EllipsizeMode::Middle)
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
+                    text(open_deveco_core::path::display_path(std::path::Path::new(
+                        path.as_str(),
+                    )))
+                    .w_full()
+                    .number_of_lines(1u32)
+                    .text_overflow(EllipsizeMode::Middle)
+                    .text_size(px(12.))
+                    .text_color(|| theme().muted_foreground),
                 ),
         )
 }
@@ -679,11 +786,7 @@ fn menu_bar_row() -> impl IntoElement {
         };
         available.get() >= menu_width
     };
-    title_bar()
-        .h(px(40.))
-        .w_full()
-        .min_w(px(0.))
-        .flex_shrink_0()
+    crate::controls::viewport::title_bar(40.)
         .bg(|| theme().sidebar)
         .border_b_1()
         .border_color(|| theme().border)
@@ -732,12 +835,27 @@ fn menu_bar_row() -> impl IntoElement {
                         .gap_1()
                         .child(project_menu(room))
                         .child(when(
-                            || store::git_branch().is_some(),
+                            move || room.get() >= 640. && store::git_branch().is_some(),
                             move || crate::plugins::vcs::branch_menu(room),
                         )),
                 )
                 .child(crate::plugins::command_menu("toolbar"))
-                .child(run_toolbar(room))
+                .child(
+                    when(
+                        move || room.get() < 640.,
+                        move || {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(device_menu(
+                                    move || px((room.get() - 224.).clamp(55., 150.)),
+                                ))
+                                .child(run_actions())
+                        },
+                    )
+                    .otherwise(move || run_toolbar(room)),
+                )
                 .child(when(move || mac, || main_menu(Lucide::EllipsisVertical)))
                 .child(when(
                     move || room.get() >= 920.,
@@ -778,13 +896,10 @@ fn breadcrumbs() -> impl IntoElement {
             capacity.set(((bounds.size.width.0 / 64.0) as usize).max(3));
         })
         .tooltip(nsh_base::tooltip().child(text(move || {
-            path.with(|parts| {
-                parts
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
+            let file = store::active_file_index()
+                .map(|idx| std::path::PathBuf::from(store::tab_path(idx).as_str()))
+                .unwrap_or_else(store::current_project_root);
+            open_deveco_core::path::display_path(&file)
         })))
         .flex_1()
         .min_w(px(0.0))
@@ -891,6 +1006,25 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         .child(device_menu(move || {
             px(((available.get() - 800.) * 0.55 + 152.).clamp(132., 436.))
         }))
+        .child(run_actions())
+        .child(
+            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
+                .disabled(|| !store::can_reload())
+                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
+        )
+        .child(variant_menu())
+        .child(toolbar_action(
+            Lucide::ShieldCheck,
+            "toolbar.lint",
+            store::trigger_lint,
+        ))
+}
+
+fn run_actions() -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_0p5()
         .child(task_action(
             Lucide::Play,
             "toolbar.run",
@@ -935,17 +1069,6 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
                 })
             }),
         )
-        .child(
-            toolbar_action(Lucide::RotateCw, "debugger.apply", store::apply_changes)
-                .disabled(|| !store::can_reload())
-                .style_when(|| !store::can_reload(), |s| s.opacity(0.38)),
-        )
-        .child(variant_menu())
-        .child(toolbar_action(
-            Lucide::ShieldCheck,
-            "toolbar.lint",
-            store::trigger_lint,
-        ))
 }
 
 pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
@@ -957,41 +1080,104 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
         vec![
             dynamic(move || {
                 let mut items = Vec::new();
-                for device in devices
-                    .get()
-                    .into_iter()
-                    .filter(|d| d.state == open_deveco_core::DeviceState::Online)
-                {
-                    let id = device.id;
-                    let selected = id.clone();
-                    let label = store::device_label(&device.name, &id);
-                    items.push(
-                        nsh_base::menu_item()
-                            .on_select(move || store::select_device(id.clone()))
-                            .h(px(28.))
-                            .px_2()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .hover(|s| s.bg(|| theme().accent))
-                            .child(view().w(px(16.)).child(when(
-                                move || store::selected_device_id().as_ref() == Some(&selected),
-                                || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
-                            )))
-                            .child(
-                                text(label)
-                                    .max_w(px(440.))
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .text_color(|| theme().foreground),
-                            )
-                            .into_element(),
-                    );
+                use open_deveco_core::DeviceState;
+                let all = devices.get();
+                for online in [true, false] {
+                    let filtered = all
+                        .iter()
+                        .filter(|d| (d.state == DeviceState::Online) == online);
+                    let mut heading = true;
+                    for device in filtered {
+                        if heading {
+                            items.push(
+                                project_menu_heading(if online {
+                                    "inline.running"
+                                } else {
+                                    "inline.unavailable"
+                                })
+                                .into_element(),
+                            );
+                            heading = false;
+                        }
+                        let id = device.id.clone();
+                        let selected = id.clone();
+                        let label = store::device_label(&device.name, &id);
+                        let badge = match device.state {
+                            DeviceState::Online => "panels.device_online",
+                            DeviceState::Offline => "panels.device_offline",
+                            DeviceState::Unauthorized => "panels.device_unauthorized",
+                        };
+                        items.push(
+                            nsh_base::menu_item()
+                                .disabled(!online)
+                                .on_select(move || store::select_device(id.clone()))
+                                .h(px(28.))
+                                .px_2()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .hover(|s| s.bg(|| theme().accent))
+                                .child(view().w(px(16.)).child(when(
+                                    move || store::run_targets().contains(&selected),
+                                    || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
+                                )))
+                                .child(
+                                    text(label)
+                                        .max_w(px(440.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .text_color(|| theme().foreground),
+                                )
+                                .child(text(tr(badge)).px_1().text_size(px(11.)).text_color(
+                                    move || {
+                                        if online {
+                                            theme().ring
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    },
+                                ))
+                                .into_element(),
+                        );
+                    }
                 }
+                items.push(
+                    menu_action(
+                        tr("debugger.multiple"),
+                        crate::windows::debug_targets::devices,
+                    )
+                    .into_element(),
+                );
+                let mut first = true;
                 for emulator in store::emulator::instances() {
                     use open_deveco_core::EmulatorStatus;
                     if emulator.status == EmulatorStatus::Running {
+                        let title = format!(
+                            "{} · {}",
+                            emulator.spec.name,
+                            nsh_core::t!("extended.title")
+                        );
+                        items.push(
+                            crate::controls::context_menu_action(
+                                Some(Lucide::SlidersHorizontal),
+                                title,
+                                None,
+                                store::emulator::busy,
+                                move || {
+                                    store::open_device_window();
+                                    store::emulator::action(
+                                        emulator.clone(),
+                                        store::emulator::Page::Controls,
+                                    );
+                                },
+                            )
+                            .into_element(),
+                        );
                         continue;
+                    }
+                    if first {
+                        items.push(project_menu_heading("inline.emulators").into_element());
+                        first = false;
                     }
                     let ready = matches!(
                         emulator.status,
@@ -1128,6 +1314,9 @@ fn variant_menu() -> impl IntoElement {
                 .tooltip(nsh_base::tooltip().child(text(profiles::summary)))
                 .child(lucide_icon(Lucide::Layers, 16., || {
                     color(theme().sidebar_foreground)
+                }))
+                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                    color(theme().muted_foreground)
                 })),
         )
         .child(project_menu_heading("run_config.product_menu"))
@@ -1150,11 +1339,23 @@ fn variant_menu() -> impl IntoElement {
                 .collect::<Vec<_>>()
         }))
         .child(menu_divider())
-        .child(menu_action(tr("run_config.debug"), || {
-            profiles::set_mode(BuildMode::Debug)
-        }))
-        .child(menu_action(tr("run_config.release"), || {
-            profiles::set_mode(BuildMode::Release)
+        .child(dynamic(|| {
+            [
+                (BuildMode::Debug, "run_config.debug"),
+                (BuildMode::Release, "run_config.release"),
+            ]
+            .into_iter()
+            .map(|(mode, key)| {
+                crate::controls::context_menu_action(
+                    (profiles::mode() == mode).then_some(Lucide::Check),
+                    tr(key),
+                    None,
+                    || false,
+                    move || profiles::set_mode(mode.clone()),
+                )
+                .into_element()
+            })
+            .collect::<Vec<_>>()
         }))
         .child(menu_action(profiles::sign_action, profiles::toggle_sign))
         .child(menu_divider())
@@ -1188,13 +1389,24 @@ fn work_area() -> impl IntoElement {
     let (left, left_focus) = tool_focus();
     let (right, right_focus) = tool_focus();
     let (dock, dock_focus) = tool_focus();
+    let height = signal(px(660.));
+    let stripe = move |content: AnyElement| {
+        scroll()
+            .w(px(40.))
+            .flex_shrink_0()
+            .h_full()
+            .child(view().w_full().min_h(move || height.get()).child(content))
+    };
     view()
         .flex_1()
         .w_full()
         .min_h(px(0.))
         .min_w(px(0.))
         .flex_row()
-        .child(left_tool_stripe(left_focus, dock_focus))
+        .on_layout(move |b: &Bounds<Points>| height.set(b.size.height))
+        .child(stripe(
+            left_tool_stripe(left_focus, dock_focus).into_element(),
+        ))
         .child(
             view().flex_1().h_full().min_w(px(0.)).child(
                 v_resizable()
@@ -1202,7 +1414,7 @@ fn work_area() -> impl IntoElement {
                     .child(
                         resizable_panel()
                             .visible(|| !store::bottom_panel_maximized())
-                            .min_size(px(165.))
+                            .min_size(move || px((height.get().0 * 0.46).min(165.)))
                             .child(main_workspace_row(left, right)),
                     )
                     .child(
@@ -1213,23 +1425,31 @@ fn work_area() -> impl IntoElement {
                             .on_resize(|v: &Points| {
                                 store::session::resized(|s| s.bottom = Some(v.0))
                             })
-                            .min_size(px(140.))
-                            .child(bottom_dock().element_ref(&dock)),
+                            .min_size(move || px((height.get().0 * 0.45).min(140.)))
+                            .child(bottom_dock().test_id("workspace-dock").element_ref(&dock)),
                     ),
             ),
         )
-        .child(right_tool_stripe(right_focus))
+        .child(stripe(right_tool_stripe(right_focus).into_element()))
 }
 
 /// Project, editor and preview share the space above the tool window.
 fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
     // 两侧固定面板的常规宽度加上编辑器最小宽度为 812pt，另留两条分隔线。
-    let constrained = signal(false);
-    // Set an initial proportion once. NSH owns subsequent user resizing.
+    let available = signal(900.0_f32);
     let project_width = signal(None::<Points>);
     let preview_width = signal(px(300.));
-    let compact =
-        move || constrained.get() && store::show_left_sidebar() && store::show_right_panel();
+    let single = move || available.get() < 500.;
+    let limit = move |regular: f32, narrow: f32| {
+        Some(px(if single() {
+            available.get()
+        } else if available.get() < 814. && store::show_left_sidebar() && store::show_right_panel()
+        {
+            narrow
+        } else {
+            regular.min(available.get() - 260.)
+        }))
+    };
     view()
         .flex_1()
         .w_full()
@@ -1248,7 +1468,10 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                         project_width.set(Some(px((width * 0.35).clamp(252., 462.))));
                         preview_width.set(px((width * 0.35).clamp(268., 462.)));
                     }
-                    constrained.set(width < 814.0);
+                    if width > 0. {
+                        available.set(width);
+                        store::compact_workspace(width < 710.);
+                    }
                 })
                 .child(
                     h_resizable()
@@ -1264,33 +1487,55 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         .or(project_width.get())
                                         .or(Some(px(252.)))
                                 })
-                                .on_resize(|v: &Points| {
-                                    store::session::resized(|s| s.left = Some(v.0))
+                                .on_resize(move |v: &Points| {
+                                    if available.get_untracked() >= 710. {
+                                        store::session::resized(|s| s.left = Some(v.0))
+                                    }
                                 })
-                                .min_size(px(210.0))
-                                .max_size(move || Some(px(if compact() { 224.0 } else { 480.0 })))
-                                .child(left_explorer_panel().element_ref(&left)),
+                                .min_size(move || px(if single() { available.get() } else { 210. }))
+                                .max_size(move || limit(480., 224.))
+                                .child(
+                                    left_explorer_panel()
+                                        .test_id("workspace-left")
+                                        .element_ref(&left),
+                                ),
                         )
                         .child(
-                            resizable_panel().min_size(px(260.0)).child(
-                                when(crate::plugins::vcs::has_detail, crate::plugins::vcs::detail)
+                            resizable_panel()
+                                .visible(move || {
+                                    !single()
+                                        || !(store::show_left_sidebar()
+                                            || store::show_right_panel())
+                                })
+                                .min_size(move || px(available.get().min(260.)))
+                                .child(
+                                    when(
+                                        crate::plugins::vcs::has_detail,
+                                        crate::plugins::vcs::detail,
+                                    )
                                     .otherwise(editor_pane),
-                            ),
+                                ),
                         )
                         .child(
                             resizable_panel()
                                 .visible(store::show_right_panel)
                                 .fixed(true)
-                                .on_resize(|v: &Points| {
-                                    store::session::resized(|s| s.right = Some(v.0))
+                                .on_resize(move |v: &Points| {
+                                    if available.get_untracked() >= 710. {
+                                        store::session::resized(|s| s.right = Some(v.0))
+                                    }
                                 })
                                 .size(move || {
                                     if store::active_right_tab() == RightPanelTab::Database {
                                         px(store::session::sizes().right.unwrap_or(510.))
                                     } else if let Some(width) = store::session::sizes().right {
                                         px(width)
-                                    } else if store::active_right_tab() == RightPanelTab::Assistant
-                                    {
+                                    } else if store::active_right_tab() == RightPanelTab::Kits {
+                                        px(464.)
+                                    } else if matches!(
+                                        store::active_right_tab(),
+                                        RightPanelTab::Assistant | RightPanelTab::AppAnalyzer
+                                    ) {
                                         px(440.)
                                     } else if matches!(
                                         store::active_right_tab(),
@@ -1301,19 +1546,21 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
                                         px(300.)
                                     }
                                 })
-                                .min_size(px(220.0))
+                                .min_size(move || px(if single() { available.get() } else { 220. }))
                                 .max_size(move || {
-                                    Some(px(
+                                    let max =
                                         if store::active_right_tab() == RightPanelTab::Database {
                                             900.
-                                        } else if compact() {
-                                            268.0
                                         } else {
-                                            560.0
-                                        },
-                                    ))
+                                            560.
+                                        };
+                                    limit(max, 268.)
                                 })
-                                .child(right_auxiliary_panel().element_ref(&right)),
+                                .child(
+                                    right_auxiliary_panel()
+                                        .test_id("workspace-right")
+                                        .element_ref(&right),
+                                ),
                         ),
                 ),
         )
@@ -1324,7 +1571,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         stripe_button(
             focused,
             tab.icon(),
-            tr(tab.i18n_key()),
+            move || tab.i18n_key(),
             move || store::show_left_sidebar() && store::active_left_tab() == tab,
             move || store::select_left_stripe_tab(tab),
         )
@@ -1344,7 +1591,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
             stripe_button(
                 focused,
                 LeftToolTab::Git.icon(),
-                tr("vcs.commit_tab"),
+                || "vcs.commit_tab",
                 || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Git,
                 crate::plugins::vcs::toggle,
             )
@@ -1352,28 +1599,37 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .child(left(LeftToolTab::Resource))
         .child(left(LeftToolTab::Structure))
         .child(left(LeftToolTab::Search))
+        .child(left(LeftToolTab::Cloud))
         .child(view().flex_1().min_h(px(0.)))
         .child(when(store::has_report, move || {
             dock_button(dock, BottomTab::Reports)
         }))
+        .child(when(store::migration::visible, move || {
+            dock_button(dock, BottomTab::ApiChange)
+        }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
+        .child(dock_button(dock, BottomTab::Inspector))
+        .child(dock_button(dock, BottomTab::Operation))
         .child(dock_button(dock, BottomTab::Profiler))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
         .child(dock_button(dock, BottomTab::ScreenMirroring))
         .child(dock_button(dock, BottomTab::HiLog))
         .child(dock_button(dock, BottomTab::Terminal))
+        .child(when(store::inspection::linter::visible, move || {
+            dock_button(dock, BottomTab::CodeLinter)
+        }))
         .child(dock_button(dock, BottomTab::Problems))
         .child(stripe_button(
             dock,
             BottomTab::Git.icon(),
             move || {
-                SharedString::from(nsh_core::t!(if store::git::selected().is_some() {
+                if store::git::selected().is_some() {
                     "vcs.git"
                 } else {
                     "vcs.open"
-                }))
+                }
             },
             crate::plugins::vcs::graph::visible,
             crate::plugins::vcs::graph::toggle,
@@ -1384,7 +1640,7 @@ fn dock_button(focused: Signal<bool>, tab: BottomTab) -> impl IntoElement {
     stripe_button(
         focused,
         tab.icon(),
-        tr(tab.i18n_key()),
+        move || tab.i18n_key(),
         move || store::show_bottom_panel() && store::active_bottom_tab() == tab,
         move || store::select_bottom_stripe_tab(tab),
     )
@@ -1403,8 +1659,16 @@ fn bottom_dock() -> View {
             logs_panel,
         ))
         .child(when(
+            || store::active_bottom_tab() == BottomTab::ApiChange,
+            crate::panels::migration::panel,
+        ))
+        .child(when(
             move || store::active_bottom_tab() == BottomTab::Problems,
             problems_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::CodeLinter,
+            crate::panels::problems::linter::panel,
         ))
         .child(when(
             crate::windows::device::mirror_visible,
@@ -1415,8 +1679,22 @@ fn bottom_dock() -> View {
             hilog_panel,
         ))
         .child(when(
+            move || {
+                store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Inspector
+            },
+            inspector_body,
+        ))
+        .child(when(
             move || store::active_bottom_tab() == BottomTab::Profiler,
             profiler_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Operation,
+            crate::panels::cloud::analyzer,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Requestor,
+            crate::panels::cloud::requestor,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Debug,
@@ -1471,10 +1749,31 @@ fn right_auxiliary_panel() -> View {
                     )
                     .otherwise(|| {
                         when(
-                            || store::active_right_tab() == RightPanelTab::Hierarchy,
+                            || {
+                                store::active_right_tab() == RightPanelTab::Hierarchy
+                                    && store::cpp::read(|s| s.graph.is_some())
+                            },
                             crate::panels::cpp::panel,
                         )
-                        .otherwise(auxiliary_tools)
+                        .otherwise(|| {
+                            when(
+                                || store::active_right_tab() == RightPanelTab::Notifications,
+                                crate::notices::timeline,
+                            )
+                            .otherwise(|| {
+                                when(
+                                    || store::active_right_tab() == RightPanelTab::Hvigor,
+                                    crate::panels::hvigor::panel,
+                                )
+                                .otherwise(|| {
+                                    when(
+                                        || store::active_right_tab() == RightPanelTab::Kits,
+                                        crate::panels::kit::panel,
+                                    )
+                                    .otherwise(auxiliary_tools)
+                                })
+                            })
+                        })
                     })
                 })
             })
@@ -1515,12 +1814,32 @@ fn auxiliary_tools() -> View {
                     store::toggle_right_panel,
                 )),
         )
-        .child(scroll().flex_1().w_full().min_h(px(0.0)).child(
-            view().w_full().p_3().flex_col().child(when(
-                move || store::active_right_tab() == RightPanelTab::Inspector,
-                inspector_body,
-            )),
-        ))
+        .child(
+            when(
+                || store::active_right_tab() == RightPanelTab::Obfuscation,
+                crate::windows::signing::rules_panel,
+            )
+            .otherwise(|| {
+                scroll().flex_1().w_full().min_h(px(0.0)).child(
+                    view()
+                        .w_full()
+                        .p_3()
+                        .flex_col()
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::AppAnalyzer,
+                            crate::panels::quality::body,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::Hierarchy,
+                            crate::panels::source::hierarchy,
+                        ))
+                        .child(when(
+                            || store::active_right_tab() == RightPanelTab::ApiReference,
+                            crate::panels::source::api,
+                        )),
+                )
+            }),
+        )
 }
 
 fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
@@ -1528,7 +1847,7 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         stripe_button(
             focused,
             tab.icon(),
-            tr(tab.i18n_key()),
+            move || tab.i18n_key(),
             move || store::show_right_panel() && store::active_right_tab() == tab,
             move || store::select_right_stripe_tab(tab),
         )
@@ -1543,14 +1862,17 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .bg(move || theme().sidebar)
         .border_l_1()
         .border_color(move || theme().sidebar_border)
+        .child(right(RightPanelTab::Notifications))
         .child(right(RightPanelTab::Assistant))
+        .child(right(RightPanelTab::Kits))
         .child(right(RightPanelTab::DeviceFiles))
         .child(right(RightPanelTab::Database))
+        .child(right(RightPanelTab::Hvigor))
         .child(right(RightPanelTab::Previewer))
-        .child(right(RightPanelTab::Inspector))
-        .child(when(store::cpp::available, move || {
-            right(RightPanelTab::Hierarchy)
-        }))
+        .child(right(RightPanelTab::AppAnalyzer))
+        .child(right(RightPanelTab::Obfuscation))
+        .child(right(RightPanelTab::Hierarchy))
+        .child(right(RightPanelTab::ApiReference))
         .child(
             view()
                 .w(px(20.0))
@@ -1561,14 +1883,14 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
         .child(stripe_button(
             focused,
             Lucide::Smartphone,
-            tr("tabs.device"),
+            || "tabs.device",
             store::show_device_window,
             store::toggle_device_window,
         ))
         .child(stripe_button(
             focused,
             Lucide::Package,
-            tr("tabs.ohpm"),
+            || "tabs.ohpm",
             store::show_ohpm_window,
             store::toggle_ohpm_window,
         ))
@@ -1576,6 +1898,15 @@ fn right_tool_stripe(focused: Signal<bool>) -> impl IntoElement {
 
 /// 文件路径固定在左下角，诊断与编辑器状态保持可见。
 fn status_bar() -> impl IntoElement {
+    view()
+        .test_id("workspace-footer")
+        .h(px(32.))
+        .w_full()
+        .flex_shrink_0()
+        .child(crate::controls::viewport::horizontal(640., status_items()))
+}
+
+fn status_items() -> impl IntoElement {
     view()
         .h(px(32.0))
         .flex_shrink_0()
@@ -1596,6 +1927,10 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2p5()
+                .child(when(
+                    || store::git_branch().is_some(),
+                    crate::plugins::vcs::status_menu,
+                ))
                 .child(breadcrumbs())
                 .child(when(store::git::annotated, || {
                     text(store::git::annotation)
@@ -1731,23 +2066,25 @@ fn status_bar() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(top_menu(
-                    move || SharedString::from(store::ui_language().short_code()),
-                    LanguageOption::ALL
-                        .into_iter()
-                        .map(|lang| {
-                            menu_action(lang.native_name(), move || {
-                                store::set_ui_language(lang);
-                            })
-                            .into_element()
-                        })
-                        .collect(),
-                ))
                 .child(
-                    text(store::active_language_label)
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                    crate::controls::popup_menu()
+                        .placement(Placement::Top)
+                        .trigger(
+                            view()
+                                .test_id("status-locale")
+                                .px_1()
+                                .h(px(22.))
+                                .justify_center()
+                                .child(
+                                    text(move || {
+                                        SharedString::from(store::ui_language().short_code())
+                                    })
+                                    .text_size(px(12.)),
+                                ),
+                        )
+                        .children(LanguageOption::ALL.into_iter().map(|lang| {
+                            menu_action(lang.native_name(), move || store::set_ui_language(lang))
+                        })),
                 )
                 .child(crate::editor::status::controls()),
         )
@@ -1822,25 +2159,6 @@ mod tests {
     }
 
     #[test]
-    fn project_add_menu_offers_both_entries_at_minimum_width() -> Result<(), String> {
-        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
-        config.viewport = Size::new(px(840.), px(560.));
-        let mut app = Headless::start(config).expect("workspace");
-        for action in ["新建文件", "新建文件夹"] {
-            app.wait_for("新建文件或文件夹")?;
-            app.press("新建文件或文件夹")?;
-            app.wait_for(action)?;
-            app.press(action)?;
-            // The outgoing menu can still intercept a press on a narrow surface.
-            app.wait_for_gone("模块…", Duration::from_secs(1))?;
-            app.wait_for("创建")?;
-            app.press("取消")?;
-            app.wait_for_gone("创建", Duration::from_secs(1))?;
-        }
-        Ok(())
-    }
-
-    #[test]
     fn previewer_stays_closed_until_requested() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
         config.environment.os = Os::MacOs;
@@ -1891,6 +2209,9 @@ mod tests {
     #[cfg(feature = "terminal")]
     fn terminal_dock_spans_the_workspace_and_restores_after_maximize() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        // Rendering the Previewer between presses must not consume the
+        // double-click interval on a busy runner.
+        config.clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
         config.environment.os = Os::MacOs;
         config.viewport = Size::new(px(1160.), px(740.));
         let mut app = Headless::start(config).expect("workspace");

@@ -371,7 +371,7 @@ fn lookup(path: PathBuf, task: Task) {
                     s.cpp.collapsed.clear();
                     s.cpp.selected = None;
                     s.active_right_tab = RightPanelTab::Hierarchy;
-                    s.show_right_panel = true;
+                    s.open_right();
                 }),
             }
         },

@@ -1,4 +1,4 @@
-use crate::{CppNdkManager, OUT, configure, source_lists, tools};
+use crate::{CppNdkManager, cmake, source_lists, tools};
 use open_deveco_core::{
     CoreError, CoreResult, FileEdit, LanguageBuildReport, LanguageBuildRequest, TextEdit,
     TextPosition, TextRange, WorkspaceEdit,
@@ -242,20 +242,7 @@ impl CppAssistant for CppNdkManager {
     }
 
     fn refresh(&self, job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
-        let root = job.root;
-        let mut cmd = configure(root, job.toolchain)?;
-        let mut report = LanguageBuildReport::default();
-        report.success = tools::stream(&mut cmd, job, |line| {
-            if let Some(d) = tools::located_message(root, line) {
-                report.diagnostics.push(d);
-            }
-        })?;
-        if report.success {
-            report.artifacts = tools::discover(&root.join(OUT), true, |name| {
-                name == "compile_commands.json"
-            });
-        }
-        Ok(report)
+        cmake::refresh(job)
     }
 }
 

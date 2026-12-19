@@ -1,0 +1,327 @@
+//! APM reports and mapped stack traces share the device FaultLog frame control.
+use super::*;
+use std::collections::BTreeSet;
+
+const REPORTS: [&str; 5] = [
+    "cloud.crash",
+    "cloud.oom",
+    "cloud.freeze",
+    "cloud.leak",
+    "cloud.metrics",
+];
+const RANGES: [&str; 3] = ["cloud.today", "cloud.week", "cloud.month"];
+const FILTERS: [&str; 5] = [
+    "cloud.versions",
+    "cloud.systems",
+    "cloud.models",
+    "cloud.phones",
+    "cloud.releases",
+];
+
+fn side() -> View {
+    let mut items = col()
+        .w_full()
+        .gap_1()
+        .p_2()
+        .child(label(tr("cloud.analyzer")))
+        .child(apps())
+        .child(caption("cloud.reports"));
+    for (i, key) in REPORTS.into_iter().enumerate() {
+        items = items.child(
+            button()
+                .h(px(26.))
+                .w_full()
+                .flex_row()
+                .items_center()
+                .px_2()
+                .rounded(px(4.))
+                .test_id(key)
+                .bg(move || item_background(get(|s| s.category == i), false))
+                .hover(move |v| v.bg(move || item_background(get(|s| s.category == i), true)))
+                .on_press(move || {
+                    edit(|s| {
+                        s.category = i;
+                        s.clear_detail()
+                    });
+                    if i == 4 && !busy() && get(|s| s.app.is_some() && s.metrics.is_empty()) {
+                        cloud::reports()
+                    }
+                })
+                .child(label(tr(key))),
+        );
+    }
+    col()
+        .h_full()
+        .w(px(250.))
+        .min_w(px(150.))
+        .bg(|| theme().sidebar)
+        .border_r_1()
+        .border_color(|| theme().border)
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.))
+                .child(items.child(account()).child(status())),
+        )
+}
+fn range() -> impl IntoElement {
+    let mut menu =
+        popup_menu().trigger(trigger(|| get(|s| tr(RANGES[s.range])())).test_id("cloud.days"));
+    for (i, key) in RANGES.into_iter().enumerate() {
+        menu = menu.child(menu_action(tr(key), move || {
+            if busy() {
+                return;
+            }
+            edit(|s| {
+                s.range = i;
+                s.faults.clear();
+                s.metrics.clear();
+                s.clear_detail()
+            });
+            cloud::reports();
+        }));
+    }
+    menu
+}
+fn filter(i: usize, key: &'static str) -> impl IntoElement {
+    dynamic(move || {
+        let mut menu = popup_menu().trigger(trigger(move || {
+            get(|s| {
+                if s.filters[i].is_empty() {
+                    tr(key)()
+                } else {
+                    s.filters[i].clone().into()
+                }
+            })
+        }));
+        menu = menu.child(menu_action(tr(key), move || {
+            edit(|s| {
+                s.filters[i].clear();
+                s.clear_detail()
+            })
+        }));
+        let values = get(|s| {
+            s.faults
+                .iter()
+                .map(|f| cloud::properties(f)[i])
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        });
+        for v in values {
+            menu = menu.child(menu_action(v.clone(), move || {
+                edit(|s| {
+                    s.filters[i].clone_from(&v);
+                    s.clear_detail()
+                })
+            }));
+        }
+        menu
+    })
+}
+fn selectors() -> View {
+    let mut strip = row().flex_wrap();
+    for (i, key) in FILTERS.into_iter().enumerate() {
+        strip = strip.child(filter(i, key));
+    }
+    strip
+}
+fn filters() -> View {
+    row()
+        .min_h(px(42.))
+        .px_2()
+        .py_1()
+        .flex_wrap()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(range())
+        .child(when(|| get(|s| s.category != 4), selectors))
+        .child(
+            icon_button(
+                Lucide::RefreshCw,
+                tr("cloud.refresh"),
+                || false,
+                cloud::reports,
+            )
+            .disabled(no_app)
+            .test_id("cloud.refresh"),
+        )
+}
+fn empty() -> View {
+    col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .child(caption("cloud.empty"))
+}
+fn faults() -> View {
+    let items = get(|s| {
+        s.faults
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| s.matches(f))
+            .map(|(i, f)| {
+                (
+                    i,
+                    f.title.clone(),
+                    f.timestamp.clone(),
+                    s.selected_fault == Some(i),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    if items.is_empty() {
+        return empty();
+    }
+    let mut list = col().w_full().p_1().gap_1();
+    for (index, title, time, selected) in items {
+        list = list.child(
+            button()
+                .test_id(&format!("cloud.report.{index}"))
+                .w_full()
+                .p_2()
+                .rounded(px(4.))
+                .flex_col()
+                .bg(move || item_background(selected, false))
+                .hover(move |s| s.bg(move || item_background(selected, true)))
+                .on_press(move || cloud::inspect(index))
+                .child(
+                    text(title)
+                        .text_size(px(13.))
+                        .w_full()
+                        .truncate()
+                        .text_color(|| theme().foreground),
+                )
+                .child(
+                    text(time)
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+    }
+    col()
+        .flex_1()
+        .child(scroll().flex_1().min_h(px(0.)).child(list))
+}
+fn detail() -> View {
+    let Some((fault, trace)) = get(|s| {
+        s.selected_fault
+            .and_then(|i| s.faults.get(i).cloned())
+            .map(|f| (f, s.trace.clone()))
+    }) else {
+        return empty();
+    };
+    let mut info = col()
+        .p_2()
+        .gap_1()
+        .w_full()
+        .child(label(fault.title))
+        .child(label(format!(
+            "{} · {} · {}",
+            fault.fingerprint, fault.timestamp, fault.app_version
+        )))
+        .child(
+            row()
+                .flex_wrap()
+                .child(caption("cloud.mapping"))
+                .child(mappings()),
+        );
+    if let Some(trace) = trace {
+        for warning in trace.warnings {
+            info = info.child(label(warning))
+        }
+        for (i, frame) in trace.frames.into_iter().enumerate() {
+            info = info.child(super::super::faultlog::frame_row(frame, i));
+        }
+    }
+    col().flex_1().child(
+        scroll()
+            .flex_1()
+            .min_h(px(0.))
+            .child(info.child(label(fault.stack))),
+    )
+}
+fn reports() -> View {
+    row()
+        .items_stretch()
+        .flex_1()
+        .min_h(px(0.))
+        .gap_0()
+        .child(
+            col()
+                .w(px(250.))
+                .min_w(px(134.))
+                .border_r_1()
+                .border_color(|| theme().border)
+                .child(
+                    view().w_full().p_2().child(
+                        text_field()
+                            .w_full()
+                            .test_id("cloud.fingerprint")
+                            .placeholder(tr_string("cloud.fingerprint"))
+                            .value(|| get(|s| s.search.clone()))
+                            .on_change(|v: &str| {
+                                edit(|s| {
+                                    s.search = v.into();
+                                    s.clear_detail()
+                                })
+                            }),
+                    ),
+                )
+                .child(dynamic(faults)),
+        )
+        .child(dynamic(detail))
+}
+fn metrics() -> View {
+    let data = get(|s| s.metrics.clone());
+    if data.is_empty() {
+        return empty();
+    }
+    let mut list = col().w_full().p_2().gap_1();
+    for m in data {
+        list = list.child(
+            row()
+                .h(px(28.))
+                .justify_between()
+                .px_2()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(label(m.name))
+                .child(label(format!("{} {}", m.value, m.unit)))
+                .child(label(m.timestamp)),
+        );
+    }
+    col()
+        .flex_1()
+        .child(scroll().flex_1().min_h(px(0.)).child(list))
+}
+pub(crate) fn analyzer() -> View {
+    col()
+        .size_full()
+        .test_id("cloud.analyzer")
+        .child(
+            super::super::tool_header()
+                .justify_between()
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(super::super::panel_title(BottomTab::Operation))
+                .child(super::super::hide_tool()),
+        )
+        .child(
+            row()
+                .gap_0()
+                .items_stretch()
+                .min_h(px(0.))
+                .flex_1()
+                .w_full()
+                .bg(|| theme().background)
+                .child(side())
+                .child(
+                    col()
+                        .flex_1()
+                        .child(filters())
+                        .child(when(|| get(|s| s.category != 4), reports))
+                        .child(when(|| get(|s| s.category == 4), || dynamic(metrics))),
+                ),
+        )
+}

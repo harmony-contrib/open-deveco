@@ -3,10 +3,12 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/ai",
+    "crates/mcp",
     "crates/ui",
     "crates/lsp",
     "crates/syntax",
     "crates/toolchain",
+    "crates/interop",
     "crates/cj",
     "crates/rs",
     "crates/cpp",
@@ -38,11 +40,14 @@ open-deveco-plugin-sdk = { path = "crates/plugin-sdk", version = "0.1.0" }
 open-deveco-plugin = { path = "crates/plugin", version = "0.1.0" }
 open-deveco-core = { path = "crates/core", version = "0.1.0", default-features = false }
 open-deveco-ai = { path = "crates/ai" }
+open-deveco-mcp = { path = "crates/mcp" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 open-deveco-log = { path = "crates/log" }
 open-deveco-ui = { path = "crates/ui", default-features = false }
 open-deveco-lsp = { path = "crates/lsp" }
 open-deveco-syntax = { path = "crates/syntax" }
 open-deveco-toolchain = { path = "crates/toolchain" }
+open-deveco-interop = { path = "crates/interop" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }
@@ -57,6 +62,7 @@ open-deveco-profiler = { path = "crates/profiler" }
 
 roxmltree = "0.21"
 log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6.0"
 json5 = "1.3"
 x509-cert = "0.2.5"
@@ -117,7 +123,8 @@ base64 = "0.22"
 # Local SDK Previewer control, frame transport and decoding.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+resvg = { version = "0.49", default-features = false, features = ["raster-images"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "process", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
@@ -130,6 +137,9 @@ semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 regex = "1"
+icu_locale = "2.4"
+icu_plurals = "2.4"
+icu_properties = "2.4"
 oxc_sourcemap = "9"
 ignore = "0.4"
 globset = "0.4"

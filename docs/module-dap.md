@@ -4,7 +4,7 @@
 - **定位**：实现 `DapService` Trait，采用双模式后端管理 ArkTS 与 Native 调试会话：
   1. 标准 DAP 客户端（Stdio/TCP），兼容 `ohosvscode/arkts-dap`、LLVM `lldb-dap` 与用户配置的本机插件适配器。
   2. 内置纯 Rust RFC 6455 WebSocket + ArkJS CDP 桥接器（直接连接 `hdc fport tcp:<port> ark:<pid>@Debugger`）。
-- **关键依赖**：`open-deveco-core`、`serde_json`、`log`。
+- **关键依赖**：`open-deveco-core`、`serde_json`、`log`、`base64`。
 
 ---
 
@@ -77,4 +77,24 @@ CDP 设置断点时反查生成脚本和列。DAP 保留适配器的源码断点
 1. Native 根据设备架构在 SDK 中查找对应的签名版 `lldb-server`，或从 NDK 的 `llvm/lib/clang/<版本>` 中选择匹配的服务端。设备服务负责推送、附加和确认监听。设备端口默认为 1234，本机转发端口动态分配。
 2. 主机端优先使用 NDK 的 `lldb-dap` 或 `lldb-vscode`。`initCommands` 设置可用的 OHOS sysroot，将显式符号目录和发现的构建目录加入 `target.exec-search-paths` 与 `target.debug-file-search-paths`。C/C++、Rust 和仓颉需要与设备产物匹配的调试信息。可在运行配置中补充工程外的符号目录。若产物只对应一个 Cargo 工程根目录，LLDB 将相对源码路径映射到该目录，使编辑器的绝对路径断点能匹配 Rust 的调试信息。
 3. `attachCommands` 通过 `gdb-remote` 连接转发端口。远端 PID 仅交给设备服务。附加到运行中的 ArkTS 应用时，调试服务请求 `aa attach` 并转发对应的 Ark 运行时端点，停止时释放该请求。
+4. Dual 共用一个会话句柄。ArkTS 和 JS 断点交给脚本引擎，原生源码断点交给 LLDB。任一引擎新暂停时切到该引擎，也可在调试面板手动切换。两个引擎保留各自的变量引用、单步状态和 Watch 结果。停止会话或启动中途失败时释放已创建的适配器、端口转发和端侧服务。
+
+## 调用栈与步入目标
+
+- 两个引擎报告同一线程暂停时，调用栈按 Native、ArkTS 顺序显示。若只有 LLDB 报告暂停，优先使用它返回的混合栈，否则按暂停线程号向 ArkTS DAP 查询上层调用帧。该适配器须支持读取外部暂停线程的栈，无法读取时只显示已确认的帧。CDP 的主上下文对应进程主线程。无法确认对应关系的 Worker 保持独立。选择带来源标记的帧时，调试器切换到相应引擎并读取该帧的作用域。
+- CDP 为主线程和各 Worker 请求异步调用栈。运行时在暂停事件中提供的异步发起方按因果顺序显示，点击可查看源码。历史异步帧没有可编辑的活动变量。
+- 暂停时使用「运行 → 调试操作 → 智能步入」或 `Shift+F7` 选择调用点。DAP 使用 `stepInTargets` 和带 `targetId` 的 `stepIn`。CDP 使用运行时提供的同行调用位置，先到达所选位置，再发起步入。目标列表取决于适配器或运行时提供的调用点信息。
+
+## Native 检查与离线转储
+
+[帧检查命令](../crates/dap/src/commands.rs) 绑定当前会话和暂停版本。Native 暂停后，可在变量上右键选择监视读取、写入或读写，通过「数据断点」页移除。LLDB 通过 `dataBreakpointInfo` 提供地址标识和可用访问方式，`setDataBreakpoints` 一次更新整个集合。支持的访问方式和断点数量受硬件与适配器限制。
+
+「内存」页按十六进制和字符显示字节，标注不可读范围。「反汇编」页按地址展示指令。两者默认使用当前帧的指令指针，可输入其他地址并前后翻页。「寄存器」页展开 LLDB 返回的寄存器作用域。部分 SDK 的 `lldb-vscode` 未提供 DAP 内存或反汇编请求，此时使用 LLDB 的对应读取命令，只接受数值地址。AArch64 可双向翻页，变长指令集向前查阅时需输入起始地址。
+
+选择「运行 → 打开核心转储」，指定本地 CoreDump 或 `.dmp` 文件，可补充符号目录。LLDB 使用 `target create --core` 打开其支持的转储格式，无需在线设备。选择线程和帧可查看保存的栈、变量和内存，具体信息由转储内容与匹配的符号决定。离线会话不可写入变量、继续或单步执行。
+
 4. Dual 共用一个会话句柄。ArkTS 和 JS 断点交给脚本引擎，原生源码断点交给 LLDB。任一引擎新暂停时切到该引擎，也可在调试面板手动切换。线程、栈帧、变量引用和单步操作属于当前引擎，两个引擎分别刷新 Watch。停止会话或启动中途失败时释放已创建的适配器、端口转发和端侧服务。
+
+## Node Inspector
+
+云函数运行器使用 `--inspect-brk=127.0.0.1:0` 启动 Node.js。`DapService::attach_node` 仅接受本机临时端口和合法目标 UUID，在该 WebSocket 上复用 CDP 的断点、调用栈、变量和继续执行操作。连接时先提交已有断点，再释放启动等待。首次暂停可能位于启动脚本中，继续执行会进入函数。请求结束或取消时关闭关联会话。

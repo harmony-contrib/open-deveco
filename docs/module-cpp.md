@@ -8,6 +8,18 @@
 
 格式化通过 `clang-format --assume-filename=<源文件路径>` 读取编辑器文本，以源文件路径选择风格。
 
+## 多架构构建与主机测试
+
+若最近的模块 `build-profile.json5` 中的 `buildOption.externalNativeOptions.path` 指向当前目标，构建按 `abiFilters` 分别配置 `build/ohos-cpp/<ABI>` 并生成各自的 `compile_commands.json`。未指定 ABI 列表时沿用默认构建目录。可通过 `arguments` 传入带引号的 `-D名称=值` 定义，通过 `cFlags`、`cppFlags` 设置编译选项。IDE 管理输出目录、工具链、ABI 和编译数据库开关。设置构建并发数后，IDE 通过 `--parallel` 传给 CMake，否则使用构建工具默认值。
+
+“运行测试”优先使用 `tests/CMakeLists.txt`，否则使用当前工程，以主机工具链在 `build/ohos-cpp/host` 构建，执行 `ctest --output-on-failure --no-tests=error`。依赖设备 API 的测试应提供主机替身。
+
+## 生成 NAPI 绑定
+
+在 `types/lib<模块>/index.d.ts` 的导出函数名处调用“显示代码动作”，选择“生成原生实现”。在 C++ 注册项处可反向生成 TypeScript 声明。单次修改保留在目标编辑器中，支持撤销。新回调初始返回 `undefined`，反向生成的通用签名应按业务参数类型调整。
+
+保存工程后，在构建菜单选择对应的 `CMakeLists.txt` 和“生成绑定”，可批量补齐两侧缺失项并写入磁盘。遇到多个候选注册表时需先明确目标。支持的声明形式见[原生互操作符号](module-interop.md)。
+
 ## 编辑与新建
 
 在工程树的原生源码目录使用“新建 → C++ 类”“C/C++ 源文件”或“C/C++ 头文件”。新建类可输入以双冒号分隔的命名空间，选择文件后缀、头文件保护及是否只创建头文件。类的头文件和实现默认分开。单个可用目标默认选中，存在多个目标时可以逐项选择。

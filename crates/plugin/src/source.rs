@@ -20,7 +20,7 @@ pub fn package_digest(dir: &Path) -> Result<String, String> {
     Ok(Package::read(dir)?.digest)
 }
 
-fn hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
+pub(super) fn hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
     if value.len() != N * 2 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("Expected {} hexadecimal digits", N * 2));
     }
@@ -57,6 +57,29 @@ pub(super) struct Pin {
 }
 
 impl Pin {
+    pub(super) fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub(super) fn read(key: [u8; 32], source: &Path, package: &Package) -> Result<Self, String> {
+        let raw = read_bounded(&check_resource(source, "extension.sig")?, 256)?;
+        let signature = std::str::from_utf8(&raw).map_err(|_| "Invalid signature encoding")?;
+        let pin = Self {
+            key,
+            signature: signature.trim().to_owned(),
+            version: package.manifest.version.clone(),
+        };
+        pin.verify(package)?;
+        Ok(pin)
+    }
+
+    pub(super) fn check_key(&self, key: &str) -> Result<(), String> {
+        if hex::<32>(key)? != self.key {
+            return Err("Marketplace key no longer matches package signature".into());
+        }
+        Ok(())
+    }
+
     pub fn verify(&self, package: &Package) -> Result<(), String> {
         if package.manifest.version != self.version {
             return Err("Installed version differs from the signed version".into());
@@ -100,6 +123,10 @@ impl Sources {
         Ok(Self(sources))
     }
 
+    pub(super) fn reserved(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
     pub fn local(&self, dir: &Path) -> Result<Import, String> {
         let source = dir.canonicalize().map_err(|e| e.to_string())?;
         let package = Package::read(&source)?;
@@ -117,7 +144,7 @@ impl Sources {
         let mut releases = Vec::new();
         for id in self.0.keys() {
             let installed = records.get(id);
-            if installed.is_some_and(|record| record.pin.is_none()) {
+            if installed.is_some_and(|record| record.pin.is_none() || record.market.is_some()) {
                 continue;
             }
             let (release, _) = self.signed(id, installed)?;
@@ -162,14 +189,7 @@ impl Source {
         if manifest.id != self.id {
             return Err("Signed package ID differs from the trusted source ID".into());
         }
-        let raw = read_bounded(&check_resource(&source, "extension.sig")?, 256)?;
-        let signature = std::str::from_utf8(&raw).map_err(|_| "Invalid signature encoding")?;
-        let pin = Pin {
-            key,
-            signature: signature.trim().to_owned(),
-            version: manifest.version.clone(),
-        };
-        pin.verify(&package)?;
+        let pin = Pin::read(key, &source, &package)?;
         if let (Some(old), Some(record)) = (&previous, installed) {
             let next = semver::Version::parse(&manifest.version).map_err(|e| e.to_string())?;
             let old = semver::Version::parse(old).map_err(|e| e.to_string())?;

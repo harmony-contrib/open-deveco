@@ -68,7 +68,7 @@ pub(crate) struct Chat {
 }
 
 pub(crate) fn chat() -> Signal<Chat> {
-    global::<Chat>()
+    crate::projects::local::<Chat>()
 }
 pub(crate) fn reset() {
     chat().update(|c| {

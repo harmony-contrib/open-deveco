@@ -104,6 +104,17 @@ fn cpp_include_directions_use_compiler_search_paths_live_buffers_and_cycle_marke
     assert_eq!(tree.children[0].path, a);
     assert_eq!(tree.children[0].line, 1);
     assert!(tree.children[0].children[0].children[0].cycle);
+    let workspace = open_deveco_core::path::canonicalize_clean(&root).unwrap();
+    fs::write(
+        root.join("compile_commands.json"),
+        json!([{
+            "directory": workspace,
+            "file": workspace.join("client.cpp"),
+            "arguments": ["clang++", "-I", workspace.join("public headers"), "client.cpp"]
+        }])
+        .to_string(),
+    )
+    .unwrap();
     let incoming = lsp
         .include_hierarchy(&root, &a, &files, &buffers, true)
         .unwrap();
