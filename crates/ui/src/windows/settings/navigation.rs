@@ -6,10 +6,11 @@ use crate::store::{self, SettingsPage};
 use nsh_base::{button, theme};
 use nsh_core::{LineHeight, prelude::*};
 
-const PAGES: [SettingsPage; 6] = [
+const PAGES: [SettingsPage; 7] = [
     SettingsPage::Appearance,
     SettingsPage::Keymap,
     SettingsPage::Plugins,
+    SettingsPage::Assistant,
     SettingsPage::Toolchains,
     SettingsPage::Sdk,
     SettingsPage::Logging,
@@ -19,6 +20,7 @@ fn label(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::Appearance => "settings.appearance",
         SettingsPage::Keymap => "workbench.keymap",
+        SettingsPage::Assistant => "ai.title",
         SettingsPage::Plugins => "plugins.title",
         SettingsPage::Toolchains => "welcome.toolchain_title",
         SettingsPage::Sdk => "settings.sdk_manager",
@@ -38,6 +40,7 @@ fn matches_page(page: SettingsPage, query: &str) -> bool {
             nsh_core::t!("welcome.language_title")
         ),
         SettingsPage::Keymap => "keymap keyboard shortcuts vscode 快捷键 快速鍵".to_owned(),
+        SettingsPage::Assistant => "ai assistant codegenie mcp openai ollama".to_owned(),
         SettingsPage::Plugins => format!(
             "plugin wasm {} {}",
             nsh_core::t!("plugins.install"),
@@ -60,6 +63,7 @@ fn item(page: SettingsPage) -> impl IntoElement {
     let icon = match page {
         SettingsPage::Appearance => Lucide::Palette,
         SettingsPage::Keymap => Lucide::Settings,
+        SettingsPage::Assistant => Lucide::Sparkles,
         SettingsPage::Plugins => Lucide::Puzzle,
         SettingsPage::Toolchains => Lucide::Wrench,
         SettingsPage::Sdk => Lucide::Package,

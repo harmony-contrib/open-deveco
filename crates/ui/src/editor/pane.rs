@@ -34,6 +34,7 @@ fn unsaved_indicator() -> impl IntoElement {
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
+    let package = computed(store::analysis::active_package);
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -201,7 +202,16 @@ pub fn editor_pane() -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || store::active_file_index().is_some(),
+            move || package.get().is_some(),
+            move || {
+                dynamic(move || match package.get() {
+                    Some(path) => super::package::inspector(path).into_element(),
+                    None => view().into_element(),
+                })
+            },
+        ))
+        .child(when(
+            move || store::active_file_index().is_some() && package.get().is_none(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -477,6 +487,8 @@ fn primary_editor_view() -> impl IntoElement {
                     )
                 })
                 .completion(true)
+                .inline_completion_delay(750.)
+                .on_inline_completion_request(store::ai::inline)
                 .completion_trigger_characters(vec![
                     ".".into(),
                     "@".into(),

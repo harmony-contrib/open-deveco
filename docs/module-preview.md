@@ -2,6 +2,8 @@
 
 [open-deveco-preview](../crates/preview/) 实现 [PreviewService](../crates/core/src/services.rs)。SDK 的编译器、预览器和运行库均来自使用者的本地安装。IDE 通过外部进程调用它们。
 
+[鸿蒙宿主](module-harmonyos.md)通过 `ArkPreviewService::in_process()` 选择应用内解析模式。此模式保留结构化预览，即使配置了桌面 SDK，也不会启动外部预览器。
+
 ## 打开预览
 
 打开 Stage 工程的 ArkTS 页面，在工作区右侧选择 Previewer。页面名旁的菜单可切换同一文件里的 `@Entry` 和多个 `@Preview` 目标。支持常量参数 `title`、`deviceType`、`width`、`height`、`dpi`、`colorMode` 和 `locale`。组件预览按结构体名加载。卡片根据模块中表单扩展的配置文件或 `WidgetCard.ets` 入口识别。

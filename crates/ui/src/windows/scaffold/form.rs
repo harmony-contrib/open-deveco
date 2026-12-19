@@ -167,7 +167,10 @@ fn path_preview() -> impl IntoElement {
         draft().with(|d| {
             let dir = std::path::Path::new(&d.directory);
             if d.kind == Kind::Module {
-                return dir.join(&d.name).display().to_string();
+                return dir
+                    .join(&d.name)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
             }
             let Some(project) = &d.project else {
                 return String::new();
@@ -183,7 +186,9 @@ fn path_preview() -> impl IntoElement {
             if !d.name.is_empty() {
                 relative.push(format!("{}.ets", d.name));
             }
-            relative.display().to_string()
+            relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         })
     })
     .text_size(px(12.))

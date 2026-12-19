@@ -7,6 +7,19 @@ use super::detect::detect_project;
 
 /// 根据模板配置在本地磁盘创建新的 HarmonyOS / OpenHarmony 工程骨架并返回解析后的 `ProjectInfo`。
 pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
+    with_entry(config, None)
+}
+pub(crate) fn with_entry(
+    config: &NewProjectConfig,
+    source: Option<&str>,
+) -> CoreResult<ProjectInfo> {
+    if source.is_some_and(|s| {
+        s.trim().is_empty()
+            || s.len() > 128 * 1024
+            || config.template != ProjectTemplateKind::EmptyAbility
+    }) {
+        return Err(CoreError::InvalidInput("Invalid custom entry".into()));
+    }
     let project_name = config.project_name.trim();
     validate_project_name(project_name, &config.project_name)?;
 
@@ -59,7 +72,13 @@ pub fn create_project(config: &NewProjectConfig) -> CoreResult<ProjectInfo> {
         ))
     })?;
 
-    scaffold_template_files(&target_dir, project_name, bundle_name, config.template)?;
+    scaffold_template_files(
+        &target_dir,
+        project_name,
+        bundle_name,
+        config.template,
+        source,
+    )?;
     detect_project(&target_dir)
 }
 
@@ -162,6 +181,7 @@ fn scaffold_template_files(
     project_name: &str,
     bundle_name: &str,
     template: ProjectTemplateKind,
+    source: Option<&str>,
 ) -> CoreResult<()> {
     let project_json = json_quoted(project_name);
     let bundle_json = json_quoted(bundle_name);
@@ -254,7 +274,7 @@ fn scaffold_template_files(
             write_template_file(
                 root,
                 "entry/src/main/ets/pages/Index.ets",
-                "@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello HarmonyOS';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n",
+                source.unwrap_or("@Entry\n@Component\nstruct Index {\n  @State message: string = 'Hello HarmonyOS';\n\n  build() {\n    Column({ space: 12 }) {\n      Text(this.message)\n        .fontSize(24)\n        .fontWeight(FontWeight.Bold)\n    }\n    .width('100%')\n    .height('100%')\n    .justifyContent(FlexAlign.Center)\n  }\n}\n"),
             )?;
         }
         ProjectTemplateKind::AtomicService => {
@@ -338,4 +358,22 @@ pub(crate) fn native_sources(name: &str) -> Vec<(String, String)> {
         ("src/main/cpp/types/libentry/index.d.ts", "export const add: (a: number, b: number) => number;\n"),
         ("src/main/cpp/types/libentry/oh-package.json5", "{\n  \"name\": \"libentry.so\",\n  \"types\": \"./index.d.ts\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Native C++ NAPI declarations\"\n}\n"),
     ].into_iter().map(|(path,text)| (path.replace("entry", name), text.replace("entry", name))).collect()
+}
+
+#[test]
+fn custom_template_keeps_the_entry_inside_the_generated_module() {
+    let parent = tempfile::tempdir().unwrap();
+    let cfg = NewProjectConfig {
+        project_name: "Atlas".into(),
+        parent_dir: parent.path().to_owned(),
+        template: ProjectTemplateKind::EmptyAbility,
+        bundle_name: "org.example.atlas".into(),
+    };
+    let entry = "@Entry\n@Component\nstruct Index { build(){ Text('Atlas') } }";
+    let info = with_entry(&cfg, Some(entry)).unwrap();
+    assert_eq!(
+        fs::read_to_string(info.root.join("entry/src/main/ets/pages/Index.ets")).unwrap(),
+        entry
+    );
+    assert!(with_entry(&cfg, Some("replacement")).is_err());
 }

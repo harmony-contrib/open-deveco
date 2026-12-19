@@ -336,6 +336,10 @@ fn settings_window_content() -> impl IntoElement {
                             || page(crate::plugins::settings_plugins()),
                         ))
                         .child(when(
+                            || store::settings_page() == SettingsPage::Assistant,
+                            || page(crate::panels::assistant::settings()),
+                        ))
+                        .child(when(
                             || store::settings_page() == SettingsPage::Toolchains,
                             || page(toolchains()),
                         ))
@@ -711,7 +715,7 @@ fn sdk_progress_banner() -> impl IntoElement {
                         .child(
                             text(move || {
                                 let Some(p) = store::sdk_progress() else {
-                                    return SharedString::from(nsh_core::t!("status.sdk_busy"));
+                                    return SharedString::from(nsh_core::t!("modals.sdk_busy"));
                                 };
                                 let stage = match p.stage {
                                     open_deveco_core::SdkDownloadStage::Queued => "queued",
