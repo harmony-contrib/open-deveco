@@ -17,7 +17,7 @@
 | [phase-6-preview-profiler-vcs.md](./phase-6-preview-profiler-vcs.md) | **Phase 6** | ArkUI 结构化预览与 SDK 探测、UI Inspector、`.cpuprofile`/FaultLog 分析、工作区全文检索、本地历史、Git、分作用域 OHPM 窗口、5 套工程模板与设置路径校验 | 已完成 |
 | [phase-7-platform.md](./phase-7-platform.md) | **Phase 7** | 本地 Rust / Wasm 插件、Core 协议、宿主与 SDK、独立设置窗口和工具扩展 | 进行中 |
 
-完整路线图见根目录 [../PLAN.md](../PLAN.md)。
+按工作流查阅 [DevEco Studio 能力矩阵](../PLAN.md#deveco-studio-能力矩阵)，或查看[分阶段开发计划](../PLAN.md)。
 
 ---
 
