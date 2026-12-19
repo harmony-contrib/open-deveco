@@ -701,6 +701,7 @@ mod tests {
         }
         fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: "SearchTest".to_owned(),
                 root: root.to_path_buf(),
                 bundle_name: None,

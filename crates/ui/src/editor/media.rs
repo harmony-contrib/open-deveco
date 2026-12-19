@@ -379,6 +379,7 @@ mod tests {
                 modules: Vec::new(),
                 products: Vec::new(),
                 build_modes: Vec::new(),
+                arkui_x: None,
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {

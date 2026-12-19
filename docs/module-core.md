@@ -232,3 +232,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 [`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
 
 `LspService` 用 UTF-16 坐标定位实现、类型、父方法与调用关系。API 检索返回 `ApiEntry`，文档导出通过 `DocExport` 指定范围、排除路径、输出目录和格式，沿用 `LanguageBuildRequest` 的取消和输出回调。
+
+## Stage 组件与 Lite 语言
+
+`ProjectService` 的 `add_worker`、`add_insight_intent` 和 `add_startup_task` 分别接收 `NewWorkerConfig`、`NewInsightIntentConfig` 和 `NewStartupTaskConfig`，返回包含主文件、已变更文件和新工程快照的 `ScaffoldResult`。扩展能力通过 `AbilityKind::Extension(ExtensionAbilityTemplateKind)` 传入 `add_ability`。
+
+`ProjectInfo.arkui_x` 记录可选的桥接目录、配置及 Android、iOS 子目录。普通工程使用 `None`。`LanguageId::Hml` 和 `LanguageId::Css` 供工程扫描、编辑器和语言服务共享。

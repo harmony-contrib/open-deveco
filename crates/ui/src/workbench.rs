@@ -70,6 +70,7 @@ actions! {
         "source.calls", "ctrl+alt+h", "shift+alt+h", document, || navigation::go(Navigate::Calls);
         "source.types", "ctrl+alt+t", "", document, || navigation::go(Navigate::Types);
         "source.show_api", "alt+a", "", document, source::reference::open;
+        "workbench.lite_companion", "", "", ||store::lite_companion().is_some(), store::open_lite_companion;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "", "", document, store::locate_active_file;

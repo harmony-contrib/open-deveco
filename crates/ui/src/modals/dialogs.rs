@@ -1190,6 +1190,7 @@ mod tests {
         }
         fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: "MockApp".to_owned(),
                 root: root.to_path_buf(),
                 bundle_name: Some("com.example.mock".to_owned()),
@@ -1265,6 +1266,7 @@ mod tests {
             let root = config.parent_dir.join(&config.project_name);
             let _ = fs::create_dir_all(&root);
             Ok(ProjectInfo {
+                arkui_x: None,
                 name: config.project_name.clone(),
                 root,
                 bundle_name: Some(config.bundle_name.clone()),

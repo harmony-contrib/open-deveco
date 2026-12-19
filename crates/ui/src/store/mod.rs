@@ -504,6 +504,7 @@ impl Default for IdeState {
         let services = app_services();
         let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let project = ProjectInfo {
+            arkui_x: None,
             name: "open-deveco".into(),
             root: workspace_root,
             bundle_name: None,

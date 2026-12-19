@@ -330,3 +330,9 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从编辑器的 **导航** 菜单进入调用层级或类型层级。DevEco 键位下，`Ctrl+Alt+H` 打开调用层级，`Ctrl+Alt+T`（macOS 使用 `Ctrl+H`）打开类型层级。VS Code 键位下，`Ctrl+H` 仍打开替换。展开箭头逐级查看关系，使用工具栏切换方向，双击节点跳转源码。可开启单击跳转。将光标置于 API 名称后按 `Alt+A`（macOS 使用 `Ctrl+Option+A`）打开离线参考，或在右侧 **API 参考** 中搜索名称或 Kit。可用的参数、版本、权限、系统能力和示例来自当前 SDK 的声明注释。
 
 从 **工具 → 生成 ArkTSDoc** 选择工程、HAR/HSP 模块或当前文件。排除路径以分号分隔。选择空输出目录并生成 Markdown 或 HTML，也可选用随 DevEco Studio 安装的 ArkTSDoc。
+
+### Stage 组件和 Lite 编辑
+
+在已有模块下选择「新建 → Worker」。填写名称后按回车或点击「完成」，向导会同时注册编译路径。扩展 Ability、InsightIntent 和 AppStartup 启动任务需要 Entry 或 Feature 模块。扩展类型可从下拉列表切换，已填写的自定义名称和目录会保留。意图需绑定同一模块中符合执行模式的 Ability，无参数时填写 `[]`。注册配置有未保存编辑时请先保存。
+
+选择「导航 → 下一个 Lite 组件关联文件」可在同一目录中按 HML、CSS、JS、TS 的顺序切换同名文件，跳过缺少的文件。使用「转到定义」可以从 HML 事件或数据绑定跳到脚本声明，也能在 HML 的类名、ID 和 CSS 选择器间双向跳转。

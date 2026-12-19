@@ -12,6 +12,7 @@ mod dispatch;
 mod inspection;
 mod interfaces;
 mod interop;
+mod lite;
 mod manager;
 mod migration;
 mod oxk;
@@ -20,6 +21,7 @@ mod registry;
 mod reports;
 mod service;
 mod source;
+mod text;
 
 pub use manager::LspManager;
 

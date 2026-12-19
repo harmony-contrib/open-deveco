@@ -187,6 +187,10 @@ patterns = { "constant.numeric" = '[0-9]+' }
 - **LSP 编码**。直接实现协议的插件也可在 `Response.data` 返回 `{"data":[0,0,2,15,0,0,3,4,12,0]}`。每五个整数为增量行、增量列、长度、类型索引和修饰符位集。换行时列从 0 起算，列与长度按 UTF-16 码元计算，索引与位集以 `Request.data.legend` 为准。修饰符目前仅校验，颜色由类型决定。[解码器](../crates/syntax/src/semantic.rs) 校验字符边界、区间顺序、数值溢出与文档边界。单次最多 32,768 个标记。
 - **大纲与搜索**。Wasm 的 `documentSymbol` 或经用户授权的语言服务器 `textDocument/documentSymbol` 可返回嵌套的 `DocumentSymbol[]` 或平铺的 `SymbolInformation[]`。结构面板依据 `children` 展开层级，跳转采用 `selectionRange`，缺失时使用 `range`。单次最多 4,096 个符号、32 层，名称最多 512 字节。[索引](../crates/lsp/src/plugin/symbols.rs) 只绑定当前文件，不采用插件返回的文件名。工作区符号搜索合并已分析的打开文档、授权的工程索引和内置结果，逐字输入查询不触发额外 Wasm 调用。打开文档使用实时缓冲区结果，覆盖同路径的磁盘记录。
 
+### Lite Wearable 和 FA 关联文件
+
+[本地提供器](../crates/lsp/src/lite.rs)补全 HML 标签、属性、事件、双花括号绑定和 CSS 媒体特征、样式属性。同目录同名的 JS、TS 文件由 Oxc 提取声明，打开文件优先使用内存中的编辑内容。HML 的 `class`、`id` 值与 CSS 选择器通过 Tree-sitter 进行双向定位。只读取常规的同名关联文件，磁盘文件上限为 2 MiB。它适用于静态名称，动态拼接的属性和跨模块导入需要手动定位。
+
 ### 工程文件索引
 
 需要处理未打开文件时，在对应语言启用 `workspace = true` 和 `index_workspace = true`，并申请 `editor.read-document`、`editor.read-workspace`、`editor.index-workspace`。打开项目、文件树变化或插件重载时，宿主以 `LspService::set_workspace_files` 提交工程扫描清单，随后在后台调用 `index_workspace`。声明 `documentSymbol` 的语言可生成全工程符号结果。插件只接收单个文档的文本和匿名 URI，未打开文件的名称与磁盘路径均留在宿主。

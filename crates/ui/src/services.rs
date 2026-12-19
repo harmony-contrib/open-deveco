@@ -100,6 +100,7 @@ impl ProjectService for FallbackStub {
     }
     fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
         Ok(ProjectInfo {
+            arkui_x: None,
             name: "open-deveco".into(),
             root: root.to_path_buf(),
             bundle_name: Some("com.opendeveco.sample".into()),

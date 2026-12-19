@@ -1,6 +1,7 @@
 //! HarmonyOS JSON5 配置文件语法校验、Schema 检查、格式化、智能补全与 Hover 模块。
 
 pub(crate) mod locate;
+use crate::text::offset_at;
 mod permissions;
 mod profiles;
 mod schema;
@@ -745,34 +746,6 @@ fn context_range(content: &str, context: &CursorContext, offset: usize) -> Optio
     let start = context.token_start?;
     let start_offset = if context.in_string { start + 1 } else { start };
     Some(locate::range_of(content, &(start_offset..offset)))
-}
-
-fn offset_at(content: &str, pos: TextPosition) -> usize {
-    let mut line = 0u32;
-    let mut line_start = 0usize;
-    for (offset, byte) in content.bytes().enumerate() {
-        if line == pos.line {
-            break;
-        }
-        if byte == b'\n' {
-            line += 1;
-            line_start = offset + 1;
-        }
-    }
-    if line != pos.line {
-        return content.len();
-    }
-    let line_end = content[line_start..]
-        .find('\n')
-        .map_or(content.len(), |end| line_start + end);
-    let mut units = 0usize;
-    for (byte, ch) in content[line_start..line_end].char_indices() {
-        if units >= pos.column as usize {
-            return line_start + byte;
-        }
-        units += ch.len_utf16();
-    }
-    line_end
 }
 
 fn extract_json5_error_pos(msg: &str) -> (u32, u32) {

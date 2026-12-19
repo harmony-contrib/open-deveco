@@ -666,6 +666,27 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ManifestCatalog> {
         manifest::catalog(file, sdk)
     }
+    fn add_worker(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewWorkerConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_worker(root, config)
+    }
+    fn add_startup_task(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewStartupTaskConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_startup_task(root, config)
+    }
+    fn add_insight_intent(
+        &self,
+        root: &Path,
+        config: &open_deveco_core::NewInsightIntentConfig,
+    ) -> CoreResult<open_deveco_core::ScaffoldResult> {
+        scaffold::add_insight_intent(root, config)
+    }
     fn add_ability(
         &self,
         root: &Path,

@@ -7,6 +7,8 @@ use crate::plugin::Catalog;
 pub enum LanguageId {
     ArkTs,
     TypeScript,
+    Hml,
+    Css,
     Json5,
     Cpp,
     Cangjie,
@@ -20,6 +22,8 @@ impl LanguageId {
     /// Shared by project scanning, editor and LSP. An extension cannot shadow a built-in.
     pub fn builtin(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "hml" => Some(Self::Hml),
+            "css" => Some(Self::Css),
             "ets" => Some(Self::ArkTs),
             "ts" | "mts" | "cts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
             "json5" | "json" | "jsonc" => Some(Self::Json5),

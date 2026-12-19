@@ -45,9 +45,19 @@ pub struct ProductInfo {
     pub compatible_sdk_version: Option<String>,
 }
 
+/// Marker paths confirmed by the workspace scanner. No platform tools are run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArkUiXInfo {
+    pub bridge: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    pub android: Option<PathBuf>,
+    pub ios: Option<PathBuf>,
+}
+
 /// 工程概要信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectInfo {
+    pub arkui_x: Option<ArkUiXInfo>,
     pub name: String,
     pub root: PathBuf,
     pub bundle_name: Option<String>,
@@ -89,6 +99,81 @@ pub enum PageKind {
 pub enum AbilityKind {
     Ui,
     Form,
+    Extension(ExtensionAbilityTemplateKind),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExtensionAbilityTemplateKind {
+    #[default]
+    EmbeddedUi,
+    Ui,
+    Backup,
+    WorkScheduler,
+    Service,
+    DataShare,
+    Driver,
+    RemoteNotification,
+}
+
+impl ExtensionAbilityTemplateKind {
+    pub const ALL: [Self; 8] = [
+        Self::EmbeddedUi,
+        Self::Ui,
+        Self::Backup,
+        Self::WorkScheduler,
+        Self::Service,
+        Self::DataShare,
+        Self::Driver,
+        Self::RemoteNotification,
+    ];
+
+    pub fn class_name(self) -> &'static str {
+        match self {
+            Self::EmbeddedUi => "EmbeddedUIExtensionAbility",
+            Self::Ui => "UIExtensionAbility",
+            Self::Backup => "BackupExtensionAbility",
+            Self::WorkScheduler => "WorkSchedulerExtensionAbility",
+            Self::Service => "ServiceExtensionAbility",
+            Self::DataShare => "DataShareExtensionAbility",
+            Self::Driver => "DriverExtensionAbility",
+            Self::RemoteNotification => "RemoteNotificationExtensionAbility",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkerConfig {
+    pub module: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewStartupTaskConfig {
+    pub module: String,
+    pub name: String,
+    pub wait_on_main_thread: bool,
+    pub exclude_from_auto_start: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InsightIntentMode {
+    #[default]
+    Foreground,
+    Background,
+    UiExtension,
+    ServiceExtension,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewInsightIntentConfig {
+    pub module: String,
+    pub name: String,
+    pub domain: String,
+    pub version: String,
+    pub ability: String,
+    pub mode: InsightIntentMode,
+    pub input_params: Vec<serde_json::Value>,
+    pub output_params: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

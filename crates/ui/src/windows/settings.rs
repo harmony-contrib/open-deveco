@@ -1349,6 +1349,7 @@ mod tests {
         .expect("headless app should start");
         let installed = Vec::new();
         let project = open_deveco_core::ProjectInfo {
+            arkui_x: None,
             name: "Demo".into(),
             root: std::path::PathBuf::from("/tmp/demo"),
             bundle_name: None,

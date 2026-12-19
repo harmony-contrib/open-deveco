@@ -45,6 +45,7 @@ fn every_bundled_parser_loads_without_a_language_server() {
         ("main.go", "package main"),
         ("main.java", "class Test {}"),
         ("index.html", "<p>Hello</p>"),
+        ("index.hml", r#"<text onclick="tap">{{title}}</text>"#),
         ("main.css", "body {color: red}"),
         ("main.sh", "echo 'hello'"),
         ("one.yaml", "name: foo"),
@@ -185,4 +186,18 @@ fn arkts_incremental_import_edit_refreshes_tokens() {
             .any(|s| &after[s.range.clone()] == "import" && s.scope.contains("keyword")),
         "{second:?}"
     );
+}
+
+#[test]
+fn hml_highlights_bindings_and_event_handlers() {
+    let text = r#"<text onclick="tap">{{title}}</text>"#;
+    let tokens = SyntaxManager::default().highlight("hml", text).unwrap();
+    for (word, scope) in [("tap", "function"), ("{{title}}", "variable")] {
+        assert!(
+            tokens
+                .iter()
+                .any(|s| &text[s.range.clone()] == word && s.scope == scope),
+            "{tokens:?}"
+        );
+    }
 }

@@ -370,6 +370,7 @@ fn module_schema() -> &'static Value {
                             }
                         }
                     },
+                    "appStartup": {"type": "string", "description": "Startup task profile.", "pattern": "^[$]profile:[0-9a-zA-Z_.]+$"},
                     "extensionAbilities": {
                         "type": "array",
                         "description": "List of ExtensionAbility entries.",
@@ -379,8 +380,9 @@ fn module_schema() -> &'static Value {
                             "required": ["name", "srcEntry", "type"],
                             "properties": {
                                 "name": {"type": "string", "description": "Extension ability name."},
+                                "uri": {"type":"string", "description":"DataShare provider URI."},
                                 "srcEntry": {"type": "string", "description": "Relative path to the extension entry source file."},
-                                "type": {"type": "string", "description": "Extension ability type, e.g. form, service, dataShare.", "enum": ["form", "workScheduler", "inputMethod", "service", "accessibility", "dataShare", "fileShare", "staticSubscriber", "wallpaper", "backup", "window", "thumbnail", "preview", "push", "driver", "ads", "autoFill"]},
+                                "type": {"type": "string", "description": "Extension ability type, e.g. form, service, dataShare.", "enum": ["form", "workScheduler", "inputMethod", "service", "accessibility", "dataShare", "fileShare", "staticSubscriber", "wallpaper", "backup", "window", "thumbnail", "preview", "push", "driver", "ads", "autoFill", "embeddedUI", "sys/commonUI", "remoteNotification"]},
                                 "description": {"type": "string", "description": "Extension description resource."},
                                 "label": {"type": "string", "description": "Extension label resource."},
                                 "icon": {"type": "string", "description": "Extension icon resource."},
@@ -550,7 +552,7 @@ fn build_profile_module_schema() -> &'static Value {
                         }
                     },
                     "strictMode": {"type": "object", "description": "Strict mode options."},
-                    "sourceOption": {"type": "object", "description": "Source set options."},
+                    "sourceOption": {"type": "object", "description": "Source set options.", "properties":{"workers":{"type":"array", "items":{"type":"string"}, "uniqueItems":true}}},
                     "resOptions": {"type": "object", "description": "Resource compilation options."}
                 }
             },
