@@ -11,13 +11,124 @@ use crate::manager::LspManager;
 use crate::oxc_engine;
 use crate::registry::{Adapter, Method, Source};
 
+use crate::source::Target;
+use open_deveco_core::{LanguageBuildReport, LanguageBuildRequest, source::*};
+
 impl LspService for LspManager {
+    fn kit_metadata(&self, items: &mut open_deveco_core::kit::KitCatalog) {
+        oxc_engine::kit::enrich(items, &self.api_catalog);
+    }
+
+    fn kit_code(
+        &self,
+        target: &open_deveco_core::kit::KitTarget,
+        snippet: &open_deveco_core::kit::KitSnippet,
+        plan: &mut open_deveco_core::kit::KitPlan,
+    ) -> CoreResult<()> {
+        oxc_engine::kit::append(target, snippet, plan)
+    }
+
+    fn preview_move(&self, from: &Path, to: &Path) -> CoreResult<SourcePlan> {
+        self.move_plan(from, to)
+    }
+    fn ark_refactor(
+        &self,
+        file: &Path,
+        text: &str,
+        range: TextRange,
+        action: ArkAction,
+        name: &str,
+    ) -> CoreResult<SourcePlan> {
+        self.extract_source(file, text, range, action, name)
+    }
+    fn goto_implementation(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::Implementation)
+    }
+    fn goto_type_definition(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::TypeDefinition)
+    }
+    fn goto_super_method(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::Super)
+    }
+    fn prepare_type_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::TypeRoot)
+    }
+    fn prepare_call_hierarchy(
+        &self,
+        path: &Path,
+        text: &str,
+        pos: TextPosition,
+    ) -> CoreResult<Vec<SymbolSite>> {
+        self.navigate(path, text, pos, Target::CallRoot)
+    }
+    fn incoming_calls(&self, site: &SymbolSite) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(site, Hierarchy::Callers)
+    }
+    fn outgoing_calls(&self, site: &SymbolSite) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(site, Hierarchy::Callees)
+    }
+    fn type_hierarchy(&self, site: &SymbolSite, supertypes: bool) -> CoreResult<Vec<SymbolSite>> {
+        self.hierarchy(
+            site,
+            if supertypes {
+                Hierarchy::Supertypes
+            } else {
+                Hierarchy::Subtypes
+            },
+        )
+    }
+    fn api_reference(&self, query: &str) -> CoreResult<Vec<ApiEntry>> {
+        self.sdk_reference(query)
+    }
+    fn export_docs(
+        &self,
+        req: &DocExport,
+        job: &mut LanguageBuildRequest<'_>,
+    ) -> CoreResult<LanguageBuildReport> {
+        crate::source::export(req, job)
+    }
+
+    fn cpp_language(&self) -> Option<&dyn open_deveco_core::cpp::CppLanguage> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "lsp-manager(oxc+json5+sidecar)"
     }
 
+    fn set_workspace_product(&self, workspace_root: &Path, product: &str) {
+        self.select_product(workspace_root, product);
+    }
+
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
         self.configure_backends(Some(workspace_root), toolchain);
+    }
+
+    fn generate_interfaces(
+        &self,
+        file: &Path,
+        job: &mut open_deveco_core::LanguageBuildRequest<'_>,
+    ) -> CoreResult<open_deveco_core::LanguageBuildReport> {
+        crate::interfaces::generate(file, job)
     }
 
     fn prepare_native(&self, root: &Path, languages: &[LanguageId], reload_cpp: bool) {
@@ -40,50 +151,121 @@ impl LspService for LspManager {
     }
 
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String> {
+        self.format_buffer(path, content, true)
+    }
+
+    fn format_snapshot(&self, path: &Path, content: &str) -> CoreResult<String> {
+        self.format_buffer(path, content, false)
+    }
+
+    fn document_highlight(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<open_deveco_core::DocumentHighlight>> {
         let route = self.dispatch(path, content);
-        if route.local_enabled()
-            && let Some(tool) = self.toolchains.get(&route.kind)
-        {
-            let settings = self
-                .sidecars
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .settings
-                .clone();
-            match tool.format_file(path, content, &settings) {
-                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
-                result => return result,
+        let native = |c: &crate::jsonrpc::LspClient| c.highlights(path, pos, cancel);
+        let found = route.first(Method::DocumentHighlight, native, |d| {
+            d.sidecar("documentHighlight", native)
+        })?;
+        Ok(found.unwrap_or_else(|| {
+            if route.script() && !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                oxc_engine::vision::highlights(path, route.kind, content, pos)
+            } else {
+                vec![]
             }
-        }
-        if route.script()
-            && let Some(options) = self.policy_for(path)?.format(route.kind)?
-        {
-            return oxc_engine::format_with_options(path, route.kind, content, options);
-        }
-        if let Some(result) = route.first(
-            Method::Format,
-            |c| c.format(path, content, 4),
-            |d| d.format(),
-        )? {
+        }))
+    }
+
+    fn linked_editing_ranges(
+        &self,
+        path: &Path,
+        content: &str,
+        pos: TextPosition,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::LinkedEditingRanges> {
+        let native = |c: &crate::jsonrpc::LspClient| c.linked(path, content, pos, cancel);
+        Ok(self
+            .dispatch(path, content)
+            .first(Method::LinkedEditingRange, native, |d| {
+                d.sidecar("linkedEditingRange", native)
+            })?
+            .unwrap_or_default())
+    }
+
+    fn code_lenses(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> CoreResult<Vec<open_deveco_core::CodeLens>> {
+        let route = self.dispatch(path, content);
+        let native = |c: &crate::jsonrpc::LspClient| c.lenses(path);
+        Ok(route
+            .first(Method::CodeLens, native, |d| d.sidecar("codeLens", native))?
+            .unwrap_or_else(|| {
+                if route.script() {
+                    oxc_engine::vision::lenses(path, route.kind, content)
+                } else {
+                    vec![]
+                }
+            }))
+    }
+
+    fn organize_imports(&self, path: &Path, content: &str) -> CoreResult<String> {
+        let route = self.dispatch(path, content);
+        let native = |c: &crate::jsonrpc::LspClient| c.organize(path, content);
+        if let Some(result) = route.first(Method::CodeAction, native, |d| {
+            d.sidecar("codeAction", native)
+        })? {
             return Ok(result);
         }
-        if !route.local_enabled() {
-            return Ok(content.to_owned());
-        }
-        match route.kind {
-            LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
-            LanguageId::Json5 => json5_validator::format_json5(content),
-            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
-                Err(CoreError::NotImplemented(
-                    "install rustfmt, clang-format or cjfmt for this language",
-                ))
-            }
-            language => oxc_engine::format_source_code(path, language, content),
+        if route.script() {
+            oxc_engine::vision::organize(path, route.kind, content)
+        } else {
+            Ok(content.to_owned())
         }
     }
 
+    fn api_versions(&self) -> Vec<(u32, String)> {
+        self.sdk_root_snapshot()
+            .as_deref()
+            .map(crate::migration::versions)
+            .unwrap_or_default()
+    }
+    fn api_migration(
+        &self,
+        request: &open_deveco_core::ApiMigrationRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::ApiMigrationReport> {
+        self.scan_apis(request, cancel)
+    }
+
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_scripts(root)
+        self.inspect_workspace(root)
+    }
+
+    fn lint_changes(
+        &self,
+        root: &Path,
+        changes: &[open_deveco_core::LintChange],
+    ) -> CoreResult<Vec<Diagnostic>> {
+        self.incremental(root, changes)
+    }
+    fn generate_lint_config(&self, root: &Path) -> CoreResult<std::path::PathBuf> {
+        crate::inspection::generate(root)
+    }
+    fn export_lint(
+        &self,
+        root: &Path,
+        rows: &[Diagnostic],
+        format: open_deveco_core::LintFormat,
+    ) -> CoreResult<String> {
+        crate::reports::export(root, rows, format)
+    }
+    fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>> {
+        crate::reports::import(root, text)
     }
 
     fn fix_document(
@@ -91,14 +273,31 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::TextEdit>> {
+        if path.ends_with("module.json5") {
+            return Ok(json5_validator::permission_actions(
+                path,
+                content,
+                self.sdk_root_snapshot().as_deref(),
+                None,
+            )
+            .into_iter()
+            .filter_map(|a| a.edit)
+            .flat_map(|e| e.file_edits)
+            .flat_map(|f| f.edits)
+            .collect());
+        }
         self.script_fixes(path, content)
     }
 
     fn lint_document(&self, path: &Path, content: &str) -> CoreResult<Vec<Diagnostic>> {
         let route = self.dispatch(path, content);
-        let policy = route.script().then(|| self.policy_for(path)).transpose()?;
+        let policy = (route.script()
+            || route.kind == LanguageId::Cpp
+            || path.file_name().is_some_and(|name| name == "module.json5"))
+        .then(|| self.policy_for(path))
+        .transpose()?;
         let authoritative = std::cell::Cell::new(false);
-        route.merge(
+        let mut diagnostics = route.merge(
             Method::Diagnostics,
             |adapter, client| {
                 if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
@@ -114,21 +313,41 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_with_plugins(
-                    path,
-                    content,
-                    &self.resources_snapshot(),
-                    self.workspace_root_snapshot().as_deref(),
-                    self.sdk_root_snapshot().as_deref(),
-                    &route.registry.catalog.extensions,
-                ),
-                kind => policy
-                    .as_ref()
-                    .map(|p| {
-                        oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
+                LanguageId::Json5 => {
+                    let mut rows = json5_validator::lint_with_plugins(
+                        path,
+                        content,
+                        &self.resources_snapshot(),
+                        self.workspace_root_snapshot().as_deref(),
+                        self.sdk_root_snapshot().as_deref(),
+                        &route.registry.catalog.extensions,
+                    );
+                    if let Some(p) = &policy {
+                        rows.extend(
+                            oxc_engine::lint::inspect(path, route.kind, content, p, false)
+                                .diagnostics,
+                        );
+                    }
+                    rows
+                }
+                kind => {
+                    let mut result = policy
+                        .as_ref()
+                        .map(|p| {
+                            oxc_engine::lint::inspect_with_rtl(
+                                path,
+                                kind,
+                                content,
+                                p,
+                                !authoritative.get(),
+                                self.rtl_project(path),
+                            )
                             .diagnostics
-                    })
-                    .unwrap_or_default(),
+                        })
+                        .unwrap_or_default();
+                    result.extend(self.compatibility(path, content, None).0);
+                    result
+                }
             },
             |d| {
                 // Oxk reports this rule with an ESLint namespace and a different
@@ -146,7 +365,12 @@ impl LspService for LspManager {
                 }
                 (d.line, d.column, d.message.clone())
             },
-        )
+        )?;
+        diagnostics.extend(
+            self.resource_document(path, content, crate::i18n::Request::Diagnostics)?
+                .diagnostics,
+        );
+        Ok(diagnostics)
     }
 
     fn complete(
@@ -156,8 +380,6 @@ impl LspService for LspManager {
         pos: TextPosition,
     ) -> CoreResult<Vec<CompletionItem>> {
         let route = self.dispatch(path, content);
-        let docs = self.open_docs_snapshot();
-        let sdk_ets_dirs = self.sdk_ets_dirs();
         let sidecar_items = std::cell::RefCell::new(Vec::<CompletionItem>::new());
         let mut import_refined: Option<Vec<CompletionItem>> = None;
         let result = route.merge(
@@ -170,6 +392,9 @@ impl LspService for LspManager {
             |d| d.complete(pos),
             |native| match route.kind {
                 _ if native => vec![],
+                LanguageId::Hml | LanguageId::Css => {
+                    self.lite_completion(path, route.kind, content, pos)
+                }
                 LanguageId::Json5 => json5_validator::complete_json5_with(
                     path,
                     content,
@@ -178,6 +403,8 @@ impl LspService for LspManager {
                     self.sdk_root_snapshot().as_deref(),
                 ),
                 _ if route.script() => {
+                    let docs = self.open_docs_snapshot();
+                    let sdk_ets_dirs = self.sdk_ets_dirs();
                     let sidecar = sidecar_items.borrow();
                     if let Some(items) = oxc_engine::refine_import_completions(
                         path,
@@ -246,12 +473,25 @@ impl LspService for LspManager {
         content: &str,
         pos: TextPosition,
     ) -> CoreResult<Option<LocationLink>> {
+        if let Some(target) = self
+            .native_links(path, content, pos, None)
+            .into_iter()
+            .next()
+        {
+            return Ok(Some(target));
+        }
         let route = self.dispatch(path, content);
         let result = route.first(
             Method::Definition,
             |c| c.goto_definition(path, pos),
             |d| d.goto_definition(pos),
         )?;
+        if result.is_none()
+            && matches!(route.kind, LanguageId::Hml | LanguageId::Css)
+            && route.local_enabled()
+        {
+            return Ok(self.lite_definition(path, route.kind, content, pos));
+        }
         if result.is_none() && route.script() {
             return Ok(oxc_engine::goto_definition_local(
                 path,
@@ -264,6 +504,26 @@ impl LspService for LspManager {
         Ok(result)
     }
 
+    fn implementations(
+        &self,
+        path: &Path,
+        text: &str,
+        position: TextPosition,
+    ) -> CoreResult<Vec<LocationLink>> {
+        let route = self.dispatch(path, text);
+        let native = |client: &crate::jsonrpc::LspClient| client.implementations(path, position);
+        route.merge(
+            Method::Implementation,
+            |_, client| native(client).map(Option::unwrap_or_default),
+            |doc| {
+                doc.sidecar("implementation", native)
+                    .map(Option::unwrap_or_default)
+            },
+            |_| Vec::new(),
+            |link| (link.file.clone(), link.range),
+        )
+    }
+
     fn references(
         &self,
         path: &Path,
@@ -272,7 +532,8 @@ impl LspService for LspManager {
         include_declaration: bool,
     ) -> CoreResult<Vec<LocationLink>> {
         let route = self.dispatch(path, content);
-        route.merge(
+        let mut links = self.native_links(path, content, pos, Some(include_declaration));
+        let local = route.merge(
             Method::References,
             |_, c| c.references(path, pos, include_declaration),
             |d| d.references(pos, include_declaration),
@@ -298,7 +559,16 @@ impl LspService for LspManager {
                     v.range.end.column,
                 )
             },
-        )
+        )?;
+        for item in local {
+            if !links
+                .iter()
+                .any(|l| l.file == item.file && l.range.start == item.range.start)
+            {
+                links.push(item)
+            }
+        }
+        Ok(links)
     }
 
     fn rename(
@@ -334,7 +604,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<CodeAction>> {
         let route = self.dispatch(path, content);
         let policy = route.script().then(|| self.policy_for(path)).transpose()?;
-        route.merge(
+        let mut actions = route.merge(
             Method::CodeAction,
             |adapter, c| {
                 if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
@@ -344,21 +614,37 @@ impl LspService for LspManager {
             },
             |d| d.code_actions(range),
             |_| {
-                if let Some(policy) = policy.as_deref() {
-                    oxc_engine::configured_actions(
+                if route.kind == LanguageId::Json5 {
+                    json5_validator::permission_actions(
                         path,
-                        route.kind,
                         content,
-                        range,
-                        &self.open_docs_snapshot(),
-                        policy,
+                        self.sdk_root_snapshot().as_deref(),
+                        Some(range),
                     )
                 } else {
-                    vec![]
+                    let mut actions = if let Some(policy) = policy.as_deref() {
+                        oxc_engine::configured_actions(
+                            path,
+                            route.kind,
+                            content,
+                            range,
+                            &self.open_docs_snapshot(),
+                            policy,
+                        )
+                    } else {
+                        vec![]
+                    };
+                    actions.extend(self.compatibility(path, content, Some(range)).1);
+                    actions
                 }
             },
             |action| (action.title.clone(), action.kind.clone()),
-        )
+        )?;
+        actions.extend(
+            self.resource_document(path, content, crate::i18n::Request::QuickFix(range))?
+                .actions,
+        );
+        Ok(actions)
     }
 
     fn signature_help(
@@ -553,11 +839,61 @@ impl LspService for LspManager {
 
     fn update_resource_index(&self, entries: Vec<ResourceEntry>) {
         log::info!("Updated LSP resource index: {} entries", entries.len());
+        self.i18n.update(&entries);
         *self.resources.write().unwrap_or_else(|e| e.into_inner()) = entries;
     }
 
     fn shutdown(&self) -> CoreResult<()> {
         self.configure_backends(None, &ToolchainSettings::default());
         Ok(())
+    }
+}
+
+impl LspManager {
+    fn format_buffer(&self, path: &Path, content: &str, synchronized: bool) -> CoreResult<String> {
+        let route = self.dispatch(path, content);
+        if route.local_enabled()
+            && let Some(tool) = self.toolchains.get(&route.kind)
+        {
+            let settings = self
+                .sidecars
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .clone();
+            match tool.format_file(path, content, &settings) {
+                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
+                result => return result,
+            }
+        }
+        if route.script()
+            && let Some(options) = self.policy_for(path)?.format(route.kind)?
+        {
+            return oxc_engine::format_with_options(path, route.kind, content, options);
+        }
+        if synchronized
+            && let Some(result) = route.first(
+                Method::Format,
+                |c| c.format(path, content, 4),
+                |d| d.format(),
+            )?
+        {
+            return Ok(result);
+        }
+        if !route.local_enabled() {
+            return Ok(content.to_owned());
+        }
+        match route.kind {
+            LanguageId::Hml | LanguageId::Css | LanguageId::Plugin | LanguageId::PlainText => {
+                Ok(content.to_owned())
+            }
+            LanguageId::Json5 => json5_validator::format_json5(content),
+            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
+                Err(CoreError::NotImplemented(
+                    "install rustfmt, clang-format or cjfmt for this language",
+                ))
+            }
+            language => oxc_engine::format_source_code(path, language, content),
+        }
     }
 }

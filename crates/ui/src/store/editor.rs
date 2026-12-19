@@ -36,6 +36,15 @@ pub fn open_tabs() -> Vec<usize> {
     })
 }
 
+pub(crate) fn tab_path(idx: usize) -> SharedString {
+    state().with(|s| {
+        s.files
+            .get(idx)
+            .map(|f| f.full_path.display().to_string().into())
+            .unwrap_or_default()
+    })
+}
+
 pub fn tab_label(idx: usize) -> SharedString {
     state().with(|s| {
         s.files
@@ -77,6 +86,19 @@ pub fn can_close_unmodified_tabs() -> bool {
     })
 }
 
+pub(crate) fn primary_document() -> Vec<(SharedString, u64)> {
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|index| s.files.get(index))
+            .map(|f| (f.path.clone(), s.binding_revision))
+            .into_iter()
+            .collect()
+    })
+}
+
+pub(crate) fn focus_binding() -> bool {
+    state().with_untracked(|s| s.binding_revision != 0 && s.pending_jump.is_some())
+}
 pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
 }
@@ -107,7 +129,21 @@ pub fn active_content() -> SharedString {
     })
 }
 
-fn editor_language(file: &FileEntry) -> SharedString {
+fn editor_language(s: &IdeState, file: &FileEntry) -> SharedString {
+    if let Some(mode) = s.formats.get(&file.full_path).and_then(|o| o.language) {
+        return match mode {
+            LanguageId::ArkTs => "arkts",
+            LanguageId::TypeScript => "typescript",
+            LanguageId::Hml => "hml",
+            LanguageId::Css => "css",
+            LanguageId::Cpp => "cpp",
+            LanguageId::Rust => "rust",
+            LanguageId::Json5 => "json5",
+            LanguageId::Cangjie => "cangjie",
+            _ => "plaintext",
+        }
+        .into();
+    }
     crate::highlighter::editor_language_name(&file.full_path, file.language).into()
 }
 
@@ -116,6 +152,8 @@ pub fn plugin_language_id(name: &str) -> String {
     let catalog = app_services().plugins.catalog();
     match LanguageId::from_path(path, &catalog) {
         LanguageId::ArkTs => "arkts",
+        LanguageId::Hml => "hml",
+        LanguageId::Css => "css",
         LanguageId::TypeScript => "typescript",
         LanguageId::Json5 => "json5",
         LanguageId::Cpp => "cpp",
@@ -154,7 +192,8 @@ pub fn refresh_plugin_languages() {
         // Auxiliary providers may serve native languages too.
         if s.active_file_index.is_some() {
             s.code_actions.clear();
-            s.show_code_actions_modal = false;
+            s.binding_edit = None;
+            s.showing_actions = false;
             s.signature_help = None;
             s.reference_results.clear();
             refresh_active_lsp_analysis(&services, s);
@@ -167,7 +206,7 @@ pub fn active_editor_language() -> SharedString {
     state().with(|s| {
         s.active_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(editor_language)
+            .map(|file| editor_language(s, file))
             .unwrap_or_else(|| "plaintext".into())
     })
 }
@@ -206,7 +245,7 @@ pub fn split_editor_language() -> SharedString {
     state().with(|s| {
         s.split_file_index
             .and_then(|idx| s.files.get(idx))
-            .map(editor_language)
+            .map(|file| editor_language(s, file))
             .unwrap_or_else(|| "plaintext".into())
     })
 }
@@ -223,47 +262,141 @@ pub fn rename_error() -> Option<SharedString> {
     state().with(|s| s.rename_error.clone())
 }
 
-pub fn rename_target_rel_path() -> SharedString {
+pub const LANGUAGES: [(LanguageId, &str); 9] = [
+    (LanguageId::ArkTs, "ArkTS"),
+    (LanguageId::TypeScript, "TypeScript"),
+    (LanguageId::Hml, "HML"),
+    (LanguageId::Css, "CSS"),
+    (LanguageId::Json5, "JSON5"),
+    (LanguageId::Cpp, "C++"),
+    (LanguageId::Cangjie, "Cangjie"),
+    (LanguageId::Rust, "Rust"),
+    (LanguageId::PlainText, "Plain"),
+];
+pub fn active_language_label() -> SharedString {
     state().with(|s| {
-        s.rename_target
-            .and_then(|idx| s.files.get(idx))
-            .map(|f| f.path.clone())
-            .unwrap_or_default()
+        let Some(file) = s.active_file_index.and_then(|i| s.files.get(i)) else {
+            return "Plain".into();
+        };
+        if file.language == LanguageId::PlainText {
+            match file.full_path.extension().and_then(|s| s.to_str()) {
+                Some("idl") => return "IDL".into(),
+                Some("taihe") => return "Taihe".into(),
+                _ => {}
+            }
+        }
+        if let Some((_, label)) = LANGUAGES.iter().find(|(id, _)| *id == file.language) {
+            return (*label).into();
+        }
+        app_services()
+            .plugins
+            .catalog()
+            .language_for_path(&file.full_path)
+            .map(|l| l.name.clone().into())
+            .unwrap_or_else(|| "Plain".into())
+    })
+}
+pub fn set_language(language: Option<LanguageId>) {
+    let services = app_services();
+    state().update(|s| {
+        let Some(idx) = s.active_file_index else {
+            return;
+        };
+        let Some(file) = s.files.get_mut(idx) else {
+            return;
+        };
+        if !super::format::is_text(&file.full_path) {
+            return;
+        }
+        let next = language
+            .unwrap_or_else(|| LanguageId::from_path(&file.full_path, &services.plugins.catalog()));
+        if file.language != next
+            && let Some(body) = &file.content
+        {
+            if let Err(err) = services.lsp.close_document(&file.full_path) {
+                s.status_message = StatusText::Custom(err.to_string().into());
+                return;
+            }
+            if let Err(err) = services.lsp.open_document(&file.full_path, next, body) {
+                if let Err(restore) =
+                    services
+                        .lsp
+                        .open_document(&file.full_path, file.language, body)
+                {
+                    log::warn!("Restoring editor language after failed change: {restore}");
+                }
+                s.status_message = StatusText::Custom(err.to_string().into());
+                return;
+            }
+        }
+        s.formats
+            .entry(file.full_path.clone())
+            .or_default()
+            .language = language;
+        file.language = next;
+        for n in &mut s.tree_nodes {
+            if n.file_index == Some(idx) {
+                n.language = (next != LanguageId::PlainText).then_some(next);
+            }
+        }
+        s.signature_help = None;
+        refresh_active_lsp_analysis(&services, s);
     })
 }
 
-pub fn active_language_label() -> SharedString {
-    state().with(|s| {
-        let Some(file) = s.active_file_index.and_then(|idx| s.files.get(idx)) else {
-            return "Plain".into();
-        };
-        match file.language {
-            LanguageId::ArkTs => "ArkTS",
-            LanguageId::TypeScript => "TypeScript",
-            LanguageId::Json5 => "JSON5",
-            LanguageId::Cpp => "C++",
-            LanguageId::Cangjie => "Cangjie",
-            LanguageId::Rust => "Rust",
-            LanguageId::PlainText => "Plain",
-            LanguageId::Plugin => {
-                return app_services()
-                    .plugins
-                    .catalog()
-                    .language_for_path(&file.full_path)
-                    .map(|language| language.name.clone().into())
-                    .unwrap_or_else(|| "Plain".into());
-            }
+/// Temporary narrow layout. Do not write collapsed panes to the desktop session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompactPane {
+    Editor,
+    Left,
+    Right,
+}
+
+pub(crate) fn compact_workspace(compact: bool) {
+    if state().with(|s| s.compact_pane.is_some()) != compact {
+        state().update(|s| s.compact_pane = compact.then_some(CompactPane::Editor));
+    }
+}
+
+impl IdeState {
+    pub(super) fn open_left(&mut self) {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Left;
+        } else {
+            self.show_left_sidebar = true;
         }
-        .into()
-    })
+    }
+
+    pub(super) fn open_right(&mut self) {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Right;
+        } else {
+            self.show_right_panel = true;
+        }
+    }
+
+    fn dismiss_side(&mut self) -> bool {
+        if let Some(pane) = &mut self.compact_pane {
+            *pane = CompactPane::Editor;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub fn show_left_sidebar() -> bool {
-    state().with(|s| s.show_left_sidebar)
+    state().with(|s| {
+        s.compact_pane
+            .map_or(s.show_left_sidebar, |p| p == CompactPane::Left)
+    })
 }
 
 pub fn show_right_panel() -> bool {
-    state().with(|s| s.show_right_panel)
+    state().with(|s| {
+        s.compact_pane
+            .map_or(s.show_right_panel, |p| p == CompactPane::Right)
+    })
 }
 
 pub fn show_bottom_panel() -> bool {
@@ -283,11 +416,11 @@ pub fn active_right_tab() -> RightPanelTab {
 }
 
 pub fn toggle_left_sidebar() {
-    state().update(|s| s.show_left_sidebar = !s.show_left_sidebar);
+    select_left_stripe_tab(active_left_tab());
 }
 
 pub fn toggle_right_panel() {
-    state().update(|s| s.show_right_panel = !s.show_right_panel);
+    select_right_stripe_tab(active_right_tab());
 }
 
 pub fn toggle_bottom_panel() {
@@ -309,23 +442,33 @@ pub(crate) fn toggle_bottom_maximize() {
 }
 
 pub fn select_left_stripe_tab(tab: LeftToolTab) {
+    let closing = show_left_sidebar() && active_left_tab() == tab;
     state().update(|s| {
-        if s.show_left_sidebar && s.active_left_tab == tab {
-            s.show_left_sidebar = false;
+        if closing {
+            if !s.dismiss_side() {
+                s.show_left_sidebar = false;
+            }
         } else {
             s.active_left_tab = tab;
-            s.show_left_sidebar = true;
+            s.open_left();
         }
     });
 }
 
 pub fn select_right_stripe_tab(tab: RightPanelTab) {
+    if tab == RightPanelTab::Inspector {
+        select_bottom_stripe_tab(BottomTab::Inspector);
+        return;
+    }
+    let closing = show_right_panel() && active_right_tab() == tab;
     state().update(|s| {
-        if s.show_right_panel && s.active_right_tab == tab {
-            s.show_right_panel = false;
+        if closing {
+            if !s.dismiss_side() {
+                s.show_right_panel = false;
+            }
         } else {
             s.active_right_tab = tab;
-            s.show_right_panel = true;
+            s.open_right();
         }
     });
 }
@@ -338,6 +481,34 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
     });
 }
 
+pub(crate) fn lite_companion() -> Option<usize> {
+    state().with(|s| {
+        let path = &s.files.get(s.active_file_index?)?.full_path;
+        let order = ["hml", "css", "js", "ts"];
+        let extension = path.extension()?.to_str()?;
+        let current = order.iter().position(|&ext| ext == extension)?;
+        let mut indices = [None; 4];
+        for (i, f) in s.files.iter().enumerate() {
+            if f.full_path.parent() == path.parent()
+                && f.full_path.file_stem() == path.file_stem()
+                && let Some(index) = order
+                    .iter()
+                    .position(|&ext| f.full_path.extension().and_then(|e| e.to_str()) == Some(ext))
+            {
+                indices[index] = Some(i);
+            }
+        }
+        indices[0]?;
+        (1..order.len()).find_map(|n| indices[(current + n) % order.len()])
+    })
+}
+
+pub(crate) fn open_lite_companion() {
+    if let Some(index) = lite_companion() {
+        select_file(index)
+    }
+}
+
 pub fn select_file(index: usize) {
     select(index, true);
 }
@@ -346,8 +517,18 @@ pub(super) fn select(index: usize, record: bool) {
     if active_file_index() != Some(index) && !crate::editor::manifest::apply_if_open() {
         return;
     }
+    if let Some(path) = state().with_untracked(|s| {
+        let file = &s.files.get(index)?.full_path;
+        file.extension()?
+            .eq_ignore_ascii_case("arkli")
+            .then(|| file.clone())
+    }) {
+        crate::panels::inspector::open_archive(path);
+        return;
+    }
     let services = app_services();
     state().update(|s| {
+        s.dismiss_side();
         let (full_path, rel_path, language, loaded_text, media) = {
             let Some(entry) = s.files.get_mut(index) else {
                 return;
@@ -402,6 +583,9 @@ pub(super) fn select(index: usize, record: bool) {
             s.open_tabs.push(index);
         }
         if s.active_file_index != Some(index) {
+            if let Some(old) = s.active_file_index.and_then(|i| s.files.get(i)) {
+                s.navigation.visit_tab(&old.full_path);
+            }
             if record {
                 super::navigation::remember(s);
             }
@@ -742,13 +926,17 @@ pub fn begin_rename_tab(index: usize) {
         s.rename_target = Some(index);
         s.rename_draft = file.display_name.to_string();
         s.rename_error = None;
+        s.creating_entry = false;
+        s.open_left();
+        s.active_left_tab = LeftToolTab::Project;
+        super::project::reveal_ancestors(s, index);
     });
 }
 
 pub fn set_rename_draft(next: String) {
     state().update(|s| {
+        s.rename_error = super::project::name_error(&next);
         s.rename_draft = next;
-        s.rename_error = None;
     });
 }
 
@@ -761,18 +949,31 @@ pub fn cancel_rename_tab() {
 }
 
 pub fn commit_rename_tab() {
+    let script_move = state().with_untracked(|s| {
+        let file = s.files.get(s.rename_target?)?;
+        let name = s.rename_draft.trim();
+        if name.contains(['/', '\\'])
+            || name == file.display_name.as_str()
+            || !source::script(&file.full_path)
+        {
+            return None;
+        }
+        let to = file.full_path.parent()?.join(name);
+        source::script(&to).then(|| (file.full_path.clone(), to))
+    });
+    if let Some((from, to)) = script_move {
+        cancel_rename_tab();
+        source::move_entry(from, Some(to));
+        return;
+    }
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.rename_target else {
             return;
         };
         let new_name = s.rename_draft.trim().to_owned();
-        if new_name.is_empty() || new_name == "." || new_name == ".." {
-            s.rename_error = Some(nsh_core::t!("status.err_empty_name").into());
-            return;
-        }
-        if new_name.contains('/') || new_name.contains('\\') {
-            s.rename_error = Some(nsh_core::t!("status.err_rename_sep").into());
+        if let Some(error) = super::project::name_error(&new_name) {
+            s.rename_error = Some(error);
             return;
         }
         let Some(file) = s.files.get(idx).cloned() else {
@@ -804,7 +1005,11 @@ pub fn commit_rename_tab() {
             Some((dir_prefix, _)) => format!("{dir_prefix}/{new_name}").into(),
             None => new_name.clone().into(),
         };
-        let new_lang = LanguageId::from_path(&new_full_path, &services.plugins.catalog());
+        let new_lang = s
+            .formats
+            .get(&file.full_path)
+            .and_then(|o| o.language)
+            .unwrap_or_else(|| LanguageId::from_path(&new_full_path, &services.plugins.catalog()));
         let new_media = open_deveco_core::MediaKind::from_path(&new_full_path).is_some();
 
         if let Some(entry) = s.files.get_mut(idx) {
@@ -942,19 +1147,11 @@ pub fn save_active_file() {
     if !crate::editor::manifest::apply_if_open() {
         return;
     }
-    if state().with_untracked(|s| {
-        s.preferences.format_on_save
-            && s.active_file_index
-                .and_then(|i| s.files.get(i))
-                .is_some_and(|f| f.dirty)
-    }) {
-        super::lsp::format_and_save();
-    } else {
-        write_active_file();
-    }
+    super::lsp::save::save();
 }
 
 pub(super) fn write_active_file() {
+    let mut profile = false;
     let services = app_services();
     state().update(|s| {
         let Some(idx) = s.active_file_index else {
@@ -966,6 +1163,7 @@ pub(super) fn write_active_file() {
         {
             return;
         }
+        let changed = s.files[idx].dirty;
         let (full_path, rel_path, snapshot, write_res) = {
             let Some(file) = s.files.get_mut(idx) else {
                 return;
@@ -992,8 +1190,12 @@ pub(super) fn write_active_file() {
                 if let Some(history) = s.plugin_undo.as_mut() {
                     history.saved(&full_path, &snapshot);
                 }
+                profile = full_path == s.project.root.join("build-profile.json5");
                 log::info!("Saved active file {}", rel_path);
                 crate::plugins::saved(&full_path);
+                if changed {
+                    super::build::saved(s, &full_path)
+                }
                 let _ = services.project.save_local_history(
                     &s.project.root,
                     rel_path.as_str(),
@@ -1020,6 +1222,9 @@ pub(super) fn write_active_file() {
     });
     super::testing::saved();
     super::inspection::changed();
+    if profile {
+        super::migration::profile_changed();
+    }
 }
 
 /// Accept only an unambiguous source already indexed by the open project.
@@ -1050,17 +1255,7 @@ pub(crate) fn open_profile_source(module: &str, line: u32, column: u32) -> bool 
 pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
     // Use the normal open path for indexed files as well. This registers
     // the formerly unopened buffer with the LSP and reloads clean stale tabs.
-    let existing = state().with(|s| {
-        s.files
-            .iter()
-            .position(|f| f.full_path == file)
-            .or_else(|| {
-                let canonical = file.canonicalize().ok()?;
-                s.files
-                    .iter()
-                    .position(|f| f.full_path.canonicalize().is_ok_and(|p| p == canonical))
-            })
-    });
+    let existing = indexed_file(&file);
     if let Some(idx) = existing {
         state().update(super::navigation::remember);
         select(idx, false);
@@ -1084,10 +1279,8 @@ pub fn open_diagnostic_location(file: PathBuf, line: u32, column: u32) {
             None
         };
         if let Some(text) = readable {
-            let rel = file
-                .strip_prefix(&s.project.root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_else(|_| file.to_string_lossy().to_string());
+            let rel = open_deveco_core::path::to_posix_rel_path(&s.project.root, &file)
+                .unwrap_or_else(|| file.display().to_string());
             let name = file
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1143,22 +1336,25 @@ pub fn take_pending_jump() -> Option<(u32, u32)> {
     })
 }
 
-pub fn open_tab_by_path(full_path: &Path) {
-    let canon = full_path
-        .canonicalize()
-        .unwrap_or_else(|_| full_path.to_path_buf());
-    let idx_opt = state().with(|s| {
-        s.files.iter().position(|f| {
-            f.full_path == full_path
-                || f.full_path
-                    .canonicalize()
-                    .unwrap_or_else(|_| f.full_path.clone())
-                    == canon
+pub(super) fn indexed_file(path: &Path) -> Option<usize> {
+    state().with(|s| {
+        let find = |p: &Path| s.files.iter().position(|file| file.full_path == p);
+        find(path).or_else(|| {
+            let canonical = open_deveco_core::path::canonicalize_clean(path).ok()?;
+            find(&canonical).or_else(|| {
+                s.files.iter().position(|file| {
+                    open_deveco_core::path::canonicalize_clean(&file.full_path)
+                        .is_ok_and(|p| p == canonical)
+                })
+            })
         })
-    });
+    })
+}
+
+pub fn open_tab_by_path(full_path: &Path) {
     if analysis::is_package(full_path) {
         analysis::open_package(full_path.to_path_buf());
-    } else if let Some(idx) = idx_opt {
+    } else if let Some(idx) = indexed_file(full_path) {
         select_file(idx);
     } else {
         open_diagnostic_location(full_path.to_path_buf(), 1, 1);

@@ -50,14 +50,23 @@ pub(crate) fn open(replace: bool) {
 }
 // The native editor claims several search and navigation keys (for
 // example Ctrl+H as Backspace on macOS). Override only while it has focus.
-pub(super) fn source_focus() -> Signal<bool> {
+pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
+    let scripts = computed(store::source::available);
     effect(move || {
         if !focused.get() {
             return;
         }
         for (action, key, _) in crate::workbench::bindings() {
-            if !(action.id.starts_with("navigation.")
+            let source_binding = target == EditorTarget::Primary
+                && nsh_core::element::apple_keys()
+                && match (action.id, key.as_str()) {
+                    ("source.this", "ctrl+t") => scripts.get(),
+                    ("source.show_api", "alt+a") | ("source.types", "ctrl+h") => true,
+                    _ => false,
+                };
+            if !(source_binding
+                || action.id.starts_with("navigation.")
                 || matches!(action.id, "lookup.find" | "lookup.replace"))
             {
                 continue;
@@ -142,6 +151,7 @@ pub(super) fn bar(target: EditorTarget) -> impl IntoElement {
         move || state().with(|s| s.target == Some(target)),
         move || {
             let field = element_ref();
+            crate::controls::viewport::reveal_field(field);
             let section = element_ref();
             let editing = signal(false);
             section.on_focus_in(move || editing.set(true));
@@ -324,7 +334,7 @@ mod tests {
         app.press("id:find.prev")?;
         app.wait_for("3 / 3")?;
         app.press("id:find.close")?;
-        app.press_key("ctrl+h")?;
+        app.press_key("mod+r")?;
         app.type_text("id:find.value", "cat")?;
         app.press("id:find.one")?;
         app.wait_for("Buffer fox fox cat")?;

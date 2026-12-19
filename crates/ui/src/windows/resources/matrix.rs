@@ -699,6 +699,7 @@ mod headless_tests {
                 modules: Vec::new(),
                 products: Vec::new(),
                 build_modes: Vec::new(),
+                arkui_x: None,
             })
         }
         fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>> {
@@ -988,6 +989,7 @@ mod headless_tests {
 
     #[component]
     fn TableHarness() -> impl IntoElement {
+        crate::projects::test_scope();
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(LanguageOption::ZhCn);
         crate::plugins::initialize();
@@ -1094,7 +1096,7 @@ mod headless_tests {
             assert_eq!(last.value, "US title");
         }
         // Close the window so the shared open state does not leak to later tests.
-        app.press_window_close("open-deveco-resource-table")?;
+        app.press_window_close("open-deveco-resource-table-8")?;
         Ok(())
     }
 }

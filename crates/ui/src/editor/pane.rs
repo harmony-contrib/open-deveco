@@ -15,7 +15,7 @@ use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
-use crate::controls::{icon_button, lucide_icon, with_context_menu};
+use crate::controls::{lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget, Target};
@@ -25,10 +25,17 @@ use super::tab_menu::tab_context_menu_items;
 
 fn unsaved_indicator() -> impl IntoElement {
     view()
+        .test_id("tab-unsaved")
         .accessible(true)
         .label(tr("editor.unsaved"))
         .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
-        .child(lucide_icon(Lucide::Asterisk, 13.0, || color(theme().ring)))
+        .child(
+            view()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(|| theme().ring),
+        )
 }
 
 pub fn editor_pane() -> impl IntoElement {
@@ -47,6 +54,7 @@ pub fn editor_pane() -> impl IntoElement {
                 let idx = item.get_untracked();
                 let active = computed(move || store::active_file_index() == Some(idx));
                 let selected = move || active.get();
+                let hovered = signal(false);
                 let anchor = element_ref();
                 effect(move || {
                     if selected() {
@@ -60,6 +68,13 @@ pub fn editor_pane() -> impl IntoElement {
                 );
                 let tab_item = view()
                     .element_ref(&anchor)
+                    .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))
+                    .on_mouse_leave(move |_: &nsh_core::MouseEvent| hovered.set(false))
+                    .on_mouse_up(move |e: &nsh_core::MouseEvent| {
+                        if e.button == Some(nsh_core::MouseButton::Middle) {
+                            store::close_tab(idx);
+                        }
+                    })
                     .relative()
                     .h(px(40.0))
                     .flex_row()
@@ -85,6 +100,7 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("editor-tab-{idx}"))
                             .selected(selected)
+                            .tooltip(nsh_base::tooltip().child(text(move || store::tab_path(idx))))
                             .on_press(move || super::activate_file(idx))
                             .h_full()
                             .flex_row()
@@ -121,6 +137,12 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("close-tab-{idx}"))
                             .accessibility_label(tr("editor.close_tab"))
+                            .tooltip(
+                                nsh_base::tooltip()
+                                    .child(text(crate::controls::action_hint("editor.close_tab"))),
+                            )
+                            .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
+                            .focus_visible(|s| s.opacity(1.))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
                             .h(px(18.0))
@@ -171,6 +193,32 @@ pub fn editor_pane() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .child(tab_bar)
                 .child(when(
+                    || store::open_tabs().len() > 1,
+                    || {
+                        crate::controls::icon_menu(
+                            Lucide::ChevronDown,
+                            "interaction.open_tabs",
+                            24.,
+                        )
+                        .child(dynamic(|| {
+                            store::navigation::recent_tabs()
+                                .into_iter()
+                                .map(|idx| {
+                                    crate::controls::context_menu_action(
+                                        (Some(idx) == store::active_file_index())
+                                            .then_some(Lucide::Check),
+                                        store::tab_label(idx),
+                                        None,
+                                        || false,
+                                        move || super::activate_file(idx),
+                                    )
+                                    .into_element()
+                                })
+                                .collect::<Vec<_>>()
+                        }))
+                    },
+                ))
+                .child(when(
                     move || store::active_file_index().is_some(),
                     || {
                         view()
@@ -178,9 +226,9 @@ pub fn editor_pane() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Columns2,
-                                tr("editor.split_right"),
+                                "editor.split_right",
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -188,9 +236,9 @@ pub fn editor_pane() -> impl IntoElement {
                                     }
                                 },
                             ))
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Rows2,
-                                tr("editor.split_down"),
+                                "editor.split_down",
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -278,7 +326,11 @@ pub fn editor_pane() -> impl IntoElement {
                                         )
                                         .otherwise(|| {
                                             plugins::editor_workspace(super::manifest::workspace(
-                                                primary_editor_view(),
+                                                each(
+                                                    store::primary_document,
+                                                    Clone::clone,
+                                                    |_, _| primary_editor_view(),
+                                                ),
                                             ))
                                         }),
                                     ),
@@ -340,7 +392,7 @@ fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<Editor
                 DiagnosticSeverity::Information => EditorDiagnosticSeverity::Info,
                 DiagnosticSeverity::Hint => EditorDiagnosticSeverity::Hint,
             };
-            ed.message = d.message.into();
+            ed.message = crate::i18n::diagnostic_message(&d).into();
             ed.code = d.code.map(Into::into);
             ed.source = Some("Open-DevEco LSP".into());
             ed
@@ -430,7 +482,34 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let source = computed(store::active_content);
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Primary);
+    reveal_on_keyboard(EditorTarget::Primary, focused);
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for (key, redo) in [("mod+z", false), ("mod+shift+z", true), ("mod+y", true)] {
+            if store::editor_history_available(redo) {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        over_focused: nsh_core::keymap::OverFocused::Always,
+                        ..Default::default()
+                    },
+                    move |_| {
+                        if !crate::modals::is_open() {
+                            if redo {
+                                store::redo_plugin_workspace_edit();
+                            } else {
+                                store::undo_plugin_workspace_edit();
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    });
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -459,8 +538,9 @@ fn primary_editor_view() -> impl IntoElement {
             let Some(api) = editor_ref.api::<EditorApi>() else {
                 return;
             };
-            for bp in store::active_points() {
-                let pos = EditorPosition::new(bp.line.saturating_sub(1), 0);
+            let range = api.visible_range();
+            for line in range.start.line..=range.end.line {
+                let pos = EditorPosition::new(line, 0);
                 if api
                     .range_bounds(EditorRange::new(pos, pos))
                     .iter()
@@ -471,7 +551,29 @@ fn primary_editor_view() -> impl IntoElement {
                             && ev.page_position.x < bounds.left() + api.scroll_offset().x
                     })
                 {
-                    crate::windows::breakpoints::edit(bp);
+                    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                    let mut items = store::cursor_menu(line);
+                    let bp = store::active_points()
+                        .into_iter()
+                        .find(|p| p.line == line + 1);
+                    if items.is_empty() {
+                        if let Some(bp) = bp {
+                            crate::windows::breakpoints::edit(bp);
+                        }
+                    } else {
+                        items.push(
+                            MenuItem::new(nsh_core::t!("debugger.line"))
+                                .on_select(move || store::toggle_breakpoint_at_line(line)),
+                        );
+                        if let Some(bp) = bp {
+                            items.push(
+                                MenuItem::new(nsh_core::t!("debugger.view")).on_select(move || {
+                                    crate::windows::breakpoints::edit(bp.clone())
+                                }),
+                            );
+                        }
+                        drop(popup_menu_at(items, ev.page_position));
+                    }
                     break;
                 }
             }
@@ -492,6 +594,8 @@ fn primary_editor_view() -> impl IntoElement {
         )
         .child(
             editor()
+                .auto_focus(store::focus_binding())
+                .test_id("workspace-editor")
                 .font_family(|| {
                     store::editor_pref(|p| {
                         (!p.editor_font.is_empty())
@@ -529,17 +633,28 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
                     decorations.extend(super::navigation::marks(false));
+                    decorations.extend(store::rename_ranges().into_iter().map(|r| {
+                        let pos = |p: TextPosition| EditorPosition::new(p.line, p.column);
+                        let mut mark = EditorDecoration::default();
+                        mark.range = EditorRange::new(pos(r.start), pos(r.end));
+                        mark.class = Some("bg-blue-500/20 underline".into());
+                        mark
+                    }));
                     decorations.extend(store::git::decorations(false));
                     decorations.extend(hint_labels(false));
+                    decorations.extend(store::vision::decorations(false));
                     decorations
                 })
                 .blocks(|| {
                     let mut blocks = plugins::annotations::blocks();
+                    blocks.extend(store::vision::blocks(false));
                     blocks.extend(crate::panels::testing::lenses(false));
                     blocks
                 })
                 .render_block(|block| {
-                    if block.id.starts_with("hypium:") {
+                    if block.id.starts_with("vision:") {
+                        store::vision::render(false, block)
+                    } else if block.id.starts_with("hypium:") {
                         crate::panels::testing::render_lens(block)
                     } else {
                         plugins::annotations::render(block)
@@ -578,11 +693,12 @@ fn primary_editor_view() -> impl IntoElement {
                 })
                 .on_change(move |next: &SharedString| {
                     EditorTarget::Primary.changed(None);
-                    store::update_active_content(next.clone());
+                    store::update_active_content(store::vision::edit(false, next));
                 })
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
                     EditorTarget::Primary.changed(Some(selections));
                     if let Some(primary) = selections.last() {
+                        store::vision::moved(false, primary.head);
                         store::set_editor_cursor(primary.head.line, primary.head.column);
                         store::set_editor_cursor_pos(
                             primary.head.line.saturating_add(1),
@@ -674,69 +790,28 @@ fn primary_editor_view() -> impl IntoElement {
                 }),
         )
         .child(when(
-            move || store::signature_help().is_some(),
-            signature_help_popup,
+            move || {
+                store::signature_help().is_some()
+                    && !store::editing_symbol()
+                    && !store::showing_actions()
+            },
+            crate::modals::lsp::signature,
         ))
 }
 
-fn signature_help_popup() -> impl IntoElement {
-    view()
-        .absolute()
-        .left(px(12.0))
-        .bottom(px(12.0))
-        .max_w(px(560.0))
-        .p_2p5()
-        .flex_col()
-        .gap_1()
-        .rounded(move || theme().radius)
-        .bg(move || theme().popover)
-        .border_1()
-        .border_color(move || theme().border)
-        .shadow_lg()
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                help.signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                    .map(|sig| SharedString::from(sig.label.clone()))
-                    .unwrap_or_default()
-            })
-            .text_size(px(12.0))
-            .line_height(LineHeight::Normal)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || theme().popover_foreground),
-        )
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                let Some(sig) = help
-                    .signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                else {
-                    return SharedString::from("");
-                };
-                let active = sig
-                    .parameters
-                    .get(help.active_parameter as usize)
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                let doc = sig.documentation.clone().unwrap_or_default();
-                format!(
-                    "{}: {active}  {doc}",
-                    nsh_core::t!("panels.signature_active")
-                )
-                .into()
-            })
-            .text_size(px(11.5))
-            .line_height(LineHeight::Normal)
-            .text_color(move || theme().muted_foreground),
-        )
+fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
+    effect(move || {
+        if focused.get() && nsh_core::element::keyboard_height().0 > 0. {
+            nsh_core::element::after_render(move || {
+                if focused.get_untracked()
+                    && let Some((_, api)) = target.api()
+                    && let Some(selection) = api.selections().first()
+                {
+                    api.reveal_position(selection.head, false);
+                }
+            });
+        }
+    });
 }
 
 pub(super) fn split_editor_view() -> impl IntoElement {
@@ -811,7 +886,8 @@ pub(super) fn split_editor_view() -> impl IntoElement {
 fn split_text_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
     let source = computed(store::split_content);
-    let focused = super::find::source_focus();
+    let focused = super::find::source_focus(EditorTarget::Split);
+    reveal_on_keyboard(EditorTarget::Split, focused);
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
     let hypium = store::testing::decorations(true);
@@ -856,11 +932,22 @@ fn split_text_view() -> impl IntoElement {
                     decorations.extend(super::navigation::marks(true));
                     decorations.extend(store::git::decorations(true));
                     decorations.extend(hint_labels(true));
+                    decorations.extend(store::vision::decorations(true));
                     decorations.extend(syntax.get());
                     decorations
                 })
-                .blocks(|| crate::panels::testing::lenses(true))
-                .render_block(crate::panels::testing::render_lens)
+                .blocks(|| {
+                    let mut blocks = store::vision::blocks(true);
+                    blocks.extend(crate::panels::testing::lenses(true));
+                    blocks
+                })
+                .render_block(|block| {
+                    if block.id.starts_with("vision:") {
+                        store::vision::render(true, block)
+                    } else {
+                        crate::panels::testing::render_lens(block)
+                    }
+                })
                 .on_focus(move || {
                     focused.set(true);
                     EditorTarget::Split.focused()
@@ -871,6 +958,9 @@ fn split_text_view() -> impl IntoElement {
                 })
                 .on_selection_change(|selections: &Vec<EditorSelection>| {
                     EditorTarget::Split.changed(Some(selections));
+                    if let Some(primary) = selections.last() {
+                        store::vision::moved(true, primary.head);
+                    }
                 })
                 .flex_1()
                 .w_full()
@@ -882,7 +972,7 @@ fn split_text_view() -> impl IntoElement {
                 .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {
                     EditorTarget::Split.changed(None);
-                    store::update_split_content(next.clone());
+                    store::update_split_content(store::vision::edit(true, next));
                 }),
         )
 }

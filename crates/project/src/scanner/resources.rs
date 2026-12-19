@@ -55,6 +55,17 @@ pub fn index_resources(workspace_root: &Path) -> CoreResult<Vec<ResourceEntry>> 
                 }
             }
 
+            let profiles = q_path.join("profile");
+            if !profiles.is_symlink() && profiles.is_dir() {
+                collect_asset_dir(
+                    &module_name,
+                    "profile",
+                    &qualifier,
+                    &profiles,
+                    &profiles,
+                    &mut out,
+                );
+            }
             let media_dir = q_path.join("media");
             if !media_dir.is_symlink() && media_dir.is_dir() {
                 collect_asset_dir(
@@ -139,7 +150,7 @@ fn collect_asset_dir(
             collect_asset_dir(module_name, kind, qualifier, base_dir, &path, out);
         } else if path.is_file() {
             let rel = path.strip_prefix(base_dir).unwrap_or(&path);
-            let name = if kind == "media" {
+            let name = if matches!(kind, "media" | "profile") {
                 path.file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("unknown")
@@ -147,7 +158,9 @@ fn collect_asset_dir(
             } else {
                 rel.to_string_lossy().replace('\\', "/")
             };
-            let expr = if kind == "media" {
+            let expr = if kind == "profile" {
+                format!("$profile:{name}")
+            } else if kind == "media" {
                 format!("$r('app.media.{name}')")
             } else {
                 format!("$rawfile('{name}')")

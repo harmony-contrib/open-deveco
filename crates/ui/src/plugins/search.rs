@@ -92,6 +92,10 @@ impl Row {
     }
 
     fn split(&self) {
+        super::app_owner().run(|| self.split_in_project())
+    }
+
+    fn split_in_project(&self) {
         let Some(index) = self.split_index() else {
             return;
         };
@@ -124,6 +128,12 @@ impl Row {
         if let Target::Plugin(id) = &self.target {
             return run_from_palette(id);
         }
+        // Dismissing the chooser tears down the result row. Resolve files,
+        // locations and commands against the window that opened it.
+        super::app_owner().run(|| self.run_in_project())
+    }
+
+    fn run_in_project(&self) {
         show(None);
         match &self.target {
             Target::File(path) => {
@@ -411,6 +421,7 @@ pub(super) fn palette(everywhere: bool) -> impl IntoElement {
         .flex_col()
         .gap_2();
     let field = element_ref();
+    crate::controls::viewport::reveal_field(field);
     // The editor can still own native focus when a child window is built.
     // Transfer it after the query field is mounted, just as on tab changes.
     nsh_core::element::after_render(move || field.focus());

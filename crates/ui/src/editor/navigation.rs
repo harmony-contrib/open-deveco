@@ -1,6 +1,6 @@
 //! Source navigation is shared by the native menu, keymap and status bar.
 use crate::{
-    controls::{modal_layer, modal_shell, primary_button, secondary_button, text_field},
+    controls::{popup, popup_tabs, primary_button, secondary_button, selected_input},
     i18n::tr,
     plugins::EditorTarget,
     store::{self, format, navigation as nav},
@@ -22,6 +22,7 @@ pub(crate) fn is_open() -> bool {
 }
 pub(crate) fn open() {
     if store::active_file_index().is_some() {
+        store::hide_signature();
         let (line, col) = store::editor_cursor_pos();
         crate::projects::local::<Destination>().set(Destination(Some(format!("{line}:{col}"))));
     }
@@ -44,74 +45,80 @@ fn commit() {
         nav::jump(line, column);
     }
 }
-pub(crate) fn dialog() -> impl IntoElement {
-    when(
-        || crate::projects::local::<Destination>().with(|d| d.0.is_some()),
-        || {
-            crate::modals::dismiss_on_escape(cancel);
-            let field = element_ref();
-            let end = crate::projects::local::<Destination>()
-                .with_untracked(|d| d.0.as_ref().map_or(0, |v| v.len() as u32));
-            field.on_focus_in(move || field.set_selection(0, end));
+pub(crate) fn position(trigger: View) -> impl IntoElement {
+    popup(Placement::Top)
+        .open(|| Some(is_open()))
+        .on_open_change(|ev: &nsh_base::PopoverEvent| match ev {
+            nsh_base::PopoverEvent::OpenChange(true, _) => open(),
+            nsh_base::PopoverEvent::OpenChange(false, _) => {
+                crate::projects::local::<Destination>().set(Destination::default())
+            }
+            _ => {}
+        })
+        .trigger(trigger)
+        .child(when(is_open, || {
+            let name = crate::projects::local::<Destination>()
+                .get_untracked()
+                .0
+                .unwrap_or_default();
+            let end = name.len() as u32;
+            let (field, input) = selected_input(name, end);
+            let dismiss = element_ref();
+            let ok = element_ref();
+            popup_tabs(vec![field, dismiss, ok]);
             let invalid = computed(|| target().is_none());
-            modal_layer(124).child(
-                modal_shell(342.)
-                    .child(
-                        text(tr("navigation.goto"))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
-                            .text_center(),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(text(tr("navigation.position")).text_size(px(13.)))
-                            .child(
-                                text_field()
-                                    .test_id("goto-position")
-                                    .element_ref(&field)
-                                    .auto_focus(true)
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .h(px(29.))
-                                    .default_value(
-                                        crate::projects::local::<Destination>()
-                                            .get_untracked()
-                                            .0
-                                            .unwrap_or_default(),
-                                    )
-                                    .on_change(|value: &str| {
-                                        crate::projects::local::<Destination>()
-                                            .set(Destination(Some(value.to_owned())))
-                                    })
-                                    .on_submit(|_: &str| commit()),
-                            ),
-                    )
-                    .child(when(
-                        move || invalid.get(),
-                        || {
-                            text(tr("navigation.invalid"))
-                                .text_size(px(12.))
-                                .text_color(|| theme().destructive)
-                        },
-                    ))
-                    .child(
-                        view()
-                            .flex_row()
-                            .justify_end()
-                            .gap_2()
-                            .child(secondary_button(tr("modals.cancel"), cancel))
-                            .child(
-                                primary_button(tr("modals.ok"), commit)
-                                    .test_id("goto-submit")
-                                    .disabled(move || invalid.get()),
-                            ),
-                    ),
-            )
-        },
-    )
+            view()
+                .flex_col()
+                .p_3()
+                .gap_2()
+                .w(px(308.))
+                .child(
+                    text(tr("navigation.goto"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.))
+                        .text_center(),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(text(tr("navigation.position")).text_size(px(13.)))
+                        .child(
+                            input
+                                .test_id("goto-position")
+                                .flex_1()
+                                .min_w(px(0.))
+                                .h(px(29.))
+                                .on_change(|value: &str| {
+                                    crate::projects::local::<Destination>()
+                                        .set(Destination(Some(value.to_owned())))
+                                })
+                                .on_submit(|_: &str| commit()),
+                        ),
+                )
+                .child(when(
+                    move || invalid.get(),
+                    || {
+                        text(tr("navigation.invalid"))
+                            .text_size(px(12.))
+                            .text_color(|| theme().destructive)
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(secondary_button(tr("modals.cancel"), cancel).element_ref(&dismiss))
+                        .child(
+                            primary_button(tr("modals.ok"), commit)
+                                .element_ref(&ok)
+                                .test_id("goto-submit")
+                                .disabled(move || invalid.get()),
+                        ),
+                )
+        }))
 }
 pub(crate) fn select_next() {
     if let Some((_, api)) = crate::projects::local::<EditorTarget>()
@@ -164,7 +171,6 @@ mod tests {
             }))
             .child(crate::editor::editor_pane())
             .child(crate::editor::status::controls())
-            .child(dialog())
     }
     fn start() -> Headless {
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
@@ -198,6 +204,20 @@ mod tests {
         app.press_key("escape")?;
         app.wait_for_gone("id:goto-position", Duration::from_secs(1))?;
         app.wait_for("Cursor 2:3")?;
+        Ok(())
+    }
+
+    #[test]
+    fn status_language_switches_and_restores_filename_detection() -> Result<(), String> {
+        let mut app = start();
+        app.wait_for("id:status-language")?;
+        app.press("id:status-language")?;
+        app.wait_for("Rust")?;
+        app.press("Rust")?;
+        app.wait_for("Rust")?;
+        app.press("id:status-language")?;
+        app.press("Detect from file name")?;
+        app.wait_for_gone("Rust", Duration::from_secs(1))?;
         Ok(())
     }
 

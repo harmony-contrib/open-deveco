@@ -72,6 +72,7 @@ fn device_window_content() -> impl IntoElement {
         .child(local::tabs())
         .child(tools::content())
         .child(local::dialog())
+        .child(local::controls_dialog())
 }
 
 fn online() -> impl IntoElement {

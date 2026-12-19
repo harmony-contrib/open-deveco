@@ -394,6 +394,27 @@ impl Document<'_> {
         Ok(result)
     }
 
+    /// These requests are native LSP extensions. Do not forward them as
+    /// generic guest code actions or let a guest select a host command.
+    pub(super) fn sidecar<T>(
+        &self,
+        method: &str,
+        request: impl FnOnce(&LspClient) -> CoreResult<Option<T>>,
+    ) -> CoreResult<Option<T>> {
+        self.check_generation()?;
+        let language = self.language()?;
+        let Some(server) = &self.server else {
+            return Ok(None);
+        };
+        if !language.methods.is_empty() && !language.methods.iter().any(|m| m == method) {
+            return Ok(None);
+        }
+        let client = self.client(server)?;
+        let result = request(&client)?;
+        self.check_generation()?;
+        Ok(result)
+    }
+
     pub(super) fn format(&self) -> CoreResult<Option<String>> {
         let result: Option<String> = self.query(
             "format",

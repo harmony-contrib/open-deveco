@@ -6,18 +6,21 @@
 pub(crate) mod attach;
 pub(crate) mod breakpoints;
 pub(crate) mod configurations;
+pub(crate) mod debug_targets;
 pub mod device;
+pub(crate) mod launch;
 pub mod ohpm;
 pub(crate) mod resources;
 pub(crate) mod scaffold;
 pub mod settings;
 pub(crate) mod signing;
+pub(crate) mod transfer;
 
 pub use device::device_window;
 pub use ohpm::ohpm_window;
 pub use settings::settings_window;
 
-use nsh_base::{theme, title_bar};
+use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowKind};
 use nsh_core::element::desktop::{current_window, window};
@@ -26,6 +29,11 @@ use nsh_core::prelude::*;
 
 use crate::controls::tool_title;
 use crate::icons::Lucide;
+
+/// The app shell hosts inline tools above a safe, full-size page. Other
+/// containers may embed the same tool directly in their own flex layout.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineHost;
 
 /// 创建统一样式的独立工具窗口（带隐藏系统标题栏与默认尺寸记忆）。
 pub fn tool_window<F, E>(
@@ -43,13 +51,13 @@ where
 {
     let mut title_bar_opts = TitleBarOptions::default();
     title_bar_opts.style = TitleBarStyle::Hidden;
-    title_bar_opts.height = Some(Points(30.0));
+    title_bar_opts.height = Some(Points(34.0));
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(title_bar_opts);
     attrs.min_size = Some(Some(Size::new(
-        px((default_size.0 * 0.8).min(760.)),
-        px((default_size.1 * 0.72).min(460.)),
+        px((default_size.0 * 0.8).min(460.)),
+        px((default_size.1 * 0.72).min(360.)),
     )));
     if kind == WindowKind::Dialog {
         attrs.close_on_escape = Some(true);
@@ -73,7 +81,32 @@ where
         .title(title)
         .open(open)
         .on_open_change(move |ev| on_open_change(ev.open))
-        .content(content)
+        .content(move || {
+            let container = if use_context::<InlineHost>().is_some() {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg(|| theme().background)
+                    .z_index(120)
+            } else if os().is_desktop() && idiom() != nsh_core::platform::Idiom::Terminal {
+                crate::controls::viewport::surface()
+            } else {
+                return content().into_elements();
+            };
+            container
+                .child(
+                    view()
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .min_w(px(0.))
+                        .w_full()
+                        .h_full()
+                        .children(content().into_elements())
+                        .child(crate::notices::stack()),
+                )
+                .into_elements()
+        })
 }
 
 /// 独立窗口顶部可拖拽标题栏。
@@ -82,28 +115,12 @@ pub fn window_title_bar(
     title: impl IntoReactive<SharedString>,
     subtitle: Option<Box<dyn Fn() -> SharedString>>,
 ) -> impl IntoElement {
-    let area = computed(nsh_core::element::desktop::title_bar);
-    title_bar()
-        .h(px(30.0))
-        .w_full()
-        .min_w(px(0.0))
-        .items_center()
-        .justify_center()
+    crate::controls::viewport::title_bar(34.)
         .bg(move || theme().sidebar)
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            // NSH reserves space for the traffic lights on one side. Mirror
-            // that inset so the title stays centred in the window.
-            view()
-                .flex_1()
-                .pl(move || area.get().right)
-                .pr(move || area.get().left)
-                .justify_center()
-                .overflow_hidden()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
+            crate::controls::viewport::centered_title()
                 .gap_2()
                 .child(tool_title(icon, title))
                 .child(subtitle.map(|text_value| {

@@ -24,13 +24,17 @@ use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub struct CdpClient {
+    pub(super) cursor: crate::controls::Cursor,
+    preview: bool,
     stream: Arc<Mutex<TcpStream>>,
     next_id: AtomicI64,
     pending: Arc<Mutex<HashMap<i64, mpsc::Sender<CoreResult<Value>>>>>,
     next_handle: AtomicI64,
     state: Mutex<Runtime>,
+    node: bool,
     pub(super) maps: Mutex<Maps>,
     breakpoint_lock: Mutex<()>,
+    local_test: std::sync::atomic::AtomicBool,
     heap: Arc<Mutex<Option<CoreResult<String>>>>,
 }
 
@@ -44,19 +48,53 @@ impl Drop for CdpClient {
 
 impl CdpClient {
     pub fn connect(port: u16) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::connect_target(port, None, false)
+    }
+
+    pub(super) fn connect_target(
+        port: u16,
+        target: Option<&str>,
+        preview: bool,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        use base64::Engine;
+        let target = target.unwrap_or_default();
+        if !target.is_empty() && (target.len() != 36 || uuid::Uuid::parse_str(target).is_err()) {
+            return Err(CoreError::InvalidInput(
+                "Invalid Node Inspector target".into(),
+            ));
+        }
+        let nonce =
+            base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
         let addr = format!("127.0.0.1:{port}");
-        let mut stream = TcpStream::connect(&addr).map_err(|e| {
-            CoreError::ProcessFailed(format!("failed to connect ArkJS CDP {addr}: {e}"))
-        })?;
+        // The SDK starts its debugger thread after the image websocket.
+        // Wait only for bind/listen, never retry a protocol failure.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match TcpStream::connect(&addr) {
+                Ok(s) => break s,
+                Err(e)
+                    if preview
+                        && e.kind() == std::io::ErrorKind::ConnectionRefused
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => {
+                    return Err(CoreError::ProcessFailed(format!(
+                        "failed to connect ArkJS CDP {addr}: {e}"
+                    )));
+                }
+            }
+        };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
         let handshake = format!(
-            "GET / HTTP/1.1\r\n\
+            "GET /{target} HTTP/1.1\r\n\
              Host: {addr}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: b3Blbi1kZXZlY28tZGFw\r\n\
+             Sec-WebSocket-Key: {nonce}\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
         stream
@@ -102,14 +140,18 @@ impl CdpClient {
 
         let heap = Arc::new(Mutex::new(None));
         let client = Arc::new(Self {
+            preview,
+            cursor: Mutex::default(),
             heap: heap.clone(),
             stream: Arc::clone(&pong_stream),
             next_id: AtomicI64::new(1),
             pending,
             next_handle: AtomicI64::new(2),
             state: Mutex::new(Runtime::main()),
+            node: !target.is_empty(),
             maps: Mutex::default(),
             breakpoint_lock: Mutex::default(),
+            local_test: Default::default(),
         });
 
         thread::spawn(move || {
@@ -138,7 +180,12 @@ impl CdpClient {
                                     .unwrap_or_else(|e| e.into_inner())
                                     .remove(&id);
                                 if let Some(tx) = tx {
-                                    if let Some(err) = msg.get("error") {
+                                    if let Some(err) = msg.get("error").or_else(|| {
+                                        msg.get("result").filter(|r| {
+                                            r["code"].as_i64().is_some_and(|c| c != 0)
+                                                && r["message"].is_string()
+                                        })
+                                    }) {
                                         let m = err
                                             .get("message")
                                             .and_then(Value::as_str)
@@ -275,8 +322,19 @@ impl CdpClient {
         self.next_handle.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(super) fn prepare(&self, root: Option<&Path>, product: Option<&str>) -> CoreResult<()> {
-        *self.maps.lock().unwrap() = Maps::load(root, product);
+    pub(super) fn prepare(
+        &self,
+        root: Option<&Path>,
+        product: Option<&str>,
+        local_test: bool,
+    ) -> CoreResult<()> {
+        self.local_test.store(local_test, Ordering::Release);
+        *self.maps.lock().unwrap() = Maps::load_from(
+            root,
+            product,
+            if local_test { ".test" } else { "build" },
+            self.node,
+        );
         self.enable_target(1)?;
         // Some Ark builds only expose a single debugger, without the Target domain.
         if let Err(e) = self.send(
@@ -289,14 +347,38 @@ impl CdpClient {
         Ok(())
     }
 
+    pub(super) fn prepare_preview(&self, root: &Path, path: &Path) -> CoreResult<()> {
+        let mut maps = Maps::default();
+        maps.root = root.into();
+        let data = std::fs::read(path).map_err(|e| CoreError::InvalidInput(e.to_string()))?;
+        maps.overlay(&data)?;
+        *self.maps.lock().unwrap() = maps;
+        self.send(1, "Runtime.enable", json!({}))?;
+        self.enable_target(1)
+    }
+
     fn enable_target(&self, id: i64) -> CoreResult<()> {
-        self.send(id, "Debugger.enable", json!({}))?;
-        self.send(id, "Runtime.enable", json!({}))?;
+        let result = self.send(id, "Debugger.enable", json!({}))?;
+        self.state.lock().unwrap().target(id)?.drop_frame = result["protocols"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|v| v == "dropFrame"));
+        if !self.preview {
+            self.send(id, "Runtime.enable", json!({}))?;
+        }
+        if !self.preview
+            && let Err(e) = self.send(
+                id,
+                "Debugger.setAsyncCallStackDepth",
+                json!({"maxDepth":32}),
+            )
+        {
+            log::info!("Async call stacks unavailable: {e}");
+        }
         Ok(())
     }
 
     pub fn enable(&self) -> CoreResult<()> {
-        self.prepare(None, None)?;
+        self.prepare(None, None, false)?;
         self.run(1)
     }
 
@@ -366,14 +448,17 @@ impl CdpClient {
             let args = {
                 let maps = self.maps.lock().unwrap();
                 let line = bp.line.saturating_sub(1);
-                let mut args = if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
+                let mut args = if self.node {
+                    let Some((url, (l, c))) = maps.node_breakpoint(file, (line, 0)) else {
+                        // Breakpoints from another workspace root do not belong to this session.
+                        continue;
+                    };
+                    json!({"url":url,"lineNumber":l,"columnNumber":c})
+                } else if let Some((url, (l, c))) = maps.generated(file, (line, 0)) {
                     json!({"url":url,"lineNumber":l,"columnNumber":c})
                 } else {
-                    let path = file
-                        .strip_prefix(&maps.root)
-                        .unwrap_or(file)
-                        .to_string_lossy()
-                        .replace('\\', "/");
+                    let path = open_deveco_core::path::to_posix_rel_path(&maps.root, file)
+                        .unwrap_or_else(|| file.to_string_lossy().replace('\\', "/"));
                     json!({"urlRegex":format!("(?:^|/|\\|){}$",regex_escape_literal(path.trim_start_matches('/'))),"lineNumber":line,"columnNumber":0})
                 };
                 if let Some(condition) = condition(bp) {
@@ -381,6 +466,18 @@ impl CdpClient {
                 }
                 args
             };
+            if (self.local_test.load(Ordering::Acquire) || self.preview)
+                && !self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .target(id)?
+                    .scripts
+                    .values()
+                    .any(|key| Some(key.as_str()) == args["url"].as_str())
+            {
+                continue;
+            }
             let response = self.send(id, "Debugger.setBreakpointByUrl", args)?;
             let key = response["breakpointId"]
                 .as_str()
@@ -427,6 +524,25 @@ impl CdpClient {
         Ok(())
     }
 
+    pub(super) fn restart(&self, frame: i64) -> CoreResult<()> {
+        let (id, raw, drop_frame) = {
+            let mut state = self.state.lock().unwrap();
+            let id = state.active;
+            let target = state.target(id)?;
+            (id, target.frame(frame)?.raw.clone(), target.drop_frame)
+        };
+        if drop_frame {
+            self.send(id, "Debugger.dropFrame", json!({"droppedDepth":1}))?;
+        } else {
+            self.send(
+                id,
+                "Debugger.restartFrame",
+                json!({"callFrameId":raw,"mode":"StepInto"}),
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn resume(&self) -> CoreResult<()> {
         self.request("Debugger.resume", json!({}))?;
         Ok(())
@@ -441,6 +557,95 @@ impl CdpClient {
     }
     pub fn step_into(&self) -> CoreResult<()> {
         self.request("Debugger.stepInto", json!({}))?;
+        Ok(())
+    }
+    pub(super) fn step_targets(&self, frame: i64) -> CoreResult<Vec<open_deveco_core::StepTarget>> {
+        let (thread, start) = {
+            let s = self.state.lock().unwrap();
+            let f = s.targets[&s.active].frame(frame)?;
+            (s.active, f.location.clone())
+        };
+        let line = start["lineNumber"].as_i64().ok_or_else(invalid)?;
+        let end = json!({"scriptId":start["scriptId"],"lineNumber":line.saturating_add(1),"columnNumber":0});
+        let response = self.send(
+            thread,
+            "Debugger.getPossibleBreakpoints",
+            json!({"start":start,"end":end,"restrictToFunction":true}),
+        )?;
+        let source = self.send(
+            thread,
+            "Debugger.getScriptSource",
+            json!({"scriptId":start["scriptId"]}),
+        )?;
+        let text = source["scriptSource"]
+            .as_str()
+            .and_then(|v| v.lines().nth(line as usize))
+            .unwrap_or_default();
+        let mut s = self.state.lock().unwrap();
+        let target = s.target(thread)?;
+        target.frame(frame)?;
+        target.calls.clear();
+        let mut choices = vec![];
+        for loc in response["locations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["type"] == "call" && l["lineNumber"] == line)
+        {
+            let col = loc["columnNumber"].as_u64().ok_or_else(invalid)?;
+            let label = String::from_utf16_lossy(
+                &text
+                    .encode_utf16()
+                    .skip(col as usize)
+                    .take(60)
+                    .collect::<Vec<_>>(),
+            );
+            let id = self.handle();
+            choices.push(open_deveco_core::StepTarget {
+                id,
+                label: format!("{}:{}  {label}", line + 1, col + 1),
+            });
+            target.calls.insert(
+                id,
+                (
+                    frame,
+                    json!({"scriptId":loc["scriptId"],"lineNumber":line,"columnNumber":col}),
+                ),
+            );
+        }
+        if choices.is_empty() {
+            return Err(CoreError::NotImplemented("Smart Step Into for this line"));
+        }
+        Ok(choices)
+    }
+    pub(super) fn smart_step(&self, frame: i64, id: i64) -> CoreResult<()> {
+        let (thread, loc, direct) = {
+            let mut s = self.state.lock().unwrap();
+            let thread = s.active;
+            let target = s.target(thread)?;
+            let (_, loc) = target
+                .calls
+                .get(&id)
+                .filter(|(fid, _)| *fid == frame)
+                .cloned()
+                .ok_or_else(invalid)?;
+            let direct = target.frame(frame)?.location == loc;
+            if !direct {
+                target.pending_call = Some(loc.clone());
+            }
+            (thread, loc, direct)
+        };
+        if direct {
+            return self.step_into();
+        }
+        if let Err(e) = self.send(
+            thread,
+            "Debugger.continueToLocation",
+            json!({"location":loc,"targetCallFrames":"current"}),
+        ) {
+            self.state.lock().unwrap().target(thread)?.pending_call = None;
+            return Err(e);
+        }
         Ok(())
     }
     pub fn step_out(&self) -> CoreResult<()> {
@@ -474,6 +679,7 @@ impl CdpClient {
             0
         };
         Ok(DebugVariable {
+            memory_reference: None,
             name: name.into(),
             value: display(value),
             var_type: value["subtype"]
@@ -564,10 +770,13 @@ impl Runtime {
 
 #[derive(Default)]
 struct Target {
+    drop_frame: bool,
     session: Option<String>,
     name: String,
     scripts: HashMap<String, String>,
     frames: Vec<Frame>,
+    calls: HashMap<i64, (i64, Value)>,
+    pending_call: Option<Value>,
     references: HashMap<Object, i64>,
     objects: HashMap<i64, Object>,
     points: HashMap<String, Hit>,
@@ -575,6 +784,7 @@ struct Target {
 impl Target {
     fn reset(&mut self) {
         self.frames.clear();
+        self.calls.clear();
         self.references.clear();
         self.objects.clear();
     }
@@ -592,6 +802,7 @@ struct Object {
     scope: Option<(i64, usize)>,
 }
 struct Frame {
+    location: Value,
     info: DebugStackFrame,
     raw: Value,
     scopes: Vec<DebugScope>,
@@ -815,11 +1026,31 @@ impl CdpClient {
     }
 
     fn receive_frames(&self, id: i64, params: &Value, root: Option<&Path>) -> CoreResult<()> {
-        self.state.lock().unwrap().target(id)?.reset();
+        let drop_frame = {
+            let mut state = self.state.lock().unwrap();
+            let target = state.target(id)?;
+            target.reset();
+            target.drop_frame
+        };
         let mut frames = Vec::new();
-        for cf in params["callFrames"].as_array().into_iter().flatten() {
+        let mut calls: Vec<_> = params["callFrames"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|cf| (cf, None))
+            .collect();
+        let mut parent = &params["asyncStackTrace"];
+        for _ in 0..32 {
+            let Some(chain) = parent["callFrames"].as_array() else {
+                break;
+            };
+            let cause = parent["description"].as_str().unwrap_or("async");
+            calls.extend(chain.iter().take(128).map(|cf| (cf, Some(cause))));
+            parent = &parent["parent"];
+        }
+        for (cf, cause) in calls {
             let fid = self.handle();
-            let loc = &cf["location"];
+            let loc = if cause.is_some() { cf } else { &cf["location"] };
             let url = cf["url"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -843,20 +1074,7 @@ impl CdpClient {
                 if let Some((file, pos)) = self.maps.lock().unwrap().original(&url, pos) {
                     (Some(file), pos)
                 } else {
-                    let path = Path::new(url.trim_start_matches("file://"));
-                    let file = if url.is_empty() {
-                        None
-                    } else if let Some(root) = root {
-                        let path = root.join(path);
-                        (path.starts_with(root)
-                            && !path
-                                .components()
-                                .any(|c| c == std::path::Component::ParentDir))
-                        .then_some(path)
-                    } else {
-                        Some(path.into())
-                    };
-                    (file, pos)
+                    (crate::source_map::frame_path(root, &url), pos)
                 };
             let mut scopes = Vec::new();
             for (index, scope) in cf["scopeChain"]
@@ -876,15 +1094,29 @@ impl CdpClient {
                 }
             }
             frames.push(Frame {
+                location: loc.clone(),
                 raw: cf["callFrameId"].clone(),
                 scopes,
                 info: DebugStackFrame {
+                    module: url.split_once('|').map(|(name, _)| name.into()),
+                    can_restart: cause.is_none()
+                        && (!drop_frame
+                            || (frames.is_empty()
+                                && params["callFrames"].as_array().is_some_and(|f| f.len() > 1))),
                     id: fid,
-                    name: cf["functionName"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("(anonymous)")
-                        .into(),
+                    origin: if cause.is_some() {
+                        open_deveco_core::FrameOrigin::Async
+                    } else {
+                        open_deveco_core::FrameOrigin::ArkTs
+                    },
+                    instruction_pointer: None,
+                    name: {
+                        let name = cf["functionName"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("(anonymous)");
+                        cause.map_or_else(|| name.to_string(), |c| format!("[{c}] {name}"))
+                    },
                     file,
                     line: line.saturating_add(1),
                     column: column.saturating_add(1),
@@ -976,13 +1208,63 @@ impl CdpClient {
                         .target(id)?
                         .scripts
                         .insert(script.into(), url.into());
+                    if self.local_test.load(Ordering::Acquire) || self.preview {
+                        // Previewer rejects breakpoints before the script has been parsed.
+                        let pending = snapshot.lock().unwrap().breakpoints.clone();
+                        for (file, mut points) in crate::manager::group_breakpoints(&pending) {
+                            let matches = points.iter().any(|p| {
+                                self.maps
+                                    .lock()
+                                    .unwrap()
+                                    .generated(&file, (p.line.saturating_sub(1), 0))
+                                    .is_some_and(|(script, _)| script == url)
+                            });
+                            if matches {
+                                let _guard = self.breakpoint_lock.lock().unwrap();
+                                self.install(id, &file, &mut points)?;
+                                let mut state = snapshot.lock().unwrap();
+                                for point in points {
+                                    if let Some(orig) = state
+                                        .breakpoints
+                                        .iter_mut()
+                                        .find(|p| p.file == point.file && p.line == point.line)
+                                    {
+                                        orig.verified = point.verified;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             "Debugger.paused" => {
+                if (self.local_test.load(Ordering::Acquire)
+                    || (self.preview && params["callFrames"][0]["location"]["lineNumber"] == -1))
+                    && params["reason"] == "Break on start"
+                {
+                    self.send(id, "Debugger.resume", json!({}))?;
+                    return Ok(());
+                }
+                let call = self.state.lock().unwrap().target(id)?.pending_call.take();
+                if let Some(loc) = call
+                    && params["callFrames"][0]["location"] == loc
+                    && params["hitBreakpoints"]
+                        .as_array()
+                        .is_none_or(|v| v.is_empty())
+                    && params["reason"] != "exception"
+                {
+                    self.send(id, "Debugger.stepInto", json!({}))?;
+                    return Ok(());
+                }
                 match self.filter_hits(id, params, snapshot) {
                     Ok(true) => return Ok(()),
                     Err(e) => snapshot.lock().unwrap().console_lines.push(e.to_string()),
                     _ => {}
+                }
+                if let Err(e) = crate::controls::restore(&self.cursor, &|file, points| {
+                    self.set_points(file, points)
+                }) {
+                    snapshot.lock().unwrap().console_lines.push(e.to_string());
                 }
                 self.receive_frames(id, params, root)?;
                 Inspector::pause(

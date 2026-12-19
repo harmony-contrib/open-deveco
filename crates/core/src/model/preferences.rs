@@ -34,6 +34,7 @@ pub struct WelcomeSettings {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct IdePreferences {
+    pub maintenance: crate::MaintenanceSettings,
     pub editor_font: String,
     pub font_size: u16,
     pub line_height_percent: u16,
@@ -41,7 +42,9 @@ pub struct IdePreferences {
     pub spaces: bool,
     pub wrap: bool,
     pub ligatures: bool,
+    /// Default for projects without an explicit Tools / Actions on Save policy.
     pub format_on_save: bool,
+    pub save_actions: BTreeMap<PathBuf, super::SaveActions>,
     pub inlay_hints: bool,
     pub git: String,
     pub pull: PullStrategy,
@@ -53,6 +56,7 @@ pub struct IdePreferences {
 impl Default for IdePreferences {
     fn default() -> Self {
         Self {
+            maintenance: Default::default(),
             editor_font: String::new(),
             font_size: 14,
             line_height_percent: 150,
@@ -61,6 +65,7 @@ impl Default for IdePreferences {
             wrap: false,
             ligatures: false,
             format_on_save: false,
+            save_actions: BTreeMap::new(),
             inlay_hints: true,
             git: String::new(),
             pull: PullStrategy::Configured,
@@ -68,6 +73,18 @@ impl Default for IdePreferences {
             terminal_env: BTreeMap::new(),
             http_proxy: String::new(),
         }
+    }
+}
+
+impl IdePreferences {
+    pub fn actions_for(&self, root: &std::path::Path) -> super::SaveActions {
+        self.save_actions
+            .get(root)
+            .copied()
+            .unwrap_or(super::SaveActions {
+                reformat: self.format_on_save,
+                ..Default::default()
+            })
     }
 }
 

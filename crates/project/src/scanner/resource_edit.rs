@@ -101,7 +101,25 @@ pub(crate) fn upsert(
     edit: &ResourceEdit,
 ) -> CoreResult<PathBuf> {
     let root = root.canonicalize().map_err(io)?;
-    if !directories(&root).iter().any(|(_, p)| *p == edit.directory)
+    let change = prepare(&root, edit, true)?;
+    let path = change.path.clone();
+    commit(service, &root, &[change], "Edit Resource")?;
+    Ok(path)
+}
+
+pub(super) fn prepare(root: &Path, edit: &ResourceEdit, create: bool) -> CoreResult<Change> {
+    let root = root.canonicalize().map_err(io)?;
+    // An otherwise valid Stage module may not have created its first
+    // resource directory yet. Only preview may defer its creation to commit.
+    let initial = !create
+        && !edit.directory.exists()
+        && !edit.directory.is_symlink()
+        && edit.directory.starts_with(&root)
+        && edit.directory.ends_with("src/main/resources")
+        && edit.directory.parent().is_some_and(|p| {
+            p.join("module.json5").is_file() && p.canonicalize().as_deref().ok() == Some(p)
+        });
+    if !(initial || directories(&root).iter().any(|(_, p)| *p == edit.directory))
         || !valid_id(&edit.qualifier)
         || matches!(edit.qualifier.as_str(), "rawfile" | "resfile")
         || !matches!(edit.kind.as_str(), "string" | "color" | "float")
@@ -118,6 +136,9 @@ pub(crate) fn upsert(
         if !dir.try_exists().map_err(io)? {
             if edit.expected.is_some() {
                 return Err(invalid("Missing resource directory"));
+            }
+            if !create {
+                continue;
             }
             fs::create_dir(&dir).map_err(io)?;
         }
@@ -151,17 +172,86 @@ pub(crate) fn upsert(
         .then(|| super::files::read_project_file(&path))
         .transpose()?;
     let next = patch(original.as_deref().unwrap_or("{\n}\n"), edit)?;
+    Ok(Change {
+        path,
+        original,
+        next,
+    })
+}
+
+/// The editor can propose a missing resource file. Only accept one translatable
+/// record in a known language directory and use the same no-clobber commit as upsert.
+pub(crate) fn create_translation(
+    service: &dyn ProjectService,
+    root: &Path,
+    path: &Path,
+    contents: &str,
+) -> CoreResult<()> {
+    // The LSP proposes a path in the editor's workspace namespace. The file
+    // may not exist yet, so translate only its verified relative components.
+    let native = root.canonicalize().map_err(io)?;
+    let relative = path
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(&native))
+        .map_err(invalid)?;
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(invalid("Invalid translation target"));
+    }
+    let root = native;
+    let path = root.join(relative);
+    let Some(dir) = path.parent().filter(|p| p.ends_with("element")) else {
+        return Err(invalid("Expected element directory"));
+    };
+    let Some(language) = dir.parent() else {
+        return Err(invalid("Expected language directory"));
+    };
+    let Some(kind @ ("string" | "plural" | "strarray")) = path.file_stem().and_then(|s| s.to_str())
+    else {
+        return Err(invalid("Invalid translation kind"));
+    };
+    if path.extension().is_none_or(|ext| ext != "json")
+        || !directories(&root)
+            .iter()
+            .any(|(_, p)| Some(p.as_path()) == language.parent())
+        || language
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_none_or(|s| !valid_id(s) || matches!(s, "base" | "rawfile" | "resfile"))
+        || language.canonicalize().map_err(io)? != language
+    {
+        return Err(invalid("Invalid translation target"));
+    }
+    let data: Value = serde_json::from_str(contents).map_err(invalid)?;
+    let row = &data[kind][0];
+    let Some(name) = row["name"].as_str().filter(|name| valid_id(name)) else {
+        return Err(invalid("Invalid resource name"));
+    };
+    if data.as_object().is_none_or(|o| o.len() != 1)
+        || data[kind].as_array().is_none_or(|items| items.len() != 1)
+        || (kind == "string" && !row["value"].is_string())
+        || (kind != "string" && !row["value"].is_array())
+        || index_resources(&root)?
+            .iter()
+            .any(|r| r.file_path.parent() == Some(dir) && r.kind == kind && r.name == name)
+    {
+        return Err(invalid("Invalid or duplicate translation"));
+    }
+    if !dir.try_exists().map_err(io)? {
+        fs::create_dir(dir).map_err(io)?;
+    }
     commit(
         service,
         &root,
         &[Change {
-            path: path.clone(),
-            original,
-            next,
+            path,
+            original: None,
+            next: contents.into(),
         }],
-        "Edit Resource",
-    )?;
-    Ok(path)
+        "Create translation",
+    )
 }
 
 pub(crate) fn thumbnail(root: &Path, path: &Path) -> CoreResult<ResourceThumbnail> {

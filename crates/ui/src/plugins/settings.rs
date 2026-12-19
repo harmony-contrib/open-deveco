@@ -18,11 +18,11 @@ use super::{
     manager::{heading, note},
 };
 
-fn busy() -> bool {
+pub(super) fn busy() -> bool {
     ui_state().with(|state| state.busy)
 }
 
-fn install() {
+pub(super) fn install() {
     let title = nsh_core::t!("plugins.install");
     spawn(async move {
         match pick_paths(OpenDialog::folders().title(title)).await {
@@ -37,7 +37,7 @@ fn install() {
     });
 }
 
-fn permission_label(permission: &str) -> String {
+pub(super) fn permission_label(permission: &str) -> String {
     let key = match permission {
         "editor.read-selection" => "plugins.read_selection",
         "editor.read-document" => "plugins.read_document",
@@ -149,7 +149,9 @@ fn plugin_card(
     let enabled = plugin.enabled;
     let authorized = plugin.authorized || enabled;
     let builtin = plugin.builtin;
-    let offer_workspace = !builtin && !authorized && snapshot.workspace_active;
+    let release = super::controller::service().marketplace_installation(&plugin.id);
+    let withdrawn = release.as_ref().is_some_and(|item| item.yanked);
+    let offer_workspace = !withdrawn && !builtin && !authorized && snapshot.workspace_active;
     let generation = snapshot.generation;
     let scoped = plugin.id.clone();
     let id = plugin.id.clone();
@@ -198,6 +200,12 @@ fn plugin_card(
         .child(note(SharedString::from(plugin.id.clone())));
     if builtin {
         card = card.child(note(tr("plugins.builtin_plugin")));
+    }
+    if let Some(item) = release.as_ref() {
+        card = card.child(note(SharedString::from(item.source.clone())));
+        if withdrawn {
+            card = card.child(text(tr("marketplace.withdrawn")).text_color(|| theme().destructive));
+        }
     }
     if plugin.signed {
         card = card.child(note(tr("plugin_tools.verified")));
@@ -310,16 +318,28 @@ fn plugin_card(
                     .disabled(busy)
                 },
             ))
-            .child(button.disabled(busy))
+            .child(button.disabled(move || busy() || withdrawn))
             .child(when(
                 move || !builtin,
                 move || {
                     let reload = reload.clone();
                     let uninstall = uninstall.clone();
-                    view()
-                        .flex_row()
-                        .gap_2()
-                        .child(
+                    let mut actions = view().flex_row().flex_wrap().gap_2();
+                    if let Some(item) = &release {
+                        if let Some(version) = &item.rollback {
+                            let installed = item.version.clone();
+                            let label =
+                                format!("{} · {version}", nsh_core::t!("marketplace.rollback"));
+                            actions = actions.child(
+                                secondary_button(SharedString::from(label), move || {
+                                    let (id, version) = (reload.clone(), installed.clone());
+                                    mutate(move |host| host.rollback_marketplace(&id, &version));
+                                })
+                                .disabled(busy),
+                            );
+                        }
+                    } else {
+                        actions = actions.child(
                             secondary_icon_button(
                                 Lucide::RefreshCw,
                                 tr("plugins.reload"),
@@ -329,18 +349,15 @@ fn plugin_card(
                                 },
                             )
                             .disabled(busy),
-                        )
-                        .child(
-                            secondary_icon_button(
-                                Lucide::Trash,
-                                tr("plugins.uninstall"),
-                                move || {
-                                    let id = uninstall.clone();
-                                    mutate(move |host| host.uninstall(&id));
-                                },
-                            )
-                            .disabled(busy),
-                        )
+                        );
+                    }
+                    actions.child(
+                        secondary_icon_button(Lucide::Trash, tr("plugins.uninstall"), move || {
+                            let id = uninstall.clone();
+                            mutate(move |host| host.uninstall(&id));
+                        })
+                        .disabled(busy),
+                    )
                 },
             )),
     );
@@ -350,7 +367,7 @@ fn plugin_card(
     card
 }
 
-fn operation_status() -> impl IntoElement {
+pub(super) fn operation_status() -> impl IntoElement {
     dynamic(|| {
         ui_state().with(|state| {
             if state.busy {
@@ -370,8 +387,13 @@ fn operation_status() -> impl IntoElement {
 }
 
 pub(crate) fn settings_plugins() -> impl IntoElement {
+    super::marketplace::tabs()
+}
+
+pub(super) fn installed() -> impl IntoElement {
     let query = signal(String::new());
     let expanded = signal(None::<String>);
+    let selected = signal(String::new());
     let locale = computed(crate::store::ui_language);
     view()
         .w_full()
@@ -382,6 +404,7 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
             view()
                 .w_full()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
@@ -406,7 +429,10 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
                         .disabled(busy),
                 ),
         )
-        .child(operation_status())
+        .child(secondary_button(
+            tr("maintenance.plugins"),
+            super::show_diagnosis,
+        ))
         .child(releases(query))
         .child(
             view()
@@ -427,26 +453,87 @@ pub(crate) fn settings_plugins() -> impl IntoElement {
                 ];
             }
             let search = query.get().trim().to_lowercase();
-            let mut cards = vec![note(tr("plugins.trust")).into_element()];
-            for plugin in &snapshot.plugins {
-                if search.is_empty()
-                    || [
-                        plugin.localized_name(locale.get().tag()),
-                        plugin.localized_description(locale.get().tag()),
+            let locale = locale.get();
+            let mut matches = snapshot
+                .plugins
+                .iter()
+                .filter(|plugin| {
+                    [
+                        plugin.localized_name(locale.tag()),
+                        plugin.localized_description(locale.tag()),
                         &plugin.name,
                         &plugin.id,
                         &plugin.description,
                     ]
                     .iter()
                     .any(|field| field.to_lowercase().contains(&search))
-                {
-                    cards.push(
-                        plugin_card(plugin, &snapshot, expanded, locale.get().tag()).into_element(),
+                })
+                .collect::<Vec<_>>();
+            matches.sort_by_key(|p| p.builtin);
+            if matches.is_empty() {
+                return vec![note(tr("plugins.no_results")).into_element()];
+            }
+            let mut cards = vec![note(tr("plugins.trust")).into_element()];
+            let chosen = selected.get();
+            let active = matches
+                .iter()
+                .find(|p| p.id == chosen)
+                .copied()
+                .unwrap_or(matches[0]);
+            let details = plugin_card(active, &snapshot, expanded, locale.tag());
+            if snapshot.plugins.len() == 1 {
+                cards.push(details.into_element());
+            } else {
+                let mut rows = view().w_full().flex_col();
+                for plugin in matches {
+                    let id = plugin.id.clone();
+                    let marked = plugin.id == active.id;
+                    let icon = if plugin.enabled {
+                        Lucide::Check
+                    } else {
+                        Lucide::Puzzle
+                    };
+                    rows = rows.child(
+                        button()
+                            .w_full()
+                            .px_2()
+                            .py_2()
+                            .gap_2()
+                            .flex_row()
+                            .items_center()
+                            .selected(marked)
+                            .on_press(move || selected.set(id.clone()))
+                            .bg(move || {
+                                if marked {
+                                    theme().sidebar_primary
+                                } else {
+                                    AdaptiveColor::TRANSPARENT
+                                }
+                            })
+                            .hover(|s| s.bg(|| theme().accent))
+                            .child(lucide_icon(icon, 15., || color(theme().ring)))
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(heading(SharedString::from(
+                                        plugin.localized_name(locale.tag()).to_owned(),
+                                    )))
+                                    .child(note(SharedString::from(plugin.version.clone()))),
+                            ),
                     );
                 }
-            }
-            if cards.len() == 1 {
-                cards.push(note(tr("plugins.no_results")).into_element());
+                cards.push(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .gap_2()
+                        .child(view().w(relative(0.38)).child(rows))
+                        .child(view().flex_1().min_w(px(0.)).child(details))
+                        .into_element(),
+                );
             }
             cards
         }))

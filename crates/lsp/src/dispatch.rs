@@ -113,6 +113,9 @@ impl Dispatch<'_> {
                         binding.source,
                         method.name()
                     );
+                    if method == Method::CodeAction && matches!(err, CoreError::InvalidInput(_)) {
+                        return Err(err);
+                    }
                     if matches!(binding.source, Source::Extension(_)) {
                         // Never replace a rejected guest edit with another edit.
                         if matches!(method, Method::Rename | Method::CodeAction | Method::Format) {

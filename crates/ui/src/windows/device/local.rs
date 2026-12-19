@@ -1,4 +1,5 @@
 //! Local Emulator tab and owned device creation dialog.
+mod controls;
 use super::*;
 use crate::controls::{
     icon_button, icon_menu, menu_action, menu_divider, primary_button, primary_icon_button,
@@ -104,6 +105,7 @@ fn hardware_icon(kind: &str) -> Lucide {
         "2in1" => Lucide::Laptop,
         "tablet" => Lucide::Tablet,
         "foldable" => Lucide::PanelsLeftBottom,
+        "wearable" => Lucide::Watch,
         _ => Lucide::Smartphone,
     }
 }
@@ -347,18 +349,33 @@ pub(super) fn list() -> impl IntoElement {
                                                 },
                                             )
                                         }))
-                                        .child(if managed {
+                                        .child(when(running, move || {
                                             icon_button(
-                                                Lucide::Pencil,
-                                                tr("emulator.edit"),
+                                                Lucide::SlidersHorizontal,
+                                                tr("extended.title"),
                                                 || false,
-                                                act(Page::Edit),
+                                                act(Page::Controls),
                                             )
-                                            .disabled(move || model::busy() || live())
-                                            .into_element()
-                                        } else {
-                                            view().w(px(26.)).into_element()
-                                        })
+                                            .test_id("extended.open")
+                                            .disabled(model::busy)
+                                        }))
+                                        .child(when(
+                                            move || !running(),
+                                            move || {
+                                                if managed {
+                                                    icon_button(
+                                                        Lucide::Pencil,
+                                                        tr("emulator.edit"),
+                                                        || false,
+                                                        act(Page::Edit),
+                                                    )
+                                                    .disabled(move || model::busy() || live())
+                                                    .into_element()
+                                                } else {
+                                                    view().w(px(26.)).into_element()
+                                                }
+                                            },
+                                        ))
                                         .child(menu),
                                 )
                         },
@@ -403,13 +420,16 @@ pub(super) fn list() -> impl IntoElement {
         )
 }
 
+pub(super) fn controls_dialog() -> impl IntoElement {
+    controls::dialog()
+}
 pub(super) fn dialog() -> impl IntoElement {
     tool_window(
         "open-deveco-emulator-wizard",
         WindowKind::Dialog,
         (750., 520.),
         || nsh_core::t!(model::page().title()),
-        || model::page() != Page::List,
+        || !matches!(model::page(), Page::List | Page::Controls),
         |open| {
             if !open {
                 model::dismiss()
@@ -628,6 +648,7 @@ fn hardware() -> impl IntoElement {
         ("2in1", "emulator.pc"),
         ("tablet", "emulator.tablet"),
         ("foldable", "emulator.foldable"),
+        ("wearable", "extended.wearable"),
     ] {
         let selected = move || state().with(|s| s.kind == kind);
         body = body.child(

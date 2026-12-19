@@ -362,42 +362,11 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
             .w_full()
             .gap_2()
             .border_t_1()
-            .border_color(|| theme().sidebar_border)
-            .child(
-                text_field()
-                    .w_full()
-                    .h(px(66.))
-                    .multiline(true)
-                    .max_length(8192)
-                    .placeholder(tr_string("vcs.message"))
-                    .value(move || draft.with(|d| d.message.clone()))
-                    .on_change(move |v: &str| draft.update(|d| d.message = v.into())),
-            );
-        if let Some(file) = &only {
-            form = form.child(
-                view()
-                    .w_full()
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        text(SharedString::from(file.clone()))
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .text_color(|| theme().ring),
-                    )
-                    .child(icon_button(
-                        Lucide::X,
-                        tr("modals.cancel"),
-                        || false,
-                        move || crate::projects::local::<Window>().update(|w| w.only = None),
-                    )),
-            );
-        }
+            .border_color(|| theme().sidebar_border);
+        let mut options = view().flex_row().items_center().gap_1().w_full();
         if amend {
-            form = form.child(
+            options = options.child(
                 nsh_base::button()
-                    .w_full()
                     .flex_row()
                     .gap_1p5()
                     .items_center()
@@ -420,10 +389,60 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
                     ),
             );
         }
+        if provider.id.is_empty() {
+            options = options.child(icon_button(
+                Lucide::Clock,
+                tr("vcs.messages"),
+                || false,
+                || workflows::show(workflows::Dialog::Messages),
+            ));
+        }
+        if amend || provider.id.is_empty() {
+            form = form.child(options);
+        }
+        form = form.child(
+            text_field()
+                .w_full()
+                .h(px(92.))
+                .multiline(true)
+                .max_length(8192)
+                .placeholder(tr_string("vcs.message"))
+                .value(move || draft.with(|d| d.message.clone()))
+                .on_change(move |v: &str| draft.update(|d| d.message = v.into())),
+        );
+        if let Some(file) = &only {
+            form = form.child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        text(SharedString::from(file.clone()))
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(|| theme().ring),
+                    )
+                    .child(icon_button(
+                        Lucide::X,
+                        tr("modals.cancel"),
+                        || false,
+                        move || crate::projects::local::<Window>().update(|w| w.only = None),
+                    )),
+            );
+        }
         let staged = changes.iter().any(|c| c.staged);
         let conflicts = changes.iter().any(|c| c.status == ChangeKind::Conflicted);
         let single = only.is_some();
-        form = form.child(
+        let disabled = move || {
+            conflicts
+                || draft.with(|d| {
+                    d.message.trim().is_empty()
+                        || !(single || staged || merging || (amend && d.amend))
+                })
+        };
+        let native = provider.id.is_empty();
+        let mut buttons = view().w_full().flex_row().items_center().gap_1().child(
             primary_button(
                 move || {
                     tr(if single {
@@ -432,32 +451,33 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
                         "vcs.finish_merge"
                     } else if amend && draft.with(|d| d.amend) {
                         "vcs.amend"
+                    } else if native {
+                        "vcs.commit_tab"
                     } else {
                         "vcs.commit"
                     })()
                 },
-                move || {
-                    let d = draft.get_untracked();
-                    run(if let Some(path) = only.clone() {
-                        Operation::CommitFile {
-                            path,
-                            message: d.message,
-                        }
-                    } else if amend && d.amend {
-                        Operation::Amend { message: d.message }
-                    } else {
-                        Operation::Commit { message: d.message }
-                    });
-                },
+                move || workflows::submit_commit(false, amend),
             )
-            .disabled(move || {
-                conflicts
-                    || draft.with(|d| {
-                        d.message.trim().is_empty()
-                            || !(single || staged || merging || (amend && d.amend))
-                    })
-            }),
+            .disabled(disabled),
         );
+        if native {
+            buttons = buttons
+                .child(
+                    secondary_button(tr("vcs.commit_push"), move || {
+                        workflows::submit_commit(true, amend)
+                    })
+                    .disabled(disabled),
+                )
+                .child(view().flex_1())
+                .child(icon_button(
+                    Lucide::Settings,
+                    tr("vcs.options"),
+                    || false,
+                    || workflows::show(workflows::Dialog::Checks),
+                ));
+        }
+        form = form.child(buttons);
         area = area.child(form);
     }
     area.into_element()

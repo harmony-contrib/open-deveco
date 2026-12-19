@@ -142,6 +142,12 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum RuntimeFailure {
+    Timeout,
+    Trap,
+}
+
 pub(crate) struct Compiled {
     pre: InstancePre<State>,
     cached: Mutex<Option<Session>>,
@@ -164,16 +170,17 @@ impl Compiled {
 
     /// Fresh instance with no host access for retired lifecycle notifications.
     pub(crate) fn invoke(&self, request: &str) -> Result<String, String> {
-        self.run(request, None, None)
+        self.run(request, None, None, |_| {})
     }
 
     pub(crate) fn invoke_with_host(
         &self,
         request: &str,
         host: HostContext,
+        notify: impl FnOnce(RuntimeFailure),
     ) -> Result<String, String> {
         let generation = host.persistent_generation();
-        self.run(request, Some(host), generation)
+        self.run(request, Some(host), generation, notify)
     }
 
     fn run(
@@ -181,6 +188,7 @@ impl Compiled {
         request: &str,
         host: Option<HostContext>,
         generation: Option<u64>,
+        notify: impl FnOnce(RuntimeFailure),
     ) -> Result<String, String> {
         if request.len() > MAX_BYTES {
             return Err("Plugin request exceeds 4 MiB".into());
@@ -207,9 +215,15 @@ impl Compiled {
             return Err("Plugin cancelled".into());
         }
         if Instant::now() >= deadline {
+            notify(RuntimeFailure::Timeout);
             return Err("Plugin timed out".into());
         }
-        let body = result.map_err(|e| format!("Plugin execution failed: {e:#}"))??;
+        let body = result.map_err(|e| {
+            if e.downcast_ref::<wasmtime::Trap>().is_some() {
+                notify(RuntimeFailure::Trap);
+            }
+            format!("Plugin execution failed: {e:#}")
+        })??;
         if body.len() > MAX_BYTES {
             return Err("Plugin response exceeds 4 MiB".into());
         }
@@ -393,7 +407,15 @@ mod tests {
             "i32.const 64 memory.grow drop i32.const 8 i32.const 4194305 i32.store",
         ] {
             let bad = runtime.compile(&fixture(body)).unwrap();
-            assert!(bad.invoke("{}").is_err(), "expected trap for {body}");
+            let mut failure = None;
+            assert!(
+                bad.run("{}", None, None, |error| failure = Some(error))
+                    .is_err(),
+                "expected trap for {body}"
+            );
+            if body == "unreachable" {
+                assert_eq!(failure, Some(RuntimeFailure::Trap));
+            }
             assert_eq!(healthy.invoke("{}").unwrap(), "{}");
         }
     }
@@ -422,7 +444,7 @@ mod tests {
                 "i32.const 100 i32.load if unreachable end i32.const 100 i32.const 1 i32.store",
             ))
             .unwrap();
-        let invoke = |generation| once.run("{}", None, Some(generation));
+        let invoke = |generation| once.run("{}", None, Some(generation), |_| {});
         assert_eq!(invoke(1).unwrap(), "{}");
         assert!(invoke(1).is_err(), "the second call must see prior memory");
         assert_eq!(invoke(1).unwrap(), "{}", "a trap discards the instance");

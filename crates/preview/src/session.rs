@@ -4,6 +4,7 @@ use crate::{
     ArkPreviewService,
     project::Project,
     protocol::{self, command, invalid},
+    quick::{self, Artifact},
 };
 use futures_util::{SinkExt, StreamExt};
 use open_deveco_core::{
@@ -29,6 +30,7 @@ const START: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 struct Output {
+    target: Option<PreviewDebugTarget>,
     state: PreviewState,
     changes: PreviewUpdate,
 }
@@ -49,11 +51,109 @@ impl Shared {
     }
 }
 
+/// A generation is shared by all viewports. Exactly one worker runs Hvigor,
+/// and everyone sees the selected artifacts or the same build failure.
+#[derive(Debug, Default)]
+pub(super) struct Build {
+    artifact: tokio::sync::OnceCell<Result<Arc<Artifact>, String>>,
+    // Different generations use the same Hvigor output and watch config.
+    writer: Arc<tokio::sync::Mutex<()>>,
+}
+impl Build {
+    pub fn next(&self) -> Self {
+        Self {
+            writer: self.writer.clone(),
+            ..Default::default()
+        }
+    }
+    async fn prepare(
+        &self,
+        request: &PreviewRequest,
+        output: &Shared,
+    ) -> io::Result<Arc<Artifact>> {
+        self.artifact
+            .get_or_init(|| async {
+                let _writer = self.writer.lock().await;
+                compile(request, output)
+                    .await
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .clone()
+            .map_err(invalid)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Change {
+    request: PreviewRequest,
+    build: Arc<Build>,
+}
+
+struct Prepared {
+    change: Change,
+    artifact: Arc<Artifact>,
+    patch: io::Result<Vec<Vec<u8>>>,
+}
+
+impl Change {
+    async fn prepare(
+        self,
+        before: Arc<Artifact>,
+        inspector: serde_json::Value,
+        output: Shared,
+        scale: u16,
+        emulate_font_scale: bool,
+    ) -> io::Result<Prepared> {
+        let artifact = self.build.prepare(&self.request, &output).await?;
+        let mut target = self.request.clone();
+        // Native system scaling also applies to components replaced later.
+        let scale = if emulate_font_scale {
+            scale
+        } else {
+            target.target.profile.font_scale = 100;
+            100
+        };
+        let patch = if !Arc::ptr_eq(&before, &artifact) || target.target.profile.font_scale != scale
+        {
+            quick::patch(&before, &artifact, &inspector, &target, scale).await
+        } else {
+            Ok(Vec::new())
+        };
+        Ok(Prepared {
+            change: self,
+            artifact,
+            patch,
+        })
+    }
+}
+use open_deveco_core::{DapService, DebugSessionConfig, DebugSessionStatus, PreviewDebugTarget};
+
+pub(super) struct DebugRequest {
+    pub dap: Arc<dyn DapService>,
+    pub config: DebugSessionConfig,
+}
+struct Attachment {
+    dap: Arc<dyn DapService>,
+    target: PreviewDebugTarget,
+}
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        if let Err(e) = self.dap.stop_session(&self.target.handle) {
+            log::warn!("Stop Previewer debugger: {e}");
+        }
+    }
+}
+
 struct Job {
+    debug: Option<DebugRequest>,
+    source_map: Option<std::path::PathBuf>,
     request: PreviewRequest,
     output: Shared,
     input: mpsc::Receiver<PreviewInputEvent>,
-    build: bool,
+    build: Arc<Build>,
+    refresh: tokio::sync::watch::Receiver<Change>,
 }
 
 #[derive(Debug)]
@@ -61,6 +161,7 @@ pub(super) struct Session {
     tx: Option<mpsc::UnboundedSender<Job>>,
     worker: Option<thread::JoinHandle<()>>,
     active: Option<(Shared, mpsc::Sender<PreviewInputEvent>)>,
+    refresh: Option<tokio::sync::watch::Sender<Change>>,
 }
 
 impl Drop for Session {
@@ -85,10 +186,58 @@ impl Session {
             tx: Some(tx),
             worker: Some(worker),
             active: None,
+            refresh: None,
         })
     }
-    pub fn start(&mut self, request: PreviewRequest, build: bool) -> io::Result<()> {
+    pub fn update(&self, request: &PreviewRequest, build: &Arc<Build>) -> bool {
+        let Some(tx) = &self.refresh else {
+            return false;
+        };
+        if self.state() != Some(PreviewState::Running) {
+            return false;
+        }
+        let old = tx.borrow();
+        if &old.request == request && Arc::ptr_eq(&old.build, build) {
+            return true;
+        }
+        let before = &old.request.target.profile;
+        let after = &request.target.profile;
+        let same_size = if before.landscape == after.landscape {
+            (before.width, before.height) == (after.width, after.height)
+        } else {
+            (before.width, before.height) == (after.height, after.width)
+        };
+        if before.dpi != after.dpi
+            || ((!same_size || before.device != after.device)
+                && !quick::switches_fold(before, after))
+        {
+            return false;
+        }
+        drop(old);
+        tx.send(Change {
+            request: request.clone(),
+            build: build.clone(),
+        })
+        .is_ok()
+    }
+    pub fn target(&self) -> Option<PreviewDebugTarget> {
+        self.active
+            .as_ref()
+            .and_then(|(o, _)| o.edit(|s| s.target.clone()))
+    }
+    pub fn start(
+        &mut self,
+        request: PreviewRequest,
+        build: Arc<Build>,
+        debug: Option<DebugRequest>,
+    ) -> io::Result<()> {
+        let (sender, refresh) = tokio::sync::watch::channel(Change {
+            request: request.clone(),
+            build: build.clone(),
+        });
+        self.refresh = Some(sender);
         let output = Shared(Arc::new(Mutex::new(Output {
+            target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
         })));
@@ -97,10 +246,13 @@ impl Session {
             .as_ref()
             .unwrap()
             .send(Job {
+                debug,
+                source_map: None,
                 request,
                 output: output.clone(),
                 input,
                 build,
+                refresh,
             })
             .map_err(|_| invalid("preview worker stopped"))?;
         self.active = Some((output, tx));
@@ -148,6 +300,7 @@ async fn work(mut rx: mpsc::UnboundedReceiver<Job>) {
                     output.log(err.to_string());
                     output.edit(|s| {
                         s.state = PreviewState::Stopped;
+                        s.target=None;
                         s.changes.error = Some(err.to_string());
                     });
                 }
@@ -229,6 +382,11 @@ async fn log_pipe(pipe: impl AsyncRead + Unpin, output: Shared, build: bool) {
                             ]
                             .iter()
                             .any(|part| line.contains(part))
+                        || line.starts_with("at ")
+                        || line.contains("Stacktrace:")
+                        || line.contains("Stacktrace :")
+                        || line.contains("Error name:")
+                        || line.contains("Error message:")
                         || line.contains("FATAL")
                         || line.contains("Uncaught")
                         || line.contains("ArkCompiler: [ecmascript] Error"))
@@ -268,13 +426,14 @@ fn spawn(mut cmd: Command, output: &Shared, build: bool) -> io::Result<Process> 
     Ok(Process(child))
 }
 
-async fn run(job: &mut Job, version: &mut u64) -> io::Result<()> {
-    let engine = ArkPreviewService::engine(&job.request.toolchain, &job.request.entry_file)
+async fn compile(request: &PreviewRequest, output: &Shared) -> io::Result<Artifact> {
+    let engine = ArkPreviewService::engine(&request.toolchain, &request.entry_file)
         .ok_or_else(|| invalid("SDK Previewer unavailable"))?;
-    let mut project = Project::resolve(&job.request, engine)?;
-    if job.build || project.select_output().is_err() {
+    let mut project = Project::resolve(request, engine)?;
+    let mocks = crate::mock::check(&project)?;
+    {
         let _watch_config = project.isolate_watch_config()?;
-        let mut compiler = spawn(project.build(&job.request)?, &job.output, true)?;
+        let mut compiler = spawn(project.build(request)?, output, true)?;
         let status = timeout(Duration::from_secs(180), compiler.0.wait()).await??;
         if !status.success() {
             return Err(invalid(format!(
@@ -287,27 +446,42 @@ async fn run(job: &mut Job, version: &mut u64) -> io::Result<()> {
             )));
         }
     }
+    if !mocks.is_empty() {
+        crate::mock::verify(&project, &mocks)?;
+    }
     project.select_output()?;
-    let before = *version;
-    if let Err(e) = render(job, &project, version).await {
-        if before == *version
-            || !matches!(
-                e.kind(),
-                io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::UnexpectedEof
-            )
-        {
-            return Err(e);
+    Ok(Artifact::capture(project, request))
+}
+
+async fn run(job: &mut Job, version: &mut u64) -> io::Result<()> {
+    let mut artifact = job.build.prepare(&job.request, &job.output).await?;
+    let mut restarted = false;
+    loop {
+        let before = *version;
+        match render(job, &mut artifact, version).await {
+            Ok(()) => {
+                job.output
+                    .log("Reloading Previewer with the updated bundle".into());
+            }
+            Err(e)
+                if job.source_map.is_none()
+                    && !restarted
+                    && before != *version
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::UnexpectedEof
+                    ) =>
+            {
+                restarted = true;
+                job.output.log(format!("{e}. Restarting Previewer"));
+            }
+            Err(e) => return Err(e),
         }
-        // A running engine disappeared. Restart once with fresh sockets and
-        // the already-built bundle. Never retry build/validation errors.
-        job.output.log(format!("{e}. Restarting Previewer"));
         job.output.edit(|s| s.state = PreviewState::Starting);
         while job.input.try_recv().is_ok() {}
-        render(job, &project, version).await?;
     }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -361,23 +535,30 @@ fn nonce() -> io::Result<String> {
     Ok(format!("{:032x}", u128::from_ne_bytes(data)))
 }
 
-async fn render(job: &mut Job, project: &Project, version: &mut u64) -> io::Result<()> {
+async fn render(job: &mut Job, artifact: &mut Arc<Artifact>, version: &mut u64) -> io::Result<()> {
     let base = format!("ode{}", nonce()?);
     let sid = nonce()?;
     let listener = Listener::bind(&base)?;
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-        .local_addr()?
-        .port();
-    let mut child = spawn(
-        project.launch(&job.request, &base, port, &sid),
-        &job.output,
-        false,
-    )?;
+    let image = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let port = image.local_addr()?.port();
+    let mut cmd = artifact.project.launch(&job.request, &base, port, &sid);
+    if let Some(debug) = &mut job.debug {
+        let debug_port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        job.source_map = Some(artifact.project.prepare_debug(
+            &mut cmd,
+            &mut debug.config,
+            debug_port,
+        )?);
+    }
+    drop(image);
+    let mut child = spawn(cmd, &job.output, false)?;
     tokio::select! {
         status = child.0.wait() => Err(disconnected(format!("Previewer exited: {}", status?))),
         result = async {
             let socket = timeout(START, listener.accept()).await??;
-            communicate(socket, job, project, port, &sid, version).await
+            communicate(socket, job, artifact, port, &sid, version).await
         } => result,
     }
 }
@@ -444,7 +625,7 @@ async fn display(frame: &PreviewFrame, viewport: u32, output: &Shared) -> io::Re
 async fn communicate(
     socket: impl AsyncRead + AsyncWrite + Unpin,
     job: &mut Job,
-    project: &Project,
+    artifact: &mut Arc<Artifact>,
     port: u16,
     sid: &str,
     version: &mut u64,
@@ -490,7 +671,39 @@ async fn communicate(
         Ok::<_, io::Error>(ws)
     })
     .await??;
-    let mut load = project.load(&job.request);
+    let attachment = if let Some(DebugRequest { dap, config }) = job.debug.take() {
+        let map = job
+            .source_map
+            .clone()
+            .ok_or_else(|| invalid("Missing preview source map"))?;
+        let port = config
+            .local_debug_port
+            .ok_or_else(|| invalid("Missing debug port"))?;
+        let link = tokio::task::spawn_blocking(move || {
+            let handle = dap.attach_previewer(config, &map).map_err(invalid)?;
+            Ok::<_, io::Error>(Attachment {
+                dap,
+                target: PreviewDebugTarget { port, handle },
+            })
+        })
+        .await??;
+        job.output.edit(|s| s.target = Some(link.target.clone()));
+        Some(link)
+    } else {
+        None
+    };
+    let mut load = artifact.project.load(&job.request);
+    let lite = artifact.project.lite();
+    let mut tree = serde_json::Value::Null;
+    let mut pending_refresh = tokio::task::JoinSet::<io::Result<Prepared>>::new();
+    let mut settings = job.request.target.profile.clone();
+    let mut initial_scale = settings.font_scale != 100;
+    let mut awaiting = 0usize;
+    let mut deadline = None;
+    let mut font_command: Option<Change> = None;
+    let mut emulate_font_scale = false;
+    let mut change: Option<Change> = None;
+
     let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
     heartbeat.tick().await;
     let mut last_seen = Instant::now();
@@ -514,16 +727,118 @@ async fn communicate(
                     }
                     viewport = w;
                 } else {
-                    send = Some(protocol::input(event, project.lite(), screen.0, screen.1));
+                    send = Some(protocol::input(event, lite, screen.0, screen.1));
+                }
+            }
+            Ok(()) = job.refresh.changed(), if deadline.is_none() && pending_refresh.is_empty() => {
+                initial_scale = false;
+                change = Some(job.refresh.borrow_and_update().clone());
+            }
+            Some(result) = pending_refresh.join_next() => {
+                let prepared = match result? {
+                    Ok(next) => next,
+                    Err(err) => {
+                        job.output.log(err.to_string());
+                        job.output.edit(|s| s.changes.error = Some(err.to_string()));
+                        continue;
+                    }
+                };
+                let live = !Arc::ptr_eq(artifact, &prepared.artifact);
+                *artifact = prepared.artifact;
+                job.request = prepared.change.request;
+                job.build = prepared.change.build;
+                let profile = &job.request.target.profile;
+                let mut data = quick::settings(&settings, profile);
+                let previous_scale = settings.font_scale;
+                settings = profile.clone();
+                match prepared.patch {
+                    Ok(messages) => {
+                        awaiting = messages.len();
+                        if awaiting > 0 {
+                            deadline = Some(Instant::now() + START);
+                        }
+                        for message in messages {
+                            data.extend(message);
+                        }
+                    }
+                    Err(err) => {
+                        job.output.log(format!("Fast Preview: {err}"));
+                        if live {
+                            return Ok(());
+                        }
+                        settings.font_scale = previous_scale;
+                        job.output.edit(|s| s.changes.error = Some(err.to_string()));
+                    }
+                }
+                if !data.is_empty() {
+                    send = Some(data);
+                }
+            }
+            _ = async {
+                if let Some(at) = deadline {
+                    tokio::time::sleep_until(at).await;
+                }
+            }, if deadline.is_some() => {
+                if let Some(request) = font_command.take() {
+                    emulate_font_scale = true;
+                    change = Some(request);
+                    deadline = None;
+                } else {
+                    job.output.log("Previewer did not confirm a component refresh".into());
+                    job.request.target.profile.font_scale = 100;
+                    return Ok(());
                 }
             }
             reply = read_command(&mut reader, &mut pending) => {
                 let reply = reply?;
                 if reply["command"] == "inspector" {
+                    tree = match reply["result"].as_str() {
+                        Some(data) => serde_json::from_str(data).unwrap_or_default(),
+                        None => reply["result"].clone(),
+                    };
                     let nodes = protocol::inspect(&reply["result"], &job.request.root);
                     job.output.edit(|s| s.changes.regions = Some(nodes));
-                } else if reply["result"] == false {
+                    if awaiting == 0 && font_command.is_none() {
+                        deadline = None;
+                    }
+                    if initial_scale && !tree["$children"].is_null() {
+                        initial_scale = false;
+                        settings.font_scale = 100;
+                        change = Some(Change {
+                            request: job.request.clone(),
+                            build: job.build.clone(),
+                        });
+                    }
+                } else if reply["command"] == "FontScale" {
+                    if let Some(update) = font_command.take() {
+                        deadline = None;
+                        if reply["result"] == true {
+                            settings.font_scale = update.request.target.profile.font_scale;
+                        } else {
+                            emulate_font_scale = true;
+                        }
+                        change = Some(update);
+                    }
+                } else if reply["MessageType"] == "MemoryRefresh"
+                    || (reply["command"] == "MemoryRefresh" && reply["result"] != true)
+                {
+                    // Some engines acknowledge receipt, then send a separate failure.
+                    // Do not retry a failed font patch on every fresh startup.
+                    job.output.log("Previewer rejected MemoryRefresh".into());
+                    job.request.target.profile.font_scale = 100;
+                    return Ok(());
+                } else if reply["command"] == "MemoryRefresh" {
+                    awaiting = awaiting.saturating_sub(1);
+                    if awaiting == 0 {
+                        // Wait for new element IDs before accepting the next patch.
+                        inspect_at = Some(Instant::now() + Duration::from_millis(100));
+                    }
+                } else if reply["result"] == false || reply["result"] == "Unsupported command" {
                     let desc = format!("Previewer rejected {}", reply["command"]);
+                    if matches!(reply["command"].as_str(), Some("ColorMode" | "Orientation" | "Language" | "FoldStatus")) && !lite {
+                        job.output.log(desc);
+                        return Ok(());
+                    }
                     if reply["command"] == "LoadDocument" {
                         return Err(invalid(desc));
                     }
@@ -541,7 +856,7 @@ async fn communicate(
                         screen = (frame.screen_width, frame.screen_height);
                         display(&frame, viewport, &job.output).await?;
                         last_frame = Some(frame);
-                        if !project.lite() && inspect_at.is_none() {
+                        if !lite && inspect_at.is_none() {
                             inspect_at = Some(Instant::now() + Duration::from_millis(110));
                         }
                         send = load.take();
@@ -552,6 +867,13 @@ async fn communicate(
                 }
             }
             _ = heartbeat.tick() => {
+                if let Some(link)=&attachment{
+                    match link.dap.snapshot(&link.target.handle.session_id).map(|s|s.status){
+                        Some(DebugSessionStatus::Paused{..})=>{last_seen=Instant::now();continue;}
+                        Some(DebugSessionStatus::Running|DebugSessionStatus::Starting)=>{}
+                        _=>return Err(disconnected("Previewer debugger stopped")),
+                    }
+                }
                 if first && started.elapsed() >= START {
                     return Err(disconnected("preview frame timed out"));
                 }
@@ -567,6 +889,28 @@ async fn communicate(
             }, if inspect_at.is_some() => {
                 inspect_at = None;
                 send = Some(command("inspector", "action", serde_json::json!({})));
+            }
+        }
+        if let Some(update) = change.take() {
+            let percent = update.request.target.profile.font_scale;
+            if percent != settings.font_scale && !emulate_font_scale {
+                send = Some(command(
+                    "FontScale",
+                    "set",
+                    serde_json::json!({
+                        "FontScale": f64::from(percent) / 100.
+                    }),
+                ));
+                font_command = Some(update);
+                deadline = Some(Instant::now() + START);
+            } else {
+                pending_refresh.spawn(update.prepare(
+                    artifact.clone(),
+                    tree.clone(),
+                    job.output.clone(),
+                    settings.font_scale,
+                    emulate_font_scale,
+                ));
             }
         }
         if let Some(data) = send {
@@ -604,6 +948,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn display_coalesces_frames_without_rescaling_input_coordinates() {
         let output = Shared(Arc::new(Mutex::new(Output {
+            target: None,
             state: PreviewState::Starting,
             changes: Default::default(),
         })));
@@ -626,6 +971,28 @@ mod tests {
         });
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_log_preserves_exception_and_stack_frames() {
+        let output = Shared(Arc::new(Mutex::new(Output {
+            target: None,
+            state: PreviewState::Running,
+            changes: Default::default(),
+        })));
+        let input =
+            b"keepalive\nUncaught TypeError: missing\nStacktrace:\n  at render (Index.ets:8:2)\n";
+        log_pipe(&input[..], output.clone(), false).await;
+        output.edit(|state| {
+            assert_eq!(
+                state.changes.logs,
+                [
+                    "Uncaught TypeError: missing",
+                    "Stacktrace:",
+                    "at render (Index.ets:8:2)"
+                ]
+            );
+        });
+    }
+
     #[test]
     fn latest_session_reports_failure_once_and_shuts_down() {
         let mut session = Session::new().unwrap();
@@ -639,7 +1006,8 @@ mod tests {
                         toolchain: Default::default(),
                         target: Default::default(),
                     },
-                    true,
+                    Arc::new(Build::default()),
+                    None,
                 )
                 .unwrap();
         }

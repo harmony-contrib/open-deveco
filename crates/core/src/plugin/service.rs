@@ -1,9 +1,14 @@
+use super::marketplace::*;
 use super::{Catalog, Release, Request, Response};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 /// Blocking operations must be scheduled off the UI thread. Catalog access is I/O-free.
 pub trait PluginService: Send + Sync {
+    /// Runtime data for the currently installed package generations.
+    fn diagnostics(&self) -> Vec<PluginDiagnostic> {
+        Vec::new()
+    }
     fn catalog(&self) -> Arc<Catalog> {
         Arc::default()
     }
@@ -32,6 +37,41 @@ pub trait PluginService: Send + Sync {
     }
     /// Blocking I/O. Only a verified release can update a pinned installation.
     fn install_release(&self, _release: &Release) -> Result<(), String> {
+        unavailable()
+    }
+    /// Host-only marketplace management. Settings and queries are in-memory reads.
+    fn marketplace_settings(&self) -> MarketplaceSettings {
+        MarketplaceSettings::default()
+    }
+    fn configure_marketplace(&self, _settings: MarketplaceSettings) -> Result<(), String> {
+        unavailable()
+    }
+    fn marketplace(&self, _query: &MarketplaceQuery) -> MarketplaceCatalog {
+        MarketplaceCatalog::default()
+    }
+    fn marketplace_installation(&self, _id: &str) -> Option<MarketplaceInstall> {
+        None
+    }
+    /// Blocking, cancellable at the transport timeout. Never installs an update.
+    fn refresh_marketplace(&self, _proxy: Option<&str>) -> Result<(), String> {
+        unavailable()
+    }
+    fn install_marketplace(
+        &self,
+        _entry: &MarketplaceEntry,
+        _proxy: Option<&str>,
+    ) -> Result<(), String> {
+        unavailable()
+    }
+    fn rollback_marketplace(&self, _id: &str, _installed: &str) -> Result<(), String> {
+        unavailable()
+    }
+    fn marketplace_image(
+        &self,
+        _entry: &MarketplaceEntry,
+        _index: usize,
+        _proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         unavailable()
     }
     /// Enabling explicitly authorizes the permissions displayed in PluginInfo.
@@ -68,3 +108,12 @@ fn unavailable<T>() -> Result<T, String> {
 /// For headless consumers with no configured plugin host.
 pub struct NoPlugins;
 impl PluginService for NoPlugins {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginDiagnostic {
+    pub id: String,
+    pub load_micros: u64,
+    pub timeouts: u64,
+    pub traps: u64,
+    pub recent_error: Option<String>,
+}
