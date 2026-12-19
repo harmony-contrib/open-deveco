@@ -24,8 +24,8 @@ pub use preferences::*;
 mod project;
 pub use creation::*;
 pub use preview::{
-    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
-    PreviewRequest, PreviewTarget, PreviewUpdate,
+    PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewPreset,
+    PreviewRegion, PreviewReload, PreviewRequest, PreviewTarget, PreviewUpdate,
 };
 
 pub use build::{

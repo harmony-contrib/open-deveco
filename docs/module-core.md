@@ -103,7 +103,7 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
 - `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
-- `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
+- `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，单视口可使用 `reload_preview`、`send_input` 和 `poll_preview`。多视口通过 `reload_profiles`、`send_profile_input` 和 `poll_profile` 按索引管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
 - `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭。通过 `open_terminal(TerminalLaunch)` 传入目录、工具链、环境与网格大小。`TerminalTarget` 区分本地 Shell 路径与 HDC 设备标识，旧服务仍可通过默认实现处理本地会话。
   - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。

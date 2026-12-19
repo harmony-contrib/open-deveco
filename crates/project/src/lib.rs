@@ -394,6 +394,43 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<open_deveco_core::ProjectStructureSnapshot> {
         scanner::structure::save(self, root, draft)
     }
+    fn preview_presets(&self, root: &Path) -> CoreResult<Vec<open_deveco_core::PreviewPreset>> {
+        let key = format!("preview.profiles.{}", root.display());
+        self.db
+            .load_setting_pub(&key)?
+            .map(|v| {
+                serde_json::from_str(&v)
+                    .map_err(|e| open_deveco_core::CoreError::InvalidInput(e.to_string()))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+
+    fn save_preview_presets(
+        &self,
+        root: &Path,
+        presets: &[open_deveco_core::PreviewPreset],
+    ) -> CoreResult<()> {
+        let mut ids = std::collections::HashSet::new();
+        if presets.iter().any(|p| {
+            p.id.trim().is_empty()
+                || p.id.len() > 96
+                || !ids.insert(&p.id)
+                || !p.profile.valid()
+                || p.corner_radius
+                    .is_some_and(|r| r > p.profile.width.min(p.profile.height) / 2)
+        }) {
+            return Err(open_deveco_core::CoreError::InvalidInput(
+                "invalid preview profile".into(),
+            ));
+        }
+        let value = serde_json::to_string(presets)
+            .map_err(|e| open_deveco_core::CoreError::Internal(e.to_string()))?;
+        self.db.save_setting_pub(
+            &format!("preview.profiles.{}", root.display()),
+            Some(&value),
+        )
+    }
 
     fn load_keymap(&self) -> CoreResult<open_deveco_core::KeymapSettings> {
         self.db.load_keymap()
@@ -968,6 +1005,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_proj_{tag}_{uniq}_{seq}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn preview_presets_are_project_local_and_validate_before_writing() {
+        use open_deveco_core::PreviewPreset;
+        let dir = temp_test_dir("preview");
+        let db = dir.join("history.db");
+        let project = ProjectManager::with_db_path(db.clone());
+        let first = dir.join("one");
+        let preset = PreviewPreset {
+            id: "Reader".into(),
+            profile: Default::default(),
+            corner_radius: Some(28),
+        };
+        let presets = std::slice::from_ref(&preset);
+        project.save_preview_presets(&first, presets).unwrap();
+        assert!(
+            project
+                .save_preview_presets(&first, &[preset.clone(), preset.clone()])
+                .is_err()
+        );
+        drop(project);
+
+        let reopened = ProjectManager::with_db_path(db);
+        assert_eq!(reopened.preview_presets(&first).unwrap(), presets);
+        assert!(
+            reopened
+                .preview_presets(&dir.join("two"))
+                .unwrap()
+                .is_empty()
+        );
+        reopened.save_preview_presets(&first, &[]).unwrap();
+        assert!(reopened.preview_presets(&first).unwrap().is_empty());
+        drop(reopened);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

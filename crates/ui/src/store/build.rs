@@ -686,11 +686,6 @@ pub fn set_status_custom(msg: impl Into<SharedString>) {
     });
 }
 
-pub fn push_workspace_log(line: impl Into<String>) {
-    let line = line.into();
-    state().update(|s| push_log(s, line));
-}
-
 pub fn diagnostics_counts() -> (usize, usize) {
     state().with(|s| {
         let mut errs = 0usize;

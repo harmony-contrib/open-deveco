@@ -8,24 +8,37 @@ use std::{
 };
 use tokio::process::Command;
 
+#[derive(Debug)]
 pub(super) struct Project {
     pub root: PathBuf,
     pub engine: PathBuf,
-    module: PathBuf,
-    name: String,
+    pub(super) module: PathBuf,
+    pub(super) name: String,
     route: String,
     js: PathBuf,
-    stage: Option<Stage>,
+    pub(super) stage: Option<Stage>,
 }
 
-struct Stage {
-    card: bool,
-    bundle: String,
-    res: PathBuf,
+#[derive(Debug)]
+pub(super) struct Stage {
+    pub(super) card: bool,
+    pub(super) bundle: String,
+    pub(super) res: PathBuf,
     loader: PathBuf,
     pages: String,
-    target: String,
-    product: String,
+    pub(super) target: String,
+    pub(super) product: String,
+}
+
+impl Stage {
+    pub(super) fn cache(&self, module: &Path) -> PathBuf {
+        module
+            .join(".preview")
+            .join(&self.product)
+            .join("cache")
+            .join(&self.target)
+            .join(format!("{}@PreviewArkTS/esmodule/debug", self.target))
+    }
 }
 
 fn read_config(path: &Path) -> io::Result<Value> {
@@ -449,7 +462,7 @@ impl Project {
                 "-cm",
                 color(p),
                 "-sd",
-                &density(p).to_string(),
+                &p.dpi.to_string(),
                 "-l",
                 &p.locale,
                 "-refresh",
@@ -457,21 +470,18 @@ impl Project {
                 "-arp",
             ])
             .arg(&stage.res)
+            // The asset manager resolves this profile *name* itself. An
+            // absolute path makes non-default page lists render an empty root.
             .arg("-pages")
-            .arg(
-                stage
-                    .res
-                    .join("resources/base/profile")
-                    .join(format!("{}.json", stage.pages)),
-            )
+            .arg(&stage.pages)
             .arg("-ljPath")
             .arg(&stage.loader);
             if matches!(p.device, PreviewDevice::Folded | PreviewDevice::Unfolded) {
                 let folded = p.device == PreviewDevice::Folded;
                 let (fw, fh) = if p.landscape {
-                    ("2520", "1080")
+                    ("2504", "1080")
                 } else {
-                    ("1080", "2520")
+                    ("1080", "2504")
                 };
                 cmd.args([
                     "-foldable",
@@ -506,7 +516,7 @@ impl Project {
             "LoadDocument",
             "set",
             json!({"className":name,"url":self.route,"previewParam":{
-                "width":p.width,"height":p.height,"dpi":density(p),"colorMode":color(p),
+                "width":p.width,"height":p.height,"dpi":p.dpi,"colorMode":color(p),
                 "deviceType":device(p),"locale":p.locale,"orientation":orientation(p)
             }}),
         ))
@@ -518,11 +528,6 @@ fn orientation(p: &PreviewDeviceProfile) -> &'static str {
 fn color(p: &PreviewDeviceProfile) -> &'static str {
     if p.dark { "dark" } else { "light" }
 }
-// SDKs without an independent font scale use the system display density.
-fn density(p: &PreviewDeviceProfile) -> u32 {
-    ((p.dpi * u32::from(p.font_scale)) / 100).clamp(120, 640)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,8 +603,8 @@ mod tests {
             "-card",
             "dark",
             "unfold",
-            "2200",
-            "2480",
+            "2224",
+            "2496",
         ] {
             assert!(launch.iter().any(|s| s == value));
         }
