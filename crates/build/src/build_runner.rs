@@ -9,6 +9,7 @@ use crate::runner::resolve_executable;
 /// 构建与签名流水线运行器。
 #[derive(Default)]
 pub struct BuildRunner {
+    pub(super) cloud_cli: Option<PathBuf>,
     pub(super) remote: Option<Arc<dyn open_deveco_core::RemoteSigner>>,
     #[cfg(test)]
     pub(super) signing_dir: Option<PathBuf>,

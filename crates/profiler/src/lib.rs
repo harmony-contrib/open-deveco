@@ -197,6 +197,17 @@ impl ProfilerService for ArkProfilerService {
     fn parse_cpuprofile(&self, raw_json: &str) -> CoreResult<ProfileReport> {
         parse_cpuprofile_json(raw_json)
     }
+    fn symbolicate_cloud_fault(
+        &self,
+        fault: &open_deveco_core::cloud::Fault,
+        root: &Path,
+        archive: Option<&Path>,
+        tools: &open_deveco_core::ToolchainSettings,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> CoreResult<open_deveco_core::SymbolicatedFaultLog> {
+        faultlog::cloud(fault, root, archive, tools, cancel)
+    }
+
     fn symbolicate_faultlog_with_options(
         &self,
         raw: &str,

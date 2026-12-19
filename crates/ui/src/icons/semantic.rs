@@ -113,6 +113,7 @@ pub(crate) fn project_icon(kind: Option<ProjectTemplateKind>) -> IconSpec {
     use ProjectTemplateKind::*;
     match kind {
         Some(WebAbility) => icon(Lucide::Globe, Tone::Code),
+        Some(CloudProgram) => icon(Lucide::Cloud, Tone::Code),
         Some(ServiceWidget) => icon(Lucide::AppWindow, Tone::Data),
         Some(EmptyAbility) => icon(Lucide::AppWindow, Tone::Code),
         Some(AtomicService) => icon(Lucide::Orbit, Tone::Data),
@@ -186,6 +187,7 @@ impl LeftToolTab {
     pub(crate) fn icon(self) -> Lucide {
         match self {
             Self::Project => Lucide::FolderTree,
+            Self::Cloud => Lucide::Cloud,
             Self::Resource => Lucide::LayoutGrid,
             Self::Structure => Lucide::ListTree,
             Self::Search => Lucide::SearchCode,
@@ -213,6 +215,8 @@ impl BottomTab {
             Self::ScreenMirroring => Lucide::MonitorSmartphone,
             Self::HiLog => Lucide::ScrollText,
             Self::Profiler => Lucide::Gauge,
+            Self::Operation => Lucide::ChartLine,
+            Self::Requestor => Lucide::Send,
             Self::Debug => Lucide::Bug,
             Self::Terminal => Lucide::SquareTerminal,
             Self::References => Lucide::Link,

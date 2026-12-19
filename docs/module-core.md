@@ -192,3 +192,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+## 端云服务边界
+
+[cloud](../crates/core/src/cloud.rs) 定义 `CloudProject`、`CloudRuntime`、`CredentialStore`、`CloudProvider`、`ApmProvider` 和 `AppDistributionProvider`。`ProjectService::cloud_project` 与 `BuildService::cloud_runtime` 是可选入口。运行时可以只提供本地执行，返回 `None` 表示没有远程提供者。主机仅传递外部进程报告的本机调试端口和目标标识。界面通过 `DapService::attach_node` 和 `ProfilerService::symbolicate_cloud_fault` 复用调试与反解能力。

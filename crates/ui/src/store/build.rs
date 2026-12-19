@@ -128,6 +128,12 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
         req.target = Some(target);
     }
     let target = req.target.unwrap_or_default();
+    if target == BuildTarget::App
+        && req.build_mode == open_deveco_core::BuildMode::Release
+        && matches!(task, BuildTask::Build | BuildTask::Rebuild)
+    {
+        super::cloud::begin_release();
+    }
     let operation = match task {
         BuildTask::HotReload => "hot-reload",
         BuildTask::Build => "build",
@@ -189,6 +195,7 @@ pub fn trigger_run() {
 pub fn poll_runtime_streams() {
     super::sdk::poll_sdk_events();
     super::testing::poll();
+    super::cloud::poll();
     native::poll();
     super::ai::poll();
     let services = app_services();
@@ -228,6 +235,16 @@ pub fn poll_runtime_streams() {
             && !matches!(outcome.deploy_note, Some(Err(_)));
         let failed = matches!(outcome.kind, BuildJobKind::Debug { .. })
             && !matches!(outcome.debug_session, Some(Ok(_)));
+        if matches!(outcome.kind, BuildJobKind::Build) {
+            let package = outcome
+                .report
+                .as_ref()
+                .ok()
+                .filter(|_| success)
+                .and_then(|r| r.artifact.as_ref())
+                .filter(|a| a.signed && a.target == BuildTarget::App);
+            super::cloud::package_built(package);
+        }
         crate::plugins::build_finished(success, failed);
         if outcome.report.is_ok() {
             native::prepare(true);

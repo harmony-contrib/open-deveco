@@ -21,6 +21,7 @@ use crate::services::app_services;
 pub(crate) mod ai;
 pub(crate) mod analysis;
 mod build;
+pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
@@ -107,6 +108,7 @@ pub struct RecentProject {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftToolTab {
+    Cloud,
     Project,
     Resource,
     Structure,
@@ -118,6 +120,7 @@ impl LeftToolTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Project => "tabs.project",
+            Self::Cloud => "cloud.title",
             Self::Resource => "tabs.resource",
             Self::Structure => "tabs.structure",
             Self::Search => "tabs.search",
@@ -132,6 +135,8 @@ impl LeftToolTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
+    Operation,
+    Requestor,
     BuildOutput,
     Problems,
     ScreenMirroring,
@@ -146,7 +151,9 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
+        Self::Operation,
+        Self::Requestor,
         Self::BuildOutput,
         Self::Tests,
         Self::Problems,
@@ -163,6 +170,8 @@ impl BottomTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::BuildOutput => "tabs.build",
+            Self::Operation => "cloud.analyzer",
+            Self::Requestor => "cloud.requestor",
             Self::Problems => "tabs.problems",
             Self::ScreenMirroring => "device_tools.mirror",
             Self::HiLog => "tabs.hilog",
@@ -353,6 +362,7 @@ pub(super) struct IdeState {
     watches: Vec<String>,
     exceptions: open_deveco_core::ExceptionBreakpoints,
     breakpoints: Vec<SourceBreakpoint>,
+    cloud: cloud::State,
     debug_snapshot: Option<DebugSessionSnapshot>,
     debug_eval_input: String,
     debug_console_logs: Vec<SharedString>,
@@ -644,6 +654,7 @@ impl Default for IdeState {
             watches: Vec::new(),
             exceptions: Default::default(),
             breakpoints: Vec::new(),
+            cloud: cloud::State::default(),
             debug_snapshot: None,
             debug_eval_input: String::new(),
             debug_console_logs: Vec::new(),

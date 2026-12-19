@@ -83,7 +83,11 @@ fn assemble_services() -> (AppServices, Arc<DapManager>) {
         [cj.clone(), rs.clone(), cpp.clone()],
     );
     let sdk: Arc<dyn SdkService> = project.clone();
-    let build = Arc::new(BuildRunner::new());
+    let mut build = BuildRunner::new();
+    if let Some(cli) = std::env::var_os("OPEN_DEVECO_AGC_CLI").filter(|s| !s.is_empty()) {
+        build = build.with_cloud_cli(cli.into());
+    }
+    let build = Arc::new(build);
     let ai = dirs::config_dir().map(|dir| {
         let path = dir.join("open-deveco/assistant.json");
         Arc::new(

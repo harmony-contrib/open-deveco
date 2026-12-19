@@ -660,6 +660,7 @@ pub(super) fn release(sid: String) {
 }
 
 pub fn debug_stop() {
+    super::cloud::cancel_debug();
     if let Some(sid) = live_session_id() {
         release(sid)
     }

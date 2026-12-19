@@ -78,3 +78,7 @@ CDP 设置断点时反查生成脚本和列。DAP 保留适配器的源码断点
 2. 主机端优先使用 NDK 的 `lldb-dap` 或 `lldb-vscode`。`initCommands` 设置可用的 OHOS sysroot，将显式符号目录和发现的构建目录加入 `target.exec-search-paths` 与 `target.debug-file-search-paths`。C/C++、Rust 和仓颉需要与设备产物匹配的调试信息。可在运行配置中补充工程外的符号目录。若产物只对应一个 Cargo 工程根目录，LLDB 将相对源码路径映射到该目录，使编辑器的绝对路径断点能匹配 Rust 的调试信息。
 3. `attachCommands` 通过 `gdb-remote` 连接转发端口。远端 PID 仅交给设备服务。附加到运行中的 ArkTS 应用时，调试服务请求 `aa attach` 并转发对应的 Ark 运行时端点，停止时释放该请求。
 4. Dual 共用一个会话句柄。ArkTS 和 JS 断点交给脚本引擎，原生源码断点交给 LLDB。任一引擎新暂停时切到该引擎，也可在调试面板手动切换。线程、栈帧、变量引用和单步操作属于当前引擎，两个引擎分别刷新 Watch。停止会话或启动中途失败时释放已创建的适配器、端口转发和端侧服务。
+
+## Node Inspector
+
+云函数运行器使用 `--inspect-brk=127.0.0.1:0` 启动 Node.js。`DapService::attach_node` 仅接受本机临时端口和合法目标 UUID，在该 WebSocket 上复用 CDP 的断点、调用栈、变量和继续执行操作。连接时先提交已有断点，再释放启动等待。首次暂停可能位于启动脚本中，继续执行会进入函数。请求结束或取消时关闭关联会话。

@@ -31,6 +31,24 @@ impl DapService for DapManager {
         "dap-manager(dap+ark-cdp)"
     }
 
+    fn attach_node(
+        &self,
+        inspector: &open_deveco_core::cloud::Inspector,
+        config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        if inspector.target.is_empty() || inspector.port == 0 {
+            return Err(CoreError::InvalidInput(
+                "Missing Node Inspector target".into(),
+            ));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.start_cdp_session(
+            format!("dap-{id}"),
+            inspector.port,
+            &config,
+            Some(&inspector.target),
+        )
+    }
     fn start_session(&self, config: DebugSessionConfig) -> CoreResult<DebugSessionHandle> {
         if config.dual_mode
             || (self.device.is_some()
@@ -319,7 +337,7 @@ impl DapManager {
         }
 
         if let Some(port) = config.local_debug_port {
-            return self.start_cdp_session(session_id, port, &config);
+            return self.start_cdp_session(session_id, port, &config, None);
         }
 
         log::warn!(

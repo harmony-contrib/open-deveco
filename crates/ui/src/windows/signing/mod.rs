@@ -53,6 +53,7 @@ struct Session {
     step_two: bool,
     cert: Option<CertificateInfo>,
     report: Option<SignatureVerification>,
+    transfer: Option<package::Transfer>,
     busy: bool,
     message: String,
     failed: bool,
@@ -118,6 +119,7 @@ fn busy() -> bool {
     state().with(|s| s.busy)
 }
 pub(crate) fn close() {
+    package::cancel_upload();
     let id = state().with_untracked(|s| s.id + 1);
     state().set(Session {
         id,
@@ -428,6 +430,9 @@ fn input(key: &'static str, ext: &'static str, secret: bool) -> View {
             state().update(|s| {
                 s.fields.insert(key, value);
                 s.message.clear();
+                if matches!(key, "signing.team" | "signing.package") && !s.busy {
+                    s.transfer = None;
+                }
                 if key == "signing.package" {
                     s.report = None
                 }

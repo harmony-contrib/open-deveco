@@ -181,8 +181,9 @@ impl DapManager {
         session_id: String,
         port: u16,
         config: &DebugSessionConfig,
+        target: Option<&str>,
     ) -> CoreResult<DebugSessionHandle> {
-        let (client, ev_rx) = CdpClient::connect(port)?;
+        let (client, ev_rx) = CdpClient::connect_target(port, target)?;
         client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
 
         let mut initial_bps = Vec::new();

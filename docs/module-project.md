@@ -8,7 +8,7 @@
 
 宿主可通过 `ProjectManager::with_project_directory` 设置默认项目目录。目录选择器通过 `ProjectService::child_directories` 列出当前目录的直接子目录，按路径排序，不递归遍历，也不跟随子目录符号链接。应用能访问的路径由宿主的文件权限决定。
 
-欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
+欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 CloudProgram、Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
 
 ## 1. 文件结构
 
@@ -20,7 +20,7 @@
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
-| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 7 套工程模板脚手架（`create_project`）与包名/目录校验 |
+| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 8 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
 | [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
@@ -41,7 +41,7 @@
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
-- **多模板脚手架（`create_project`）**：内置 7 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility` 和 `ServiceWidget`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
+- **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
 - `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
@@ -141,3 +141,20 @@
 ```
 
 `id` 在清单内唯一，仅含 ASCII 字母、数字、连字符和下划线。`template` 可选 `empty_ability`、`atomic_service`、`native_cpp`、`rust_native`、`cangjie_interop`、`web_ability` 或 `service_widget`。`devices` 至少包含 `phone`、`tablet`、`2in1`、`car`、`wearable`、`tv` 之一。仅空白模板可设置可选的 `greeting`。生成器对该字符串转义。清单不能提供文件路径、脚本或命令。
+
+## 端云一体化
+
+“端云一体化应用”模板（`cloud_program`）生成 Stage 端侧模块、`CloudProgram/cloudconfig.json`、一个可本地调用的 `hello` 函数和 ArkTS 调用接口。已有工程可以在 CloudDev 工具窗口添加资源。模板由本项目生成，不依赖云账号。
+
+[工程服务](../crates/project/src/cloud.rs)按以下目录识别云资源。新建时先检查名称、字段类型和目标冲突，再写入临时文件并以不覆盖方式发布。已有同名资源需要在编辑器中修改。
+
+| 目录 | 内容 |
+| --- | --- |
+| `CloudProgram/cloudfunctions/<name>` | CommonJS 入口 `index.js` 与 `package.json` |
+| `CloudProgram/clouddb/objecttypes` | 对象类型 JSON，例如 `{"id":"number","title":"string","read":"boolean"}` |
+| `CloudProgram/clouddb/models` | 服务端 TypeScript 模型 |
+| `CloudProgram/clouddb/data` | 与同名对象的字段和类型完全匹配的 JSON 数组 |
+| `CloudProgram/arkdata/utd` | 以 JSON 对象描述的 ArkData UTD 定义 |
+| `<module>/src/main/ets/cloud` | 当前模块的 ArkTS 类型与函数调用接口 |
+
+端侧接口接受调用方提供的异步调用函数。实际部署、目标应用和认证由[外部适配器](module-build.md#agc-云服务适配器)管理。项目中不写入登录令牌。

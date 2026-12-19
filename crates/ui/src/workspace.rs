@@ -1305,12 +1305,14 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .child(left(LeftToolTab::Resource))
         .child(left(LeftToolTab::Structure))
         .child(left(LeftToolTab::Search))
+        .child(left(LeftToolTab::Cloud))
         .child(view().flex_1().min_h(px(0.)))
         .child(when(store::has_report, move || {
             dock_button(dock, BottomTab::Reports)
         }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
+        .child(dock_button(dock, BottomTab::Operation))
         .child(dock_button(dock, BottomTab::Profiler))
         .child(dock_button(dock, BottomTab::Debug))
         .child(dock_button(dock, BottomTab::BuildOutput))
@@ -1370,6 +1372,14 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Profiler,
             profiler_panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Operation,
+            crate::panels::cloud::analyzer,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Requestor,
+            crate::panels::cloud::requestor,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Debug,

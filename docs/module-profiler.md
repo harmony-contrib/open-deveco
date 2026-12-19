@@ -41,3 +41,7 @@
 ```bash
 cargo test -p open-deveco-profiler
 ```
+
+## 运维分析
+
+线上故障通过 `ProfilerService::symbolicate_cloud_fault` 复用 [FaultLog 反解](../crates/profiler/src/faultlog.rs)。报告保留服务端的时间、类型、标题与原始堆栈。可选择 `build/releases/<batch>/<product>/<module>` 中的 `sourceMaps.map` 和同目录的 `nameCache.json`。映射目录及文件必须位于当前工程且不经过符号链接。仅经校验的工程内源码位置可以跳转。不同发布版本的行列位置可能不同，应按对应批次、产品和模块选择映射。

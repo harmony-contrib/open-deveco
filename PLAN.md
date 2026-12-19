@@ -35,7 +35,7 @@
 | **Phase 3** | 构建、签名与设备日志闭环 | 内置 `ohpm-core`、`arkdown`、纯 Rust `hapsigner` 本地签名流水线 + `hdc` 设备管理、安装运行与 `hilog` 实时流 | `build`, `device`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 4** | 多语言 LSP、Lint 与格式化 | `oxc_parser`/`oxc_formatter`、`arkts-lsp`（OHOS OXC + tsrs） Sidecar、JSON5 校验、`clangd`、ArkTS 增量语法高亮与编辑器补全/跳转 | `lsp`, `core`, `ui` | **已完成** |
 | **Phase 5** | ArkTS & Native 断点调试 | 标准 DAP（`arkts-dap` / `lldb-dap`）+ 内置 ArkJS CDP WebSocket、断点/调用栈/变量/求值 | `dap`, `device`, `core`, `ui` | **已完成** |
-| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、设备截屏 + `uitest dumpLayout` Inspector（画布叠加、双向选中、盒模型与源码定位）、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、7 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
+| **Phase 6** | 预览器、Inspector、Profiler、全文检索与 VCS | ArkUI 结构化预览与 `rich_previewer` 探测、设备截屏 + `uitest dumpLayout` Inspector（画布叠加、双向选中、盒模型与源码定位）、`.cpuprofile` / FaultLog 分析、工作区全文检索、本地历史与 Git、OHPM 分作用域独立窗口、8 套工程模板与设置路径校验 | `preview`, `profiler`, `device`, `project`, `core`, `ui`, `desktop` | **已完成** |
 | **Phase 7** | 深度对标与多端生态演进 | [Rust / Wasm 插件与设置窗口](docs/phase-7-platform.md)、`rich_previewer` 真实帧流与交互热重载、Heap/HiTrace/帧率/能耗 Profiler 与符号反解、Hypium 测试运行器、AGC 云签名、QEMU 模拟器管理、多语言深水区、三端 CI 与 `nsh-platform-harmonyos` | `core`, `plugin-sdk`, `plugin`, `ui`, `desktop`, `lsp`, `preview`, `profiler`, `device`, `build`, `cj`/`rs`/`cpp`, `harmonyos` | **进行中** |
 
 ---
@@ -52,7 +52,7 @@
 | 编辑、搜索与资源 | [编辑器](docs/module-ui.md)支持标签和分栏。[工程搜索](docs/module-project.md)支持正则、限定范围、批量替换和资源索引 [#12](https://github.com/harmony-contrib/open-deveco/issues/12)。[编辑器](docs/module-ui.md)提供文件内查找、多光标和导航历史 [#31](https://github.com/harmony-contrib/open-deveco/issues/31) | 媒体与资源表格 [#32](https://github.com/harmony-contrib/open-deveco/issues/32)、Markdown 等通用编辑工具 [#94](https://github.com/harmony-contrib/open-deveco/issues/94) |
 | ArkTS 和配置检查 | [语言服务](docs/module-lsp.md)提供引用、重命名、签名提示 [#1](https://github.com/harmony-contrib/open-deveco/issues/1)、工程检查 [#13](https://github.com/harmony-contrib/open-deveco/issues/13) 和 JSON5 校验补全 [#14](https://github.com/harmony-contrib/open-deveco/issues/14) | SDK Schema 与跨文件规则 [#72](https://github.com/harmony-contrib/open-deveco/issues/72)、API 迁移 [#73](https://github.com/harmony-contrib/open-deveco/issues/73)、结构重构与文档 [#75](https://github.com/harmony-contrib/open-deveco/issues/75)、Linter 与 SARIF [#76](https://github.com/harmony-contrib/open-deveco/issues/76)、国际化 [#90](https://github.com/harmony-contrib/open-deveco/issues/90)、导入优化与联动编辑 [#93](https://github.com/harmony-contrib/open-deveco/issues/93) |
 | 多语言开发 | [工具链](docs/module-toolchain.md)编排[仓颉](docs/module-cj.md)、[Rust](docs/module-rs.md) 和 [C++](docs/module-cpp.md) 子工程的构建与诊断 [#2](https://github.com/harmony-contrib/open-deveco/issues/2) | NAPI 绑定生成、跨语言跳转与多 ABI [#74](https://github.com/harmony-contrib/open-deveco/issues/74)、C++ 编辑辅助 [#91](https://github.com/harmony-contrib/open-deveco/issues/91) |
-| 构建和签名 | [构建服务](docs/module-build.md)支持多目标配置 [#3](https://github.com/harmony-contrib/open-deveco/issues/3)、签名向导和本地签名 [#4](https://github.com/harmony-contrib/open-deveco/issues/4)。可分析任务耗时与包体 [#22](https://github.com/harmony-contrib/open-deveco/issues/22) | 混淆与发布校验 [#37](https://github.com/harmony-contrib/open-deveco/issues/37)、自定义 Hvigor 任务和热重载补丁 [#79](https://github.com/harmony-contrib/open-deveco/issues/79)、AGC 云服务 [#87](https://github.com/harmony-contrib/open-deveco/issues/87) |
+| 构建和签名 | [构建服务](docs/module-build.md)支持多目标配置 [#3](https://github.com/harmony-contrib/open-deveco/issues/3)、签名向导和本地签名 [#4](https://github.com/harmony-contrib/open-deveco/issues/4)。可分析任务耗时与包体 [#22](https://github.com/harmony-contrib/open-deveco/issues/22)。支持 [端云开发](docs/module-project.md#端云一体化) 和 AGC 运维 [#87](https://github.com/harmony-contrib/open-deveco/issues/87) | 混淆与发布校验 [#37](https://github.com/harmony-contrib/open-deveco/issues/37)、自定义 Hvigor 任务和热重载补丁 [#79](https://github.com/harmony-contrib/open-deveco/issues/79) |
 | 预览与布局检查 | [预览器](docs/module-preview.md)可在匹配的 SDK 上运行像素预览 [#5](https://github.com/harmony-contrib/open-deveco/issues/5)。[布局检查器](docs/module-device.md)可联动截屏和组件树 [#15](https://github.com/harmony-contrib/open-deveco/issues/15) | 实时布局、状态绑定和渲染树 [#77](https://github.com/harmony-contrib/open-deveco/issues/77)、保留状态的热重载和多设备同屏 [#78](https://github.com/harmony-contrib/open-deveco/issues/78) |
 | 设备与模拟器 | [设备工具](docs/module-device.md)支持 QEMU 管理 [#7](https://github.com/harmony-contrib/open-deveco/issues/7)、文件传输、无线连接、应用管理、投屏与 HiLog [#17](https://github.com/harmony-contrib/open-deveco/issues/17) | 应用数据与网络检查 [#34](https://github.com/harmony-contrib/open-deveco/issues/34)、虚拟传感器、轨迹及快照控制 [#86](https://github.com/harmony-contrib/open-deveco/issues/86) |
 | 终端 | [桌面终端](docs/module-device.md)已接入 `nsh-ghostty`，支持多会话、切换 Shell、查找与重启，可拆分终端并为每个会话注入工程环境 [#30](https://github.com/harmony-contrib/open-deveco/issues/30) | — |
@@ -75,7 +75,7 @@
   - `crates/ui` 完全基于平台无关的 `nsh-core` + `nsh-base` 编写，按 `windows/`（独立 OS 工具窗口）、`panels/`（一面板一文件）、`editor/`、`modals/`、`store/` 模块化拆分；支持 4 国语言 YAML 实时切换、暗色语义主题、ArkTS 增量语法高亮与具名 Lucide SVG 图标。
   - `crates/desktop` 统一使用 `nsh-platform-gpui`（`gpui-fast` 后端）覆盖 **Windows / Linux / macOS**，支持集成隐藏标题栏、`--headless` 12 服务装配自检与三端应用图标。
 - **工程、构建、语言与调试主干（`project` / `build` / `device` / `lsp` / `dap` / `log` / `cj` / `rs` / `cpp`）**：
-  - 打通工程解析、7 套模板新建、Git CLI 隔离操作、工作区全文检索、SQLite 最近项目/配置/本地历史、OHPM 多作用域依赖管理、`arkdown` 构建与零 JRE `hapsigner` 本地签名、`hdc` 设备管理与 `hilog` 流、`portable-pty` 终端、`oxc` + Sidecar 双层 LSP、标准 DAP + 内置 ArkJS CDP 调试以及三级文件日志。
+  - 打通工程解析、8 套模板新建、Git CLI 隔离操作、工作区全文检索、SQLite 最近项目/配置/本地历史、OHPM 多作用域依赖管理、`arkdown` 构建与零 JRE `hapsigner` 本地签名、`hdc` 设备管理与 `hilog` 流、`portable-pty` 终端、`oxc` + Sidecar 双层 LSP、标准 DAP + 内置 ArkJS CDP 调试以及三级文件日志。
 - **可视化分析引擎（`preview` / `profiler` / `device::inspector`）**：
   - `crates/preview` 落地 `ArkPreviewService`（ArkUI 结构解析、SDK 帧流与交互）；
   - `crates/device` 落地 `uitest dumpLayout` 布局抓取与设备 FaultLog 拉取；
@@ -128,7 +128,7 @@
    - **本地历史**：SQLite `local_history` 表（保存文件自动快照、单文件最多保留 50 条）+ 标签右键 `本地历史记录` Diff 对比与恢复弹窗。
    - **Git 集成**：`crates/project/src/git.rs` 安全封装系统 `git` CLI（超时/防参数注入/工作区边界校验），驱动欢迎页克隆、状态栏分支菜单、左侧提交树、底部 Git 提交图与分支树、编辑区 Diff 和独立三栏合并窗口。支持无仓库初始化、多文件夹、聚合历史和筛选。功能差异见 [Git 工作流对照](docs/git-deveco-alignment.md)。进展见 [#11](https://github.com/harmony-contrib/open-deveco/issues/11) 和 [Git 工作流](docs/module-project.md#git-工作流)。
 4. **模板脚手架、OHPM 独立窗口与设置校验（`crates/project` + `crates/ui`）**：
-   - 7 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`），双步向导支持 SDK、模块名、设备选择、语言选项以及本地和 HTTPS 模板清单。
+   - 8 套内置工程模板（`EmptyAbility`、`AtomicService`、`NativeCpp`、`RustNative`、`CangjieInterop`、`WebAbility`、`ServiceWidget`、`CloudProgram`），双步向导支持 SDK、模块名、设备选择、语言选项以及本地和 HTTPS 模板清单。
    - OHPM 独立桌面窗口支持 `dependencies`/`devDependencies`/`dynamicDependencies` 作用域切换、私服地址持久化、手动添加、已安装过滤与分页检索。
    - 工具链设置窗口支持原生路径浏览（`Browse…`）与实时路径状态校验徽章。
 

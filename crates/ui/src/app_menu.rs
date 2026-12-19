@@ -152,6 +152,7 @@ fn view_menu() -> Item {
     })];
     for tab in [
         LeftToolTab::Structure,
+        LeftToolTab::Cloud,
         LeftToolTab::Resource,
         LeftToolTab::Search,
     ] {
@@ -167,6 +168,8 @@ fn view_menu() -> Item {
         BottomTab::ScreenMirroring,
         BottomTab::HiLog,
         BottomTab::Profiler,
+        BottomTab::Operation,
+        BottomTab::Requestor,
         BottomTab::Problems,
         BottomTab::References,
     ] {

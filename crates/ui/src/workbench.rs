@@ -98,6 +98,9 @@ actions! {
         "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
+        "cloud.title", "", "", always, || store::select_left_stripe_tab(LeftToolTab::Cloud);
+        "cloud.analyzer", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Operation);
+        "cloud.requestor", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Requestor);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;

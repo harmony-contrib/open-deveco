@@ -1,0 +1,461 @@
+//! End-cloud project layout. Scaffold templates are generated here without an SDK.
+use crate::ProjectManager;
+use open_deveco_core::{CoreError, CoreResult, cloud::*};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+fn invalid(msg: impl std::fmt::Display) -> CoreError {
+    CoreError::InvalidInput(msg.to_string())
+}
+
+fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 64
+        && bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "con"
+                | "aux"
+                | "nul"
+                | "prn"
+                | "class"
+                | "constructor"
+                | "export"
+                | "import"
+                | "default"
+                | "new"
+                | "interface"
+                | "function"
+                | "return"
+                | "this"
+                | "throw"
+        )
+}
+fn regular(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_file())
+        && path.canonicalize().as_deref().ok() == Some(path)
+}
+fn entries(folder: &Path) -> CoreResult<Vec<PathBuf>> {
+    if !folder.try_exists().map_err(invalid)? {
+        return Ok(vec![]);
+    }
+    if folder.canonicalize().map_err(invalid)? != folder {
+        return Err(invalid("Cloud paths must not follow links"));
+    }
+    let mut files = Vec::new();
+    for item in fs::read_dir(folder).map_err(invalid)? {
+        let item = item.map_err(invalid)?;
+        if !item.file_type().map_err(invalid)?.is_symlink()
+            && !item.file_name().to_string_lossy().starts_with('.')
+        {
+            files.push(item.path())
+        }
+        if files.len() > 4096 {
+            return Err(invalid("Too many cloud resources"));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn layout(root: &Path) -> CoreResult<Inventory> {
+    let root = root.canonicalize().map_err(invalid)?;
+    let cloud = root.join("CloudProgram");
+    let mut result = Inventory::default();
+    if cloud.is_dir() {
+        if cloud.canonicalize().map_err(invalid)? != cloud {
+            return Err(invalid("Invalid CloudProgram path"));
+        }
+        result.resources.push(Resource {
+            kind: Kind::Program,
+            name: "CloudProgram".into(),
+            path: cloud.clone(),
+        });
+        for (dir, kind) in [
+            ("cloudfunctions", Kind::Function),
+            ("clouddb/objecttypes", Kind::ObjectType),
+            ("clouddb/data", Kind::DataEntry),
+            ("arkdata/utd", Kind::ArkDataUtd),
+        ] {
+            for path in entries(&cloud.join(dir))? {
+                let name = if kind == Kind::Function && regular(&path.join("index.js")) {
+                    path.file_name()
+                } else if kind != Kind::Function
+                    && regular(&path)
+                    && path.extension().is_some_and(|s| s == "json")
+                {
+                    path.file_stem()
+                } else {
+                    continue;
+                };
+                if let Some(n) = name.and_then(|n| n.to_str()) {
+                    result.resources.push(Resource {
+                        kind,
+                        name: n.into(),
+                        path,
+                    })
+                }
+            }
+        }
+    }
+    for batch in entries(&root.join("build/releases"))?
+        .into_iter()
+        .filter(|p| p.is_dir())
+    {
+        for product in entries(&batch)?.into_iter().filter(|p| p.is_dir()) {
+            for file in entries(&product)? {
+                if file.is_dir() && regular(&file.join("sourceMaps.map")) {
+                    result.archives.push(file)
+                } else if regular(&file) && file.extension().is_some_and(|e| e == "app") {
+                    result.packages.push(file)
+                }
+            }
+        }
+    }
+    for dir in entries(&root.join("build/outputs"))?
+        .into_iter()
+        .filter(|d| d.is_dir())
+    {
+        result.packages.extend(
+            entries(&dir)?
+                .into_iter()
+                .filter(|f| f.extension().is_some_and(|e| e == "app") && regular(f)),
+        );
+    }
+    result
+        .packages
+        .sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    result
+        .archives
+        .sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    Ok(result)
+}
+
+fn model(name: &str, fields: &Value) -> CoreResult<String> {
+    let columns = fields
+        .as_object()
+        .filter(|o| !o.is_empty() && o.len() <= 128)
+        .ok_or_else(|| invalid("Specify a JSON object of field names and field types"))?;
+    let mut result = format!("export class {name} {{\n");
+    for (field, ty) in columns {
+        if !identifier(field) {
+            return Err(invalid("Invalid field name"));
+        }
+        let value = match ty.as_str() {
+            Some("string") => "\"\"",
+            Some("number") => "0",
+            Some("boolean") => "false",
+            _ => return Err(invalid("Fields must be string, boolean or number")),
+        };
+        result.push_str(&format!("  {field}: {} = {value};\n", ty.as_str().unwrap()));
+    }
+    result.push_str("}\n");
+    Ok(result)
+}
+
+fn plan(root: &Path, req: &Scaffold) -> CoreResult<Vec<(PathBuf, String)>> {
+    let cloud = root.join("CloudProgram");
+    let name = &req.name;
+    if req.kind == Kind::Program {
+        return Ok(vec![(
+            cloud.join("cloudconfig.json"),
+            json!({"version":1,"functions":"cloudfunctions","database":"clouddb"}).to_string(),
+        )]);
+    }
+    if !identifier(name) {
+        return Err(invalid("Use a valid cloud identifier"));
+    }
+    let fields = || serde_json::from_str::<Value>(&req.definition).map_err(invalid);
+    let client = || -> CoreResult<PathBuf> {
+        let project = crate::scanner::detect_project(root)?;
+        let module = project
+            .modules
+            .iter()
+            .find(|m| m.name == req.module)
+            .ok_or_else(|| invalid("Select an entry module"))?;
+        if !module.root.starts_with(root)
+            || module.root.canonicalize().map_err(invalid)? != module.root
+        {
+            return Err(invalid("Invalid client module"));
+        }
+        Ok(module.root.join("src/main/ets/cloud"))
+    };
+    let function = cloud.join("cloudfunctions").join(name);
+    let db = cloud.join("clouddb");
+    Ok(match req.kind {
+        Kind::Function => {
+            if function.try_exists().map_err(invalid)? {
+                return Err(invalid("Cloud function already exists"));
+            }
+            vec![(function.join("index.js"), "exports.handler = async (event, context) => {\n  return { message: 'Hello', event };\n};\n".into()),
+                (function.join("package.json"),json!({"name":name.to_ascii_lowercase(),"version":"1.0.0","private":true,"main":"index.js"}).to_string())]
+        }
+        Kind::InvokeInterface => {
+            if !regular(&function.join("index.js")) {
+                return Err(invalid("Create the cloud function first"));
+            }
+            vec![(
+                client()?.join(format!("{name}.ets")),
+                format!(
+                    "export type CloudInvoker = (name: string, body: string) => Promise<string>;\n\nexport function {name}(invoke: CloudInvoker, body: string): Promise<string> {{\n  return invoke('{name}', body);\n}}\n"
+                ),
+            )]
+        }
+        Kind::ObjectType => {
+            let fields = fields()?;
+            let model = model(name, &fields)?;
+            vec![
+                (
+                    db.join("objecttypes").join(format!("{name}.json")),
+                    json!({"name":name,"fields":fields}).to_string(),
+                ),
+                (db.join("models").join(format!("{name}.ts")), model.clone()),
+                (client()?.join(format!("{name}.ets")), model),
+            ]
+        }
+        Kind::DataEntry => {
+            let schema = db.join("objecttypes").join(format!("{name}.json"));
+            if !regular(&schema) || schema.metadata().map_err(invalid)?.len() > 65536 {
+                return Err(invalid("Select an existing object type"));
+            }
+            let doc: Value =
+                serde_json::from_slice(&fs::read(schema).map_err(invalid)?).map_err(invalid)?;
+            let columns = doc["fields"]
+                .as_object()
+                .ok_or_else(|| invalid("Invalid object type"))?;
+            let rows = fields()?;
+            for row in rows
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| invalid("Enter a JSON array of data entries"))?
+            {
+                if row.as_object().is_none_or(|o| o.len() != columns.len())
+                    || !columns.iter().all(|(k, v)| match v.as_str() {
+                        Some("number") => row[k].is_number(),
+                        Some("boolean") => row[k].is_boolean(),
+                        Some("string") => row[k].is_string(),
+                        _ => false,
+                    })
+                {
+                    return Err(invalid("Data entry does not match the object type"));
+                }
+            }
+            vec![(
+                db.join("data").join(format!("{name}.json")),
+                rows.to_string(),
+            )]
+        }
+        Kind::ArkDataUtd => {
+            let def = fields()?;
+            if !def.is_object() {
+                return Err(invalid("Enter a JSON UTD definition"));
+            }
+            vec![(
+                cloud.join("arkdata/utd").join(format!("{name}.json")),
+                def.to_string(),
+            )]
+        }
+        Kind::Program => unreachable!(),
+    })
+}
+
+impl CloudProject for ProjectManager {
+    fn inventory(&self, root: &Path) -> CoreResult<Inventory> {
+        layout(root)
+    }
+    fn create(&self, root: &Path, request: &Scaffold) -> CoreResult<Vec<PathBuf>> {
+        create(root, request)
+    }
+}
+
+pub(crate) fn starter(root: &Path, module: &str) -> CoreResult<()> {
+    for kind in [Kind::Program, Kind::Function, Kind::InvokeInterface] {
+        create(
+            root,
+            &Scaffold {
+                kind,
+                name: "hello".into(),
+                module: module.into(),
+                definition: String::new(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn create(root: &Path, request: &Scaffold) -> CoreResult<Vec<PathBuf>> {
+    let root = root.canonicalize().map_err(invalid)?;
+    if request.definition.len() > 256 * 1024 {
+        return Err(invalid("Cloud definition too large"));
+    }
+    let files = plan(&root, request)?;
+    let mut pending = Vec::new();
+    for (path, text) in files {
+        let parent = path.parent().ok_or_else(|| invalid("Missing parent"))?;
+        let mut dir = root.clone();
+        for name in parent.strip_prefix(&root).map_err(invalid)?.components() {
+            if !matches!(name, std::path::Component::Normal(_)) {
+                return Err(invalid("Invalid directory"));
+            }
+            dir.push(name);
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && dir.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
+                Err(e) => return Err(invalid(e)),
+            }
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(invalid(format!("Already exists: {}", path.display())));
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(invalid)?;
+        temp.write_all(text.as_bytes()).map_err(invalid)?;
+        pending.push((path, temp));
+    }
+    let mut published = Vec::new();
+    for (path, temp) in pending {
+        temp.persist_noclobber(&path).map_err(invalid)?;
+        published.push(path);
+    }
+    Ok(published)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn workspace() -> (tempfile::TempDir, ProjectManager, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let service = ProjectManager::with_db_path(root.join("workspace.db"));
+        fs::create_dir_all(root.join("entry/src/main")).unwrap();
+        fs::write(
+            root.join("build-profile.json5"),
+            "{modules:[{ name:'entry',srcPath:'./entry' }]}",
+        )
+        .unwrap();
+        fs::write(
+            root.join("entry/src/main/module.json5"),
+            "{module:{name:'entry',type:'entry'}}",
+        )
+        .unwrap();
+        (temp, service, root)
+    }
+    fn scaffold(kind: Kind, name: &str, json: &str) -> Scaffold {
+        Scaffold {
+            kind,
+            name: name.into(),
+            module: "entry".into(),
+            definition: json.into(),
+        }
+    }
+    #[test]
+    fn generates_models_data_and_invocation_without_overwriting() {
+        let (_temp, project, root) = workspace();
+        assert_eq!(project.inventory(&root).unwrap(), Inventory::default());
+        for create in [
+            scaffold(Kind::Program, "", ""),
+            scaffold(Kind::Function, "hello", ""),
+            scaffold(Kind::InvokeInterface, "hello", ""),
+            scaffold(
+                Kind::ObjectType,
+                "Book",
+                r#"{"id":"number","title":"string","out":"boolean"}"#,
+            ),
+            scaffold(
+                Kind::DataEntry,
+                "Book",
+                r#"[{"id":1,"title":"Cloud","out":false}]"#,
+            ),
+            scaffold(
+                Kind::ArkDataUtd,
+                "Document",
+                r#"{"description":"Documents"}"#,
+            ),
+        ] {
+            let files = project.create(&root, &create).unwrap();
+            assert!(files.iter().all(|p| p.is_file() && p.starts_with(&root)));
+            assert!(project.create(&root, &create).is_err());
+        }
+        let client = root.join("entry/src/main/ets/cloud");
+        assert!(
+            fs::read_to_string(client.join("hello.ets"))
+                .unwrap()
+                .contains("invoke('hello'")
+        );
+        assert_eq!(
+            fs::read(client.join("Book.ets")).unwrap(),
+            fs::read(root.join("CloudProgram/clouddb/models/Book.ts")).unwrap()
+        );
+        let release = root.join("build/releases/2026/product");
+        fs::create_dir_all(release.join("entry")).unwrap();
+        fs::write(release.join("entry/sourceMaps.map"), "{}").unwrap();
+        fs::write(release.join("signed.app"), "").unwrap();
+        let files = project.inventory(&root).unwrap();
+        assert_eq!(files.archives, [release.join("entry")]);
+        assert_eq!(files.packages, [release.join("signed.app")]);
+        assert_eq!(
+            files.resources.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [
+                Kind::Program,
+                Kind::Function,
+                Kind::ObjectType,
+                Kind::DataEntry,
+                Kind::ArkDataUtd
+            ]
+        );
+    }
+    #[test]
+    fn rejects_malformed_resources_and_partial_models() {
+        let (_temp, project, root) = workspace();
+        let object = scaffold(Kind::ObjectType, "User", r#"{"id":"number"}"#);
+        project.create(&root, &object).unwrap();
+        for req in [
+            scaffold(Kind::DataEntry, "User", r#"[{"id":"1"}]"#),
+            scaffold(Kind::Function, "../bad", ""),
+            scaffold(
+                Kind::ObjectType,
+                "Foo",
+                r#"{"n":"string; export class Foo"}"#,
+            ),
+            scaffold(Kind::ObjectType, "Foo", r#"{"../bad":"string"}"#),
+            scaffold(Kind::InvokeInterface, "missing", ""),
+        ] {
+            assert!(project.create(&root, &req).is_err())
+        }
+        fs::write(root.join("entry/src/main/ets/cloud/Keep.ets"), "existing").unwrap();
+        assert!(
+            project
+                .create(
+                    &root,
+                    &scaffold(Kind::ObjectType, "Keep", r#"{"id":"number"}"#)
+                )
+                .is_err()
+        );
+        assert!(
+            !root
+                .join("CloudProgram/clouddb/objecttypes/Keep.json")
+                .exists()
+        );
+        assert!(!root.join("CloudProgram/clouddb/models/Keep.ts").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_cloud_root() {
+        let (_temp, project, root) = workspace();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("CloudProgram")).unwrap();
+        assert!(
+            project
+                .create(&root, &scaffold(Kind::Function, "hello", ""))
+                .is_err()
+        );
+        assert!(project.inventory(&root).is_err());
+        assert!(!outside.path().join("cloudfunctions").exists());
+    }
+}

@@ -86,3 +86,28 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 ## 工程配置协作
 
 项目结构保存签名配置时通过 [JSON5 编辑器](module-json5-edit.md) 更新指定产品和签名项。工程向导使用同一编辑器追加模块。两个调用方分别校验写回前的原始内容，避免用过期文档覆盖新字段。
+
+## 本地云函数
+
+[CloudRuntime](../crates/build/src/cloud.rs)从工具链设置或系统路径选择工作区之外的 Node.js。工作目录为 `CloudProgram/cloudfunctions/<name>`。请求体通过标准输入传入，最多 256 KiB。函数可导出 `handler`、`main`、`default` 或函数本身。第一个参数为请求 JSON，第二个参数包含 `functionName`。运行器等待 Promise 完成，返回 JSON 结果，普通运行超时 30 秒，调试超时 10 分钟。调试通过[本机 Node Inspector](module-dap.md#node-inspector)接入。
+
+本地运行会执行工程中的 JavaScript，拥有当前用户的文件和网络权限。请仅运行受信任的工程。运行器不会主动安装依赖，已有工程的依赖需先行准备。
+
+## AGC 云服务适配器
+
+宿主通过 `BuildRunner::with_cloud_cli` 指定受信任的绝对可执行文件路径。桌面环境变量为 `OPEN_DEVECO_AGC_CLI`。连接账号前不调用适配器。登录、令牌更新和注销由适配器负责，令牌只保存在操作系统凭据库。工程和 IDE 仅使用账号显示名及应用标识。不要把令牌写入文件、命令行、日志或响应。
+
+云操作以操作名作为唯一参数，每次调用接收一个标准输入 JSON 对象并输出一行 `{"ok":true,"result":...}`。无返回值的操作可省略 `result`。失败时返回 `{"ok":false}` 或非零退出码。响应不超过 4 MiB，超时 120 秒。适配器应在读取文件时重新检查目录边界，拒绝链接和不属于指定资源的内容。
+
+| 操作 | 输入字段 | 结果 |
+| --- | --- | --- |
+| `cloud-account`、`cloud-sign-in` | 空对象 | `{"label":"…"}`，未登录时前者返回 `null` |
+| `cloud-sign-out`、`cloud-projects` | 空对象 | 注销无返回值，应用列表为含 `id`、`name`、`bundle` 的对象数组 |
+| `cloud-deploy` | `app`、`kind`、`path` | 部署指定模块、函数、对象、数据或 UTD |
+| `cloud-sync-schema` | `app`、`path` | 同步 `clouddb/objecttypes` 中的对象定义 |
+| `apm-faults` | `app`、`days` | 含 `fingerprint`、`title`、`kind`、`timestamp`、`stack` 及版本和设备字段的故障数组 |
+| `apm-metrics` | `app`、`days` | 含 `name`、`value`、`unit` 和 `timestamp` 的指标数组 |
+| `apm-upload-mapping` | `app`、`sourceMap`、`nameCache` | 上传单个模块的映射，缺少名称缓存时 `nameCache` 为 `null` |
+| `cloud-review-status` | `app` | `{"status":"…"}` |
+
+“上传产品”复核发布签名、包摘要和签名类型后，经 `AppDistributionProvider` 委托已配置的 `RemoteSigner::distribute` 执行包预检和上传。缺少分发提供者时操作失败。上传进度由提供者回调报告，仅返回完成状态的适配器显示开始和完成两种进度。

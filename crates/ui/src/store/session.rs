@@ -156,6 +156,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
         LeftToolTab::Project,
         LeftToolTab::Resource,
         LeftToolTab::Structure,
+        LeftToolTab::Cloud,
         LeftToolTab::Search,
         LeftToolTab::Git,
     ]

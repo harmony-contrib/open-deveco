@@ -110,6 +110,11 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
     {
         return Some(AtomicService);
     }
+    if root.join("CloudProgram/cloudconfig.json").is_file()
+        || root.join("CloudProgram/cloudfunctions").is_dir()
+    {
+        return Some(CloudProgram);
+    }
     if root.join("native/Cargo.toml").is_file() {
         return Some(RustNative);
     }

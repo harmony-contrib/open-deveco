@@ -44,6 +44,22 @@ impl Drop for CdpClient {
 
 impl CdpClient {
     pub fn connect(port: u16) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        Self::connect_target(port, None)
+    }
+
+    pub(super) fn connect_target(
+        port: u16,
+        target: Option<&str>,
+    ) -> CoreResult<(Arc<Self>, mpsc::Receiver<Value>)> {
+        use base64::Engine;
+        let target = target.unwrap_or_default();
+        if !target.is_empty() && (target.len() != 36 || uuid::Uuid::parse_str(target).is_err()) {
+            return Err(CoreError::InvalidInput(
+                "Invalid Node Inspector target".into(),
+            ));
+        }
+        let nonce =
+            base64::engine::general_purpose::STANDARD.encode(uuid::Uuid::new_v4().as_bytes());
         let addr = format!("127.0.0.1:{port}");
         let mut stream = TcpStream::connect(&addr).map_err(|e| {
             CoreError::ProcessFailed(format!("failed to connect ArkJS CDP {addr}: {e}"))
@@ -52,11 +68,11 @@ impl CdpClient {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
         let handshake = format!(
-            "GET / HTTP/1.1\r\n\
+            "GET /{target} HTTP/1.1\r\n\
              Host: {addr}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: b3Blbi1kZXZlY28tZGFw\r\n\
+             Sec-WebSocket-Key: {nonce}\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
         stream
