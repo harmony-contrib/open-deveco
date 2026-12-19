@@ -364,12 +364,12 @@ mod tests {
         }
         let found = detect_toolchain_with_sdk(Some(sdk.display().to_string()), None);
         assert_eq!(
-            found.hvigorw_path,
-            Some(tools.join("hvigor/bin/hvigorw").display().to_string())
+            found.hvigorw_path.map(PathBuf::from),
+            Some(tools.join("hvigor/bin/hvigorw"))
         );
         assert_eq!(
-            found.node_path,
-            Some(tools.join("node/bin/node").display().to_string())
+            found.node_path.map(PathBuf::from),
+            Some(tools.join("node/bin/node"))
         );
     }
 
