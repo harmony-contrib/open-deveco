@@ -39,10 +39,10 @@ pub use event::{
     ProfileReport, ProfileSampleKind,
 };
 pub use lsp::{
-    CodeAction, CompletionItem, CompletionKind, Diagnostic, DiagnosticSeverity, FileEdit,
-    FoldingRange, HoverInfo, InlayHint, LanguageId, LocationLink, ParameterInfo, PluginHighlight,
-    SignatureHelp, SignatureInfo, TextEdit, TextPosition, TextRange, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceSymbol,
+    ApiMigrationReport, ApiMigrationRequest, CodeAction, CompletionItem, CompletionKind,
+    Diagnostic, DiagnosticSeverity, FileEdit, FoldingRange, HoverInfo, InlayHint, LanguageId,
+    LocationLink, ParameterInfo, PluginHighlight, SignatureHelp, SignatureInfo, SysCapDiagnostic,
+    TextEdit, TextPosition, TextRange, WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
     AbilityKind, GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,

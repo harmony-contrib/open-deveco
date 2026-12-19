@@ -6,6 +6,7 @@ mod ohpm;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod syscap;
 mod toolchain;
 mod watcher;
 
@@ -59,6 +60,13 @@ impl ProjectService for ProjectManager {
         "project-manager(sqlite+fs+watch)"
     }
 
+    fn validate_syscap(
+        &self,
+        request: &open_deveco_core::BuildRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<()> {
+        syscap::preflight(request, cancel)
+    }
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo> {
         log::info!("Detecting project at {}", workspace_root.display());
         match scanner::detect_project(workspace_root) {

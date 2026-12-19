@@ -82,6 +82,20 @@ impl LspService for LspManager {
         }
     }
 
+    fn api_versions(&self) -> Vec<(u32, String)> {
+        self.sdk_root_snapshot()
+            .as_deref()
+            .map(crate::migration::versions)
+            .unwrap_or_default()
+    }
+    fn api_migration(
+        &self,
+        request: &open_deveco_core::ApiMigrationRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::ApiMigrationReport> {
+        self.scan_apis(request, cancel)
+    }
+
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
         self.inspect_workspace(root)
     }
@@ -134,13 +148,17 @@ impl LspService for LspManager {
                     self.workspace_root_snapshot().as_deref(),
                     self.sdk_root_snapshot().as_deref(),
                 ),
-                kind => policy
-                    .as_ref()
-                    .map(|p| {
-                        oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
-                            .diagnostics
-                    })
-                    .unwrap_or_default(),
+                kind => {
+                    let mut result = policy
+                        .as_ref()
+                        .map(|p| {
+                            oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
+                                .diagnostics
+                        })
+                        .unwrap_or_default();
+                    result.extend(self.compatibility(path, content, None).0);
+                    result
+                }
             },
             |d| {
                 // Oxk reports this rule with an ESLint namespace and a different
@@ -363,17 +381,21 @@ impl LspService for LspManager {
                         self.sdk_root_snapshot().as_deref(),
                         Some(range),
                     )
-                } else if let Some(policy) = policy.as_deref() {
-                    oxc_engine::configured_actions(
-                        path,
-                        route.kind,
-                        content,
-                        range,
-                        &self.open_docs_snapshot(),
-                        policy,
-                    )
                 } else {
-                    vec![]
+                    let mut actions = if let Some(policy) = policy.as_deref() {
+                        oxc_engine::configured_actions(
+                            path,
+                            route.kind,
+                            content,
+                            range,
+                            &self.open_docs_snapshot(),
+                            policy,
+                        )
+                    } else {
+                        vec![]
+                    };
+                    actions.extend(self.compatibility(path, content, Some(range)).1);
+                    actions
                 }
             },
             |action| (action.title.clone(), action.kind.clone()),

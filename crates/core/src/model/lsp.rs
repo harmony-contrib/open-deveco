@@ -285,3 +285,27 @@ pub struct WorkspaceSymbol {
     pub file: PathBuf,
     pub range: TextRange,
 }
+
+/// Compare an installed SDK's API metadata across two platform levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiMigrationRequest {
+    pub product_name: String,
+    pub root: PathBuf,
+    pub modules: Vec<super::ModuleInfo>,
+    pub from_api: u32,
+    pub to_api: u32,
+    pub memory_mb: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysCapDiagnostic {
+    pub module: String,
+    pub symbol: String,
+    pub diagnostic: Diagnostic,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiMigrationReport {
+    pub files: usize,
+    pub findings: Vec<SysCapDiagnostic>,
+}

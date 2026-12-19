@@ -106,3 +106,9 @@
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。
+
+## 系统能力预检
+
+桌面端构建、运行和调试前通过 `ProjectService::validate_syscap` 检查目标模块根目录及 `src/main` 中的 `syscap.json`、`rpcid.json` 和 `rpcid.sc`。清理任务跳过预检。产品可覆盖应用级编译与兼容版本。
+
+工程服务检查系统能力配置，将生产环境的能力增删项和 API 等级转换为 RPCID 输入。配置的本地 SDK 提供 `syscap_tool` 时，在临时目录中执行编码和解码，已有二进制仅做解码。工具错误、超时和取消会中止当前流程。未安装该工具时只进行本地配置检查，最终产物仍由构建工具生成。

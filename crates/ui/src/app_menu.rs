@@ -164,6 +164,7 @@ fn view_menu() -> Item {
             store::select_bottom_stripe_tab(tab)
         }));
     }
+    items.push(action("migration.title", store::migration::open));
     items.push(action("tabs.terminal", || {
         store::select_bottom_stripe_tab(BottomTab::Terminal)
     }));
@@ -475,6 +476,7 @@ pub(crate) fn install() {
             ];
             if workspace {
                 tools.extend([
+                    action("migration.title", store::migration::open),
                     action("device_tools.files", crate::windows::device::open_files),
                     action("device_tools.mirror", crate::windows::device::open_mirror),
                     action("menu.open_ohpm", store::open_ohpm_window),

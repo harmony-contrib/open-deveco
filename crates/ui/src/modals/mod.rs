@@ -2,6 +2,7 @@
 
 pub(crate) fn is_open() -> bool {
     crate::store::dialog_open()
+        || crate::store::migration::settings_open()
         || crate::windows::attach::is_open()
         || crate::windows::breakpoints::is_open()
         || crate::windows::scaffold::is_open()

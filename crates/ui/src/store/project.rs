@@ -265,6 +265,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    super::migration::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let session = services
@@ -696,6 +697,7 @@ fn release_workspace_documents(services: &AppServices) {
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    super::migration::reset();
     super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
@@ -847,6 +849,7 @@ pub fn poll_workspace_fs_changes() {
         bump_preview_revision();
     }
     if services.project.take_workspace_changed() {
+        super::migration::profile_changed();
         refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {

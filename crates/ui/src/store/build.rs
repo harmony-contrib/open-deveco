@@ -134,8 +134,10 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
         BuildTask::Rebuild => "rebuild",
         BuildTask::Clean => "clean",
     };
+    let job = execution::Job::new(Activity::Build(task));
+    let cancel = job.token();
     state().update(|s| {
-        s.job = Some(execution::Job::new(Activity::Build(task)));
+        s.job = Some(job);
         // A rebuild can replace the HAP or the symbol table backing this deployment.
         if task != BuildTask::HotReload {
             s.reload = None;
@@ -170,7 +172,12 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
     let (tx, rx) = mpsc::channel();
     *build_rx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     std::thread::spawn(move || {
-        let report = services.build.run_build(&req).map_err(|e| e.to_string());
+        let report = services
+            .project
+            .validate_syscap(&req, cancel.flag())
+            .and_then(|_| cancel.check())
+            .and_then(|_| services.build.run_build(&req))
+            .map_err(|e| e.to_string());
         let _ = tx.send(BuildJobOutcome {
             kind: BuildJobKind::Build,
             report,

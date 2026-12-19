@@ -8,9 +8,12 @@ use std::{
     time::SystemTime,
 };
 
-pub(super) fn json(path: &Path) -> Option<Value> {
+pub(crate) fn json(path: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(path).ok()?;
-    json5::from_str(text.trim_start_matches('\u{feff}')).ok()
+    let data = text.trim_start_matches('\u{feff}');
+    serde_json::from_str(data)
+        .ok()
+        .or_else(|| json5::from_str(data).ok())
 }
 
 pub(super) fn project(path: &Path) -> Option<&Path> {
@@ -21,7 +24,7 @@ pub(super) fn project(path: &Path) -> Option<&Path> {
     })
 }
 
-pub(super) fn api(v: &Value) -> Option<u32> {
+pub(crate) fn api(v: &Value) -> Option<u32> {
     if let Some(v) = v.as_u64() {
         return v.try_into().ok();
     }
@@ -32,7 +35,7 @@ pub(super) fn api(v: &Value) -> Option<u32> {
         .ok()
 }
 
-pub(super) fn product(build: &Value) -> Option<&Value> {
+pub(crate) fn product(build: &Value) -> Option<&Value> {
     let products = build.pointer("/app/products")?.as_array()?;
     products
         .iter()
@@ -40,7 +43,7 @@ pub(super) fn product(build: &Value) -> Option<&Value> {
         .or_else(|| products.first())
 }
 
-fn roots(root: &Path, file: &Path, hms: bool) -> Vec<PathBuf> {
+pub(crate) fn roots(root: &Path, file: &Path, hms: bool) -> Vec<PathBuf> {
     let version = project(file)
         .and_then(|p| json(&p.join("build-profile.json5")))
         .and_then(|build| {
@@ -49,6 +52,10 @@ fn roots(root: &Path, file: &Path, hms: bool) -> Vec<PathBuf> {
                 .or_else(|| api(&build["app"]["compileSdkVersion"]))
                 .or_else(|| api(&build["compileSdkVersion"]))
         });
+    roots_for(root, version, hms)
+}
+
+pub(crate) fn roots_for(root: &Path, version: Option<u32>, hms: bool) -> Vec<PathBuf> {
     let platform = if hms { "hms" } else { "openharmony" };
     let mut bases = vec![root.join("default").join(platform), root.join(platform)];
     if root.ends_with("openharmony") || root.ends_with("hms") {
@@ -67,6 +74,7 @@ fn roots(root: &Path, file: &Path, hms: bool) -> Vec<PathBuf> {
     if let Some(v) = version {
         for base in &bases {
             dirs.push(base.join(v.to_string()));
+            dirs.push(base.join(format!("API{v}")));
         }
         dirs.push(root.join(v.to_string()).join(platform));
     }

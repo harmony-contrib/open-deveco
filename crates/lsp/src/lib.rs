@@ -11,6 +11,7 @@ pub mod oxc_engine;
 mod dispatch;
 mod inspection;
 mod manager;
+mod migration;
 mod oxk;
 mod plugin;
 mod registry;

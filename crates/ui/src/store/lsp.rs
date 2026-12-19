@@ -883,6 +883,19 @@ pub fn request_code_actions(range: TextRange) {
                 }
             };
             for action in &mut actions {
+                if action.kind.as_deref() == Some("quickfix.ohos.canIUse")
+                    && let Some(test) = action.title.strip_prefix("Wrap with ")
+                {
+                    action.title = format!("{} {test}", nsh_core::t!("migration.wrap"));
+                }
+                if action.kind.as_deref() == Some("quickfix.ohos.replace")
+                    && let Some((old, new)) = action
+                        .title
+                        .strip_prefix("Replace ")
+                        .and_then(|s| s.split_once(" with "))
+                {
+                    action.title = format!("{} · {old} → {new}", nsh_core::t!("migration.replace"));
+                }
                 if action.kind.as_deref() == Some("quickfix.ohos.permission")
                     && let Some(permission) = action
                         .title

@@ -364,7 +364,7 @@ pub fn project_missing_sdk_notice(
     )
 }
 
-fn extract_api_number(raw: &str) -> Option<String> {
+pub(super) fn extract_api_number(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.split('(').nth(1) {
         let digits: String = inner.chars().take_while(|c| c.is_ascii_digit()).collect();

@@ -82,6 +82,10 @@ pub fn workspace_shell() -> impl IntoElement {
             store::refactor::visible,
             crate::modals::refactor_dialog,
         ))
+        .child(when(
+            store::migration::settings_open,
+            crate::panels::migration::settings,
+        ))
         .child(local_history_modal())
         .child(when(crate::plugins::vcs::merge::listing, || {
             dynamic(crate::plugins::vcs::merge::conflicts)
@@ -377,6 +381,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     crate::windows::device::open_mirror,
                 )
                 .into_element(),
+                menu_action(tr("migration.title"), store::migration::open).into_element(),
                 menu_action(tr("menu.open_ohpm"), store::open_ohpm_window).into_element(),
                 menu_action(tr("menu.refresh_devices"), store::refresh_devices).into_element(),
                 menu_action(tr("menu.open_previewer"), store::trigger_preview).into_element(),
@@ -1291,6 +1296,9 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .child(when(store::has_report, move || {
             dock_button(dock, BottomTab::Reports)
         }))
+        .child(when(store::migration::visible, move || {
+            dock_button(dock, BottomTab::ApiChange)
+        }))
         .child(dock_button(dock, BottomTab::References))
         .child(dock_button(dock, BottomTab::Tests))
         .child(dock_button(dock, BottomTab::Profiler))
@@ -1336,6 +1344,10 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::BuildOutput,
             logs_panel,
+        ))
+        .child(when(
+            || store::active_bottom_tab() == BottomTab::ApiChange,
+            crate::panels::migration::panel,
         ))
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Problems,

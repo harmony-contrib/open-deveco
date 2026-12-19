@@ -261,6 +261,8 @@ pub(super) fn deploy(debug: bool) {
             }
             for (index, request) in requests.into_iter().enumerate() {
                 cancel.check()?;
+                services.project.validate_syscap(&request, cancel.flag())?;
+                cancel.check()?;
                 let result = if index == 0 && reloadable {
                     services.build.run_reloadable(&request)?
                 } else {

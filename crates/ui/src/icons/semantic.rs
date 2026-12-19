@@ -213,6 +213,7 @@ impl BottomTab {
             Self::Terminal => Lucide::SquareTerminal,
             Self::References => Lucide::Link,
             Self::Git => Lucide::GitGraph,
+            Self::ApiChange => Lucide::Scan,
             Self::Reports => Lucide::ListChecks,
             Self::Tests => Lucide::FlaskConical,
         }
