@@ -15,6 +15,8 @@
 - [x] [工程服务](docs/module-project.md)在已有工程中创建 Entry、Feature、HAR、HSP、原生 C++ 库和卡片模块，支持页面、组件、UIAbility 与卡片扩展。
 - [x] [创建向导](docs/module-ui.md)接入文件菜单和工程树，刷新模块运行配置、资源索引与编辑器。签名和工程向导共用 [JSON5 编辑器](docs/module-json5-edit.md)。
 
+- [x] [配置检查](docs/module-lsp.md)按本地 SDK 和工程产品校验清单、权限、页面与依赖，在问题面板预览[未使用资源清理](docs/module-project.md)。
+
 ## 0. 总体里程碑总览
 
 | 阶段 | 名称 | 核心目标 | 涉及 Crate | 当前状态 |

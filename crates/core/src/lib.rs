@@ -59,10 +59,10 @@ pub use model::{
     SdkManagerConfig, SdkPackageInfo, SignatureHelp, SignatureInfo, SignatureVerification,
     SigningConfig, SigningSettings, SourceBreakpoint, TestCase, TestEvent, TestId, TestKind,
     TestResult, TestRunReport, TestRunRequest, TestStatus, TestSuite, TextEdit, TextPosition,
-    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, WorkspaceEdit,
-    WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview, WorkspaceReplaceReport,
-    WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions, WorkspaceSymbol,
-    hit_test_ui_nodes,
+    TextRange, ToolchainSettings, UiInspectorNode, UiInspectorSnapshot, UiRect, UnusedResource,
+    WorkspaceEdit, WorkspaceEditSnapshot, WorkspaceFilePreview, WorkspaceReplacePreview,
+    WorkspaceReplaceReport, WorkspaceReplaceRequest, WorkspaceSearchMatch, WorkspaceSearchOptions,
+    WorkspaceSymbol, hit_test_ui_nodes,
 };
 #[cfg(feature = "ide")]
 pub use services::{

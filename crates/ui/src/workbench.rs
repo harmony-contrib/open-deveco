@@ -94,7 +94,8 @@ actions! {
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
-        "tabs.problems", "", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
+        "inspection.hide", "shift+escape", "", || store::show_bottom_panel() && store::active_bottom_tab()==BottomTab::Problems, store::toggle_bottom_panel;
+        "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;
         "menu.toggle_right_panel", "", "", always, store::toggle_right_panel;

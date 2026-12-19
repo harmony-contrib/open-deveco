@@ -91,6 +91,19 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::TextEdit>> {
+        if path.ends_with("module.json5") {
+            return Ok(json5_validator::permission_actions(
+                path,
+                content,
+                self.sdk_root_snapshot().as_deref(),
+                None,
+            )
+            .into_iter()
+            .filter_map(|a| a.edit)
+            .flat_map(|e| e.file_edits)
+            .flat_map(|f| f.edits)
+            .collect());
+        }
         self.script_fixes(path, content)
     }
 
@@ -343,7 +356,14 @@ impl LspService for LspManager {
             },
             |d| d.code_actions(range),
             |_| {
-                if let Some(policy) = policy.as_deref() {
+                if route.kind == LanguageId::Json5 {
+                    json5_validator::permission_actions(
+                        path,
+                        content,
+                        self.sdk_root_snapshot().as_deref(),
+                        Some(range),
+                    )
+                } else if let Some(policy) = policy.as_deref() {
                     oxc_engine::configured_actions(
                         path,
                         route.kind,

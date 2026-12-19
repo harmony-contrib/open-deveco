@@ -8,6 +8,7 @@ pub(crate) mod resource_edit;
 mod resources;
 pub(crate) mod search;
 mod templates;
+pub(crate) mod unused;
 
 use std::fs;
 use std::path::Path;

@@ -34,6 +34,8 @@ impl LspManager {
         }
         let policy = self.lint_policy.load(root)?;
         let mut diagnostics = Vec::new();
+        let sdk = self.sdk_root_snapshot();
+        let resources = self.resources_snapshot();
         let mut open = self
             .open_docs_snapshot()
             .into_iter()
@@ -49,6 +51,25 @@ impl LspManager {
         for entry in walk {
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
             let path = entry.path();
+            if entry.file_type().is_file()
+                && LanguageId::builtin(path) == Some(LanguageId::Json5)
+                && crate::json5_validator::workspace_config(path)
+            {
+                let text = match open.remove(path) {
+                    Some(text) => text,
+                    None => fs::read_to_string(path).map_err(|e| {
+                        CoreError::ProcessFailed(format!("{}: {e}", path.display()))
+                    })?,
+                };
+                diagnostics.extend(crate::json5_validator::lint_json5_with(
+                    path,
+                    &text,
+                    &resources,
+                    Some(root),
+                    sdk.as_deref(),
+                ));
+                continue;
+            }
             if !entry.file_type().is_file() || !policy.accepts(path) {
                 continue;
             }

@@ -33,7 +33,7 @@
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
 | [../crates/lsp/src/oxc_engine/text.rs](../crates/lsp/src/oxc_engine/text.rs) | 字节偏移与行列换算、单词/标识符与补全前缀提取等通用文本工具 |
 | [../crates/lsp/src/json5_validator.rs](../crates/lsp/src/json5_validator.rs) | JSON5 语法解析与美化格式化；基于 `jsonschema` 的 Schema 校验与精确行列诊断、上下文键名/枚举/权限/资源补全、字段 Hover，以及 `abilities[*].srcEntry`、`main_pages.json` 页面路径与 `$string:` / `$color:` / `$media:` 资源引用交叉检查 |
-| [../crates/lsp/src/json5_validator/schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置 HarmonyOS 全量配置文件 Schema（`app.json5`、`module.json5`、根/模块 `build-profile.json5`、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 及 `resources/*/element/{string,color,float,plural}.json`），支持从 SDK `schemas/` 目录加载同配置覆盖；`requestPermissions[*].name` 使用从 SDK 声明提取的权限枚举校验与补全 |
+| [schema.rs](../crates/lsp/src/json5_validator/schema.rs) | 内置工程配置和资源规则，支持本地 SDK 与自定义覆盖 |
 | [../crates/lsp/src/json5_validator/locate.rs](../crates/lsp/src/json5_validator/locate.rs) | JSON5 词法扫描器：生成 JSON Pointer → 源码字节区间的映射（支持注释、单引号、无引号键与尾逗号），将 Schema 路径定位为 UTF-16 行列范围，并解析光标所在对象路径用于补全 |
 | [../crates/lsp/src/json5_validator/permissions.rs](../crates/lsp/src/json5_validator/permissions.rs) | 从 SDK 声明提取的 OpenHarmony 系统权限清单（862 项），供 `module.json5` 权限枚举校验与补全使用 |
 | [../crates/lsp/src/jsonrpc.rs](../crates/lsp/src/jsonrpc.rs) | 第二层标准 LSP 3.17 `Content-Length` JSON-RPC 2.0 Stdio 客户端（`LspClient`），处理服务端配置请求、带版本的诊断与取消，封装 `references` / `rename` / `codeAction` / `signatureHelp` / `inlayHint` / `foldingRange` / `workspace/symbol` 请求与响应解析 |
@@ -45,7 +45,7 @@
 1. **第一层（毫秒级本地离线能力）**：
    - `.ets` / `.ts` / `.js`：使用 OHOS 分支的 `SourceType::ets()` 解析原始 ArkTS 文本，JS/TS 系列按扩展名选择解析模式，并按工程配置执行 Code Linter。折叠范围已接入 [`harmony-contrib/tree-sitter-arkts`](https://github.com/harmony-contrib/tree-sitter-arkts)（MIT），解析失败时回退括号/注释扫描。
    - **深度 LSP 交互本地兜底**：`references` / `rename`（跨已打开文档生成 `WorkspaceEdit`）、`code_actions`（Lint 快速修复 + 跨文档 Auto-Import）、`signature_help`（ArkUI 内建与用户函数签名）、`inlay_hints`（`const` / `let` 字面量类型）、`workspace_symbols`；通过 `update_resource_index(Vec<ResourceEntry>)` 注入工程资源索引后，为 `$r('app.<kind>.<name>')` 与 `$rawfile('...')` 提供真实资源补全、多限定符 Hover 预览与 F12 跳转到 `string.json` / `color.json` / 媒体文件定义行，并内置 ArkUI Live Templates 代码片段。
-   - `.json5`：基于 `json5` 校验语法错误行列，并使用内置 / SDK 可覆盖的 `jsonschema` Schema 对 10 类鸿蒙配置文件进行校验、精确行列诊断、键名/枚举/权限/资源补全与 Hover，同时交叉检查 `srcEntry` 文件、页面路径及 `$string:` / `$color:` / `$media:` 资源引用。
+   - JSON 与 JSON5 共用配置文件校验、补全和悬浮提示。工程检查还会根据配置引用检查资源名称、源码路径和本地依赖。
 2. **第二层（JSON-RPC 2.0 Stdio）**
 
    [路由与生命周期](../crates/lsp/src/manager/backend.rs) 使用 `configure_workspace` 提供的根目录和工具链。未配置工程的独立文档使用内置引擎。首次打开对应语言时，后台启动进程，同一工程内按服务复用，启动期间的多次输入合并为最近一次 `didOpen`。切换工程或返回欢迎页后释放进程、文档与资源缓存。修改 SDK 时重启受影响的服务，重放所有未保存的打开文档。
@@ -75,6 +75,14 @@
    高亮由独立的 [语法模块](../crates/syntax/src/lib.rs) 和 `SyntaxService::highlight` 负责。语言服务无需启动即可使用 Tree-sitter 渲染。`LspService` 通过 `SyntaxService::structure` 复用插件语法生成的折叠和符号。
 
 ---
+
+### SDK 配置与权限检查
+
+[SDK 读取器](../crates/lsp/src/json5_validator/sdk.rs) 从工具链指定的 SDK 读取配置。工程优先使用名为 `default` 的产品，无此产品时使用第一项。按 `compileSdkVersion` 查找 API 目录，再查普通目录。HarmonyOS 产品优先使用 HMS 的应用和模块规则，其余规则回退到 OpenHarmony。自定义 `schemas/` 覆盖优先于安装目录下的 `toolchains/{modulecheck,configcheck,syscapcheck,paccheck}`。SDK 未安装时仍可使用内置的基础校验。
+
+[配置绑定](../crates/lsp/src/json5_validator/profiles.rs) 读取已保存的模块和应用清单。页面、卡片、启动窗口等配置可使用自定义的 `$profile:` 名称。校验、补全与悬浮说明共用同一份规则。FA 工程按设备类型选择 rich 或 lite 配置。
+
+[语义检查](../crates/lsp/src/json5_validator/semantics.rs) 使用 SDK 的 `PermissionDefinitions.json` 检查授权方式和受限等级。对缺失的 `reason` 或 `usedScene`，通过问题行的灯泡或 `Alt+Enter` 补全骨架。保存前请核对实际使用场景，并为生成的字符串引用添加面向用户的说明。ACL 提示依据默认产品 Profile 的声明，无法确定授权时保留告警。发布仍需验证签名和证书链。
 
 ### 工程检查与格式化
 

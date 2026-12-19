@@ -131,6 +131,16 @@ pub struct ResourceEntry {
     pub line: u32,
 }
 
+/// A single inspection finding and the source revision on which it is based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedResource {
+    pub file: PathBuf,
+    pub line: u32,
+    pub kind: String,
+    pub name: String,
+    pub revision: [u8; 32],
+}
+
 /// 文件结构大纲符号（用于左侧 Structure 面板）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineSymbol {

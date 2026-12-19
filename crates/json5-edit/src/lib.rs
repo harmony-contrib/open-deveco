@@ -179,12 +179,32 @@ impl<'a> Editor<'a> {
         } else {
             self.skip()?
         }
-        if self.peek() == "," {
+        let has_separator = self.peek() == ",";
+        if has_separator {
             self.index += 1
         }
         if new.is_none() {
+            let mut from = start;
+            // The final member has no following separator in strict JSON. Remove
+            // the preceding live comma, skipping any earlier deleted members.
+            if !has_separator
+                && let Some(comma) = self.tokens[..self.index].iter().rev().find(|t| {
+                    t.end <= start
+                        && !self
+                            .changes
+                            .iter()
+                            .any(|(s, text)| text.is_empty() && s.contains(&t.start))
+                })
+                && &self.input[comma.clone()] == ","
+            {
+                if self.input[comma.end..start].trim().is_empty() {
+                    from = comma.start;
+                } else {
+                    self.changes.push((comma.clone(), String::new()));
+                }
+            }
             self.changes
-                .push((start..self.tokens[self.index - 1].end, String::new()));
+                .push((from..self.tokens[self.index - 1].end, String::new()));
         }
         Ok(())
     }
@@ -220,6 +240,26 @@ pub fn patch(input: &str, old: &Value, new: &Value) -> EditResult<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn removing_final_members_keeps_strict_json_and_preserves_adjacent_comments() {
+        for input in [
+            r#"{"string":[{"name":"keep"},{"name":"b"},{"name":"c"}]}"#,
+            r#"{"string":[{"name":"keep"},/* keep */ {"name":"b"},{"name":"c"}]}"#,
+        ] {
+            let old = json5::from_str::<Value>(input).unwrap();
+            for count in 0..3 {
+                let mut new = old.clone();
+                new["string"].as_array_mut().unwrap().truncate(count);
+                let result = patch(input, &old, &new).unwrap();
+                if input.contains("/*") {
+                    assert!(result.contains("/* keep */"))
+                } else {
+                    assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), new);
+                }
+            }
+        }
+    }
 
     #[test]
     fn appending_preserves_end_of_line_comments_and_indentation() {

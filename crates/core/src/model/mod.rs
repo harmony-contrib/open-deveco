@@ -52,5 +52,5 @@ pub use project::{
     OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
     RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
     SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
-    WorkspaceSearchMatch,
+    UnusedResource, WorkspaceSearchMatch,
 };

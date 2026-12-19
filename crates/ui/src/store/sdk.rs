@@ -141,7 +141,7 @@ pub fn refresh_sdk_installed() {
                 s.sdk_active_version = active;
                 s.sdk_busy = false;
                 s.sdk_notice = None;
-                s.status_message = StatusText::Key("status.sdk_scanned");
+                s.status_message = StatusText::Key("modals.sdk_scanned");
             });
             check_current_project_sdk();
         }
