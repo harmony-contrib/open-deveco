@@ -33,4 +33,4 @@
 3. **协同使用方式**：
    - 各业务 Crate 只需依赖 `log.workspace = true` 并调用 `log::info!` / `log::warn!` / `log::error!`；
    - 宿主启动时调用 `init_global_logger` 统一接管（自动屏蔽第三方库 `Debug`/`Trace` 噪声）。
-4. **测试命令**：`cargo test -p open-deveco-log -j 1 -- --test-threads=1`
+4. **测试命令**：`cargo test -p open-deveco-log -- --test-threads=1`

@@ -44,10 +44,10 @@ struct Manager {
     generation: u64,
 }
 fn state() -> Signal<Manager> {
-    global::<Manager>()
+    crate::projects::local::<Manager>()
 }
 fn draft() -> Signal<Option<ResourceEdit>> {
-    global::<Option<ResourceEdit>>()
+    crate::projects::local::<Option<ResourceEdit>>()
 }
 fn editing() -> bool {
     draft().with(Option::is_some)
@@ -605,6 +605,23 @@ fn header() -> View {
                         .test_id("resource.filter")
                         .value(|| state().with(|m| m.filter.clone()))
                         .on_change(|v: &str| state().update(|m| m.filter = v.into())),
+                )
+                .child(
+                    icon_button(
+                        Lucide::Table2,
+                        tr("media.table_title"),
+                        || false,
+                        || {
+                            let kind = KINDS
+                                .get(state().with(|m| m.kind))
+                                .copied()
+                                .unwrap_or("string");
+                            let dir =
+                                state().with(|m| m.catalog.directories.get(m.directory).cloned());
+                            store::open_resource_table(kind, dir);
+                        },
+                    )
+                    .test_id("resource.table"),
                 )
                 .child(
                     icon_button(

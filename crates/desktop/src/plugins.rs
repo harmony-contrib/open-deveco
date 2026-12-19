@@ -70,12 +70,8 @@ pub(super) fn assemble(
     project: Arc<dyn open_deveco_core::ProjectService>,
     tools: [Arc<dyn open_deveco_core::LanguageToolchainService>; 3],
 ) -> Services {
-    let opened = open_host(
-        open_deveco_core::AppPaths::discover()
-            .data_dir
-            .join("plugins"),
-    )
-    .and_then(|host| {
+    let paths = open_deveco_core::AppPaths::discover();
+    let opened = open_host(paths.data_dir.join("plugins")).and_then(|host| {
         host.with_builtin_languages(&[
             include_str!("../../../plugins/arkts/extension.toml"),
             include_str!("../../../plugins/cpp/extension.toml"),
@@ -83,6 +79,17 @@ pub(super) fn assemble(
             include_str!("../../../plugins/rust/extension.toml"),
         ])
     });
+    let declarative = if std::env::var_os("OPEN_DEVECO_HOME").is_some_and(|v| !v.is_empty()) {
+        paths.config_dir.join("plugins")
+    } else {
+        open_deveco_core::path::expand_user_input_path("~/.open-deveco/plugins")
+    };
+    if let Ok(host) = &opened
+        && declarative.is_absolute()
+        && let Err(e) = host.discover_declarative(&declarative)
+    {
+        log::warn!("Plugin discovery failed: {e}");
+    }
     let host = match opened {
         Ok(host) => Arc::new(host),
         Err(error) => {

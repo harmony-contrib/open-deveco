@@ -95,7 +95,7 @@ impl Center {
 pub(crate) fn post(level: Level, message: impl Into<SharedString>, action: Option<Action>) {
     let message = message.into();
     if !message.trim().is_empty() {
-        global::<Center>().update(|c| c.add(level, message, action, now()));
+        crate::projects::local::<Center>().update(|c| c.add(level, message, action, now()));
     }
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn picker_error(detail: impl std::fmt::Display) {
 }
 
 pub(crate) fn start_clock() {
-    let center = global::<Center>();
+    let center = crate::projects::local::<Center>();
     let running = computed(move || center.with(|c| !c.manager.is_empty()));
     effect(move || {
         if running.get() {
@@ -133,7 +133,7 @@ pub(crate) fn start_clock() {
 }
 
 pub(crate) fn live() -> Vec<(Notice, ToastTransitionStatus)> {
-    global::<Center>().with(|c| {
+    crate::projects::local::<Center>().with(|c| {
         c.manager
             .visible(3)
             .map(|(_, n, s)| (n.clone(), s))
@@ -141,19 +141,19 @@ pub(crate) fn live() -> Vec<(Notice, ToastTransitionStatus)> {
     })
 }
 pub(crate) fn history() -> Vec<Notice> {
-    global::<Center>().with(|c| c.history.iter().cloned().collect())
+    crate::projects::local::<Center>().with(|c| c.history.iter().cloned().collect())
 }
 pub(crate) fn pause(paused: bool) {
-    global::<Center>().update(|c| c.paused = paused);
+    crate::projects::local::<Center>().update(|c| c.paused = paused);
 }
 pub(crate) fn dismiss(id: u64) {
-    global::<Center>().update(|c| {
+    crate::projects::local::<Center>().update(|c| {
         c.manager.dismiss(&id, now());
         c.paused = false;
     });
 }
 pub(crate) fn clear() {
-    global::<Center>().update(|c| {
+    crate::projects::local::<Center>().update(|c| {
         c.manager.dismiss_all(now());
         c.history.clear();
         c.paused = false;

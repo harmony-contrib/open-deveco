@@ -84,6 +84,7 @@ mod tests {
         app.wait_for("active=Launch")?;
         app.press("网络")?;
         app.wait_for("active=Network")?;
+        app.wait_for("录制请求")?;
         app.press("原生 CPU")?;
         app.wait_for("active=NativeCpu")?;
         app.press("Trace")?;

@@ -7,51 +7,15 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use open_deveco_core::plugin::{
-    Command, Dependency, Extension, HOST_API_VERSION, Language, Menu, SCHEMA_VERSION, Setting,
-    Theme,
-};
-use serde::Deserialize;
+use open_deveco_core::plugin::{HOST_API_VERSION, Language, SCHEMA_VERSION, Theme};
+
 use sha2::{Digest, Sha256};
 
 const RESOURCE_LIMIT: u64 = 512 * 1024;
 const PACKAGE_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 256;
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PluginManifest {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub names: BTreeMap<String, String>,
-    #[serde(default)]
-    pub descriptions: BTreeMap<String, String>,
-    pub version: String,
-    pub schema_version: u32,
-    pub api_version: String,
-    #[serde(default)]
-    pub description: String,
-    pub component: Option<String>,
-    #[serde(default)]
-    pub host: open_deveco_core::plugin::host::HostOptions,
-    #[serde(default)]
-    pub permissions: Vec<String>,
-    #[serde(default)]
-    pub dependencies: Vec<Dependency>,
-    #[serde(default)]
-    pub commands: Vec<Command>,
-    #[serde(default)]
-    pub menus: Vec<Menu>,
-    #[serde(default)]
-    pub languages: Vec<Language>,
-    #[serde(default)]
-    pub themes: Vec<String>,
-    #[serde(default)]
-    pub extensions: Vec<Extension>,
-    #[serde(default)]
-    pub settings: Vec<Setting>,
-}
+pub use open_deveco_core::plugin::PluginManifest;
 
 pub(crate) struct Package {
     pub manifest: PluginManifest,
@@ -203,7 +167,12 @@ impl Package {
     }
 }
 
-impl PluginManifest {
+pub(super) trait ValidateManifest: Sized {
+    fn validate_schema(&self) -> Result<(), String>;
+    fn builtin(source: &str) -> Result<Self, String>;
+    fn validate(&mut self, builtin: bool) -> Result<(), String>;
+}
+impl ValidateManifest for PluginManifest {
     fn validate_schema(&self) -> Result<(), String> {
         let mut keys = BTreeSet::new();
         if self.settings.len() > 64 {
@@ -236,30 +205,9 @@ impl PluginManifest {
         Ok(())
     }
 
-    pub(super) fn effective_settings(
-        &self,
-        saved: &BTreeMap<String, serde_json::Value>,
-    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
-        let mut values = self
-            .settings
-            .iter()
-            .map(|field| (field.key.clone(), field.default.clone()))
-            .collect::<BTreeMap<_, _>>();
-        for (key, value) in saved {
-            let field = self
-                .settings
-                .iter()
-                .find(|field| field.key == *key)
-                .ok_or_else(|| format!("Unknown setting {key} for {}", self.id))?;
-            field.validate(value)?;
-            values.insert(key.clone(), value.clone());
-        }
-        Ok(values)
-    }
-
     /// Native adapters are a host privilege. No path from the install index
     /// or an extension package can select this validation mode.
-    pub(super) fn builtin(source: &str) -> Result<Self, String> {
+    fn builtin(source: &str) -> Result<Self, String> {
         let mut manifest: Self =
             toml::from_str(source).map_err(|e| format!("Embedded plugin: {e}"))?;
         manifest.validate(true)?;
@@ -415,6 +363,11 @@ impl PluginManifest {
             register(&ext.id)?;
             if !valid_id(&ext.point) || ext.version == 0 {
                 return Err("Invalid extension point or version".into());
+            }
+            if (ext.point == "project.template" && ext.project_template().is_none())
+                || (ext.point == "json5.schema" && ext.json5_schema().is_none())
+            {
+                return Err(format!("Invalid declarative extension {}", ext.id));
             }
             if ext.point == "test.runner"
                 && ext.version == 1

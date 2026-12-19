@@ -59,6 +59,13 @@ fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapMana
         })
     })?;
 
+    Ok(assemble_workspace(project, logger))
+}
+
+fn assemble_workspace(
+    project: Arc<ProjectManager>,
+    logger: Arc<dyn open_deveco_core::LogService>,
+) -> (AppServices, Arc<DapManager>) {
     let device = Arc::new(DeviceManager::new());
     if let Ok(toolchain) = project.load_toolchain_settings() {
         device.configure_toolchain(&toolchain);
@@ -80,7 +87,19 @@ fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapMana
     );
     let sdk: Arc<dyn SdkService> = project.clone();
     let build = Arc::new(BuildRunner::new());
+    let ai = Some({
+        let path = open_deveco_core::AppPaths::discover()
+            .config_dir
+            .join("assistant.json");
+        Arc::new(
+            open_deveco_ai::Assistant::open(path).unwrap_or_else(|error| {
+                log::error!("Cannot load assistant settings: {error}");
+                open_deveco_ai::Assistant::default()
+            }),
+        ) as Arc<dyn open_deveco_core::ai::AiService>
+    });
     let services = AppServices {
+        ai,
         tests: Arc::new(open_deveco_test::HypiumRunner::new(
             build.clone(),
             device.clone(),
@@ -103,7 +122,7 @@ fn assemble_services() -> open_deveco_core::CoreResult<(AppServices, Arc<DapMana
         rs,
         cpp,
     };
-    Ok((services, dap))
+    (services, dap)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -169,6 +188,10 @@ fn main() -> ExitCode {
 
     let device = services.device.clone();
     let profiler = services.profiler.clone();
+    let log = services.log.clone();
+    open_deveco_ui::set_workspace_factory(move || {
+        assemble_workspace(Arc::new(ProjectManager::new()), log.clone()).0
+    });
     set_app_services(services);
     log::info!("Launching Open-DevEco GPUI desktop window");
     let status = platform::run_app(

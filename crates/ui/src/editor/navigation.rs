@@ -18,21 +18,21 @@ use nsh_core::prelude::*;
 struct Destination(Option<String>);
 
 pub(crate) fn is_open() -> bool {
-    global::<Destination>().with(|d| d.0.is_some())
+    crate::projects::local::<Destination>().with(|d| d.0.is_some())
 }
 pub(crate) fn open() {
     if store::active_file_index().is_some() {
         store::hide_signature();
         let (line, col) = store::editor_cursor_pos();
-        global::<Destination>().set(Destination(Some(format!("{line}:{col}"))));
+        crate::projects::local::<Destination>().set(Destination(Some(format!("{line}:{col}"))));
     }
 }
 fn cancel() {
-    global::<Destination>().set(Destination::default());
+    crate::projects::local::<Destination>().set(Destination::default());
     nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
 }
 fn target() -> Option<(u32, u32)> {
-    let value = global::<Destination>().get().0?;
+    let value = crate::projects::local::<Destination>().get().0?;
     nav::parse_target(
         &value,
         store::editor_cursor_pos().0,
@@ -51,13 +51,13 @@ pub(crate) fn position(trigger: View) -> impl IntoElement {
         .on_open_change(|ev: &nsh_base::PopoverEvent| match ev {
             nsh_base::PopoverEvent::OpenChange(true, _) => open(),
             nsh_base::PopoverEvent::OpenChange(false, _) => {
-                global::<Destination>().set(Destination::default())
+                crate::projects::local::<Destination>().set(Destination::default())
             }
             _ => {}
         })
         .trigger(trigger)
         .child(when(is_open, || {
-            let name = global::<Destination>()
+            let name = crate::projects::local::<Destination>()
                 .get_untracked()
                 .0
                 .unwrap_or_default();
@@ -91,7 +91,8 @@ pub(crate) fn position(trigger: View) -> impl IntoElement {
                                 .min_w(px(0.))
                                 .h(px(29.))
                                 .on_change(|value: &str| {
-                                    global::<Destination>().set(Destination(Some(value.to_owned())))
+                                    crate::projects::local::<Destination>()
+                                        .set(Destination(Some(value.to_owned())))
                                 })
                                 .on_submit(|_: &str| commit()),
                         ),
@@ -120,7 +121,10 @@ pub(crate) fn position(trigger: View) -> impl IntoElement {
         }))
 }
 pub(crate) fn select_next() {
-    if let Some((_, api)) = global::<EditorTarget>().get_untracked().api() {
+    if let Some((_, api)) = crate::projects::local::<EditorTarget>()
+        .get_untracked()
+        .api()
+    {
         api.focus();
         api.run(EditorCommand::SelectNextOccurrence);
     }

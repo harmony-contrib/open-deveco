@@ -173,8 +173,7 @@ fn model_menu() -> impl IntoElement {
                 })
             })
             .disabled(move || {
-                model == ProjectModel::Fa
-                    && draft().with(|s| s.config.template != ProjectTemplateKind::EmptyAbility)
+                model == ProjectModel::Fa && draft().with(|s| !supports_fa(&s.selected))
             })
             .into_element()
         })

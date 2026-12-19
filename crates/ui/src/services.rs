@@ -58,6 +58,13 @@ pub fn set_app_services(services: AppServices) {
 
 /// 获取当前注入的服务集合；独立运行 UI 测试且未显式注入时回退到内部默认桩。
 pub fn app_services() -> AppServices {
+    if let Some(services) = crate::projects::services() {
+        return services;
+    }
+    default_services()
+}
+
+pub(crate) fn default_services() -> AppServices {
     APP_SERVICES
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -158,6 +165,12 @@ impl ProjectService for FallbackStub {
     }
     fn watch_workspace(&self, _: &Path) -> CoreResult<()> {
         Ok(())
+    }
+    #[cfg(test)]
+    fn watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()> {
+        folders
+            .iter()
+            .try_for_each(|path| self.watch_workspace(path))
     }
     fn take_workspace_changed(&self) -> bool {
         false
@@ -365,9 +378,15 @@ impl open_deveco_core::TestService for FallbackStub {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_services() -> AppServices {
+    fallback_services()
+}
+
 fn fallback_services() -> AppServices {
     let stub = Arc::new(FallbackStub);
     AppServices {
+        ai: None,
         plugins: Arc::new(open_deveco_core::plugin::NoPlugins),
         plugin_tools: Arc::new(open_deveco_core::plugin::NoTools),
         syntax: Arc::new(open_deveco_core::NoSyntax),

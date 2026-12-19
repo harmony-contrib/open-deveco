@@ -496,6 +496,18 @@ fn page_label(panel: Panel) -> SharedString {
     })
 }
 
+// Sizes are display presets in physical pixels at 2x. HarmonyOS names
+// dimensions by row count first, then column count.
+fn widget_viewport(dimension: &str) -> (u32, u32) {
+    match dimension {
+        "1*2" => (328, 152),
+        "2*4" => (696, 328),
+        "4*4" => (696, 696),
+        "6*4" => (696, 1064),
+        _ => (328, 328),
+    }
+}
+
 fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
     let devices = move || {
         DEVICES.into_iter().map(move |(device, key)| {
@@ -508,6 +520,19 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     p.dpi = next.dpi;
                     p.landscape = next.landscape;
                 })
+            })
+        })
+    };
+    let cards = move || {
+        open_deveco_core::NewWidgetConfig::DIMENSIONS.map(move |d| {
+            menu_action(format!("{} · {d}", tr("widget.title")()), move || {
+                let (width, height) = widget_viewport(d);
+                panel.profile(|p| {
+                    p.width = width;
+                    p.height = height;
+                    p.dpi = 320;
+                    p.landscape = width > height;
+                });
             })
         })
     };
@@ -617,7 +642,8 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .child(
                         icon_menu(Lucide::LayoutGrid, "panels.preview_devices", 26.)
-                            .children(devices()),
+                            .children(devices())
+                            .children(cards()),
                     )
             },
         ))
@@ -694,6 +720,12 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
 
 fn device_label(panel: Panel) -> SharedString {
     panel.target.with(|t| {
+        if let Some(size) = open_deveco_core::NewWidgetConfig::DIMENSIONS
+            .into_iter()
+            .find(|d| widget_viewport(d) == (t.profile.width, t.profile.height))
+        {
+            return format!("{} · {size}", tr("widget.title")()).into();
+        }
         tr(DEVICES
             .iter()
             .find(|(d, _)| *d == t.profile.device)
