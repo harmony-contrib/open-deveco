@@ -667,6 +667,7 @@ fn log_combines_author_directory_date_and_merge_filters_before_pagination() {
                 },
                 days: Some(7),
                 merges,
+                ..Default::default()
             },
             skip,
             path: path.map(str::to_owned),
@@ -737,3 +738,5 @@ fn lint_scope_uses_net_worktree_lines_and_preserves_index() {
     assert_eq!(changes[2].lines.as_slice(), std::slice::from_ref(&(0..2)));
     assert_eq!(std::fs::read(repo.0.join(".git/index")).unwrap(), index);
 }
+
+mod workflows;

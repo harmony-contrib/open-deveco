@@ -5,6 +5,8 @@ mod db;
 mod diagnostics;
 mod git;
 mod manifest;
+
+pub use git::vcs::edit_rebase_sequence;
 mod ohpm;
 mod samples;
 mod scaffold;

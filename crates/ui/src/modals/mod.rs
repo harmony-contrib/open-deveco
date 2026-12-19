@@ -15,6 +15,7 @@ pub(crate) fn is_open() -> bool {
         || crate::windows::signing::is_open()
         || crate::plugins::dialog_open()
         || crate::plugins::vcs::merge::active()
+        || crate::plugins::vcs::workflows::visible()
 }
 
 /// Bound to the modal's lifetime, including when an input owns focus.

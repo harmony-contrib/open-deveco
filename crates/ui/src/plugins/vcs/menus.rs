@@ -44,6 +44,7 @@ fn file_menu_items(index: usize) -> AnyElement {
                 id: None,
             },
         ),
+        ("vcs.compare_ref", Operation::References),
         ("vcs.blame", Operation::Blame { path: path.clone() }),
         ("vcs.discard", Operation::Discard { path }),
     ];
@@ -60,6 +61,10 @@ fn file_menu_items(index: usize) -> AnyElement {
                 || false,
                 move || {
                     if !store::git::select(root.clone()) {
+                        return;
+                    }
+                    if matches!(op, Operation::References) {
+                        workflows::at(workflows::Dialog::Compare, file.clone());
                         return;
                     }
                     begin(Provider::git(), op.clone());

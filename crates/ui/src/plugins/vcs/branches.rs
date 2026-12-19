@@ -108,6 +108,15 @@ impl Choice {
             Self::Branch(r) => Operation::SwitchBranch {
                 name: r.name.clone(),
             },
+            Self::Action("vcs.update" | "vcs.manage_remotes" | "vcs.operations") => {
+                let page = match self {
+                    Self::Action("vcs.update") => workflows::Dialog::Update,
+                    Self::Action("vcs.manage_remotes") => workflows::Dialog::Remotes,
+                    _ => workflows::Dialog::Operations,
+                };
+                workflows::show(page);
+                return;
+            }
             Self::Action("vcs.fetch") => Operation::Fetch,
             Self::Action("vcs.pull") => Operation::Pull,
             Self::Action("vcs.push") => Operation::Push,
@@ -141,7 +150,18 @@ fn choices(
         if merging {
             rows.extend(["vcs.conflict_list", "vcs.abort"].map(Choice::Action))
         }
-        rows.extend(["vcs.pull", "vcs.fetch", "vcs.push", "vcs.create"].map(Choice::Action));
+        rows.extend(
+            [
+                "vcs.pull",
+                "vcs.fetch",
+                "vcs.push",
+                "vcs.create",
+                "vcs.update",
+                "vcs.manage_remotes",
+                "vcs.operations",
+            ]
+            .map(Choice::Action),
+        );
     }
     for kind in [RefKind::Local, RefKind::Remote] {
         rows.extend(

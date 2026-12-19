@@ -179,7 +179,27 @@ fn leaf(
                 "vcs.track",
                 Operation::Track { name },
             )),
-            RefKind::Tag => row,
+            RefKind::Tag => row
+                .child(branch_action(
+                    Lucide::ArrowRight,
+                    "vcs.checkout",
+                    Operation::Workflow(vcs::Workflow::Checkout {
+                        id: format!("refs/tags/{name}"),
+                    }),
+                ))
+                .child(branch_action(
+                    Lucide::ArrowUpFromLine,
+                    "vcs.push_tag",
+                    Operation::Workflow(vcs::Workflow::PushTag {
+                        name: name.clone(),
+                        remote: "origin".into(),
+                    }),
+                ))
+                .child(branch_action(
+                    Lucide::Trash,
+                    "vcs.delete_tag",
+                    Operation::Workflow(vcs::Workflow::DeleteTag { name }),
+                )),
         };
     }
     row.into_element()

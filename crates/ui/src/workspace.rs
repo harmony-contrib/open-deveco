@@ -93,6 +93,10 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::panels::source::doc_popup,
         ))
         .child(local_history_modal())
+        .child(when(crate::plugins::vcs::workflows::visible, || {
+            crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
+            dynamic(crate::plugins::vcs::workflows::dialog)
+        }))
         .child(when(crate::plugins::vcs::merge::listing, || {
             dynamic(crate::plugins::vcs::merge::conflicts)
         }))
