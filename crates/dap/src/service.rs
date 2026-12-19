@@ -12,7 +12,7 @@ use crate::manager::{DapManager, TransportHandle};
 use open_deveco_core::{DebugThread, DebugVariable, ExceptionBreakpoints};
 
 impl TransportHandle {
-    fn inspector(&self) -> &dyn Inspector {
+    pub(super) fn inspector(&self) -> &dyn Inspector {
         match self {
             Self::Dap(c) => c.as_ref(),
             Self::ArkCdp(c) => c.as_ref(),
@@ -28,6 +28,50 @@ impl DapService for DapManager {
         command: open_deveco_core::DebugCommand,
     ) -> CoreResult<open_deveco_core::DebugResponse> {
         self.command(id, revision, command)
+    }
+    fn execution_control(
+        &self,
+        sid: &str,
+        command: open_deveco_core::DebugExecutionControl,
+    ) -> CoreResult<()> {
+        self.control(sid, command)
+    }
+    fn variable_display(
+        &self,
+        sid: &str,
+        options: open_deveco_core::VariableDisplayOptions,
+    ) -> CoreResult<()> {
+        self.display(sid, options)
+    }
+    fn variable_json(&self, sid: &str, parent: i64, name: &str) -> CoreResult<String> {
+        self.copy_json(sid, parent, name)
+    }
+    fn import_launch_json(
+        &self,
+        root: &Path,
+    ) -> CoreResult<Vec<open_deveco_core::LaunchJsonImport>> {
+        crate::launch::read(root)
+    }
+    fn launch_native(
+        &self,
+        config: &open_deveco_core::LaunchJsonImport,
+        session: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        self.launch_reviewed(config, session)
+    }
+    fn attach_previewer(
+        &self,
+        config: DebugSessionConfig,
+        source_map: &Path,
+    ) -> CoreResult<DebugSessionHandle> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.start_cdp(
+            format!("preview-{id}"),
+            config.local_debug_port.ok_or_else(invalid)?,
+            &config,
+            None,
+            Some(source_map),
+        )
     }
     fn record_ark_profile(
         &self,
@@ -132,6 +176,11 @@ impl DapService for DapManager {
         let Some(session) = self.breakpoint_session(session_id, file)? else {
             return Ok(Vec::new());
         };
+        if session.transport.cursor().lock().unwrap().is_some() {
+            return Err(CoreError::InvalidInput(
+                "Pause run to cursor before changing breakpoints".into(),
+            ));
+        }
         let updated = match &session.transport {
             TransportHandle::Dap(c) => c.set_points(file, points)?,
             TransportHandle::ArkCdp(c) => c.set_points(file, points)?,
@@ -291,7 +340,7 @@ impl DapService for DapManager {
         let (revision, frame) = {
             let mut s = session.snapshot.lock().unwrap();
             s.watches = values.clone();
-            (s.revision, s.selected_frame_id)
+            (s.revision, s.selected_frame_id.filter(|_| !s.display.mute))
         };
         if let Some(frame) = frame {
             values = session.transport.inspector().watch_values(frame, values);
@@ -304,7 +353,11 @@ impl DapService for DapManager {
     }
     fn hover(&self, sid: &str, frame: i64, expr: &str) -> CoreResult<String> {
         let session = self.frame_session(sid, None)?;
-        if session.snapshot.lock().unwrap().selected_frame_id != Some(frame) {
+        let available = {
+            let s = session.snapshot.lock().unwrap();
+            s.selected_frame_id == Some(frame) && !s.display.mute
+        };
+        if !available {
             return Err(invalid());
         }
         Ok(session

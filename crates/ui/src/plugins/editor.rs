@@ -300,6 +300,7 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
         Vec::new()
     };
     if editor == EditorTarget::Primary {
+        items.extend(store::cursor_menu(event.position.line));
         if store::source::available() {
             items.push(MenuItem::submenu(
                 nsh_core::t!("menu.refactor"),

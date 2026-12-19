@@ -87,6 +87,7 @@ struct Panel {
     screen: Signal<(u32, u32)>,
     regions: Signal<Vec<PreviewRegion>>,
     inspect: Signal<bool>,
+    debugging: Signal<bool>,
     status: Signal<PreviewState>,
     error: Signal<SharedString>,
     paused: Signal<bool>,
@@ -130,6 +131,10 @@ impl Panel {
     }
 
     fn stop(self) {
+        self.debugging.set(false);
+        if let Some(target) = app_services().preview.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
         if let Err(err) = app_services().preview.stop_preview() {
             log::warn!("Previewer: {err}");
         }
@@ -146,6 +151,17 @@ impl Panel {
         self.error.set(SharedString::default());
     }
 
+    fn primary_only(self) {
+        self.count.set(1);
+        self.active.set(0);
+        self.multi.set(false);
+        self.settings.set(false);
+        self.manager.set(false);
+        for i in 1..self.views.len() {
+            self.slot(i).clear();
+        }
+    }
+
     fn sync(
         self,
         root: PathBuf,
@@ -154,6 +170,11 @@ impl Panel {
         active: Option<(PathBuf, SharedString)>,
     ) {
         let previous = self.source.get_untracked().filter(|s| s.root == root);
+        // Stack navigation must not replace a paused Previewer with the selected source.
+        if self.debugging.get_untracked() && previous.is_some() {
+            return;
+        }
+
         let Some((entry, content)) = active.and_then(|(path, content)| {
             let source = matches!(path.extension().and_then(|e| e.to_str()), Some("ets"))
                 || (matches!(
@@ -239,11 +260,7 @@ impl Panel {
         {
             let mut next = snapshot.targets.first().cloned().unwrap_or_default();
             if self.lite() {
-                self.count.set(1);
-                self.active.set(0);
-                self.multi.set(false);
-                self.settings.set(false);
-                self.manager.set(false);
+                self.primary_only();
             }
             if self.multi.get_untracked() && !self.lite() {
                 next.profile = self.target.get_untracked().profile;
@@ -272,6 +289,9 @@ impl Panel {
         self.launch_mode(PreviewReload::Build);
     }
     fn launch_mode(self, mode: PreviewReload) {
+        self.launch_as(mode, false)
+    }
+    fn launch_as(self, mode: PreviewReload, debug: bool) {
         let Some(source) = self.source.get_untracked() else {
             return;
         };
@@ -292,7 +312,16 @@ impl Panel {
             target: self.main().target.get_untracked(),
         };
         let service = app_services().preview;
-        if let Err(err) = service.reload_profiles(request, &profiles, mode) {
+        if let Some(target) = service.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
+        let result = if debug {
+            store::start_preview_debug(request)
+        } else {
+            service.reload_profiles(request, &profiles, mode)
+        };
+        self.debugging.set(debug);
+        if let Err(err) = result {
             self.stop();
             self.main().error.set(err.to_string().into());
         } else {
@@ -307,6 +336,16 @@ impl Panel {
         let service = app_services().preview;
         let (status, update) = service.poll_profile(self.index);
         self.status.set(status);
+        if self.index == 0 && self.debugging.get_untracked() {
+            if let Some(target) = service.preview_debug_target()
+                && !store::debug_active()
+            {
+                store::show_preview_session(target);
+            }
+            if service.state() == PreviewState::Stopped {
+                self.debugging.set(false);
+            }
+        }
         for line in update.logs {
             self.output.append(self.index, line);
         }
@@ -349,6 +388,7 @@ pub fn previewer_body() -> impl IntoElement {
         inspect: signal(false),
         status: first.status,
         error: first.error,
+        debugging: signal(false),
         paused: signal(false),
         zoom: signal(0.),
         fit: first.fit,
@@ -391,6 +431,9 @@ pub fn previewer_body() -> impl IntoElement {
         }
     });
     cleanup(move || {
+        if let Some(target) = service.preview_debug_target() {
+            store::forget_preview_session(target);
+        }
         if let Err(e) = service.stop_preview() {
             log::warn!("Previewer: {e}");
         }
@@ -575,6 +618,30 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                         panel.inspect.update(|v| *v = !*v);
                     },
                 )
+            },
+        ))
+        .child(when(
+            move || !panel.lite() && !panel.target.with(|t| t.card),
+            move || {
+                icon_button(
+                    Lucide::Bug,
+                    tr("debugger.preview"),
+                    move || panel.debugging.get(),
+                    move || {
+                        if panel.debugging.get_untracked() {
+                            panel.stop()
+                        } else if !store::debug_active() && !store::build_busy() {
+                            // Only the primary canvas owns the debug transport.
+                            // Leave outline and selection mode before sending input.
+                            panel.inspect.set(false);
+                            panel.tree.set(false);
+                            panel.primary_only();
+                            panel.main().clear();
+                            panel.launch_as(PreviewReload::Build, true);
+                        }
+                    },
+                )
+                .test_id("debugger.preview")
             },
         ))
         .child(icon_button(

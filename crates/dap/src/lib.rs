@@ -11,7 +11,9 @@ mod adapter;
 mod commands;
 #[cfg(test)]
 mod commands_roundtrip;
+mod controls;
 mod inspection;
+mod launch;
 mod manager;
 mod native;
 mod native_inspection;

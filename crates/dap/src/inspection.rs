@@ -13,6 +13,7 @@ pub(crate) fn pending(expressions: &[String]) -> Vec<DebugVariable> {
     expressions
         .iter()
         .map(|name| DebugVariable {
+            memory_reference: None,
             name: name.clone(),
             value: String::new(),
             var_type: None,
@@ -32,6 +33,7 @@ pub(crate) fn clear(s: &mut Snapshot) {
         w.value.clear();
         w.var_type = None;
         w.variables_reference = 0;
+        w.memory_reference = None;
     }
 }
 
@@ -51,6 +53,7 @@ pub(crate) trait Inspector {
                     w.value = e.to_string();
                     w.var_type = Some("Error".into());
                     w.variables_reference = 0;
+                    w.memory_reference = None;
                 }
             }
         }
@@ -107,13 +110,27 @@ pub(crate) trait Inspector {
 
     fn select(&self, snapshot: &Mutex<Snapshot>, frame: i64) -> CoreResult<()> {
         let (revision, watches, read_pc) = {
-            let s = snapshot.lock().unwrap();
+            let mut s = snapshot.lock().unwrap();
             if !s
                 .frames
                 .iter()
                 .any(|f| f.id == frame && f.origin != open_deveco_core::FrameOrigin::Async)
             {
                 return Err(invalid());
+            }
+            if s.display.mute {
+                s.revision += 1;
+                s.selected_frame_id = Some(frame);
+                s.variables.clear();
+                s.scopes.clear();
+                s.children.clear();
+                for watch in &mut s.watches {
+                    watch.value.clear();
+                    watch.var_type = None;
+                    watch.variables_reference = 0;
+                    watch.memory_reference = None;
+                }
+                return Ok(());
             }
             let read_pc = s.backend == open_deveco_core::DebugBackendKind::LldbDap
                 && s.frames

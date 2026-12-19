@@ -238,10 +238,49 @@ fn watchpoints() -> impl IntoElement {
         list
     }))
 }
+#[derive(Clone, Copy)]
+struct Reader {
+    current: Signal<Tab>,
+    address: Signal<String>,
+    offset: Signal<i64>,
+}
+pub(super) fn memory_item(items: &mut Vec<AnyElement>, var: &DebugVariable, revision: u64) {
+    if !native() {
+        return;
+    }
+    let Some(reader) = use_context::<Reader>() else {
+        return;
+    };
+    let Some(address) = var.memory_reference.clone().or_else(|| {
+        let raw = var.value.split_whitespace().next()?;
+        u64::from_str_radix(raw.strip_prefix("0x")?, 16).ok()?;
+        Some(raw.to_owned())
+    }) else {
+        return;
+    };
+    items.push(
+        menu_action(tr("debugger.inspect_memory"), move || {
+            if store::inspection().pending || store::read_debug(|s| s.revision) != Some(revision) {
+                return;
+            }
+            store::dismiss_inspection();
+            reader.current.set(Tab::Memory);
+            reader.address.set(address.clone());
+            reader.offset.set(0);
+            load(Tab::Memory, address.clone(), 0);
+        })
+        .into_element(),
+    );
+}
 pub(super) fn tools() -> impl IntoElement {
     let current = signal(Tab::Variables);
     let address = signal(String::new());
     let offset = signal(0i64);
+    provide_context(Reader {
+        current,
+        address,
+        offset,
+    });
     let mut tabs = row().h(px(28.)).px_1();
     for tab in [
         Tab::Variables,

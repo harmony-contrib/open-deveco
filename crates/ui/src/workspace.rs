@@ -445,6 +445,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 )
                 .disabled(|| store::build_busy() || store::debug_active())
                 .into_element(),
+                menu_action(tr("debugger.launch"), crate::windows::launch::open)
+                    .disabled(|| store::build_busy() || store::debug_active())
+                    .into_element(),
                 context_submenu(
                     None,
                     tr("debugger.actions"),
@@ -462,6 +465,12 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                             .disabled(|| !store::can_resume())
                             .into_element(),
                         menu_action(tr("debugger.resume"), store::debug_continue)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("debugger.cursor"), store::run_to_cursor)
+                            .disabled(|| !store::can_resume())
+                            .into_element(),
+                        menu_action(tr("debugger.force_cursor"), store::force_to_cursor)
                             .disabled(|| !store::can_resume())
                             .into_element(),
                         menu_action(tr("panels.debug_pause"), store::debug_pause)

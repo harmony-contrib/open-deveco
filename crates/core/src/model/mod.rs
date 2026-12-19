@@ -34,9 +34,11 @@ pub use build::{
     Sanitizer, SigningConfig,
 };
 pub use debug::{
-    DataBreakpoint, DebugBackendKind, DebugCommand, DebugResponse, DebugScope, DebugSessionConfig,
-    DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame, DebugThread,
-    DebugVariable, ExceptionBreakpoints, FrameOrigin, SourceBreakpoint, StepTarget, WatchAccess,
+    DataBreakpoint, DebugBackendKind, DebugCapabilities, DebugCommand, DebugExecutionControl,
+    DebugResponse, DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot,
+    DebugSessionStatus, DebugStackFrame, DebugThread, DebugVariable, ExceptionBreakpoints,
+    FrameOrigin, LaunchJsonImport, PreviewDebugTarget, SourceBreakpoint, StepTarget,
+    VariableDisplayOptions, WatchAccess,
 };
 pub use device::{
     DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen,

@@ -1333,6 +1333,40 @@ pub trait DapService: Send + Sync {
     ) -> CoreResult<DebugSessionHandle> {
         Err(crate::CoreError::NotImplemented("Node Inspector"))
     }
+    fn execution_control(
+        &self,
+        _sid: &str,
+        _command: crate::DebugExecutionControl,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("debug execution control"))
+    }
+    fn variable_display(
+        &self,
+        _sid: &str,
+        _options: crate::VariableDisplayOptions,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("variable options"))
+    }
+    fn variable_json(&self, _sid: &str, _parent: i64, _name: &str) -> CoreResult<String> {
+        Err(crate::CoreError::NotImplemented("copy JSON"))
+    }
+    fn import_launch_json(&self, _root: &Path) -> CoreResult<Vec<crate::LaunchJsonImport>> {
+        Err(crate::CoreError::NotImplemented("launch.json"))
+    }
+    fn launch_native(
+        &self,
+        _launch: &crate::LaunchJsonImport,
+        _config: DebugSessionConfig,
+    ) -> CoreResult<DebugSessionHandle> {
+        Err(crate::CoreError::NotImplemented("native launch"))
+    }
+    fn attach_previewer(
+        &self,
+        _config: DebugSessionConfig,
+        _source_map: &Path,
+    ) -> CoreResult<DebugSessionHandle> {
+        Err(crate::CoreError::NotImplemented("Previewer (Debug)"))
+    }
     fn record_ark_profile(
         &self,
         _target: &crate::ProfileTarget,
@@ -1451,6 +1485,16 @@ pub trait DapService: Send + Sync {
 
 /// ArkUI Previewer 抽象接口（由 `crates/preview` 实现）。
 pub trait PreviewService: Send + Sync {
+    fn start_debug_preview(
+        &self,
+        _request: PreviewRequest,
+        _config: DebugSessionConfig,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("Previewer (Debug)"))
+    }
+    fn preview_debug_target(&self) -> Option<crate::PreviewDebugTarget> {
+        None
+    }
     fn name(&self) -> &'static str;
     fn state(&self) -> PreviewState;
     fn start_preview(&self, entry_file: &Path) -> CoreResult<()>;

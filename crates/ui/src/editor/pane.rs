@@ -538,8 +538,9 @@ fn primary_editor_view() -> impl IntoElement {
             let Some(api) = editor_ref.api::<EditorApi>() else {
                 return;
             };
-            for bp in store::active_points() {
-                let pos = EditorPosition::new(bp.line.saturating_sub(1), 0);
+            let range = api.visible_range();
+            for line in range.start.line..=range.end.line {
+                let pos = EditorPosition::new(line, 0);
                 if api
                     .range_bounds(EditorRange::new(pos, pos))
                     .iter()
@@ -550,7 +551,29 @@ fn primary_editor_view() -> impl IntoElement {
                             && ev.page_position.x < bounds.left() + api.scroll_offset().x
                     })
                 {
-                    crate::windows::breakpoints::edit(bp);
+                    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
+                    let mut items = store::cursor_menu(line);
+                    let bp = store::active_points()
+                        .into_iter()
+                        .find(|p| p.line == line + 1);
+                    if items.is_empty() {
+                        if let Some(bp) = bp {
+                            crate::windows::breakpoints::edit(bp);
+                        }
+                    } else {
+                        items.push(
+                            MenuItem::new(nsh_core::t!("debugger.line"))
+                                .on_select(move || store::toggle_breakpoint_at_line(line)),
+                        );
+                        if let Some(bp) = bp {
+                            items.push(
+                                MenuItem::new(nsh_core::t!("debugger.view")).on_select(move || {
+                                    crate::windows::breakpoints::edit(bp.clone())
+                                }),
+                            );
+                        }
+                        drop(popup_menu_at(items, ev.page_position));
+                    }
                     break;
                 }
             }

@@ -86,3 +86,7 @@ python3 scripts/release/package.py
 ## 云开发适配器
 
 桌面宿主从 `OPEN_DEVECO_AGC_CLI` 读取用户配置的绝对可执行文件路径。仅使用可信的外部程序，配置后重新启动 IDE。未配置时仍可生成端云工程并在本机运行 Node.js。远程操作及凭据保管约定见[构建服务](module-build.md#agc-云服务适配器)。
+
+## 预览调试装配
+
+宿主将同一份 `DapService` 注入 `ArkPreviewService::with_debugger` 和调试工具窗口。预览器管理进程生命周期，调试服务管理 Ark CDP 连接，两个功能模块通过 [core 契约](module-core.md) 协作。

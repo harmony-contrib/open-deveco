@@ -2,7 +2,7 @@
 mod inspect;
 use crate::{
     controls::{
-        icon_button, lucide_icon, menu_action, popup_menu, secondary_button, text_field,
+        icon_button, icon_menu, lucide_icon, menu_action, popup_menu, secondary_button, text_field,
         with_context_menu,
     },
     i18n::{tr, tr_string},
@@ -151,6 +151,38 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
                     store::debug_step_out,
                 ))
                 .child(
+                    icon_button(
+                        Lucide::Crosshair,
+                        tr("debugger.cursor"),
+                        || false,
+                        || {
+                            if paused() {
+                                store::run_to_cursor()
+                            }
+                        },
+                    )
+                    .disabled(|| !paused()),
+                )
+                .child(when(
+                    || store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false),
+                    || {
+                        command(
+                            Lucide::RotateCcw,
+                            "debugger.restart",
+                            store::can_restart,
+                            store::restart_current,
+                        )
+                    },
+                ))
+                .child(when(store::can_jump, || {
+                    command(
+                        Lucide::ArrowDownToLine,
+                        "debugger.goto",
+                        store::can_jump,
+                        store::jump_to_cursor,
+                    )
+                }))
+                .child(
                     crate::controls::command_button(
                         Lucide::CircleDot,
                         "debugger.view",
@@ -225,6 +257,57 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
         .child(super::hide_tool())
 }
 
+use open_deveco_core::{DebugStackFrame, VariableDisplayOptions as Display};
+fn option(key: &'static str, field: fn(&mut Display) -> &mut bool) -> impl IntoElement {
+    menu_action(
+        move || -> SharedString {
+            let mut options = store::variable_display();
+            let check = if *field(&mut options) { "✓ " } else { "   " };
+            format!("{check}{}", nsh_core::t!(key)).into()
+        },
+        move || store::toggle_display(field),
+    )
+    .disabled(|| !store::debug_active())
+}
+fn frame_label(f: &DebugStackFrame, d: Display) -> String {
+    let mut name = f.name.clone();
+    if !d.parameter_types
+        && let Some(end) = name.rfind(')')
+        && let Some(start) = name[..end].rfind('(')
+    {
+        name.replace_range(start + 1..end, "");
+    }
+    if d.module_name
+        && let Some(module) = &f.module
+    {
+        name = format!("{module}!{name}");
+    }
+    if d.source_name
+        && let Some(path) = f.file.as_ref().and_then(|p| p.file_name())
+    {
+        name.push_str(&format!("  {}", path.to_string_lossy()));
+    }
+    format!("{name}:{}", f.line)
+}
+fn variable_label(var: &DebugVariable, d: Display) -> String {
+    let mut value = var.value.clone();
+    if d.hex
+        && !matches!(
+            var.var_type.as_deref(),
+            Some("string" | "String" | "std::string")
+        )
+        && let Ok(n) = value.parse::<i128>()
+    {
+        value = format!("{}0x{:x}", if n < 0 { "-" } else { "" }, n.unsigned_abs());
+    }
+    if d.types
+        && let Some(ty) = &var.var_type
+    {
+        value = format!("{{{ty}}} {value}");
+    }
+    value
+}
+
 fn frames() -> impl IntoElement {
     let threads = computed(|| store::read_debug(|s| s.threads.clone()).unwrap_or_default());
     let stack = computed(|| {
@@ -281,12 +364,6 @@ fn frames() -> impl IntoElement {
             let (selected, frames) = stack.get();
             let mut list = view().w_full().p_1().flex_col();
             for f in frames {
-                let file = f
-                    .file
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .unwrap_or_default()
-                    .to_string_lossy();
                 use open_deveco_core::FrameOrigin;
                 let engine = match f.origin {
                     FrameOrigin::ArkTs => "ArkTS".into(),
@@ -294,33 +371,44 @@ fn frames() -> impl IntoElement {
                     FrameOrigin::Async => nsh_core::t!("debugger.async_frame"),
                     FrameOrigin::Adapter => "DAP".into(),
                 };
-                let label = if !file.is_empty() && f.line > 0 {
-                    format!("[{engine}] {}  {file}:{}", f.name, f.line)
+                let label = if f.line > 0 {
+                    format!("[{engine}] {}", frame_label(&f, store::variable_display()))
                 } else if let Some(pc) = &f.instruction_pointer {
                     format!("[{engine}] {}  {pc}", f.name)
                 } else {
                     format!("[{engine}] {}", f.name)
                 };
-                list = list.child(
-                    button()
-                        .w_full()
-                        .px_2()
-                        .h(px(23.))
-                        .justify_center()
-                        .rounded(px(4.))
-                        .hover(|v| v.bg(|| theme().accent))
-                        .style_when(selected == Some(f.id), |v| v.bg(|| theme().accent))
-                        .on_press(move || {
-                            if f.origin == FrameOrigin::Async {
-                                if let Some(path) = f.file.clone() {
-                                    store::open_diagnostic_location(path, f.line, f.column);
-                                }
-                            } else {
-                                store::debug_select_frame(f.id, f.file.clone(), f.line, f.column)
+                let b = button()
+                    .w_full()
+                    .px_2()
+                    .h(px(23.))
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(|v| v.bg(|| theme().accent))
+                    .style_when(selected == Some(f.id), |v| v.bg(|| theme().accent))
+                    .on_press(move || {
+                        if f.origin == FrameOrigin::Async {
+                            if let Some(path) = f.file.clone() {
+                                store::open_diagnostic_location(path, f.line, f.column);
                             }
-                        })
-                        .child(text(label).truncate().text_size(px(12.))),
+                        } else {
+                            store::debug_select_frame(f.id, f.file.clone(), f.line, f.column)
+                        }
+                    })
+                    .child(text(label).truncate().text_size(px(12.)));
+                let mut menu = Vec::new();
+                if store::read_debug(|s| s.capabilities.restart_frame).unwrap_or(false) {
+                    menu.push(
+                        menu_action(tr("debugger.restart"), move || store::restart_frame(f.id))
+                            .disabled(!f.can_restart || f.id < 0 || f.origin == FrameOrigin::Async)
+                            .into_element(),
+                    );
+                }
+                menu.push(menu_action(tr("debugger.cursor"), store::run_to_cursor).into_element());
+                menu.push(
+                    menu_action(tr("debugger.force_cursor"), store::force_to_cursor).into_element(),
                 );
+                list = list.child(with_context_menu(b, menu));
             }
             list
         })))
@@ -396,7 +484,7 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
     } else {
         line = line.child(view().w(px(16.)));
     }
-    let value = var.value.clone();
+    let value = variable_label(&var, store::variable_display());
     let label = var.name.clone();
     let display = button()
         .flex_1()
@@ -435,24 +523,34 @@ fn variable(var: DebugVariable, parent: i64, revision: u64, depth: usize) -> Any
             .text_size(px(12.))
             .text_color(|| theme().primary),
         );
+    let copy_name = name.clone();
+    let copy = menu_action(tr("debugger.copy_json"), move || {
+        store::copy_variable(parent, copy_name.clone(), revision)
+    })
+    .into_element();
+    let mut menu = vec![copy];
+    inspect::memory_item(&mut menu, &var, revision);
     if writable {
         let mut items =
             vec![menu_action(tr("debugger.set_value"), move || editing.set(true)).into_element()];
+        items.extend(menu);
         inspect::watch_items(&mut items, &name, parent, revision);
         line = line.child(with_context_menu(display, items));
     } else if parent > 0 {
-        line = line.child(display);
+        line = line.child(with_context_menu(display, menu));
     } else {
-        line = line.child(display).child(icon_button(
-            Lucide::Minus,
-            tr("debugger.remove"),
-            || false,
-            move || {
-                let mut items = store::watches();
-                items.retain(|v| v != &name);
-                store::update_watches(items)
-            },
-        ));
+        line = line
+            .child(with_context_menu(display, menu))
+            .child(icon_button(
+                Lucide::Minus,
+                tr("debugger.remove"),
+                || false,
+                move || {
+                    let mut items = store::watches();
+                    items.retain(|v| v != &name);
+                    store::update_watches(items)
+                },
+            ));
     }
     view()
         .flex_col()
@@ -508,7 +606,21 @@ fn variables() -> impl IntoElement {
     let scopes =
         computed(|| store::read_debug(|s| (s.revision, s.scopes.clone())).unwrap_or_default());
     pane()
-        .child(row().h(px(29.)).child(heading("debugger.variables")))
+        .child(
+            row().h(px(29.)).child(heading("debugger.variables")).child(
+                icon_menu(Lucide::EllipsisVertical, "debugger.options", 24.)
+                    .child(option("debugger.hex", |d| &mut d.hex))
+                    .child(option("debugger.types", |d| &mut d.types))
+                    .child(option("debugger.parameters", |d| &mut d.parameter_types))
+                    .child(option("debugger.modules", |d| &mut d.module_name))
+                    .child(option("debugger.sources", |d| &mut d.source_name))
+                    .child(option("debugger.mute", |d| &mut d.mute)),
+            ),
+        )
+        .child(when(
+            || store::variable_display().mute,
+            || heading("debugger.muted"),
+        ))
         .child(scroll().flex_1().min_h(px(0.)).child(dynamic(move || {
             let (revision, scopes) = scopes.get();
             let mut list = view().w_full().flex_col().px_1();
@@ -582,6 +694,7 @@ fn watches() -> impl IntoElement {
                     .find(|v| v.name == name)
                     .cloned()
                     .unwrap_or(DebugVariable {
+                        memory_reference: None,
                         name,
                         value: String::new(),
                         var_type: None,
@@ -644,4 +757,45 @@ pub fn debug_panel() -> impl IntoElement {
                 )
             },
         ))
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    #[test]
+    fn display_options_do_not_mutate_variable_values_or_frame_locations() {
+        let variable = DebugVariable {
+            memory_reference: None,
+            name: "n".into(),
+            value: "42".into(),
+            var_type: Some("int".into()),
+            variables_reference: 0,
+        };
+        let options = Display {
+            hex: true,
+            types: false,
+            parameter_types: false,
+            module_name: true,
+            source_name: false,
+            ..Default::default()
+        };
+        assert_eq!(variable_label(&variable, options), "0x2a");
+        assert_eq!(variable_label(&variable, Display::default()), "{int} 42");
+        let frame = DebugStackFrame {
+            id: 3,
+            origin: open_deveco_core::FrameOrigin::Native,
+            instruction_pointer: None,
+            name: "read(int)".into(),
+            file: Some("src/main.cpp".into()),
+            line: 12,
+            column: 1,
+            module: Some("core".into()),
+            can_restart: true,
+        };
+        assert_eq!(frame_label(&frame, options), "core!read():12");
+        assert_eq!(
+            frame_label(&frame, Display::default()),
+            "read(int)  main.cpp:12"
+        );
+    }
 }

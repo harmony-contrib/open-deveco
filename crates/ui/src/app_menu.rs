@@ -497,6 +497,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
             "menu.run",
             [
                 run_item("toolbar.run", store::trigger_run),
+                action_if(
+                    !busy && !store::debug_active(),
+                    "debugger.launch",
+                    crate::windows::launch::open,
+                ),
                 with_shortcut(
                     command(
                         store::run_action_label("toolbar.debug").to_string(),
@@ -530,7 +535,28 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             store::debug_continue,
                         ),
                         action_if(store::can_pause(), "panels.debug_pause", store::debug_pause),
-                    ],
+                        action_if(store::can_resume(), "debugger.cursor", store::run_to_cursor),
+                        action_if(
+                            store::can_resume(),
+                            "debugger.force_cursor",
+                            store::force_to_cursor,
+                        ),
+                    ]
+                    .into_iter()
+                    .chain(
+                        store::read_debug(|s| s.capabilities.restart_frame)
+                            .unwrap_or(false)
+                            .then(|| {
+                                action_if(
+                                    store::can_restart(),
+                                    "debugger.restart",
+                                    store::restart_current,
+                                )
+                            }),
+                    )
+                    .chain(
+                        store::can_jump().then(|| action("debugger.goto", store::jump_to_cursor)),
+                    ),
                 ),
                 menu(
                     "debugger.toggle_point",

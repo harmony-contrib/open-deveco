@@ -20,6 +20,7 @@ use open_deveco_core::{
     PreviewService, PreviewSnapshot, PreviewState, PreviewUpdate, ToolchainSettings,
 };
 
+use open_deveco_core::{DapService, DebugSessionConfig, PreviewDebugTarget};
 use session::{Build, Session};
 
 const PREVIEWER_REL_DIRS: &[&str] = &[
@@ -85,8 +86,9 @@ impl Default for PreviewRuntimeState {
 }
 
 /// ArkUI 结构化实时预览引擎与 SDK Previewer 适配器。
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ArkPreviewService {
+    dap: Option<Arc<dyn DapService>>,
     in_process_only: bool,
     runtime: Mutex<PreviewRuntimeState>,
 }
@@ -94,7 +96,101 @@ pub struct ArkPreviewService {
 /// 向后兼容旧占位类型名。
 pub type PlaceholderPreviewService = ArkPreviewService;
 
+impl std::fmt::Debug for ArkPreviewService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArkPreviewService").finish_non_exhaustive()
+    }
+}
 impl ArkPreviewService {
+    fn start_request(
+        &self,
+        request: PreviewRequest,
+        profiles: &[PreviewDeviceProfile],
+        mode: PreviewReload,
+        mut debug: Option<session::DebugRequest>,
+    ) -> CoreResult<()> {
+        if request.entry_file.as_os_str().is_empty()
+            || !(1..=4).contains(&profiles.len())
+            || profiles.iter().any(|p| !p.valid())
+        {
+            return Err(CoreError::InvalidInput(
+                "expected one to four valid preview profiles".into(),
+            ));
+        }
+        let lite = request
+            .entry_file
+            .extension()
+            .is_some_and(|s| s == "js" || s == "hml");
+        if lite && profiles.len() != 1 {
+            return Err(CoreError::NotImplemented("multiple Lite profiles"));
+        }
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let same = rt.request.as_ref().is_some_and(|prev| {
+            prev.entry_file == request.entry_file
+                && prev.root == request.root
+                && prev.toolchain == request.toolchain
+                && prev.target.component == request.target.component
+                && prev.target.card == request.target.card
+        });
+        if self
+            .session_engine(&request.toolchain, &request.entry_file)
+            .is_some()
+        {
+            let reuse = same
+                && mode == PreviewReload::Profiles
+                && rt
+                    .sessions
+                    .iter()
+                    .any(|s| s.state() == Some(PreviewState::Running));
+            let build = if reuse {
+                rt.build.clone().expect("running preview has a build")
+            } else {
+                Arc::new(rt.build.as_deref().map(Build::next).unwrap_or_default())
+            };
+            rt.sessions.truncate(profiles.len());
+            let fail = |e: std::io::Error| CoreError::ProcessFailed(e.to_string());
+            for (index, profile) in profiles.iter().enumerate() {
+                let mut req = request.clone();
+                req.target.profile = profile.clone();
+                if index == rt.sessions.len() {
+                    rt.sessions.push(Session::new().map_err(fail)?);
+                }
+                let session = &mut rt.sessions[index];
+                if session.target().is_none()
+                    && same
+                    && !lite
+                    && mode != PreviewReload::Build
+                    && session.update(&req, &build)
+                {
+                    continue;
+                }
+                session
+                    .start(req, build.clone(), debug.take())
+                    .map_err(fail)?;
+            }
+            rt.build = Some(build);
+            rt.state = PreviewState::Starting;
+        } else if debug.is_some() {
+            return Err(CoreError::InvalidInput(
+                "Previewer (Debug) requires a Stage SDK Previewer".into(),
+            ));
+        } else {
+            rt.sessions.clear();
+            rt.build = None;
+            rt.state = PreviewState::Running;
+        }
+        rt.entry_file = Some(request.entry_file.clone());
+        rt.request = Some(request);
+        Ok(())
+    }
+
+    pub fn with_debugger(dap: Arc<dyn DapService>) -> Self {
+        Self {
+            dap: Some(dap),
+            ..Default::default()
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -311,70 +407,33 @@ impl PreviewService for ArkPreviewService {
         profiles: &[PreviewDeviceProfile],
         mode: PreviewReload,
     ) -> CoreResult<()> {
-        if request.entry_file.as_os_str().is_empty()
-            || !(1..=4).contains(&profiles.len())
-            || profiles.iter().any(|p| !p.valid())
-        {
-            return Err(CoreError::InvalidInput(
-                "expected one to four valid preview profiles".into(),
-            ));
-        }
-        let lite = request
-            .entry_file
-            .extension()
-            .is_some_and(|s| s == "js" || s == "hml");
-        if lite && profiles.len() != 1 {
-            return Err(CoreError::NotImplemented("multiple Lite profiles"));
-        }
-        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let same = rt.request.as_ref().is_some_and(|prev| {
-            prev.entry_file == request.entry_file
-                && prev.root == request.root
-                && prev.toolchain == request.toolchain
-                && prev.target.component == request.target.component
-                && prev.target.card == request.target.card
-        });
-        if self
-            .session_engine(&request.toolchain, &request.entry_file)
-            .is_some()
-        {
-            let reuse = same
-                && mode == PreviewReload::Profiles
-                && rt
-                    .sessions
-                    .iter()
-                    .any(|s| s.state() == Some(PreviewState::Running));
-            let build = if reuse {
-                rt.build.clone().expect("running preview has a build")
-            } else {
-                Arc::new(rt.build.as_deref().map(Build::next).unwrap_or_default())
-            };
-            rt.sessions.truncate(profiles.len());
-            let fail = |e: std::io::Error| CoreError::ProcessFailed(e.to_string());
-            for (index, profile) in profiles.iter().enumerate() {
-                let mut req = request.clone();
-                req.target.profile = profile.clone();
-                if index == rt.sessions.len() {
-                    rt.sessions.push(Session::new().map_err(fail)?);
-                }
-                let session = &mut rt.sessions[index];
-                if same && !lite && mode != PreviewReload::Build && session.update(&req, &build) {
-                    continue;
-                }
-                session.start(req, build.clone()).map_err(fail)?;
-            }
-            rt.build = Some(build);
-            rt.state = PreviewState::Starting;
-        } else {
-            rt.sessions.clear();
-            rt.build = None;
-            rt.state = PreviewState::Running;
-        }
-        rt.entry_file = Some(request.entry_file.clone());
-        rt.request = Some(request);
-        Ok(())
+        self.start_request(request, profiles, mode, None)
     }
-
+    fn start_debug_preview(
+        &self,
+        request: PreviewRequest,
+        config: DebugSessionConfig,
+    ) -> CoreResult<()> {
+        let dap = self
+            .dap
+            .clone()
+            .ok_or(CoreError::NotImplemented("Previewer (Debug)"))?;
+        let profile = request.target.profile.clone();
+        self.start_request(
+            request,
+            &[profile],
+            PreviewReload::Build,
+            Some(session::DebugRequest { dap, config }),
+        )
+    }
+    fn preview_debug_target(&self) -> Option<PreviewDebugTarget> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sessions
+            .first()
+            .and_then(Session::target)
+    }
     fn poll_preview(&self) -> PreviewUpdate {
         self.poll_profile(0).1
     }

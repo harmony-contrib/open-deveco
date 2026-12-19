@@ -660,6 +660,8 @@ mod mixed_stack {
                 reason: "breakpoint".into(),
             },
             frames: vec![DebugStackFrame {
+                module: None,
+                can_restart: false,
                 origin: if native {
                     FrameOrigin::Native
                 } else {

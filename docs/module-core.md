@@ -270,3 +270,7 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `kit` 模块中的 `KitCatalog` 描述可用分类、片段和合作伙伴 SDK。`ProjectService::kit_catalog` 读取配置的 SDK，`LspService::kit_metadata` 补充声明约束。`KitTarget` 保留活动产品、目标文件、光标和打开的缓冲区。`ProjectService::kit_plan` 生成适用性原因和资源编辑，`LspService::kit_code` 生成 ArkTS 编辑。两步都只修改 `KitPlan`，调用方负责确认和应用其中的 `WorkspaceEdit`。
 
 `ProjectService::ohpm_repository` 检查当前工程是否已配置指定来源。只检查时返回 `false` 表示需用户确认。只有针对已确认地址的调用才允许更新配置。
+
+## 调试会话契约
+
+`DebugExecutionControl` 使用当前暂停时的帧标识和从 1 起的源码行号。`DebugCapabilities` 与 `VariableDisplayOptions` 随会话快照返回。`LaunchJsonImport` 封装本机运行配置、程序、工作目录、入口暂停和忽略字段。`PreviewService::start_debug_preview` 发起异步调试预览，`preview_debug_target` 返回就绪的本机端口和 `DebugSessionHandle`。
