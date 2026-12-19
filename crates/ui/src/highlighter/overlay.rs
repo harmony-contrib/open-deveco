@@ -1,7 +1,7 @@
 //! Publish parser colors without parsing twice or calling NSH from a worker.
 //! One mailbox per engine. The bounded snapshots are keyed by exact source,
 //! language and generation, so a late result cannot decorate a newer edit.
-use nsh_core::prelude::{cleanup, global, spawn};
+use nsh_core::prelude::{cleanup, spawn};
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -31,7 +31,7 @@ pub(super) struct Overlay(Arc<Mutex<Inbox>>);
 
 impl Overlay {
     pub(super) fn initialize() {
-        let signal = global::<Self>();
+        let signal = crate::projects::local::<Self>();
         let bus = signal.get_untracked();
         let worker = bus.clone();
         cleanup(move || {
@@ -59,7 +59,7 @@ impl Overlay {
     }
 
     pub(super) fn bind(generation: u64) -> Self {
-        let bus = global::<Self>().get_untracked();
+        let bus = crate::projects::local::<Self>().get_untracked();
         {
             let mut inbox = bus.0.lock().unwrap_or_else(|e| e.into_inner());
             if inbox.generation != generation {
@@ -101,7 +101,7 @@ impl Overlay {
     }
 
     pub(super) fn ranges(generation: u64, language: &str, source: &str) -> ColoredRanges {
-        let bus = global::<Self>().get();
+        let bus = crate::projects::local::<Self>().get();
         let inbox = bus.0.lock().unwrap_or_else(|e| e.into_inner());
         inbox
             .previews

@@ -53,8 +53,13 @@ pub fn window_title() -> String {
     state().with(|s| match s.screen {
         AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
         AppScreen::Workspace => format!(
-            "Open-DevEco — {} ({})",
+            "Open-DevEco — {}{} ({})",
             s.project.name,
+            if s.project.arkui_x.is_some() {
+                " [ArkUI-X]"
+            } else {
+                ""
+            },
             s.project.root.display()
         ),
     })
@@ -92,17 +97,26 @@ pub(crate) fn recent_templates() -> Signal<std::collections::HashMap<String, Pro
         let project = app_services().project;
         spawn(async move {
             match blocking(move || {
-                paths
+                let missing = paths
+                    .iter()
+                    .filter(|p| !project.project_directory_exists(Path::new(p)))
+                    .map(PathBuf::from)
+                    .collect();
+                let icons = paths
                     .into_iter()
                     .filter_map(|path| {
                         let hint = project.project_template_hint(Path::new(&path))?;
                         Some((path, hint))
                     })
-                    .collect()
+                    .collect();
+                (icons, missing)
             })
             .await
             {
-                Ok(result) => hints.set(result),
+                Ok((result, missing)) => {
+                    hints.set(result);
+                    crate::projects::local::<Missing>().set(Missing(missing));
+                }
                 Err(err) => log::warn!("Failed to load recent project icons: {err}"),
             }
         });
@@ -165,6 +179,7 @@ pub fn open_project_dialog() {
             }
             Ok(None) => {}
             Err(err) => {
+                super::notices::picker_error(&err);
                 state().update(|s| {
                     s.welcome_notice =
                         Some(format!("{}: {err}", nsh_core::t!("status.err_open_dialog")).into());
@@ -195,7 +210,7 @@ pub(crate) fn workspace_folders() -> Vec<PathBuf> {
 }
 
 pub(crate) fn attach_folders() {
-    let mut folders = workspace_folders();
+    let folders = workspace_folders();
     spawn(async move {
         match pick_paths(
             OpenDialog::folders()
@@ -204,20 +219,29 @@ pub(crate) fn attach_folders() {
         )
         .await
         {
-            Ok(Some(paths)) if folders == workspace_folders() => {
-                if let Err(e) = extend_roots(&mut folders, paths)
-                    .and_then(|_| app_services().project.watch_folders(&folders))
-                {
-                    set_status_custom(e.to_string());
-                    return;
-                }
-                state().update(|s| s.folders = folders);
-                refresh_workspace_tree();
-            }
+            Ok(Some(paths)) if folders == workspace_folders() => attach_paths(paths),
             Err(e) => set_status_custom(e.to_string()),
             _ => {}
         }
     });
+}
+
+pub(crate) fn attach_paths(paths: Vec<PathBuf>) {
+    let mut folders = workspace_folders();
+    let count = folders.len();
+    if let Err(error) = extend_roots(&mut folders, paths) {
+        set_status_custom(error.to_string());
+        return;
+    }
+    if folders.len() == count {
+        return;
+    }
+    if let Err(error) = app_services().project.watch_folders(&folders) {
+        set_status_custom(error.to_string());
+        return;
+    }
+    state().update(|s| s.folders = folders);
+    refresh_workspace_tree();
 }
 
 fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()> {
@@ -231,6 +255,10 @@ fn extend_roots(roots: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> CoreResult<()>
 }
 
 fn open_folders(paths: Vec<PathBuf>) {
+    crate::projects::request(paths)
+}
+
+pub(crate) fn open_here(paths: Vec<PathBuf>) {
     let Some((folder, rest)) = paths.split_first() else {
         return;
     };
@@ -269,6 +297,8 @@ fn open_folders(paths: Vec<PathBuf>) {
         .plugins
         .set_project(&project.root, Some((&project).into()));
     super::inspection::reset();
+    crate::panels::quality::reset();
+    super::migration::reset();
     crate::plugins::workspace_changed();
     services.lsp.configure_workspace(&project.root, &toolchain);
     let session = services
@@ -311,6 +341,9 @@ fn open_folders(paths: Vec<PathBuf>) {
         Err(_) => Vec::new(),
     };
 
+    crate::projects::other_windows(|| {
+        state().update(|s| s.recent_projects = recent_projects.clone())
+    });
     let signing = services.build.signing_provider().and_then(|provider| {
         match provider.settings(&project.root) {
             Ok(settings) => Some(settings),
@@ -335,6 +368,9 @@ fn open_folders(paths: Vec<PathBuf>) {
         Ok(None) => (defaults(), None),
         Err(e) => (defaults(), Some(e)),
     };
+    services
+        .lsp
+        .set_workspace_product(&project.root, &profiles.items[profiles.active].product_name);
 
     let resources = services
         .project
@@ -373,9 +409,11 @@ fn open_folders(paths: Vec<PathBuf>) {
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
             s.analysis = Default::default();
             s.reload = None;
+            s.hvigor = None;
             s.watches = watches;
             s.exceptions = Default::default();
             s.breakpoints.clear();
+            s.compact_pane = None;
             s.show_left_sidebar = true;
             s.active_left_tab = LeftToolTab::Project;
             s.show_right_panel = false;
@@ -420,7 +458,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         s.local_history_modal = None;
         s.preview_revision = s.preview_revision.wrapping_add(1);
         s.preview_watched = watch_err.is_none();
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.delete_target_rel = None;
         s.signing_products = signing
             .map(|settings| settings.products)
@@ -528,7 +566,7 @@ fn assemble_tree(
     Ok((tree, files, collapsed))
 }
 
-pub(super) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn tree_target(id: &str) -> Option<(PathBuf, PathBuf)> {
     let roots = workspace_folders();
     if roots.len() == 1 {
         return Some((roots[0].clone(), id.into()));
@@ -620,8 +658,21 @@ pub(super) fn pick_initial_file_index(files: &[FileEntry]) -> Option<usize> {
         })
 }
 
+#[derive(Clone, Default)]
+struct Missing(std::collections::HashSet<PathBuf>);
+pub(crate) fn missing_recent(path: &Path) -> bool {
+    crate::projects::local::<Missing>().with(|s| s.0.contains(path))
+}
 pub fn open_recent_project(path: &str) {
-    import_and_open_project(PathBuf::from(path));
+    let root = PathBuf::from(path);
+    if !app_services().project.project_directory_exists(&root) {
+        crate::projects::local::<Missing>().update(|s| {
+            s.0.insert(root);
+        });
+        welcome_error(nsh_core::t!("projects.missing"));
+        return;
+    }
+    import_and_open_project(root);
 }
 
 pub fn clone_repo_stub() {
@@ -629,11 +680,32 @@ pub fn clone_repo_stub() {
 }
 
 pub fn remove_recent_project(path: &str) {
-    let services = app_services();
-    let _ = services.project.remove_recent_project(Path::new(path));
-    state().update(|s| {
-        s.recent_projects.retain(|p| p.path.as_str() != path);
-    });
+    let path = Path::new(path);
+    if !forget_project(path) {
+        return;
+    }
+    let prefs = crate::projects::settings();
+    if prefs.pinned.contains(path) || prefs.groups.contains_key(path) {
+        crate::projects::edit_settings(|s| {
+            s.pinned.remove(path);
+            s.groups.remove(path);
+        });
+    }
+}
+pub(crate) fn forget_project(path: &Path) -> bool {
+    if let Err(e) = app_services().project.remove_recent_project(path) {
+        welcome_error(e.to_string());
+        return false;
+    }
+    let remove = || {
+        state().update(|s| {
+            s.recent_projects
+                .retain(|p| Path::new(p.path.as_str()) != path)
+        })
+    };
+    remove();
+    crate::projects::other_windows(remove);
+    true
 }
 
 pub fn current_project_root() -> PathBuf {
@@ -669,7 +741,9 @@ pub fn close_clone_repo_modal() {
 }
 
 fn release_workspace_documents(services: &AppServices) {
+    super::mcp::stop();
     super::session::save();
+    super::cloud::reset();
     crate::windows::signing::close();
     if super::build_busy() {
         super::cancel_active_build();
@@ -678,6 +752,7 @@ fn release_workspace_documents(services: &AppServices) {
         super::debug_stop();
     }
     super::requests::cancel_all();
+    super::source::reset();
     state().update(|s| {
         if s.screen != AppScreen::Workspace {
             return;
@@ -692,7 +767,7 @@ fn release_workspace_documents(services: &AppServices) {
             .set_workspace_files(&s.project.root, Vec::new());
         s.refactoring = None;
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = false;
+        s.editing_symbol = false;
         s.plugin_undo = None;
         s.workspace_symbol_query.clear();
         s.workspace_symbol_results.clear();
@@ -704,13 +779,16 @@ fn release_workspace_documents(services: &AppServices) {
         s.folding_ranges.clear();
         s.signature_help = None;
         s.code_actions.clear();
-        s.show_code_actions_modal = false;
+        s.binding_edit = None;
+        s.showing_actions = false;
         s.reference_results.clear();
     });
 }
 
 pub fn back_to_welcome() {
     super::inspection::reset();
+    crate::panels::quality::reset();
+    super::migration::reset();
     super::testing::reset();
     let services = app_services();
     release_workspace_documents(&services);
@@ -790,6 +868,10 @@ pub(super) fn reveal_active_ancestors(s: &mut IdeState) {
     let Some(idx) = s.active_file_index else {
         return;
     };
+    reveal_ancestors(s, idx);
+}
+
+pub(super) fn reveal_ancestors(s: &mut IdeState, idx: usize) {
     let mut parent = s
         .tree_nodes
         .iter()
@@ -807,7 +889,7 @@ pub(super) fn reveal_active_ancestors(s: &mut IdeState) {
 
 pub fn locate_active_file() {
     state().update(|s| {
-        s.show_left_sidebar = true;
+        s.open_left();
         s.active_left_tab = LeftToolTab::Project;
         reveal_active_ancestors(s);
         let Some(idx) = s.active_file_index else {
@@ -862,6 +944,7 @@ pub fn poll_workspace_fs_changes() {
         bump_preview_revision();
     }
     if services.project.take_workspace_changed() {
+        super::migration::profile_changed();
         refresh_workspace_tree_inner("[watch] Refreshed workspace tree after disk change");
         state().with_untracked(|s| super::lsp::schedule_active_analysis(&services, s));
     } else if git_changed {
@@ -938,10 +1021,12 @@ pub(crate) fn dirty_structure_files() -> bool {
 
 pub(crate) fn refresh_structure(project: ProjectInfo) {
     let services = app_services();
+    if project.root != current_project_root() {
+        return;
+    }
+    let previous = configurations::active_product();
+    let old = super::migration::active_levels();
     state().update(|s| {
-        if project.root != s.project.root {
-            return;
-        }
         if s.profiles == configurations::defaults(&s.project) {
             s.profiles = configurations::defaults(&project);
         }
@@ -970,6 +1055,7 @@ pub(crate) fn refresh_structure(project: ProjectInfo) {
         }
         refresh_active_lsp_analysis(&services, s);
     });
+    super::migration::structure_saved(&previous, old);
     refresh_ohpm_modules();
 }
 
@@ -1082,6 +1168,9 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
                 if prev.dirty || old_tabs.contains(&nf.full_path) {
                     nf.content = prev.content.clone();
                 }
+                if let Some(lang) = s.formats.get(&nf.full_path).and_then(|o| o.language) {
+                    nf.language = lang
+                }
                 nf.dirty = prev.dirty;
                 nf.pinned = prev.pinned;
             }
@@ -1106,6 +1195,23 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
         let next_active = old_active.and_then(|p| new_files.iter().position(|f| f.full_path == p));
         let next_split = old_split.and_then(|p| new_files.iter().position(|f| f.full_path == p));
 
+        // A filesystem event can reorder rows while a field owns focus.
+        s.rename_target = s
+            .rename_target
+            .and_then(|i| s.files.get(i))
+            .and_then(|old| new_files.iter().position(|f| f.full_path == old.full_path));
+        if !tree_nodes
+            .iter()
+            .any(|n| n.is_dir && n.id.as_str() == s.new_entry_parent_dir)
+        {
+            s.creating_entry = false;
+        }
+        if s.delete_target_rel
+            .as_ref()
+            .is_some_and(|id| !tree_nodes.iter().any(|n| n.id.as_str() == id))
+        {
+            s.delete_target_rel = None;
+        }
         s.tree_nodes = tree_nodes;
         s.native_projects = native::index(&new_files);
         s.files = new_files;
@@ -1134,7 +1240,20 @@ pub(super) fn refresh_workspace_tree_inner(log_msg: &str) {
 
 pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     state().update(|s| {
-        s.show_new_entry_modal = true;
+        s.rename_target = None;
+        s.open_left();
+        s.active_left_tab = LeftToolTab::Project;
+        let parent_rel = if parent_rel.is_empty() {
+            s.tree_nodes
+                .first()
+                .map(|n| n.id.to_string())
+                .unwrap_or_default()
+        } else {
+            parent_rel
+        };
+        s.collapsed_dirs
+            .remove(&SharedString::from(parent_rel.clone()));
+        s.creating_entry = true;
         s.new_entry_parent_dir = parent_rel;
         s.new_entry_is_dir = is_dir;
         s.new_entry_draft.clear();
@@ -1142,22 +1261,22 @@ pub fn begin_new_entry(parent_rel: String, is_dir: bool) {
     });
 }
 
-pub fn show_new_entry_modal() -> bool {
-    state().with(|s| s.show_new_entry_modal)
+pub fn creating_in(parent: &str) -> bool {
+    state().with(|s| s.creating_entry && s.new_entry_parent_dir == parent)
+}
+
+pub(super) fn name_error(name: &str) -> Option<SharedString> {
+    match name.trim() {
+        "" | "." | ".." => Some(nsh_core::t!("status.err_empty_name").into()),
+        value if value.contains(['/', '\\', '\0']) => {
+            Some(nsh_core::t!("inline.invalid_name").into())
+        }
+        _ => None,
+    }
 }
 
 pub fn new_entry_is_dir() -> bool {
     state().with(|s| s.new_entry_is_dir)
-}
-
-pub fn new_entry_parent_dir() -> SharedString {
-    state().with(|s| {
-        if s.new_entry_parent_dir.is_empty() {
-            nsh_core::t!("status.root_dir_label").into()
-        } else {
-            s.new_entry_parent_dir.clone().into()
-        }
-    })
 }
 
 pub fn new_entry_draft() -> String {
@@ -1170,14 +1289,14 @@ pub fn new_entry_error() -> Option<SharedString> {
 
 pub fn set_new_entry_draft(next: String) {
     state().update(|s| {
+        s.new_entry_error = name_error(&next);
         s.new_entry_draft = next;
-        s.new_entry_error = None;
     });
 }
 
 pub fn cancel_new_entry() {
     state().update(|s| {
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.new_entry_draft.clear();
         s.new_entry_error = None;
     });
@@ -1193,10 +1312,11 @@ pub fn commit_new_entry() {
             s.new_entry_is_dir,
         )
     });
-    if name.is_empty() || name == "." || name == ".." {
-        state().update(|s| {
-            s.new_entry_error = Some(nsh_core::t!("status.err_empty_name").into());
-        });
+    if !creating_in(&parent) {
+        return;
+    }
+    if let Some(error) = name_error(&name) {
+        state().update(|s| s.new_entry_error = Some(error));
         return;
     }
     let rel_str = if parent.is_empty() {
@@ -1223,7 +1343,7 @@ pub fn commit_new_entry() {
         return;
     }
     state().update(|s| {
-        s.show_new_entry_modal = false;
+        s.creating_entry = false;
         s.new_entry_draft.clear();
         s.new_entry_error = None;
         let p_id: SharedString = parent.into();
@@ -1248,8 +1368,8 @@ pub fn begin_delete_entry(rel_path: String) {
     });
 }
 
-pub fn delete_target_rel() -> Option<SharedString> {
-    state().with(|s| s.delete_target_rel.clone().map(Into::into))
+pub fn deleting_entry(id: &str) -> bool {
+    state().with(|s| s.delete_target_rel.as_deref() == Some(id))
 }
 
 pub fn cancel_delete_entry() {
@@ -1285,6 +1405,13 @@ pub fn commit_delete_entry() {
             });
         }
     }
+}
+
+pub(crate) fn welcome_error(message: String) {
+    state().update(|s| {
+        s.welcome_notice = Some(message.clone().into());
+        s.status_message = StatusText::Custom(message.into());
+    });
 }
 
 #[cfg(test)]
@@ -1357,6 +1484,63 @@ mod tests {
             s.selected_device_id = Some("workstation".into());
         });
         crate::workspace::workspace_shell()
+    }
+
+    #[test]
+    fn project_add_menu_offers_both_entries_at_minimum_width() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.viewport = Size::new(px(840.), px(560.));
+        let mut app = Headless::start(config).expect("workspace");
+        for action in ["新建文件", "新建文件夹"] {
+            app.wait_for("新建文件或文件夹")?;
+            app.press("新建文件或文件夹")?;
+            app.wait_for(action)?;
+            app.press(action)?;
+            // The outgoing menu can still intercept a press on a narrow surface.
+            app.wait_for_gone("模块…", Duration::from_secs(1))?;
+            app.wait_for("id:tree-edit")?;
+            app.type_text("id:tree-edit", "../file")?;
+            app.wait_for("名称不能包含路径分隔符")?;
+            app.press_key("escape")?;
+            app.wait_for_gone("id:tree-edit", Duration::from_secs(1))?;
+            app.wait_for("id:project-node:entry/src/Index.ets")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tree_keyboard_reveals_children_and_tabs_keep_modified_buffers() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<OpenProject>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1400.), px(928.));
+        let mut ui = Headless::start(config).expect("workspace");
+        let index = "id:project-node:entry/src/Index.ets";
+        let timeout = Duration::from_secs(1);
+        ui.wait_for(index)?;
+        ui.press("id:project-node:")?;
+        ui.wait_for_gone(index, timeout)?;
+        ui.press_key("right")?;
+        ui.wait_for(index)?;
+        for key in ["down", "right", "left"] {
+            ui.press_key(key)?;
+        }
+        ui.wait_for_gone(index, timeout)?;
+        for key in ["left", "up", "home", "end", "enter"] {
+            ui.press_key(key)?;
+        }
+        ui.wait_for("id:editor-tab-2")?;
+        ui.press_key("x")?;
+        ui.wait_for("id:tab-unsaved")?;
+        ui.press_key("ctrl+tab")?;
+        assert!(ui.screen().selected("id:editor-tab-0")?);
+        ui.press_key("ctrl+shift+tab")?;
+        assert!(ui.screen().selected("id:editor-tab-2")?);
+        ui.press("id:close-tab-2")?;
+        ui.wait_for_gone("id:tab-unsaved", timeout)?;
+        ui.press("id:project-node:README.md")?;
+        ui.wait_for("xsample")?;
+        ui.wait_for("id:tab-unsaved")?;
+        Ok(())
     }
 
     #[test]

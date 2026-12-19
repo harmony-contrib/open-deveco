@@ -125,6 +125,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
     let surface = component_ref::<nsh_ghostty::GhosttyTerminal>();
     let content = element_ref();
     let focused = signal(false);
+    crate::controls::viewport::reveal_field(content);
     let id = tab.id;
     let group = tab.group;
     let cwd = tab.cwd.clone();
@@ -145,7 +146,16 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
             for_focus: true,
             ..Default::default()
         };
-        on_key_with("ctrl+w", options, move |_| terminal::close_pane());
+        // Ghostty binds Ctrl+W on focus too. Give just the pane shortcut
+        // precedence regardless of the order in which the focus effects run.
+        on_key_with(
+            "ctrl+w",
+            KeyOptions {
+                over_focused: nsh_core::keymap::OverFocused::Always,
+                ..options
+            },
+            move |_| terminal::close_pane(),
+        );
         let apple = apple_keys();
         on_key_with(
             if apple { "cmd+c" } else { "ctrl+shift+c" },
@@ -204,6 +214,7 @@ pub(super) fn pane(tab: Pane, dock: Dock, service: Arc<dyn TerminalService>) -> 
     });
 
     view()
+        .test_id("terminal-surface")
         .element_ref(&content)
         .relative()
         .flex_1()

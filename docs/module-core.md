@@ -2,9 +2,19 @@
 
 - **路径**：[../crates/core/](../crates/core/)
 - **定位**：全工作区唯一共享抽象层，**不得依赖任何业务模块**。
-- **外部依赖**：只使用 `serde` 和 `serde_json` 描述共享数据。Core 没有工作区内部依赖。
+- **外部依赖**：使用 `serde` 和 `serde_json` 描述共享数据，`ide` 特性通过 `dirs` 查找平台目录。Core 没有工作区内部依赖。
 
 ---
+
+## 应用目录与路径
+
+[AppPaths](../crates/core/src/path/app.rs) 为桌面宿主解析目录。默认使用系统的用户配置、本地数据和缓存目录，各自追加 `open-deveco`。日志位于本地数据目录下的 `logs`。新项目默认放在用户文档目录的 `DevEcoProjects`，无法获取文档目录时使用用户主目录。鸿蒙宿主用 `AppPaths::harmonyos` 保持 Ability 沙箱内原有目录。
+
+桌面启动前设置 `OPEN_DEVECO_HOME` 可切换独立配置。推荐使用绝对路径。该目录下的 `data` 保存 SQLite、插件、签名材料与默认模拟器目录，`config` 存放工具和插件来源配置，`logs`、`cache`、`DevEcoProjects` 分别用于日志、缓存与新项目。切换目录不会自动复制原配置。项目内文件与外部 SDK 的目录仍由项目和工具自身决定。
+
+`OPEN_DEVECO_RESOURCES` 指向包含 `locales` 的资源根目录。macOS 应用包从 `Contents/Resources` 加载。其他桌面布局查找可执行文件所在目录、旁边的 `resources` 和安装前缀下的 `share/open-deveco`。调试构建还支持源码树中的资源。外部语言文件缺失时保留内置文案。
+
+[路径工具](../crates/core/src/path.rs)区分工程标识、执行入口和显示文本。工程标识解析软链接。启动程序时保留用户选择的文件名，供按命令名分派的工具使用。相对文件名使用正斜杠，拒绝上级目录和绝对前缀，写入时仍需校验真实路径的归属。[文件 URI](../crates/core/src/path/uri.rs)在语言服务和调试器之间共享，支持盘符、UNC 和 UTF-8 百分号转义。
 
 ## 工程目录选择
 
@@ -18,11 +28,19 @@
 
 [分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。
 
+## 环境与依赖诊断
+
+[诊断模型](../crates/core/src/health.rs)区分环境检查的分组、结果和修复入口。`ProjectService::diagnose_environment` 接收工具链、仓库、代理和取消标志，返回 `EnvironmentReport`。`export_diagnostics` 将报告和经过筛选的日志写入 ZIP。`analyze_ohpm` 返回各模块的锁定依赖和版本冲突，`pin_ohpm_version` 根据当前冲突设置根清单版本覆盖。
+
 ## 工作区代码检查
 
-`LspService` 为工程检查提供两个可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
+`LspService` 为工程检查提供以下可选方法。未实现的服务默认返回 `CoreError::NotImplemented`。
 
-- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>>` 检查指定根目录下的脚本、C/C++ 源码和模块清单。已打开文件优先读取编辑器快照。诊断中的 `line` 和 `column` 从 1 开始，供问题面板跳转。
+- `fn lint_changes(&self, root: &Path, changes: &[LintChange]) -> CoreResult<Vec<Diagnostic>>` 仅检查快照中的文件，按变更行筛选诊断。
+- `fn generate_lint_config(&self, root: &Path) -> CoreResult<PathBuf>` 创建配置，已存在时返回错误。
+- `fn export_lint(&self, root: &Path, rows: &[Diagnostic], format: LintFormat) -> CoreResult<String>` 生成报告文本。`LintFormat` 支持 `Sarif`、`Checkstyle`、`Junit` 和 `Html`。
+- `fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>>` 将报告中的本地位置映射到工程文件。
 - `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
 
 ## 工作台设置和会话
@@ -82,14 +100,14 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - `plugins: Arc<dyn plugin::PluginService>` 提供快照、管理和分发。无插件环境可使用 `Arc::new(plugin::NoPlugins)`。
 - `plugin_tools: Arc<dyn plugin::ToolService>` 负责列举和执行已授权的本机工具。无工具环境使用 `Arc::new(plugin::NoTools)`。
 - `syntax: Arc<dyn SyntaxService>` 通过[独立语法契约](../crates/core/src/syntax.rs)提供文件识别、UTF-8 字节区间着色和文档结构。插件使用 `plugin:<id>` 选择语法，`PluginService::grammar_bytes` 只按当前代号与语言 ID 取得共享字节。无界面的测试宿主可注入 `NoSyntax`。
-- `tests: Arc<dyn TestService>` 提供 [Hypium 测试发现、运行事件、报告与覆盖率](module-test.md)。
+- `tests: Arc<dyn TestService>` 提供 [Hypium 测试生成、发现、运行事件、报告导出与覆盖率](module-test.md)。
 - `lsp: Arc<dyn LspService>` — 文档同步、格式化、Lint、补全、Hover、定义跳转、查找引用（`references`）、符号重命名（`rename` → `WorkspaceEdit`）、Code Actions、签名帮助、Inlay Hints、折叠范围、工作区符号与 `$r()` 资源索引注入（`update_resource_index`）
 - `ProjectService::project_template_hint(&self, root: &Path) -> Option<ProjectTemplateKind>` 为欢迎页提供最近项目的模板提示。默认返回 `None`，实现方可选择支持。
 - `project: Arc<dyn ProjectService>` — 工程解析、多模板脚手架创建（`create_project`）、文件 CRUD、`$r()` 索引、大纲、工作区检索与替换（`search_workspace`、`preview_workspace_replace`、`replace_workspace_text`）、资源编辑与缩略图（`resource_catalog`、`upsert_resource`、`resource_thumbnail`）、OHPM 模块与分作用域依赖读写（`update_ohpm_dependency_scoped`）及私服地址持久化、SQLite 历史/设置/本地历史快照（`save_local_history` / `list_local_history`）、Git 操作（`git_branch` / `git_clone` / `git_file_history` / `git_diff_file` / `git_show_file_at_commit` / `git_rollback_file`）与磁盘监听
 - `build: Arc<dyn BuildService>` — `run_sync` / `run_build` / `run_sync_for` / `run_ohpm_rs` / `run_restool` / `drain_output` / `cancel_active` / `signing_provider`
 - `device: Arc<dyn DeviceService>` — `emulators` / `configure_toolchain` / `list_devices` / `install_package` / `launch_ability` / `port_forward` / `resolve_pid` / `start_hilog` / `drain_hilog` / `stop_hilog` / `dump_ui_layout` / `pull_fault_logs`
 - `dap: Arc<dyn DapService>` — DAP/CDP 调试会话管理、断点与单步求值（Phase 5）
-- `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，通过 `reload_preview`、`send_input`、`poll_preview` 管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
+- `preview: Arc<dyn PreviewService>` — 通过 `render_snapshot` 解析目标，单视口可使用 `reload_preview`、`send_input` 和 `poll_preview`。多视口通过 `reload_profiles`、`send_profile_input` 和 `poll_profile` 按索引管理[预览请求、输入和像素帧](../crates/core/src/model/preview.rs)。工程服务的 `take_preview_changed` 用于消费合并后的源码和资源变更。
 - `profiler: Arc<dyn ProfilerService>` — 性能采样启停、最新报告查询 `latest_report` 与 `.cpuprofile` 解析 `parse_cpuprofile`（Phase 6）
 - `terminal: Arc<dyn TerminalService>` — PTY 会话开/写/调整尺寸/读取/关闭。通过 `open_terminal(TerminalLaunch)` 传入目录、工具链、环境与网格大小。`TerminalTarget` 区分本地 Shell 路径与 HDC 设备标识，旧服务仍可通过默认实现处理本地会话。
   - `shells(&self) -> Vec<PathBuf>` 提供可选择的 Shell。
@@ -108,7 +126,8 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - **工程模板与新建**：`ProjectTemplateKind`（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）、`NewProjectConfig`。
 - [检索和资源模型](../crates/core/src/model/search.rs) 中的 `WorkspaceSearchOptions` 描述查询条件，`WorkspaceReplaceRequest` 指定单项或全部替换，`WorkspaceReplacePreview` 按文件汇总待确认改动，`WorkspaceReplaceReport` 返回变更路径与替换次数。`ResourceCatalog`、`ResourceEdit` 和 `ResourceThumbnail` 分别描述目录与引用、按原值校验的写入和解码后的图像。
 - **全文检索与版本控制**：`WorkspaceSearchMatch`、`LocalHistoryEntry`、`GitCommitEntry`。
-- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
+- `DeviceService::watch_ui_inspector` 在工作线程接收选项和快照回调。选项返回 `None` 时结束会话。静态抓取、实时检查与 `load_ui_snapshot`、`save_ui_snapshot` 共用同一快照模型。
+- **Previewer / Inspector / Profiler**：`PreviewNode`、`PreviewSnapshot`、`UiRect`、`UiInspectorNode`、`UiInspectorSnapshot`、`InspectorOptions`、`InspectorSource`、`StateBindingEntry`、`InspectorEvent`、`FaultLogSummary`、`ProfileHotspot`、`ProfileReport`。
 
 ---
 
@@ -123,6 +142,8 @@ fn add_ability(&self, root: &Path, config: &NewAbilityConfig) -> CoreResult<Scaf
 - **测试命令**：`cargo test -p open-deveco-core`
 
 ## 4. 插件协议
+
+`plugin::marketplace` 定义宿主市场契约。`PluginService::marketplace_settings`、`marketplace` 和 `marketplace_installation` 从内存返回仓库设置、筛选结果和已安装版本来源。`MarketplaceCatalog` 区分每个源的错误、可用性、分类、详情与需要重新授权的更新。`configure_marketplace`、`refresh_marketplace`、`marketplace_image`、`install_marketplace` 与 `rollback_marketplace` 可能阻塞，由宿主在后台调用。未启用市场的实现可保留默认方法。这些接口不进入插件 WIT 或来宾权限表。
 
 `open_deveco_core::plugin` 统一定义共享 DTO 和服务契约。`ide` 特性默认启用，包含通用 IDE 领域模型、服务聚合和需要调试模型的 `ToolService`。工作区依赖关闭默认特性，各 IDE crate 显式启用 `ide`。独立[宿主](module-plugin.md)与 [SDK](module-plugin-sdk.md) 只使用插件协议，彼此独立。单独检查插件目标可避免桌面构建时的 Cargo 特性合并。
 
@@ -162,14 +183,23 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## Git 工作区契约
 
-内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数和合并状态过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
+内置 Git 与插件共享 [VCS 类型](../crates/core/src/plugin/vcs.rs)。宿主使用 `ProjectService::git_vcs(&self, workspace_root: &Path, request: &Request) -> CoreResult<Response>`。`Operation` 枚举覆盖读取、预览和确认。每个变更都用 `VcsChange` 表示，`staged` 区分索引与工作树，`previous` 保存重命名前路径。`GitRef` 区分本地分支、远程跟踪分支与标签。`GraphRow` 提供提交、父提交 ID、提交时间戳和引用。`Operation::GraphPage` 接收 `LogFilter`，按作者、天数、合并状态和 `LogSearch` 过滤。`AuthorFilter` 区分所有作者、按各仓库邮箱匹配本人和字面文本。`MergeDocument` 包含当前与传入引用名、三方文本、工作文件快照和冲突区间。
+
+[Git 工作流类型](../crates/core/src/plugin/vcs/workflows.rs)仅供宿主使用。`Operation::Query` 读取 `Response::Snapshot` 或差异。`Progress` 区分合并、变基与拣选。`Operation::Workflow` 复用预览确认契约，记录远端、储藏、补丁、引用和历史写操作的具体目标。`CommitSource` 保存本次代码检查的文件名和正文。工作流请求、快照和确认凭据均不向扩展序列化。
 
 - `ProjectService::watch_folders(&self, folders: &[PathBuf]) -> CoreResult<()>` 监听打开的目录。默认实现只支持单目录。
 - `ProjectService::git_roots(&self, folders: &[PathBuf]) -> CoreResult<Vec<PathBuf>>` 返回去重的工作树根目录。内置 Git 访问这些根目录，插件授权范围仍限于主工程。
 - `ProjectService::git_init(&self, folder: &Path) -> CoreResult<()>` 在指定目录初始化空仓库。
 - `ProjectService::take_git_changed(&self) -> bool` 消费索引和引用变化。默认返回 `false`。
+- `ProjectService::git_lint_changes(&self, root: &Path) -> CoreResult<Vec<LintChange>>` 返回 Git 工作树中相对 HEAD 的源码快照。`LintChange` 包含仓库相对路径 `relative_path: PathBuf`、已保存的文本 `source: String` 和从零开始、左闭右开的变更范围 `lines: Vec<Range<u32>>`。
 - `ProjectService::git_line_changes(&self, workspace_root: &Path, relative_path: &str, buffer: &str, annotate: bool) -> CoreResult<GitEditorInfo>` 返回相对 HEAD 的零基行区间与可选的逐行作者信息。`BlameLine.line` 遵循 Git 的一基行号。
 - 新增的本机操作和结果通过 `#[serde(skip)]` 与 Wasm 隔离。提供方 v1 的允许清单保持不变。Rust 侧穷举 `Operation` 或 `Response` 的调用方需处理新增变体，手工构建 `Preview` 时需补充 `patch: Option<String>`。插件不能传入确认或覆盖待执行补丁。
+
+## 应用体检和绘制区域
+
+[质量契约](../crates/core/src/quality.rs) 由 `ide` 特性启用。`AppQualityRequest` 捕获启动目标、模块、可选 HAP 和本次 `QualitySettings`。`ProfilerService::analyze_quality` 接收请求和原子取消标志。`AppQualityReport` 的检查项包含阈值、观测值、结论和可选工程相对位置，`UxViolation` 引用报告内页码及对应节点。页码与节点索引从 0 开始，源码行列从 1 开始。序列化时跳过原始页面及图片。
+
+`capture_graphics` 生成 `GraphicsFrameCapture`，`overdraw` 按前 N 个绘制步骤返回 `OverdrawRegion`。未实现采集的宿主可沿用默认方法。详见[性能模块](module-profiler.md)。
 
 ## 故障日志
 
@@ -177,9 +207,13 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 ## 构建与部署契约
 
+`BuildBackend` 区分默认的 Arkdown 和兼容工程脚本的 Hvigor。运行配置通过 `build_backend` 覆盖工具链默认值，`auto_apply` 控制是否在保存后自动推送补丁。任务面板通过 `BuildService::hvigor_tasks` 和 `BuildService::run_hvigor_task` 读取及执行 `HvigorTask`。设备绑定签名请求使用 `DeviceService::signing_udid` 与 `RemoteSigner::provision_debug`。
+
 `BuildTask` 区分构建、清理、重建和热重载监听，`BuildTarget` 区分 HAP、HSP、HAR、APP。`RunConfigurations` 同时持有运行配置和活动索引。`ProjectService` 加载与保存配置，`BuildService` 接收请求快照，`OhpmOperation` 明确区分模块安装、全工程同步、指定包安装、更新和卸载。`DeviceService::install_packages` 一次接收路径列表、替换策略和安装选项。
 
 `DeviceService::emulators(&self) -> Option<&dyn EmulatorService>` 向支持本地模拟器的宿主开放可选服务。[`EmulatorInventory`](../crates/core/src/model/emulator.rs) 保存实例、镜像、目录、下载进度和扫描警告。`inventory` 读取内存快照，`execute` 接收 `EmulatorCommand` 并在后台执行，`cancel_download` 请求中止传输，`startup_log` 读取日志尾部，`shutdown` 结束托管会话。`EmulatorSpec` 保存持久化的硬件配置，`EmulatorInstance` 补充当前进程和连接状态。
+
+`EmulatorService::capabilities` 返回当前托管实例的 `EmulatorCapabilities`。`control` 接收 `EmulatorControl` 命令，参数包括位置、轨迹文件、设备状态和快照操作。`playback` 读取 `GpxPlayback` 的进度、暂停状态与错误，`display_size` 查询当前屏幕宽高。调用方只传实例 ID，由[模拟器后端](module-device.md#扩展控制)选择进程和设备端点。
 
 ## 设备工具契约
 
@@ -189,10 +223,42 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 
 `DeviceProcessInfo` 描述设备上的 PID、进程名和用户。`DeviceService` 提供进程枚举、文件推送、命令执行与端侧服务句柄 `DebugServer`。`DebugSessionConfig` 可通过 `native_symbol_dirs` 补充符号目录、通过 `lldb_remote_port` 指定设备端口。启用 `dual_mode` 后，`DapService::select_debug_engine` 切换活动引擎，快照的 `peer_status` 提供另一引擎的状态。
 
-`SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
+`SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。`FrameOrigin` 区分活动引擎帧和异步来源。`DapService::debug_command` 使用会话标识和快照版本校验步入目标、数据断点、内存与反汇编请求。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
 
 ### 创建工程
 
 [创建模型](../crates/core/src/model/creation.rs) 定义 `ProjectOptions`、`ProjectModel`、`ProjectDevice`、`ProjectSdkVersion`、`ProjectTemplateMeta` 和 `ProjectInputError`。构造 `NewProjectConfig` 时可用 `options: ProjectOptions::default()` 获取默认的 Stage 工程选项。`ProjectService` 提供 `project_sdk_versions`、`project_templates` 和 `project_input_error`，向导通过这些接口查询本机 SDK、加载预设和校验草稿。
+
+### 应用检查
+
+[检查接口](../crates/core/src/inspection.rs)以设备和调试包为作用域。`DeviceService::inspect_app` 返回 `AppInspection`，数据库查询通过独立的 `SandboxDatabase` 快照完成。偏好设置修改需携带原始 `PreferencesEntry`。`ProfilerService::inspect_network` 将设备提供的 `NetworkLog` 转换为仅包含请求详情的 `NetworkCapture`。
+
+### 欢迎页数据
+
+`ProjectService` 通过 `load_welcome` 和 `save_welcome` 读写 `WelcomeSettings` 中的打开方式、外观、置顶和分组状态，通过 `project_directory_exists` 检查最近项目目录。`samples` 返回 `SampleProject` 元数据，`sample_readme` 按需读取说明，`clone_sample` 接收取消标记并返回可打开的工程根路径。
+
+## 发布服务
+
+工程服务通过 `Obfuscation` 传递模块的混淆编辑快照，通过 `ReleasePlan` 描述一个产品的模块与目标。构建服务的 `release` 接收计划列表和工具链，返回包含归档目录、模块和权限的 `ReleaseArchive` 列表。密钥和口令不进入发布计划或归档结果。
+
+## 源码重构与导航
+
+[`source`](../crates/core/src/source.rs) 定义 `ArkAction`、`SourcePlan` 和 `SymbolSite`。语言服务生成计划时保留每个文档的原文和目标文本，`before = None` 表示只能新建文件。移动计划使用移动前的路径，`workspace_edit()` 返回文本替换，路径变化在 `rename` 字段单独表示。含 `ResourceEdit` 的计划需先交给 `ProjectService::prepare_resource` 补全，再展示预览。
+
+`LspService` 用 UTF-16 坐标定位实现、类型、父方法与调用关系。API 检索返回 `ApiEntry`，文档导出通过 `DocExport` 指定范围、排除路径、输出目录和格式，沿用 `LanguageBuildRequest` 的取消和输出回调。
+
+## Stage 组件与 Lite 语言
+
+`ProjectService` 的 `add_worker`、`add_insight_intent` 和 `add_startup_task` 分别接收 `NewWorkerConfig`、`NewInsightIntentConfig` 和 `NewStartupTaskConfig`，返回包含主文件、已变更文件和新工程快照的 `ScaffoldResult`。扩展能力通过 `AbilityKind::Extension(ExtensionAbilityTemplateKind)` 传入 `add_ability`。
+
+`ProjectInfo.arkui_x` 记录可选的桥接目录、配置及 Android、iOS 子目录。普通工程使用 `None`。`LanguageId::Hml` 和 `LanguageId::Css` 供工程扫描、编辑器和语言服务共享。
+
+## [MCP 服务端](module-mcp.md)
+
+`mcp::Service` 负责列出客户端和工具、启动单个工作区的服务。`mcp::Session` 在 IDE 和协议工作线程之间传递快照、一次性审批和调用摘要。服务端凭据不进入共享设置模型。
+
+## 端云服务边界
+
+[cloud](../crates/core/src/cloud.rs) 定义 `CloudProject`、`CloudRuntime`、`CredentialStore`、`CloudProvider`、`ApmProvider` 和 `AppDistributionProvider`。`ProjectService::cloud_project` 与 `BuildService::cloud_runtime` 是可选入口。运行时可以只提供本地执行，返回 `None` 表示没有远程提供者。主机仅传递外部进程报告的本机调试端口和目标标识。界面通过 `DapService::attach_node` 和 `ProfilerService::symbolicate_cloud_fault` 复用调试与反解能力。

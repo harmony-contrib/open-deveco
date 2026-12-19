@@ -1,5 +1,5 @@
 //! Publish reviewed bytes with no-clobber creation and reverse-order rollback.
-use super::{CoreResult, check_cancel, invalid, io};
+use super::{CoreResult, canonicalize_clean, check_cancel, invalid, io};
 use std::{
     fs,
     io::Write,
@@ -107,7 +107,7 @@ fn move_output(
     created: &mut Vec<PathBuf>,
 ) -> CoreResult<()> {
     if !source.symlink_metadata().map_err(io)?.is_dir()
-        || source.canonicalize().map_err(io)? != source
+        || canonicalize_clean(source).map_err(io)? != source
         || !source.starts_with(root)
     {
         return Err(invalid("Build directory changed during migration"));

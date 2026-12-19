@@ -77,6 +77,10 @@ pub fn left_explorer_panel() -> View {
             move || store::active_left_tab() == LeftToolTab::Search,
             search_panel_body,
         ))
+        .child(when(
+            || store::active_left_tab() == LeftToolTab::Cloud,
+            super::cloud::sidebar,
+        ))
 }
 
 fn view_menu() -> impl IntoElement {
@@ -102,6 +106,7 @@ fn view_menu() -> impl IntoElement {
                     LeftToolTab::Resource,
                     LeftToolTab::Structure,
                     LeftToolTab::Search,
+                    LeftToolTab::Cloud,
                 ]
                 .map(|tab| {
                     context_menu_action(
@@ -177,9 +182,9 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
         .items_center()
         .child(add)
         .child(view().w(px(1.)).h(px(18.)).mx_0p5().bg(|| theme().border))
-        .child(icon_button(
+        .child(crate::controls::command_button(
             Lucide::LocateFixed,
-            tr("explorer.locate_file"),
+            "explorer.locate_file",
             || false,
             move || {
                 store::locate_active_file();
@@ -198,6 +203,7 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
 }
 
 fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
+    let rows = crate::controls::rows::Rows::new();
     scroll()
         .flex_1()
         .w_full()
@@ -213,7 +219,7 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                 .child(each(
                     store::visible_tree_nodes,
                     |node| (node.id.clone(), node.file_index, node.root_path.clone()),
-                    move |node, _| {
+                    move |node, rank| {
                         let snapshot = node.get_untracked();
                         let indent = px((snapshot.depth * 18) as f32);
                         let is_dir = snapshot.is_dir;
@@ -256,11 +262,25 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             });
                         }
 
-                        let row_btn = nsh_base::button()
+                        let path = store::tree_target(snapshot.id.as_str())
+                            .map(|(root, relative)| root.join(relative))
+                            .unwrap_or_else(|| snapshot.id.as_str().into());
+                        let toggle = snapshot.id.clone();
+                        let row_focus = element_ref();
+                        let row_btn = rows
+                            .node(
+                                move || rank.get(),
+                                snapshot.depth,
+                                row_focus,
+                                move || expanded.map(|open| open.get()),
+                                move || store::toggle_dir(toggle.clone()),
+                            )
+                            .tooltip(nsh_base::tooltip().child(text(path.display().to_string())))
                             .test_id(&format!("project-node:{}", snapshot.id))
                             .selected(selected)
                             .on_press(move || {
                                 if is_dir {
+                                    row_focus.focus();
                                     store::toggle_dir(node_id.clone());
                                 } else if let Some(idx) = file_idx {
                                     crate::editor::activate_file(idx);
@@ -406,6 +426,18 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             );
                         }
                         if let Some(idx) = file_idx {
+                            if store::native::interface_file(idx) {
+                                menu_items.push(
+                                    context_menu_action(
+                                        Some(Lucide::Hammer),
+                                        tr("menu.generate_interface"),
+                                        None,
+                                        store::build_busy,
+                                        move || store::native::generate_interface(idx),
+                                    )
+                                    .into_element(),
+                                );
+                            }
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(crate::plugins::vcs::file_menu(idx));
                             menu_items.push(
@@ -415,6 +447,21 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                     None,
                                     || false,
                                     move || store::begin_rename_tab(idx),
+                                )
+                                .into_element(),
+                            );
+                        }
+                        if !folder_header
+                            && (is_dir || store::source::script(&path))
+                            && path.starts_with(store::current_project_root())
+                        {
+                            menu_items.push(
+                                context_menu_action(
+                                    None,
+                                    tr("source.move"),
+                                    Some("F6"),
+                                    || false,
+                                    move || store::source::move_entry(path.clone(), None),
                                 )
                                 .into_element(),
                             );
@@ -432,6 +479,28 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 .into_element(),
                             );
                         }
+                        if is_dir && snapshot.name == "media" {
+                            let tree_dir = snapshot.id.to_string();
+                            menu_items.push(menu_divider().into_element());
+                            menu_items.push(
+                                context_menu_action(
+                                    Some(Lucide::Layers),
+                                    tr("media.icon_title"),
+                                    None,
+                                    || false,
+                                    move || {
+                                        if let Some((root, relative)) =
+                                            store::tree_target(&tree_dir)
+                                        {
+                                            crate::store::open_layered_icon(Some(
+                                                root.join(relative),
+                                            ));
+                                        }
+                                    },
+                                )
+                                .into_element(),
+                            );
+                        }
                         menu_items.push(crate::plugins::menu_items(
                             "projectTree.context",
                             crate::plugins::Target::Tree {
@@ -439,9 +508,33 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 is_dir,
                             },
                         ));
+                        let renaming =
+                            move || file_idx.is_some() && file_idx == store::rename_target();
+                        let delete_id = snapshot.id.clone();
+                        let label = delete_id.clone();
+                        let id = snapshot.id;
                         view()
+                            .flex_col()
+                            .w_full()
+                            .min_w(px(0.))
                             .element_ref(&anchor)
-                            .child(with_context_menu(row_btn, menu_items))
+                            .child(when(
+                                move || store::deleting_entry(&delete_id),
+                                move || crate::modals::entry::delete(anchor, &label),
+                            ))
+                            .child(
+                                view()
+                                    .h(move || px(if renaming() { 0. } else { 20. }))
+                                    .overflow_hidden()
+                                    .child(with_context_menu(row_btn, menu_items)),
+                            )
+                            .child(when(renaming, move || {
+                                crate::modals::entry::field(snapshot.depth, true)
+                            }))
+                            .child(when(
+                                move || is_dir && store::creating_in(&id),
+                                move || crate::modals::entry::field(snapshot.depth + 1, false),
+                            ))
                     },
                 )),
         )

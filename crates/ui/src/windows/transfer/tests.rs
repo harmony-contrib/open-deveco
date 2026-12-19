@@ -12,6 +12,7 @@ fn start(mode: Mode) {
         root: "/workspace".into(),
         name: "Workspace".into(),
         bundle_name: None,
+        arkui_x: None,
         products: vec![],
         build_modes: vec![],
         modules: vec![ModuleInfo {

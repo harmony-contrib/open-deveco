@@ -11,6 +11,7 @@ mod write;
 use crate::{ProjectManager, scanner};
 use archive::Files;
 pub(crate) use migration::needs_migration;
+use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{CoreError, CoreResult, ProjectInfo, ProjectService, transfer::*};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -114,9 +115,8 @@ impl Plan<'_> {
     ) -> CoreResult<()> {
         let parent = destination
             .parent()
-            .ok_or_else(|| invalid("Choose a new folder or a ZIP file"))?
-            .canonicalize()
-            .map_err(io)?;
+            .ok_or_else(|| invalid("Choose a new folder or a ZIP file"))?;
+        let parent = canonicalize_clean(parent).map_err(io)?;
         let name = destination
             .file_name()
             .and_then(|s| s.to_str())
@@ -200,7 +200,7 @@ fn prepare<'a>(
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/"),
         )?;
-        if item.root.canonicalize().map_err(io)? != item.root {
+        if canonicalize_clean(&item.root).map_err(io)? != item.root {
             return Err(invalid("Module is linked outside the project"));
         }
     }

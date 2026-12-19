@@ -113,7 +113,7 @@ impl Events {
 
 fn drain() {
     let mut next = None;
-    global::<RefCell<Events>>().with_untracked(|cell| {
+    crate::projects::local::<RefCell<Events>>().with_untracked(|cell| {
         let mut s = cell.borrow_mut();
         if !s.busy {
             next = s.pending.pop_front();
@@ -137,7 +137,8 @@ fn drain() {
                     Ok(None) => (),
                     Err(error) => log::warn!("Plugin event: {error}"),
                 }
-                global::<RefCell<Events>>().with_untracked(|cell| cell.borrow_mut().busy = false);
+                crate::projects::local::<RefCell<Events>>()
+                    .with_untracked(|cell| cell.borrow_mut().busy = false);
                 drain();
             },
         );
@@ -152,7 +153,7 @@ fn dispatch(tasks: Vec<Request>) {
     if tasks.is_empty() {
         return;
     }
-    global::<RefCell<Events>>().with_untracked(|cell| {
+    crate::projects::local::<RefCell<Events>>().with_untracked(|cell| {
         cell.borrow_mut().queue(tasks);
     });
     drain();
@@ -164,7 +165,7 @@ pub(crate) fn saved(path: &Path) {
 
 pub(crate) fn build_started(operation: &'static str) {
     let root = store::current_project_root();
-    global::<RefCell<Events>>()
+    crate::projects::local::<RefCell<Events>>()
         .with_untracked(|cell| cell.borrow_mut().build = Some((operation, root)));
     emit("build.started", "operation", operation, None);
     if operation == "debug" {
@@ -173,8 +174,8 @@ pub(crate) fn build_started(operation: &'static str) {
 }
 
 pub(crate) fn build_finished(success: bool, debug_failed: bool) {
-    let Some((operation, root)) =
-        global::<RefCell<Events>>().with_untracked(|cell| cell.borrow_mut().build.take())
+    let Some((operation, root)) = crate::projects::local::<RefCell<Events>>()
+        .with_untracked(|cell| cell.borrow_mut().build.take())
     else {
         return;
     };

@@ -1,5 +1,11 @@
 //! ArkUI Inspector (`uitest dumpLayout`) 与设备 FaultLog（`/data/log/faultlog/faultlogger`）解析与拉取模块。
 
+mod archive;
+mod channel;
+mod frame;
+pub(super) use archive::{load, save};
+pub(super) use channel::watch;
+
 use std::collections::BTreeMap;
 
 use open_deveco_core::{
@@ -10,7 +16,7 @@ use open_deveco_core::{
 use crate::hdc;
 
 const DEVICE_LAYOUT_PATH: &str = "/data/local/tmp/opendeveco_layout.json";
-const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
+pub(super) const FAULTLOGGER_DIR: &str = "/data/log/faultlog/faultlogger";
 const MAX_JSON_DEPTH: usize = 2048;
 const MAX_INSPECTOR_DEPTH: usize = 128;
 const FAULTLOG_EXCERPT_LINES: usize = 40;
@@ -625,7 +631,9 @@ fn flatten_uitest_node(
         clickable,
         visible,
         depth,
+        debug_line: frame::debug_line(&lookup_text(&raw_vals, &["$debugLine", "debugLine"])),
         attributes,
+        ..Default::default()
     });
 
     if let Some(kids) = children
@@ -793,6 +801,7 @@ pub fn capture_ui_inspector(
         screen_width: width,
         screen_height: height,
         captured_at_ms: monotonic_millis(),
+        ..Default::default()
     })
 }
 

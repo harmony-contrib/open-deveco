@@ -8,13 +8,18 @@ fn packages(project: &ProjectInfo) -> Vec<PathBuf> {
         .collect()
 }
 
-fn marker(bytes: &[u8]) -> CoreResult<bool> {
+fn harmony_package(root: &Path, dir: &Path, bytes: &[u8]) -> CoreResult<bool> {
+    if dir != root {
+        // Only modules registered in the HarmonyOS project are enumerated.
+        return Ok(true);
+    }
     let doc = parse(bytes)?;
     Ok(["dependencies", "devDependencies"].iter().any(|section| {
         ["@ohos/hvigor", "@ohos/hvigor-ohos-plugin"]
             .iter()
             .any(|name| doc[*section].get(*name).is_some())
-    }))
+    }) || dir.join("hvigorfile.ts").is_file()
+        || dir.join("hvigorfile.js").is_file())
 }
 
 pub(crate) fn needs_migration(root: &Path) -> CoreResult<bool> {
@@ -27,10 +32,7 @@ pub(crate) fn needs_migration(root: &Path) -> CoreResult<bool> {
             continue;
         }
         if let Some(data) = write::read(&project.root, &dir.join("package.json"))?
-            && (dir != project.root
-                || marker(&data)?
-                || dir.join("hvigorfile.ts").is_file()
-                || dir.join("hvigorfile.js").is_file())
+            && harmony_package(&project.root, &dir, &data)?
         {
             return Ok(true);
         }
@@ -122,13 +124,16 @@ pub(super) fn plan(plan: &mut Plan) -> CoreResult<()> {
     }
     let mut files = Files::new();
     let mut tools = serde_json::Map::new();
+    let mut migrating = Vec::new();
     for dir in packages(&plan.project) {
         check_cancel(plan.cancel)?;
         let pkg = dir.join("package.json");
         let Some(data) = plan.target(&pkg)? else {
             continue;
         };
-        if plan.target(&dir.join("oh-package.json5"))?.is_some() {
+        if plan.target(&dir.join("oh-package.json5"))?.is_some()
+            || !harmony_package(&plan.root, &dir, &data)?
+        {
             continue;
         }
         let package = convert(&data, &mut tools)?;
@@ -148,6 +153,7 @@ pub(super) fn plan(plan: &mut Plan) -> CoreResult<()> {
                 plan.change(lock, Some(bytes), None)?;
             }
         }
+        migrating.push(dir);
     }
     let config = plan.root.join("hvigor/hvigor-config.json5");
     let legacy = plan.root.join("hvigor-config.json5");
@@ -209,7 +215,7 @@ pub(super) fn plan(plan: &mut Plan) -> CoreResult<()> {
     if output_backup.try_exists().map_err(io)? {
         return Err(invalid("Migration output backup already exists"));
     }
-    for dir in packages(&plan.project) {
+    for dir in migrating {
         for file in ["build", ".hvigor", ".cxx"] {
             let source = dir.join(file);
             match source.symlink_metadata() {

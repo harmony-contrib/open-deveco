@@ -62,7 +62,7 @@ pub(crate) struct Draft {
 }
 
 pub(crate) fn draft() -> Signal<Draft> {
-    global::<Draft>()
+    crate::projects::local::<Draft>()
 }
 pub(crate) fn is_open() -> bool {
     draft().with(|d| d.context.is_some())

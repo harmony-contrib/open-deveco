@@ -4,6 +4,36 @@ use std::path::PathBuf;
 use super::lsp::Diagnostic;
 use super::project::ToolchainSettings;
 
+/// Select the wrapper only for projects that need TypeScript lifecycle hooks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuildBackend {
+    #[default]
+    Arkdown,
+    Hvigor,
+}
+
+/// No module denotes a project task. Target names are relative to the module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HvigorTask {
+    pub module: Option<(String, String)>,
+    pub group: String,
+    pub name: String,
+    pub description: String,
+}
+
+impl HvigorTask {
+    /// Package type used by the assembly task, if it goes through the build pipeline.
+    pub fn assembly_target(&self) -> Option<BuildTarget> {
+        match (self.name.as_str(), &self.module) {
+            ("assembleApp", None) => Some(BuildTarget::App),
+            ("assembleHap", Some(_)) => Some(BuildTarget::Hap),
+            ("assembleHsp", Some(_)) => Some(BuildTarget::Hsp),
+            ("assembleHar", Some(_)) => Some(BuildTarget::Har),
+            _ => None,
+        }
+    }
+}
+
 /// 构建目标类型。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildTarget {
@@ -76,6 +106,8 @@ pub enum Deployment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunConfiguration {
+    pub build_backend: Option<BuildBackend>,
+    pub auto_apply: bool,
     pub name: String,
     pub module_name: String,
     pub product_name: String,
@@ -115,6 +147,8 @@ pub struct RunConfiguration {
 impl Default for RunConfiguration {
     fn default() -> Self {
         Self {
+            build_backend: None,
+            auto_apply: false,
             name: "entry".into(),
             module_name: "entry".into(),
             product_name: "default".into(),

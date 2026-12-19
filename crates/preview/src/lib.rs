@@ -4,21 +4,23 @@
 //! 维护预览会话运行状态与入口文件，并将 ArkTS `.ets` 源码解析为结构化
 //! `PreviewSnapshot` 组件树（状态变量、嵌套深度与链式修饰符属性），供 UI 层消费。
 
+mod mock;
 pub mod parser;
 mod project;
 mod protocol;
+mod quick;
 mod session;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use open_deveco_core::{
-    CoreError, CoreResult, PreviewInputEvent, PreviewRequest, PreviewService, PreviewSnapshot,
-    PreviewState, PreviewUpdate, ToolchainSettings,
+    CoreError, CoreResult, PreviewDeviceProfile, PreviewInputEvent, PreviewReload, PreviewRequest,
+    PreviewService, PreviewSnapshot, PreviewState, PreviewUpdate, ToolchainSettings,
 };
 
-use session::Session;
+use session::{Build, Session};
 
 const PREVIEWER_REL_DIRS: &[&str] = &[
     "ide/tools/previewer",
@@ -63,7 +65,8 @@ struct PreviewRuntimeState {
     entry_file: Option<PathBuf>,
     last_snapshot: Option<PreviewSnapshot>,
     sdk: ToolchainSettings,
-    session: Option<Session>,
+    sessions: Vec<Session>,
+    build: Option<Arc<Build>>,
     request: Option<PreviewRequest>,
 }
 
@@ -74,7 +77,8 @@ impl Default for PreviewRuntimeState {
             entry_file: None,
             last_snapshot: None,
             sdk: Default::default(),
-            session: None,
+            sessions: vec![],
+            build: None,
             request: None,
         }
     }
@@ -257,8 +261,8 @@ impl PreviewService for ArkPreviewService {
 
     fn state(&self) -> PreviewState {
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        rt.session
-            .as_ref()
+        rt.sessions
+            .first()
             .and_then(Session::state)
             .unwrap_or(rt.state)
     }
@@ -298,49 +302,72 @@ impl PreviewService for ArkPreviewService {
     }
 
     fn reload_preview(&self, request: PreviewRequest) -> CoreResult<()> {
-        let p = &request.target.profile;
+        let profile = request.target.profile.clone();
+        self.reload_profiles(request, &[profile], PreviewReload::Build)
+    }
+    fn reload_profiles(
+        &self,
+        request: PreviewRequest,
+        profiles: &[PreviewDeviceProfile],
+        mode: PreviewReload,
+    ) -> CoreResult<()> {
         if request.entry_file.as_os_str().is_empty()
-            || !(20..=3000).contains(&p.width)
-            || !(20..=3000).contains(&p.height)
-            || !(120..=640).contains(&p.dpi)
-            || !(50..=200).contains(&p.font_scale)
-            || p.locale.is_empty()
-            || p.locale.len() > 32
-            || !p
-                .locale
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            || !(1..=4).contains(&profiles.len())
+            || profiles.iter().any(|p| !p.valid())
         {
             return Err(CoreError::InvalidInput(
-                "invalid preview entry or device profile".into(),
+                "expected one to four valid preview profiles".into(),
             ));
         }
+        let lite = request
+            .entry_file
+            .extension()
+            .is_some_and(|s| s == "js" || s == "hml");
+        if lite && profiles.len() != 1 {
+            return Err(CoreError::NotImplemented("multiple Lite profiles"));
+        }
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let same = rt.request.as_ref().is_some_and(|prev| {
+            prev.entry_file == request.entry_file
+                && prev.root == request.root
+                && prev.toolchain == request.toolchain
+                && prev.target.component == request.target.component
+                && prev.target.card == request.target.card
+        });
         if self
             .session_engine(&request.toolchain, &request.entry_file)
             .is_some()
         {
-            let build = !rt.request.as_ref().is_some_and(|prev| {
-                prev.entry_file == request.entry_file
-                    && prev.root == request.root
-                    && prev.toolchain == request.toolchain
-                    && prev.target.component == request.target.component
-                    && prev.target.card == request.target.card
-                    && prev.target.profile != request.target.profile
-                    && rt.session.as_ref().and_then(Session::state) == Some(PreviewState::Running)
-            });
-            if rt.session.is_none() {
-                rt.session =
-                    Some(Session::new().map_err(|e| CoreError::ProcessFailed(e.to_string()))?);
+            let reuse = same
+                && mode == PreviewReload::Profiles
+                && rt
+                    .sessions
+                    .iter()
+                    .any(|s| s.state() == Some(PreviewState::Running));
+            let build = if reuse {
+                rt.build.clone().expect("running preview has a build")
+            } else {
+                Arc::new(rt.build.as_deref().map(Build::next).unwrap_or_default())
+            };
+            rt.sessions.truncate(profiles.len());
+            let fail = |e: std::io::Error| CoreError::ProcessFailed(e.to_string());
+            for (index, profile) in profiles.iter().enumerate() {
+                let mut req = request.clone();
+                req.target.profile = profile.clone();
+                if index == rt.sessions.len() {
+                    rt.sessions.push(Session::new().map_err(fail)?);
+                }
+                let session = &mut rt.sessions[index];
+                if same && !lite && mode != PreviewReload::Build && session.update(&req, &build) {
+                    continue;
+                }
+                session.start(req, build.clone()).map_err(fail)?;
             }
-            rt.session
-                .as_mut()
-                .unwrap()
-                .start(request.clone(), build)
-                .map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+            rt.build = Some(build);
             rt.state = PreviewState::Starting;
         } else {
-            rt.session.take();
+            rt.sessions.clear();
+            rt.build = None;
             rt.state = PreviewState::Running;
         }
         rt.entry_file = Some(request.entry_file.clone());
@@ -349,28 +376,44 @@ impl PreviewService for ArkPreviewService {
     }
 
     fn poll_preview(&self) -> PreviewUpdate {
-        self.runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .session
-            .as_ref()
-            .map(Session::poll)
-            .unwrap_or_default()
+        self.poll_profile(0).1
+    }
+
+    fn poll_profile(&self, index: usize) -> (PreviewState, PreviewUpdate) {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = rt.sessions.get(index) {
+            (s.state().unwrap_or(rt.state), s.poll())
+        } else {
+            (
+                if index == 0 {
+                    rt.state
+                } else {
+                    PreviewState::Stopped
+                },
+                PreviewUpdate::default(),
+            )
+        }
     }
     fn send_input(&self, event: PreviewInputEvent) -> CoreResult<()> {
+        self.send_profile_input(0, event)
+    }
+    fn send_profile_input(&self, index: usize, event: PreviewInputEvent) -> CoreResult<()> {
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let session = rt
-            .session
-            .as_ref()
+            .sessions
+            .get(index)
             .ok_or(CoreError::NotImplemented("structural preview input"))?;
         session
             .input(event)
             .map_err(|e| CoreError::ProcessFailed(e.to_string()))
     }
-
+    fn create_preview_mocks(&self, root: &Path, entry: &Path) -> CoreResult<PathBuf> {
+        mock::create(root, entry).map_err(|e| CoreError::InvalidInput(e.to_string()))
+    }
     fn stop_preview(&self) -> CoreResult<()> {
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        rt.session.take();
+        rt.sessions.clear();
+        rt.build = None;
         rt.request = None;
         rt.state = PreviewState::Stopped;
         rt.entry_file = None;
@@ -465,6 +508,46 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open_deveco_preview_{tag}_{uniq}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn profile_limits_preserve_legacy_single_device_and_lite_behavior() {
+        let preview = ArkPreviewService::new();
+        let mut req = PreviewRequest {
+            root: ".".into(),
+            entry_file: "Index.ets".into(),
+            target: Default::default(),
+            toolchain: Default::default(),
+        };
+        let mut devices = vec![PreviewDeviceProfile::default(); 5];
+        let build = PreviewReload::Build;
+        assert!(preview.reload_profiles(req.clone(), &[], build).is_err());
+        assert!(
+            preview
+                .reload_profiles(req.clone(), &devices, build)
+                .is_err()
+        );
+        devices.pop();
+        devices[1].font_scale = 201;
+        assert!(
+            preview
+                .reload_profiles(req.clone(), &devices, build)
+                .is_err()
+        );
+        devices[1].font_scale = 200;
+        devices[2].font_scale = 85;
+        preview
+            .reload_profiles(req.clone(), &devices, build)
+            .unwrap();
+        assert_eq!(preview.poll_profile(0).0, PreviewState::Running);
+        assert_eq!(preview.poll_profile(4).0, PreviewState::Stopped);
+        req.entry_file = "pages/index/index.hml".into();
+        assert!(matches!(
+            preview.reload_profiles(req.clone(), &devices, build),
+            Err(CoreError::NotImplemented(_))
+        ));
+        preview.reload_preview(req).unwrap();
+        preview.stop_preview().unwrap();
     }
 
     #[test]

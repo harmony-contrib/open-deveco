@@ -5,13 +5,18 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 
 pub(super) trait EmulatorProvider {
-    fn start(&self, device: &EmulatorInstance, port: u16, cold: bool) -> CoreResult<Command>;
+    fn start(
+        &self,
+        device: &EmulatorInstance,
+        port: u16,
+        cold: bool,
+    ) -> CoreResult<(Command, Option<snapshots::Store>)>;
     fn stop(&self, _device: &EmulatorInstance) -> Option<Command> {
         None
     }
 }
 
-fn executable(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+pub(super) fn executable(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let path = std::env::var_os("PATH").unwrap_or_default();
     extra
@@ -33,7 +38,7 @@ fn executable(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
 }
 
 pub(super) struct DevEco {
-    executable: PathBuf,
+    pub(super) executable: PathBuf,
 }
 
 impl DevEco {
@@ -69,7 +74,12 @@ impl DevEco {
     }
 }
 impl EmulatorProvider for DevEco {
-    fn start(&self, device: &EmulatorInstance, port: u16, cold: bool) -> CoreResult<Command> {
+    fn start(
+        &self,
+        device: &EmulatorInstance,
+        port: u16,
+        cold: bool,
+    ) -> CoreResult<(Command, Option<snapshots::Store>)> {
         let mut cmd = Command::new(&self.executable);
         let root = device
             .spec
@@ -84,7 +94,7 @@ impl EmulatorProvider for DevEco {
                 "-bootMode",
                 if cold { "coldboot" } else { "snapshot" },
             ]);
-        Ok(cmd)
+        Ok((cmd, None))
     }
     fn stop(&self, device: &EmulatorInstance) -> Option<Command> {
         let mut cmd = Command::new(&self.executable);
@@ -295,7 +305,12 @@ fn acceleration(exe: &Path, arm: bool) -> CoreResult<&'static str> {
 }
 
 impl EmulatorProvider for Qemu {
-    fn start(&self, device: &EmulatorInstance, port: u16, _cold: bool) -> CoreResult<Command> {
+    fn start(
+        &self,
+        device: &EmulatorInstance,
+        port: u16,
+        cold: bool,
+    ) -> CoreResult<(Command, Option<snapshots::Store>)> {
         let spec = &device.spec;
         let arm = spec.arch == "arm64";
         let name = if arm {
@@ -307,14 +322,23 @@ impl EmulatorProvider for Qemu {
             executable(name, &[]).ok_or_else(|| failed(format!("{name} not found")))?;
         let accel = acceleration(&executable, arm)?;
         writable_disks(&self.directory, spec)?;
-        Ok(qemu_command(
+        let store = snapshots::Store::prepare(spec, &self.directory, accel, &executable)?;
+        let mut command = qemu_command(
             &executable,
             spec,
             port,
             &self.directory,
             accel,
             self.headless,
-        ))
+            store.is_some(),
+        );
+        if !cold
+            && let Some(store) = &store
+            && store.state()? == open_deveco_core::EmulatorSnapshot::QuickBoot
+        {
+            command.args(["-loadvm", "ode"]);
+        }
+        Ok((command, store))
     }
 }
 
@@ -325,6 +349,7 @@ pub(super) fn qemu_command(
     data: &Path,
     accel: &str,
     headless: bool,
+    snapshots: bool,
 ) -> Command {
     let arm = spec.arch == "arm64";
     let images = spec.image.join("images");
@@ -381,25 +406,23 @@ pub(super) fn qemu_command(
     if headless {
         cmd.args(["-display", "none"]);
     }
-    for (index, disk) in [
-        "updater",
-        "system",
-        "vendor",
-        "sys_prod",
-        "chip_prod",
-        "userdata",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let backing = index < 3;
-        let path = if backing { &images } else { data }.join(format!("{disk}.img"));
+    for (index, disk) in snapshots::DISKS.iter().enumerate() {
+        let path = if snapshots {
+            snapshots::overlay(data, disk)
+        } else {
+            snapshots::base(spec, data, index)
+        };
         let file = path.to_string_lossy().replace(',', ",,");
-        let snapshot = if backing { ",snapshot=on" } else { "" };
+        let format = if snapshots { "qcow2" } else { "raw" };
+        let snapshot = if !snapshots && index < 3 {
+            ",snapshot=on"
+        } else {
+            ""
+        };
         let transport = if arm { "device" } else { "pci" };
         cmd.args([
             "-drive",
-            &format!("if=none,file={file},format=raw,id={disk}{snapshot}"),
+            &format!("if=none,file={file},format={format},id={disk}{snapshot}"),
             "-device",
             &format!("virtio-blk-{transport},drive={disk},serial={disk}"),
         ]);

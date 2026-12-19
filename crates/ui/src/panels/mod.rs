@@ -3,17 +3,23 @@
 mod analyzer;
 pub(crate) mod assistant;
 pub mod build_logs;
+pub(crate) mod cloud;
 pub mod debug;
-mod faultlog;
+pub(crate) mod faultlog;
 pub mod hilog;
+pub(crate) mod hvigor;
 pub mod inspector;
+pub(crate) mod migration;
 pub mod previewer;
 pub mod problems;
 pub mod profiler;
 pub mod project_tree;
+pub(crate) mod quality;
 pub mod references;
 pub mod resource_index;
+pub(crate) mod sandbox;
 pub mod search;
+pub(crate) mod source;
 pub mod structure_outline;
 #[cfg(feature = "terminal")]
 pub mod terminal;

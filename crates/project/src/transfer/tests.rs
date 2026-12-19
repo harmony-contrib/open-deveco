@@ -35,8 +35,39 @@ fn project() -> (TempDir, ProjectManager, PathBuf) {
         &path.join("entry/oh-package.json5"),
         "{name:'entry',version:'1.0.0'}",
     );
-    let root = path.canonicalize().unwrap();
+    let root = canonicalize_clean(&path).unwrap();
     (dir, manager, root)
+}
+
+#[test]
+fn module_export_checks_boundaries_in_the_workspace_path_namespace() {
+    let (_dir, manager, root) = project();
+    // A native picker can return a verbatim path on Windows.
+    let picked = root.canonicalize().unwrap();
+    let review = |destination| {
+        manager.review_transfer(
+            &picked,
+            &ExportModule {
+                module: "entry".into(),
+                destination,
+            },
+            &RUN,
+        )
+    };
+    let sibling = root.join("entry-other");
+    fs::create_dir(&sibling).unwrap();
+    let export = review(picked.join("entry-other").join("copy.zip")).unwrap();
+    assert_eq!(export.files, [sibling.join("copy.zip")]);
+    assert!(review(picked.join("entry").join("copy.zip")).is_err());
+    #[cfg(unix)]
+    {
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(root.join("entry"), &alias).unwrap();
+        assert!(review(alias.join("copy.zip")).is_err());
+        fs::rename(root.join("entry"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("moved"), root.join("entry")).unwrap();
+        assert!(review(sibling.join("copy.zip")).is_err());
+    }
 }
 
 #[test]
@@ -251,6 +282,47 @@ fn migration_preflights_all_packages_and_writes_a_restorable_backup() {
     assert!(!manager.needs_ohpm_migration(&root).unwrap());
     let doc = parse(&fs::read(root.join("hvigor/hvigor-config.json5")).unwrap()).unwrap();
     assert_eq!(doc["dependencies"]["@ohos/hvigor"], "5");
+}
+
+#[test]
+fn migrating_a_module_leaves_the_unrelated_node_root_untouched() {
+    let (_dir, manager, root) = project();
+    let node_files = [
+        ("package.json", r#"{"name":"tooling","version":"1.0.0"}"#),
+        ("package-lock.json", "{}"),
+        ("npm-shrinkwrap.json", "{}"),
+        (".npmrc", "//registry.invalid/:_authToken=test-only-token\n"),
+        ("build/index.js", "console.log('node')"),
+    ];
+    for (name, data) in node_files {
+        write(&root.join(name), data);
+    }
+    assert!(!manager.needs_ohpm_migration(&root).unwrap());
+
+    fs::remove_file(root.join("entry/oh-package.json5")).unwrap();
+    write(
+        &root.join("entry/package.json"),
+        r#"{"name":"entry","version":"1"}"#,
+    );
+    write(&root.join("entry/build/old.har"), "old");
+    assert!(manager.needs_ohpm_migration(&root).unwrap());
+
+    let plan = manager
+        .review_transfer(&root, &MigrateToOhpm, &RUN)
+        .unwrap();
+    let report = manager.apply_transfer(&root, &plan, &[], &RUN).unwrap();
+    let saved = archive::collect(report.backup.as_ref().unwrap(), &RUN).unwrap();
+    assert!(saved.contains_key("entry/package.json"));
+    assert!(root.join("entry/oh-package.json5").is_file());
+    assert!(!root.join("entry/build").exists());
+    for (name, data) in node_files {
+        assert!(!plan.files.contains(&root.join(name)));
+        assert!(!saved.contains_key(name));
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), data);
+    }
+    assert!(!root.join("oh-package.json5").exists());
+    assert!(!root.join(".ohpmrc").exists());
+    assert!(!manager.needs_ohpm_migration(&root).unwrap());
 }
 
 #[test]
