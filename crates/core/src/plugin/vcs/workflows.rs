@@ -1,0 +1,191 @@
+//! Native operations and snapshots. None are deserializable by VCS guests.
+use super::{Commit, GitRef};
+use crate::PullStrategy;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogSearch {
+    pub text: String,
+    pub regex: bool,
+    pub match_case: bool,
+    /// Search additions/removals with Git's pickaxe instead of commit messages.
+    pub changes: bool,
+    pub jump: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Merging,
+    Rebasing,
+    CherryPicking,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resume {
+    Continue,
+    Skip,
+    Abort,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    #[default]
+    Mixed,
+    Hard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    /// Redacted endpoints must be re-entered to edit them.
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: String,
+    pub branch: Option<String>,
+    pub revision: String,
+    pub removable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedChange {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restore {
+    Apply,
+    Pop,
+    Drop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatchSource {
+    File(String),
+    Clipboard(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitSource {
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Query {
+    Progress,
+    Remotes,
+    Worktrees,
+    Stashes,
+    Shelves,
+    SavedDiff { shelf: bool, id: String },
+    Compare { path: String, reference: GitRef },
+    Messages,
+    Sources { only: Option<String> },
+    Replay { base: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Snapshot {
+    Progress(Option<Progress>),
+    Remotes(Vec<Remote>),
+    Worktrees(Vec<Worktree>),
+    Changes(Vec<SavedChange>),
+    Messages(Vec<String>),
+    Sources(Vec<CommitSource>),
+    Replay(Vec<Commit>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayAction {
+    Pick,
+    Drop,
+    Edit,
+    Fixup,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayStep {
+    pub id: String,
+    pub action: ReplayAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Workflow {
+    Update {
+        strategy: PullStrategy,
+    },
+    SetRemote {
+        previous: Option<String>,
+        name: String,
+        url: String,
+        fetch: bool,
+    },
+    RemoveRemote {
+        name: String,
+    },
+    CherryPick {
+        id: String,
+    },
+    Rebase {
+        base: String,
+        steps: Option<Vec<ReplayStep>>,
+    },
+    Resume {
+        progress: Progress,
+        action: Resume,
+    },
+    Reset {
+        id: String,
+        mode: ResetMode,
+    },
+    Checkout {
+        id: String,
+    },
+    Tag {
+        name: String,
+        id: String,
+    },
+    DeleteTag {
+        name: String,
+    },
+    PushTag {
+        name: String,
+        remote: String,
+    },
+    AddWorktree {
+        path: String,
+        from: String,
+        branch: Option<String>,
+    },
+    RemoveWorktree {
+        path: String,
+    },
+    Stash {
+        message: String,
+        keep_index: bool,
+    },
+    Restore {
+        shelf: bool,
+        id: String,
+        action: Restore,
+    },
+    Shelve {
+        paths: Vec<String>,
+        message: String,
+    },
+    Export {
+        paths: Vec<String>,
+        file: String,
+    },
+    Apply(PatchSource),
+    /// Format exactly the checked sources, then request a fresh commit preview.
+    Reformat {
+        only: Option<String>,
+        before: Vec<CommitSource>,
+        after: Vec<CommitSource>,
+    },
+}

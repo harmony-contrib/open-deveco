@@ -1,7 +1,9 @@
 //! 全局设置窗口，按分类切换，SDK 草稿只在保存时提交。
+pub(crate) mod mcp;
 mod navigation;
 mod options;
-use std::path::{Path, PathBuf};
+use crate::services::app_services;
+use open_deveco_core::path::{PathKind as PathPickerKind, PathValidation};
 
 use nsh_base::{h_resizable, resizable_panel, theme};
 use nsh_core::LineHeight;
@@ -13,58 +15,14 @@ use crate::controls::{
     language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
     secondary_button, secondary_icon_button, section_header, text_field, version_badge,
 };
-use crate::i18n::{LanguageOption, tr, tr_string};
+use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 use crate::store::{self, SettingsPage};
 
 use super::{tool_window, window_title_bar};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathPickerKind {
-    Folder,
-    File,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathValidation {
-    Empty,
-    Ready,
-    PathCommand,
-    Missing,
-}
-
 fn validate_path(kind: PathPickerKind, raw: &str) -> PathValidation {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return PathValidation::Empty;
-    }
-    let path = Path::new(trimmed);
-    let exists_ok = match kind {
-        PathPickerKind::Folder => path.is_dir(),
-        PathPickerKind::File => path.is_file() || (path.exists() && !path.is_dir()),
-    };
-    if exists_ok {
-        return PathValidation::Ready;
-    }
-    if kind == PathPickerKind::File && !trimmed.contains('/') && !trimmed.contains('\\') {
-        return PathValidation::PathCommand;
-    }
-    PathValidation::Missing
-}
-
-fn resolve_initial_directory(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(trimmed);
-    if path.is_dir() {
-        Some(path)
-    } else {
-        path.parent()
-            .filter(|parent| parent.is_dir())
-            .map(Path::to_path_buf)
-    }
+    app_services().project.validate_toolchain_path(kind, raw)
 }
 
 fn open_field_picker(
@@ -73,7 +31,7 @@ fn open_field_picker(
     initial_value: String,
     set_val: fn(String),
 ) {
-    let confirm_label = pick_confirm_label();
+    let confirm_label = nsh_core::t!("interaction.pick_confirm_label");
     spawn(async move {
         let mut dialog = match kind {
             PathPickerKind::Folder => OpenDialog::folders(),
@@ -82,7 +40,7 @@ fn open_field_picker(
         .title(title_text)
         .button_label(confirm_label);
 
-        if let Some(start_dir) = resolve_initial_directory(&initial_value) {
+        if let Some(start_dir) = app_services().project.picker_directory(&initial_value) {
             dialog = dialog.directory(start_dir);
         }
 
@@ -94,77 +52,18 @@ fn open_field_picker(
             }
             Ok(None) => {}
             Err(err) => {
+                store::notices::picker_error(&err);
                 log::warn!("Toolchain path picker dialog unavailable: {err}");
             }
         }
     });
 }
 
-fn browse_label() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "浏览…",
-        LanguageOption::ZhTw => "瀏覽…",
-        LanguageOption::En => "Browse…",
-        LanguageOption::Ru => "Обзор…",
-    }
-    .into()
-}
-
-fn pick_confirm_label() -> &'static str {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "选择",
-        LanguageOption::ZhTw => "選擇",
-        LanguageOption::En => "Select",
-        LanguageOption::Ru => "Выбрать",
-    }
-}
-
 fn kind_badge_label(kind: PathPickerKind) -> SharedString {
-    match (store::ui_language(), kind) {
-        (LanguageOption::ZhCn, PathPickerKind::Folder) => "目录",
-        (LanguageOption::ZhCn, PathPickerKind::File) => "可执行文件",
-        (LanguageOption::ZhTw, PathPickerKind::Folder) => "目錄",
-        (LanguageOption::ZhTw, PathPickerKind::File) => "可執行檔",
-        (LanguageOption::En, PathPickerKind::Folder) => "Folder",
-        (LanguageOption::En, PathPickerKind::File) => "Binary",
-        (LanguageOption::Ru, PathPickerKind::Folder) => "Каталог",
-        (LanguageOption::Ru, PathPickerKind::File) => "Файл",
-    }
-    .into()
-}
-
-fn sdk_group_title() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "SDK 与构建工具链",
-        LanguageOption::ZhTw => "SDK 與建置工具鏈",
-        LanguageOption::En => "SDK & Build Toolchain",
-        LanguageOption::Ru => "SDK и инструменты сборки",
-    }
-    .into()
-}
-
-fn runtime_group_title() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "设备通信与运行时环境",
-        LanguageOption::ZhTw => "裝置通訊與執行階段環境",
-        LanguageOption::En => "Device & Runtime Environment",
-        LanguageOption::Ru => "Устройства и среда выполнения",
-    }
-    .into()
-}
-
-fn footer_hint_text() -> SharedString {
-    match store::ui_language() {
-        LanguageOption::ZhCn => "支持自动探测环境变量与本地常见安装目录，保存后立即同步 HDC 与 LSP",
-        LanguageOption::ZhTw => "支援自動偵測環境變數與本機常見安裝目錄，儲存後立即同步 HDC 與 LSP",
-        LanguageOption::En => {
-            "Auto-detect scans environment & standard locations; saving syncs HDC and LSP"
-        }
-        LanguageOption::Ru => {
-            "Автопоиск проверяет окружение и типовые пути; сохранение обновит HDC и LSP"
-        }
-    }
-    .into()
+    tr(match kind {
+        PathPickerKind::Folder => "interaction.pick_folder",
+        PathPickerKind::File => "interaction.pick_file",
+    })()
 }
 
 fn configured_counts() -> (usize, usize) {
@@ -224,37 +123,14 @@ fn runtime_group_badge() -> SharedString {
 
 fn detection_banner_text() -> SharedString {
     let (configured, ready) = configured_counts();
-    match store::ui_language() {
-        LanguageOption::ZhCn => {
-            if configured == 0 {
-                "尚未填写工具链路径，可点击右上角「自动探测」或逐项「浏览…」选择".to_owned()
-            } else {
-                format!("已配置 {configured}/7 项工具链路径，其中 {ready} 项本机可用")
-            }
-        }
-        LanguageOption::ZhTw => {
-            if configured == 0 {
-                "尚未填寫工具鏈路徑，可點擊右上角「自動偵測」或逐項「瀏覽…」選取".to_owned()
-            } else {
-                format!("已設定 {configured}/7 項工具鏈路徑，其中 {ready} 項本機可用")
-            }
-        }
-        LanguageOption::En => {
-            if configured == 0 {
-                "No paths configured yet. Click Auto Detect or Browse… for each tool.".to_owned()
-            } else {
-                format!("{configured}/7 toolchain paths configured ({ready} verified on disk)")
-            }
-        }
-        LanguageOption::Ru => {
-            if configured == 0 {
-                "Пути не заданы. Нажмите «Автопоиск» или «Обзор…» для выбора.".to_owned()
-            } else {
-                format!("Настроено {configured}/7 путей (доступно локально: {ready})")
-            }
-        }
+    if configured == 0 {
+        tr("interaction.no_paths")()
+    } else {
+        nsh_core::t!("interaction.configured")
+            .replace("{configured}", &configured.to_string())
+            .replace("{ready}", &ready.to_string())
+            .into()
     }
-    .into()
 }
 
 fn validation_label(kind: PathPickerKind, status: PathValidation) -> SharedString {
@@ -263,21 +139,9 @@ fn validation_label(kind: PathPickerKind, status: PathValidation) -> SharedStrin
             PathPickerKind::Folder => nsh_core::t!("settings.not_configured").into(),
             PathPickerKind::File => nsh_core::t!("settings.not_detected").into(),
         },
-        PathValidation::Ready => match store::ui_language() {
-            LanguageOption::ZhCn => "已就绪",
-            LanguageOption::ZhTw => "已就緒",
-            LanguageOption::En => "Ready",
-            LanguageOption::Ru => "Готово",
-        }
-        .into(),
+        PathValidation::Ready => nsh_core::t!("interaction.path_ready").into(),
         PathValidation::PathCommand => "PATH".into(),
-        PathValidation::Missing => match store::ui_language() {
-            LanguageOption::ZhCn => "路径无效",
-            LanguageOption::ZhTw => "路徑無效",
-            LanguageOption::En => "Not Found",
-            LanguageOption::Ru => "Не найден",
-        }
-        .into(),
+        PathValidation::Missing => nsh_core::t!("interaction.path_missing").into(),
     }
 }
 
@@ -311,96 +175,103 @@ fn settings_window_content() -> impl IntoElement {
             tr("settings.title"),
             None,
         ))
-        .child(
-            view().flex_1().min_h(px(0.)).w_full().child(
-                h_resizable()
-                    .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
-                    .child(
-                        resizable_panel()
-                            .fixed(true)
-                            .size(px(280.))
-                            .size_range(px(190.)..px(440.))
-                            .child(navigation::sidebar(query)),
-                    )
-                    .child(
-                        resizable_panel().min_size(px(380.)).child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .h_full()
-                                .flex_col()
-                                .child(navigation::heading())
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Appearance,
-                                    || page(appearance()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Keymap,
-                                    crate::workbench::settings_page,
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Plugins,
-                                    || page(crate::plugins::settings_plugins()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Assistant,
-                                    || page(crate::panels::assistant::settings()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Toolchains,
-                                    || page(toolchains()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Sdk,
-                                    || page(sdk_manager()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Logging,
-                                    || page(logging()),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Editor,
-                                    move || page(options::controls(SettingsPage::Editor, query)),
-                                ))
-                                .child(when(
-                                    || {
-                                        matches!(
-                                            store::settings_page(),
-                                            SettingsPage::Tools | SettingsPage::ActionsOnSave
-                                        )
-                                    },
-                                    move || {
-                                        page(options::controls(SettingsPage::ActionsOnSave, query))
-                                    },
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Font,
-                                    move || page(options::controls(SettingsPage::Font, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Git,
-                                    move || page(options::controls(SettingsPage::Git, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Terminal,
-                                    move || page(options::controls(SettingsPage::Terminal, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Languages,
-                                    move || page(options::controls(SettingsPage::Languages, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Network,
-                                    move || page(options::controls(SettingsPage::Network, query)),
-                                ))
-                                .child(when(
-                                    || store::settings_page() == SettingsPage::Build,
-                                    move || page(options::controls(SettingsPage::Build, query)),
-                                )),
-                        ),
+        .child(crate::controls::viewport::horizontal(
+            660.,
+            h_resizable()
+                .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
+                .child(
+                    resizable_panel()
+                        .fixed(true)
+                        .size(px(280.))
+                        .size_range(px(190.)..px(440.))
+                        .child(navigation::sidebar(query)),
+                )
+                .child(
+                    resizable_panel().min_size(px(380.)).child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .flex_col()
+                            .child(when(
+                                || store::settings_page() != SettingsPage::Plugins,
+                                navigation::heading,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Appearance,
+                                || page(appearance()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Keymap,
+                                crate::workbench::settings_page,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Plugins,
+                                crate::plugins::settings_plugins,
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Tools,
+                                || page(mcp::tools()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::ActionsOnSave,
+                                move || page(options::controls(SettingsPage::ActionsOnSave, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Mcp,
+                                || page(mcp::settings()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Exposed,
+                                || page(mcp::exposed()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Assistant,
+                                || page(crate::panels::assistant::settings()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Toolchains,
+                                || page(toolchains()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Sdk,
+                                || page(sdk_manager()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Logging,
+                                || page(logging()),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Editor,
+                                move || page(options::controls(SettingsPage::Editor, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Font,
+                                move || page(options::controls(SettingsPage::Font, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Git,
+                                move || page(options::controls(SettingsPage::Git, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Terminal,
+                                move || page(options::controls(SettingsPage::Terminal, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Languages,
+                                move || page(options::controls(SettingsPage::Languages, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Network,
+                                move || page(options::controls(SettingsPage::Network, query)),
+                            ))
+                            .child(when(
+                                || store::settings_page() == SettingsPage::Build,
+                                move || page(options::controls(SettingsPage::Build, query)),
+                            )),
                     ),
-            ),
-        )
+                ),
+        ))
         .child(settings_footer())
 }
 
@@ -474,6 +345,23 @@ fn toolchains() -> impl IntoElement {
                 .text_size(px(12.5))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(group(
+            "hvigor.backend",
+            view().flex_row().gap_2().children(
+                [
+                    (open_deveco_core::BuildBackend::Arkdown, "Arkdown"),
+                    (open_deveco_core::BuildBackend::Hvigor, "Hvigor (hvigorw)"),
+                ]
+                .map(|(backend, label)| {
+                    crate::controls::scope_chip(
+                        label,
+                        move || store::draft_backend() == backend,
+                        move || store::set_draft_backend(backend),
+                    )
+                    .into_element()
+                }),
+            ),
+        ))
         .child(sdk_toolchain_group())
         .child(runtime_toolchain_group())
 }
@@ -485,7 +373,7 @@ fn sdk_toolchain_group() -> impl IntoElement {
         .flex_col()
         .gap_2()
         .child(section_header(
-            sdk_group_title,
+            tr("interaction.sdk_group_title"),
             Some(version_badge(sdk_group_badge).into_element()),
         ))
         .child(
@@ -559,7 +447,7 @@ fn runtime_toolchain_group() -> impl IntoElement {
         .flex_col()
         .gap_2()
         .child(section_header(
-            runtime_group_title,
+            tr("interaction.runtime_group_title"),
             Some(version_badge(runtime_group_badge).into_element()),
         ))
         .child(
@@ -1093,7 +981,7 @@ fn settings_footer() -> impl IntoElement {
                 if let Some(message) = store::preference_error() {
                     message
                 } else if store::settings_page() == SettingsPage::Toolchains {
-                    footer_hint_text()
+                    tr("interaction.footer_hint_text")()
                 } else if store::settings_page() == SettingsPage::Sdk {
                     tr("settings.sdk_immediate")()
                 } else if store::toolchain_changed() {
@@ -1115,7 +1003,11 @@ fn settings_footer() -> impl IntoElement {
                 .disabled(|| !store::settings_changed())
                 .style_when(|| !store::settings_changed(), |s| s.opacity(0.48)),
         )
-        .child(primary_button(tr("prefs.ok"), store::save_toolchain_modal).min_w(px(72.)))
+        .child(
+            primary_button(tr("prefs.ok"), store::save_toolchain_modal)
+                .test_id("settings-ok")
+                .min_w(px(72.)),
+        )
 }
 
 fn field_row(
@@ -1175,14 +1067,23 @@ fn field_row(
                         .placeholder(placeholder_text),
                 )
                 .child(
-                    secondary_icon_button(Lucide::FolderOpen, browse_label, move || {
-                        open_field_picker(picker_kind, nsh_core::t!(label_key), get_val(), set_val);
-                    })
+                    secondary_icon_button(
+                        Lucide::FolderOpen,
+                        tr("interaction.browse_label"),
+                        move || {
+                            open_field_picker(
+                                picker_kind,
+                                nsh_core::t!(label_key),
+                                get_val(),
+                                set_val,
+                            );
+                        },
+                    )
                     .accessibility_label(move || {
                         SharedString::from(format!(
                             "{} - {}",
                             nsh_core::t!(label_key),
-                            browse_label()
+                            tr("interaction.browse_label")()
                         ))
                     })
                     .h(px(30.0)),
@@ -1200,6 +1101,11 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
     };
     view()
         .h(px(20.0))
+        .tooltip(nsh_base::tooltip().child(text(move || {
+            open_deveco_core::path::display_path(&open_deveco_core::path::expand_user_input_path(
+                &get_val(),
+            ))
+        })))
         .px_2()
         .flex_shrink_0()
         .flex_row()
@@ -1232,6 +1138,26 @@ mod tests {
     use nsh_testing::Headless;
 
     use super::*;
+
+    #[test]
+    fn mcp_settings_search_preserves_the_tools_hierarchy() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "MCP Server")?;
+        app.wait_for("id:mcp.tools")?;
+        app.wait_for("id:mcp.title")?;
+        app.wait_for("id:mcp.exposed")?;
+        app.press("id:mcp.exposed")?;
+        app.clear("id:settings-search")?;
+        app.wait_for("id:mcp.exposed")?;
+        app.press("取消")
+    }
 
     #[test]
     fn search_edits_stay_in_the_dialog_until_applied() -> Result<(), String> {
@@ -1333,7 +1259,7 @@ mod tests {
             "Node.js - 浏览…",
             "JAVA_HOME - 浏览…",
             "Rust 原生构建 - 浏览…",
-            "Stage 预览 - 浏览…",
+            "Hvigor - 浏览…",
         ] {
             let layout = app
                 .screen()
@@ -1417,11 +1343,9 @@ mod tests {
             after_reqs
         );
 
-        // The Rust and Stage tools contribute to the runtime group only.
-        for (button, badge) in [
-            ("Rust 原生构建 - 浏览…", "2/5"),
-            ("Stage 预览 - 浏览…", "3/5"),
-        ] {
+        // The Rust and Hvigor tools contribute to the runtime group only.
+        for (button, badge) in [("Rust 原生构建 - 浏览…", "2/5"), ("Hvigor - 浏览…", "3/5")]
+        {
             app.on_pick_paths(vec![dummy_arkdown.clone()])?;
             app.press(button)?;
             app.wait_for(badge)?;
@@ -1444,8 +1368,8 @@ mod tests {
             PathValidation::Missing
         );
         assert_eq!(
-            validate_path(PathPickerKind::File, "hdc"),
-            PathValidation::PathCommand
+            validate_path(PathPickerKind::File, "open-deveco-no-such-tool"),
+            PathValidation::Missing
         );
         assert_eq!(
             validate_path(PathPickerKind::File, ""),
@@ -1465,6 +1389,7 @@ mod tests {
         .expect("headless app should start");
         let installed = Vec::new();
         let project = open_deveco_core::ProjectInfo {
+            arkui_x: None,
             name: "Demo".into(),
             root: std::path::PathBuf::from("/tmp/demo"),
             bundle_name: None,

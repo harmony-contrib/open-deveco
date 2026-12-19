@@ -6,6 +6,9 @@ mod editor;
 mod events;
 mod host_api;
 mod lifecycle;
+mod marketplace;
+pub use api::marketplace::MarketplaceSource;
+use api::marketplace::*;
 mod package;
 pub use open_deveco_core::plugin::point;
 mod refactor;
@@ -15,6 +18,7 @@ mod service;
 mod source;
 mod storage;
 pub mod tools;
+mod windows;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,6 +44,7 @@ pub type SyntaxReader =
 pub struct PluginHost {
     dir: PathBuf,
     sources: Sources,
+    market: RwLock<Arc<marketplace::Cache>>,
     current: Arc<RwLock<Arc<Registry>>>,
     syntax: OnceLock<SyntaxReader>,
     closes: OnceLock<std::sync::mpsc::SyncSender<Arc<Registry>>>,
@@ -126,6 +131,7 @@ impl PluginHost {
         Ok(Self {
             dir,
             sources,
+            market: RwLock::default(),
             current: Arc::new(RwLock::new(Arc::new(current))),
             syntax: OnceLock::new(),
             closes: OnceLock::new(),
@@ -151,22 +157,7 @@ impl PluginHost {
                 return Err("Duplicate built-in plugin ID".into());
             }
         }
-        // Ignore only the colliding package for this host. Preserve the
-        // installation and approvals on disk for unrelated embedding hosts.
-        let conflicts: Vec<_> = next
-            .entries
-            .iter()
-            .filter_map(|(id, entry)| {
-                let package = entry.package.as_ref().ok()?;
-                next.check_reserved(&package.manifest)
-                    .err()
-                    .map(|reason| (id.clone(), reason))
-            })
-            .collect();
-        for (id, reason) in conflicts {
-            log::warn!("Ignoring installed plugin {id}: {reason}");
-            next.entries.insert(id, Entry::new(Err(reason)));
-        }
+        next.exclude_shadowed();
         next.rebuild()?;
         self.current = Arc::new(RwLock::new(Arc::new(next)));
         Ok(self)
@@ -252,18 +243,22 @@ impl PluginHost {
                 if !next.entries.contains_key(id) {
                     cleanup = storage::remove(&self.dir, id, record);
                 }
-                if !next
-                    .index
-                    .records
-                    .values()
-                    .any(|r| r.digest == record.digest)
+                for digest in
+                    std::iter::once(&record.digest).chain(record.previous().map(|p| &p.digest))
                 {
-                    remove_copy(&self.dir, record);
+                    if !next.index.records.values().any(|r| {
+                        &r.digest == digest || r.previous().is_some_and(|p| &p.digest == digest)
+                    }) {
+                        remove_copy(&self.dir, digest);
+                    }
                 }
             }
         }
         drop(file);
         drop(writer);
+        if previous.index != next.index {
+            self.refresh_windows();
+        }
         if changed && let Some(callback) = self.on_change.get() {
             callback();
         }
@@ -337,6 +332,7 @@ impl PluginHost {
             storage_id = Some(storage::allocate(&self.dir)?);
         }
         let record = Record {
+            market: None,
             pin,
             storage_id,
             source: source.into_os_string(),
@@ -665,6 +661,9 @@ impl PluginService for PluginHost {
                 .as_ref()
                 .map_err(Clone::clone)?;
             let record = state.index.records.get_mut(id).ok_or("Unknown plugin")?;
+            if record.withdrawn() {
+                return Err("This marketplace release was withdrawn".into());
+            }
             record.enabled = false;
             record.workspaces.insert(workspace);
             Ok(())
@@ -675,6 +674,40 @@ impl PluginService for PluginHost {
         self.update(|state| self.import(state, self.sources.local(dir)?, None))
     }
 
+    fn marketplace_settings(&self) -> MarketplaceSettings {
+        self.market_settings()
+    }
+    fn configure_marketplace(&self, settings: MarketplaceSettings) -> Result<(), String> {
+        self.configure_market(settings)
+    }
+    fn marketplace(&self, query: &MarketplaceQuery) -> MarketplaceCatalog {
+        self.market_query(query)
+    }
+    fn marketplace_installation(&self, id: &str) -> Option<MarketplaceInstall> {
+        self.market_installation(id)
+    }
+    fn refresh_marketplace(&self, proxy: Option<&str>) -> Result<(), String> {
+        self.refresh_market(proxy)
+    }
+    fn install_marketplace(
+        &self,
+        entry: &MarketplaceEntry,
+        proxy: Option<&str>,
+    ) -> Result<(), String> {
+        self.install_market(entry, proxy)
+    }
+    fn rollback_marketplace(&self, id: &str, installed: &str) -> Result<(), String> {
+        self.rollback_market(id, installed)
+    }
+    fn marketplace_image(
+        &self,
+        entry: &MarketplaceEntry,
+        index: usize,
+        proxy: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        self.market_image(entry, index, proxy)
+    }
+
     fn available_updates(&self) -> Result<Vec<Release>, String> {
         self.sources.updates(&self.snapshot().index.records)
     }
@@ -682,6 +715,9 @@ impl PluginService for PluginHost {
     fn install_release(&self, release: &Release) -> Result<(), String> {
         self.update(|state| {
             let previous = state.index.records.get(&release.id);
+            if previous.is_some_and(|r| r.market.is_some()) {
+                return Err("Cannot change the source of an installed plugin".into());
+            }
             let (verified, import) = self.sources.signed(&release.id, previous)?;
             if verified != *release
                 || verified.installed_version.as_ref() == Some(&verified.version)
@@ -696,6 +732,9 @@ impl PluginService for PluginHost {
     fn reload(&self, id: &str) -> Result<(), String> {
         self.update(|state| {
             let record = state.index.records.get(id).ok_or("Unknown plugin")?;
+            if record.market.is_some() {
+                return Err("Use the marketplace to update this plugin".into());
+            }
             let import = if record.pin.is_some() {
                 self.sources.signed(id, Some(record))?.1
             } else {
@@ -718,6 +757,9 @@ impl PluginService for PluginHost {
             let record = state.index.records.get_mut(id).ok_or("Unknown plugin")?;
             let entry = state.entries.get_mut(id).ok_or("Unknown plugin")?;
             if enabled {
+                if record.withdrawn() {
+                    return Err("This marketplace release was withdrawn".into());
+                }
                 entry.package.as_ref().map_err(Clone::clone)?;
             }
             if !enabled {

@@ -608,6 +608,23 @@ fn header() -> View {
                 )
                 .child(
                     icon_button(
+                        Lucide::Table2,
+                        tr("media.table_title"),
+                        || false,
+                        || {
+                            let kind = KINDS
+                                .get(state().with(|m| m.kind))
+                                .copied()
+                                .unwrap_or("string");
+                            let dir =
+                                state().with(|m| m.catalog.directories.get(m.directory).cloned());
+                            store::open_resource_table(kind, dir);
+                        },
+                    )
+                    .test_id("resource.table"),
+                )
+                .child(
+                    icon_button(
                         Lucide::Languages,
                         tr("lookup.missing"),
                         || state().with(|m| m.missing),

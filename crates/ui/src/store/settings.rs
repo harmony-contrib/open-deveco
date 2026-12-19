@@ -50,6 +50,9 @@ pub fn set_log_level(level: LogRecordLevel) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
+    Tools,
+    Mcp,
+    Exposed,
     Assistant,
     Appearance,
     Keymap,
@@ -62,7 +65,6 @@ pub enum SettingsPage {
     Languages,
     Git,
     Terminal,
-    Tools,
     ActionsOnSave,
     Network,
     Build,
@@ -171,8 +173,10 @@ pub(crate) fn preference_error() -> Option<SharedString> {
     state().with(|s| s.preference_error.clone())
 }
 pub(crate) fn settings_changed() -> bool {
-    pending()
-        .with(|p| p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some())
+    mcp::changed()
+        || pending().with(|p| {
+            p.theme.is_some() || p.language.is_some() || p.log.is_some() || p.keys.is_some()
+        })
         || state().with(|s| s.pref_draft != s.preferences || s.toolchain_draft != s.toolchain)
 }
 
@@ -183,6 +187,7 @@ pub fn toolchain_changed() -> bool {
 pub fn close_settings_modal() {
     pending().set(Pending::default());
     state().update(|s| {
+        mcp::discard(s);
         s.show_settings_modal = false;
         s.preference_error = None;
         s.pref_draft = s.preferences.clone();
@@ -268,6 +273,13 @@ pub fn set_draft_ohpm_path(v: String) {
     state().update(|s| s.toolchain_draft.ohpm_path = (!v.trim().is_empty()).then_some(v));
 }
 
+pub(crate) fn draft_backend() -> open_deveco_core::BuildBackend {
+    state().with(|s| s.toolchain_draft.build_backend)
+}
+pub(crate) fn set_draft_backend(backend: open_deveco_core::BuildBackend) {
+    state().update(|s| s.toolchain_draft.build_backend = backend);
+}
+
 pub fn draft_hvigorw_path() -> String {
     state().with(|s| s.toolchain_draft.hvigorw_path.clone().unwrap_or_default())
 }
@@ -327,6 +339,7 @@ pub fn detect_toolchain_draft() {
                 cangjie_home: s.toolchain_draft.cangjie_home.clone(),
                 cmake: s.toolchain_draft.cmake.clone(),
                 clangd: s.toolchain_draft.clangd.clone(),
+                build_backend: s.toolchain_draft.build_backend,
                 build_jobs: s.toolchain_draft.build_jobs,
                 disable_build_cache: s.toolchain_draft.disable_build_cache,
                 ..detected
@@ -346,10 +359,13 @@ pub(crate) fn apply_toolchain_draft() {
 
 fn persist_toolchain(close: bool) {
     let services = app_services();
-    let draft = state().with(|s| s.toolchain_draft.clone());
+    let draft = services
+        .project
+        .normalize_toolchain_settings(state().with(|s| s.toolchain_draft.clone()));
     let prefs = draft_pref(Clone::clone);
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
+    let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
     let persist = || -> open_deveco_core::CoreResult<()> {
         if prefs != preferences() {
             services.project.save_preferences(&prefs)?;
@@ -372,7 +388,7 @@ fn persist_toolchain(close: bool) {
                 .set_theme(theme.as_deref())
                 .map_err(open_deveco_core::CoreError::InvalidInput)?;
         }
-        Ok(())
+        mcp::apply()
     };
     match persist() {
         Ok(()) => {
@@ -401,12 +417,16 @@ fn persist_toolchain(close: bool) {
                 if let Some(level) = changes.log {
                     s.log_level = level;
                 }
+                s.toolchain_draft = draft.clone();
                 s.toolchain = draft;
                 s.show_settings_modal = !close;
                 s.status_message = StatusText::Key("status.saved_toolchain");
                 push_log(s, "[settings] Saved toolchain settings to sqlite");
             });
             sync_settings();
+            if sdk_changed {
+                super::migration::inputs_changed();
+            }
             if tools_changed {
                 native::prepare(false);
                 refresh_devices();
@@ -426,6 +446,16 @@ fn persist_toolchain(close: bool) {
 }
 
 pub(crate) fn sync_settings() {
+    sync_windows(false);
+}
+
+// SDK Manager may have installed new content under an unchanged root.
+pub(super) fn sync_sdk() {
+    super::migration::inputs_changed();
+    sync_windows(true);
+}
+
+fn sync_windows(reload_sdk: bool) {
     let (lang, level, prefs, tools) = state().with_untracked(|s| {
         (
             s.ui_language,
@@ -435,7 +465,8 @@ pub(crate) fn sync_settings() {
         )
     });
     crate::projects::other_windows(|| {
-        let changed = state().with_untracked(|s| s.toolchain != tools);
+        let (changed, sdk_changed) = state()
+            .with_untracked(|s| (s.toolchain != tools, s.toolchain.sdk_path != tools.sdk_path));
         state().update(|s| {
             if s.pref_draft == s.preferences {
                 s.pref_draft = prefs.clone();
@@ -448,12 +479,15 @@ pub(crate) fn sync_settings() {
             s.log_level = level;
             s.toolchain = tools.clone();
         });
-        if changed {
+        if changed || reload_sdk {
             let services = app_services();
             services.device.configure_toolchain(&tools);
             services
                 .lsp
                 .configure_workspace(&super::current_project_root(), &tools);
+        }
+        if sdk_changed || reload_sdk {
+            super::migration::inputs_changed();
         }
     })
 }

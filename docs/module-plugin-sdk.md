@@ -148,6 +148,10 @@ config = { source = "example.report", topics = ["report.created"] }
 
 ## 参考
 
+### 自托管市场
+
+使用 `ode-plugin pack` 生成发布目录，再签署资源摘要和静态 JSON 索引。包校验通过后仍按原权限表授权。仓库管理员可以通过更高修订号的签名索引撤回特定版本。见[索引契约、CI 示例与回滚约束](../crates/plugin-sdk/README.md#发布到静态插件仓库)。
+
 开发方式参考 [Zed 的 Rust 扩展](https://zed.dev/docs/extensions/developing-extensions)，命令的可见性、启用状态和复用参考 [IntelliJ Action System](https://plugins.jetbrains.com/docs/intellij/action-system.html)。Open-DevEco 定义自己的[协议](module-core.md#4-插件协议)，需要针对该协议重新编写或适配插件。
 
 ## API 1.6 的节点级重构

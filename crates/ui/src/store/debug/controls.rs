@@ -1,0 +1,197 @@
+use super::*;
+use nsh_core::element::desktop::MenuItem;
+
+pub(crate) fn can_restart() -> bool {
+    read_debug(|s| {
+        s.capabilities.restart_frame
+            && s.frames
+                .iter()
+                .any(|f| f.can_restart && Some(f.id) == s.selected_frame_id)
+    })
+    .unwrap_or(false)
+}
+pub(crate) fn can_jump() -> bool {
+    can_resume() && read_debug(|s| s.capabilities.goto_targets).unwrap_or(false)
+}
+pub(crate) fn restart_frame(frame: i64) {
+    dispatch(move |api, id| api.execution_control(id, DebugExecutionControl::RestartFrame(frame)));
+}
+pub(crate) fn restart_current() {
+    if let Some(frame) = read_debug(|s| s.selected_frame_id).flatten() {
+        restart_frame(frame)
+    }
+}
+fn run_at(line0: u32, force: Option<bool>) {
+    let Some(SourceBreakpoint { file, line, .. }) = line_breakpoint(line0) else {
+        return;
+    };
+    let Some(revision) = read_debug(|s| s.revision) else {
+        return;
+    };
+    let action = match force {
+        Some(force) => DebugExecutionControl::RunToCursor { file, line, force },
+        None => DebugExecutionControl::SetExecutionPoint { file, line },
+    };
+    dispatch(move |api, id| {
+        if api.snapshot(id).is_some_and(|s| s.revision == revision) {
+            api.execution_control(id, action)?;
+        }
+        Ok(())
+    });
+}
+pub(crate) fn run_to_cursor() {
+    run_at(editor_cursor_pos().0.saturating_sub(1), Some(false))
+}
+pub(crate) fn force_to_cursor() {
+    run_at(editor_cursor_pos().0.saturating_sub(1), Some(true))
+}
+pub(crate) fn jump_to_cursor() {
+    run_at(editor_cursor_pos().0.saturating_sub(1), None)
+}
+
+pub(crate) fn cursor_menu(line0: u32) -> Vec<MenuItem> {
+    if !can_resume() {
+        return vec![];
+    }
+    let mut items = vec![
+        MenuItem::new(nsh_core::t!("debugger.cursor"))
+            .on_select(move || run_at(line0, Some(false))),
+        MenuItem::new(nsh_core::t!("debugger.force_cursor"))
+            .on_select(move || run_at(line0, Some(true))),
+    ];
+    if can_jump() {
+        items.push(
+            MenuItem::new(nsh_core::t!("debugger.goto")).on_select(move || run_at(line0, None)),
+        );
+    }
+    items
+}
+
+pub(crate) fn variable_display() -> VariableDisplayOptions {
+    read_debug(|s| s.display).unwrap_or_default()
+}
+pub(crate) fn toggle_display(field: fn(&mut VariableDisplayOptions) -> &mut bool) {
+    dispatch(move |api, id| {
+        if let Some(s) = api.snapshot(id) {
+            let mut options = s.display;
+            let flag = field(&mut options);
+            *flag = !*flag;
+            api.variable_display(id, options)?;
+        }
+        Ok(())
+    });
+}
+pub(crate) fn copy_variable(parent: i64, name: String, revision: u64) {
+    let Some(sid) = live_session_id() else {
+        return;
+    };
+    let api = app_services().dap;
+    let id = sid.clone();
+    crate::plugins::background_task(
+        move |_| {
+            if api.snapshot(&id).is_some_and(|s| s.revision == revision) {
+                api.variable_json(&id, parent, &name)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(None)
+            }
+        },
+        move |result| {
+            if live_session_id().as_ref() != Some(&sid) {
+                return;
+            }
+            match result {
+                Ok(Some(value)) => drop(set_clipboard_text(value)),
+                Ok(None) => {}
+                Err(e) => report_error(e),
+            }
+        },
+    )
+}
+
+pub(crate) fn start_preview_debug(request: PreviewRequest) -> CoreResult<()> {
+    if debug_active() || build_busy() {
+        return Err(CoreError::InvalidInput(nsh_core::t!("debugger.active")));
+    }
+    let config =
+        state().with(|s| debug_config(s, String::new(), String::new(), DebuggerType::ArkTs));
+    app_services().preview.start_debug_preview(request, config)
+}
+pub(crate) fn show_preview_session(target: PreviewDebugTarget) {
+    if debug_active() {
+        return;
+    }
+    if let Some(snap) = app_services().dap.snapshot(&target.handle.session_id) {
+        state().update(|s| {
+            s.show_bottom_panel = true;
+            s.active_bottom_tab = BottomTab::Debug;
+            s.last_paused_location = None;
+            s.debug_console_logs.clear();
+            s.record_session(snap);
+        });
+    }
+}
+pub(crate) fn forget_preview_session(target: PreviewDebugTarget) {
+    if live_session_id().as_ref() == Some(&target.handle.session_id) {
+        state().update(|s| {
+            s.last_paused_location = None;
+            s.debug_snapshot = None;
+            s.status_message = StatusText::Key("status.debug_stopped");
+        });
+    }
+}
+
+pub(crate) fn launch_native(launch: LaunchJsonImport) {
+    if debug_active() || build_busy() {
+        return;
+    }
+    let api = app_services().dap;
+    let root = current_project_root();
+    let mut config =
+        state().with(|s| debug_config(s, String::new(), String::new(), DebuggerType::Native));
+    config.initial_breakpoints.retain(|b| {
+        matches!(
+            b.file.extension().and_then(|s| s.to_str()),
+            Some("c" | "cc" | "cxx" | "cpp" | "h" | "hpp" | "hh" | "hxx")
+        )
+    });
+    let job = execution::Job::new(Activity::Debug);
+    let cancel = job.token();
+    state().update(|s| {
+        s.job = Some(job);
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Debug;
+        s.debug_snapshot = None;
+        s.last_paused_location = None;
+        s.debug_console_logs.clear();
+        s.status_message = StatusText::Key("status.debug_progress");
+    });
+    crate::plugins::background_task(
+        move |_| {
+            cancel.check().map_err(|e| e.to_string())?;
+            let handle = api
+                .launch_native(&launch, config)
+                .map_err(|e| e.to_string())?;
+            api.snapshot(&handle.session_id)
+                .ok_or_else(|| nsh_core::t!("debugger.stopped"))
+        },
+        move |result| {
+            let stale = cancelling()
+                || root != current_project_root()
+                || current_screen() != AppScreen::Workspace;
+            if activity() == Some(Activity::Debug) {
+                state().update(|s| s.job = None);
+            }
+            match result {
+                Ok(snap) if stale => release(snap.session_id),
+                Ok(snap) => state().update(|s| {
+                    s.status_message = StatusText::Key("status.debug_running");
+                    s.record_session(snap);
+                }),
+                Err(e) if !stale => report_error(e),
+                Err(_) => {}
+            }
+        },
+    );
+}

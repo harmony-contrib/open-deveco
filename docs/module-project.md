@@ -8,7 +8,7 @@
 
 宿主可通过 `ProjectManager::with_project_directory` 设置默认项目目录。目录选择器通过 `ProjectService::child_directories` 列出当前目录的直接子目录，按路径排序，不递归遍历，也不跟随子目录符号链接。应用能访问的路径由宿主的文件权限决定。
 
-欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
+欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 CloudProgram、Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
 
 ## 1. 文件结构
 
@@ -20,10 +20,10 @@
 | [../crates/project/src/scanner/files.rs](../crates/project/src/scanner/files.rs) | 文件树扫描与安全路径 CRUD（`list_project_files`、`read_project_file`、`write_project_file`、`rename_project_file`、`create_project_entry`、`delete_project_entry`） |
 | [../crates/project/src/scanner/resources.rs](../crates/project/src/scanner/resources.rs) | `$r()` 资源索引（`index_resources` / `resolve_resource`） |
 | [../crates/project/src/scanner/outline.rs](../crates/project/src/scanner/outline.rs) | 大纲提取（`extract_outline`） |
-| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 7 套工程模板脚手架（`create_project`）与包名/目录校验 |
+| [../crates/project/src/scanner/templates.rs](../crates/project/src/scanner/templates.rs) | 8 套工程模板脚手架（`create_project`）与包名/目录校验 |
 | [../crates/project/src/scanner/search.rs](../crates/project/src/scanner/search.rs) | 工作区检索与替换预览 |
 | [changes.rs](../crates/project/src/scanner/changes.rs) | 检查写入目标、暂存内容和保存本地历史 |
-| [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑和媒体缩略图 |
+| [resource_edit.rs](../crates/project/src/scanner/resource_edit.rs) | 资源目录、引用、JSON5 编辑、多限定符对照表与删除、媒体预览（栅格/SVG）及分层图标生成 |
 | [../crates/project/src/db.rs](../crates/project/src/db.rs) | `ProjectDb`：SQLite `recent_projects`（含 `remove_recent_project`）、`settings`（工具链、`ui.locale`、`log.level`、`ohpm.custom_host`）与 `local_history`（单文件最多保留 50 条快照，保存时事务裁剪） |
 | [../crates/project/src/toolchain.rs](../crates/project/src/toolchain.rs) | `detect_toolchain_settings` 自动探测 SDK、`JAVA_HOME`、内置 `ohpm-core`、`arkdown`、`hdc`、`node`，并从 `<sdk>/API*` 回填 NDK/Previewer 路径 |
 | [../crates/project/src/sdk_manager.rs](../crates/project/src/sdk_manager.rs) | OpenHarmony SDK Manager：扫描多 API 版本与组件状态、从华为云镜像版本目录（或自定义 JSON 清单）拉取在线包列表（支持镜像源与 HTTP 代理）、流式下载与 Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 跨平台安全解压、卸载与配置持久化；`ProjectManager` 通过 `SdkService` 暴露 |
@@ -37,14 +37,16 @@
 
 工程树与磁盘监听均排除 Hvigor 生成的 `.test` 目录，避免[本地测试](module-test.md)的临时入口和报告触发源码刷新。模块下的 `src/test` 与 `src/ohosTest` 仍参与工程索引。
 
-- **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
+- **SQLite 数据库路径**：默认位于 `<data_local_dir>/open-deveco/open-deveco.db`（由 `db::default_db_path()` 生成）。[便携配置](module-core.md)使用 `OPEN_DEVECO_HOME/data/open-deveco.db`。首次打开旧库时按规范路径迁移，重复工程保留最近一次名称和打开时间，历史快照保留原有 ID。单元测试请使用 `ProjectManager::with_db_path(...)` 指向临时目录，避免污染本机用户配置。
 - **路径与命令安全边界**：
   - `create_project_entry`、`delete_project_entry`、`local_history` 及 `git.rs` 均会严格校验相对路径与符号链接，禁止逃逸 `workspace_root`。
   - `git.rs` 禁用交互式终端提示（`GIT_TERMINAL_PROMPT=0`）、强制添加 `--` 分隔符，校验克隆 URL 协议白名单（拒绝 `ext::` / `fd::` / `-` 开头参数注入）与 commit ref，并施加超时限制（普通命令 15s，`git clone` 120s）。
-- **多模板脚手架（`create_project`）**：内置 7 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility` 和 `ServiceWidget`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
+- **多模板脚手架（`create_project`）**：内置 8 套模板（`EmptyAbility`、`AtomicService` 元服务卡片、`NativeCpp` C++ NAPI、`RustNative` `napi-ohos`、`CangjieInterop` 仓颉 `@Interop[ArkTS]`、`WebAbility`、`ServiceWidget` 和 `CloudProgram`），自动校验工程名与反向域名 `bundleName` 并在创建后写入最近项目历史。
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
+- `preview_presets` 和 `save_preview_presets` 按工程根目录读写[预览器](module-preview.md)的自定义设备配置，存储在本机设置数据库。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
-- `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
+- `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`create_translation_file` 在已有语言目录中按资源类型创建缺失的翻译文件，检查同目录重名条目和符号链接，用禁止覆盖的原子写入保护已存在的文件。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
+- `resource_table` 汇总指定目录下 string/color/float 在各限定符 `element/{kind}.json(.json5)` 的值（base 列优先，缺失值留空），`delete_resource` 在核对原值后删除单个限定符条目并写入本地历史。`read_media_preview` 仅读取工作区内文件（单文件上限 64 MiB）：PNG/JPEG/WebP/GIF 解码为 RGBA，SVG 返回原文并按 `width`/`height` 或 `viewBox` 推断尺寸。`create_layered_icon` 校验 `media_dir` 位于资源目录的限定符 `media` 下，将前景与可选背景（或纯色背景）栅格化为 512 × 512 的 `{name}_foreground.png` / `{name}_background.png` 并写入 `layered_image.json`，二进制与配置均经统一写入校验与历史记录。
 - **SDK Manager（`sdk_manager.rs`）**：
   - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；
   - `fetch_packages` 默认访问 `https://repo.huaweicloud.com/openharmony/os` 目录索引，并行探测 `-Release`/`-LTS` 版本目录下的 `ohos-sdk-windows_linux-public.tar.gz`（macOS 为 `ohos-sdk-mac-public.tar.gz`）与 `.sha256` 生成整包条目（`SdkComponentKind::Bundle`）；传入以 `.json` 结尾的地址时仍兼容 JSON 清单（`packages` / `items` 数组）并解析相对 URL；
@@ -71,11 +73,16 @@
 
 - [仓库发现与初始化](../crates/project/src/git/roots.rs)按打开的目录查找上层工作树与嵌套仓库，识别 `.git` 文件和目录，以 `rev-parse --show-toplevel` 核实根路径，跳过目录符号链接和工程扫描器排除项。只对用户确认的普通目录执行 `git init -b main`。不自动暂存、提交或设置远端。
 - [状态与差异](../crates/project/src/git/vcs.rs)通过 NUL 分隔的 porcelain 记录读取路径。一个文件在索引和工作树都存在变更时显示两次。重命名取消暂存会同时处理原路径和目标路径。文件撤销以索引为基线，保留已暂存内容，未跟踪文件不支持直接删除。
+- `git_lint_changes` 在每个仓库中读取状态，将暂存区和工作树的同路径变更合并，按重命名前的 HEAD 内容和当前磁盘快照计算 Histogram 行差异。新增和未跟踪源码包含所有行，纯删除不产生可定位行，未保存的编辑器内容留给全量检查。每份源码沿用 Git 文本检查的 1 MiB 上限。符号链接不会被跟随。
 - [分块与行标记](../crates/project/src/git/vcs/changes.rs)仅对普通文本修改开放分块暂存、取消暂存和撤销。选择时保留完整补丁，确认时重新生成并比对后将选中块传给 `git apply`。编辑器通过 Histogram 比较 HEAD 和未保存的缓冲区。按需用 `git blame --contents -` 追溯内存中的行。
 - [提交与合并](../crates/project/src/git/vcs/review.rs)支持暂存区提交、修改上次提交和已跟踪文件的单文件提交。单文件模式使用 `git commit --only`，包含该文件已保存的修改，其他暂存文件保留。新文件应先暂存，重命名从暂存区提交。切换和合并需干净工作树。可快进时直接快进，分叉时内置合并停在 `--no-commit` 状态。插件提供方 v1 的 `mergeBranch` 仍只允许快进。删除分支只使用 `-d` 并检查已合入 HEAD。
 - [冲突解决](../crates/project/src/git/vcs/merge.rs)读取索引各阶段和当前文件。支持普通文本冲突、diff3、逐块选择、保留双方、手动修改和接受删除。预览后若文件或索引阶段变化，旧结果失效。确认后写入并暂存，解决所有冲突后提交，或预览并中止合并。二进制冲突需使用外部工具。
-- [历史](../crates/project/src/git/vcs/history.rs)每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
+- [历史](../crates/project/src/git/vcs/history.rs)先按提交说明、正则或变更文本调用 `git log --grep` 或 `-S`，按哈希或引用跳转时只读取目标提交。每个仓库按拓扑顺序每次加载 150 条。分支或标签、作者或邮箱、最近天数、路径、合并类型传递给 Git 后再分页。多仓库按提交时间合并各队列，保证仓库内拓扑顺序。默认以提交的第一父节点比较，根提交显示新增内容，也可指定两个提交比较。
 - [远端](../crates/project/src/git/vcs/remote.rs)按当前分支上游同步，缺省为 `origin` 同名分支。Fetch 更新引用，Pull 核对远端提交和策略后默认仅快进，也可选择合并或变基，Push 指定已审阅的本地提交和目标引用，不强推。复用 Git 凭据助手和 SSH agent。普通请求超时 15 秒，传输超时 120 秒。同步错误不回显远端 URL。
+
+- [历史操作](../crates/project/src/git/vcs/workflows.rs)复核 HEAD、分支、目标提交和选中的操作。交互式变基使用 Git 自带的序列器和桌面宿主提供的专用编辑入口，只接受已经审阅的提交及操作。暂停时从 Git 工作树元数据重新识别合并、变基或拣选状态。
+- [本地变更](../crates/project/src/git/vcs/workflows/changes.rs)把搁置内容存放在每个工作树的 Git 元数据目录中。先写入补丁再反向应用，保留未勾选的文件和索引。恢复成功后才移除记录。导出补丁只创建新文件，导入前检查路径、符号链接和补丁适用性。
+- [远端与关联工作树](../crates/project/src/git/vcs/workflows/management.rs)校验名称、传输方式、仓库根路径和工作树状态。含凭据的地址不回显。更新项目使用 Git 的 `--autostash`，恢复若发生冲突，请先处理冲突并核对 Git 储藏列表。
 
 ### 验证范围
 
@@ -83,15 +90,34 @@
 
 运行 `cargo test -p open-deveco-project -- --test-threads=1` 和 `cargo test -p open-deveco-ui -- --test-threads=1`。临时仓库测试覆盖部分暂存、过期确认、单文件提交、上游变化、分支检出、冲突中止、双父提交及编辑缓冲区。桌面复测时可建 `feature/ui/sidebar` 和 `feature/ui/tree`，折叠 `feature/ui`，再切换分支过滤和提交比较。
 
+## 未使用资源
+
+在「问题」中检查工程，可按规则 `ohos-unused-resource` 筛选资源。检查器读取已保存的清单、源码及资源间引用，按资源种类和名称保留不同语言与设备的变体。主工程有未保存修改时先保存再扫描。动态拼接和外部消费者不能靠静态扫描完全识别，移除前请核对预览中的名称与路径。
+
+单条移除使用问题行的操作按钮或编辑器的 `Alt+Enter`。工具栏的批量操作只处理当前筛选结果中的未使用资源。确认前可以取消。执行时重新核对磁盘内容和引用，拒绝变更过的文件和符号链接。文本改动写入本地历史，原文件按相对路径备份到应用数据目录中的 `resource-backups`，可按相同相对路径复制回工程。
+
 ## 增量创建
 
 [生成器](../crates/project/src/scaffold/mod.rs)在已有工程中按模板规划文件，生成结果供 Arkdown 使用。无需执行构建命令或安装依赖。
 
 - 模块写入根 `build-profile.json5` 的 `modules`，记录 `srcPath`、目标及所选产品。根 `oh-package.json5` 通过 OHPM 的 `@module:名称` 引用模块。HAR、HSP 和原生 HAR 写入 `dependencies`，应用和卡片模块只写入 `overrides`，避免将 HAP 安装为库。
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
+- [Stage 向导](../crates/project/src/scaffold/stage.rs)在所选模块的 `src/main/ets/workers/` 下创建 Worker，并将源码相对路径追加至该模块 `build-profile.json5` 的 `buildOption.sourceOption.workers`。名称以英文字母开头，限定为 1 至 31 个英文字母、数字或下划线。
+- 启动任务写入 `ets/startup/`，按 `module.appStartup` 查找配置。首次创建时补充 `$profile:startup_config` 和 `AppStartupConfig.ets`，后续保留现有配置入口并追加任务。
+- 每个意图在 `ets/insightintent/<名称>/` 内生成独立的 `IntentExecutorImpl.ets`。模块的 `ohos.insightIntent` 元数据默认指向 `$profile:insight_intent`。执行模式决定绑定已有的前台或后台 UIAbility、UIExtensionAbility 或 ServiceExtensionAbility。输入和输出参数为 JSON 对象数组。
+- 扩展模板支持 EmbeddedUI、UI、Backup、WorkScheduler、Service、DataShare、Driver 和 RemoteNotification。备份扩展通过 `ohos.extension.backup` 关联 `$profile:backup_config`。Service 与 DataShare 需要系统 SDK 和系统应用权限，其他扩展也需遵循目标设备、API 版本和对应 Kit 的权限要求。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
 执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+
+## 跨工程导入、导出与迁移
+
+从文件菜单或项目树选择模块、AppScope 后可导出 ZIP 或目录。模块包含描述模型、模块名和最低 SDK 的清单。导入也能识别没有附加清单的模块目录和单层包装的 ZIP。导入时先校验工程模型、产品兼容性、模块目标、相对依赖和重名，再向 `build-profile.json5` 注册模块。重名时可改名并重新检查。导出跳过构建目录、依赖、密钥库和本地环境配置。
+
+- `ProjectService::review_transfer` 在内存中生成变更列表，AppScope 按 JSON 属性、资源名或二进制文件产生冲突。目录和 ZIP 共用路径、重复项及容量限制，拒绝符号链接、路径穿越和大小写冲突。最多接受 8192 项，解包后总计不超过 128 MiB。
+- `ProjectService::apply_transfer` 重新读取输入、目标和工程配置，校验预览版本和每项冲突的选择。已有可编辑文本在覆盖前写入本地历史。写入失败时按逆序回滚已发布的文件。导入模块后可同步工程以安装依赖。
+- 通过“导入产品兼容性 ID”选择模块和一个或多个 `.sc` 文件。仅通过已配置 SDK 的 `syscap_tool` 解码 PCID。文件主名作为自定义设备名，写入模块 `src/main/syscap.json` 的 `devices.custom`，保留其他设备与注释。
+- 同步时检测仍使用 npm 管理依赖的鸿蒙工程。迁移向导按模块预检依赖和注册表设置，版本冲突、凭据或不支持的配置会阻止迁移。确认后先在 `.open-deveco/` 备份原配置及锁文件，再迁移至 `oh-package.json5`、`.ohpmrc` 和 `hvigor/hvigor-config.json5`。旧构建目录移入备份旁同名的 `.outputs` 目录，以便恢复。请勿将本地备份提交至版本库。
 
 ## 服务卡片与 Stage 清单
 
@@ -99,7 +125,13 @@
 
 [清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
 
+### ArkUI-X 识别
+
+[工程扫描](../crates/project/src/scanner/detect.rs)检测根目录的 `.arkui-x/` 或 `arkui-x-config.json5`。配置文件优先从桥接目录读取路径。Android 和 iOS 目录分别记录，允许只存在一个平台。工程窗口标题使用 `[ArkUI-X]` 标识，运行配置仍按鸿蒙模块解析。
+
 ## 工程变体和运行配置
+
+全局构建后端由 SQLite 的 `toolchain.build_backend` 保存，未设置时使用 Arkdown。运行配置可在 `build_backend` 中覆盖后端，并通过 `auto_apply` 选择保存时自动应用增量补丁。旧配置默认跟随全局后端并关闭自动推送。
 
 读取各产品的签名、包名、SDK 与运行系统，以及 `buildModeSet`。按 `srcPath` 定位模块，合并根与模块声明的 `targets`，同名目标保留 `applyToProducts` 约束。共享库模块按 HSP 处理。读取清单时解析 `file:` 与 `@module:` 依赖路径，供多包部署匹配本地 HSP。
 
@@ -163,3 +195,63 @@
 [示例服务](../crates/project/src/samples.rs)内置可离线浏览的目录。手动刷新会从 [OpenHarmony 应用示例库](https://github.com/openharmony/applications_app_samples)读取索引，解析成功后才替换 SQLite 缓存。仓颉互操作工程来自 [OpenHarmony 仓颉互操作仓库](https://github.com/openharmony/arkcompiler_cangjie_ark_interop)，Rust 示例标注为 [harmony-contrib 社区工程](https://github.com/harmony-contrib/openharmony-ability)。
 
 克隆使用限定的仓库和经过校验的相对路径，普通示例使用浅克隆和稀疏检出。Rust 示例保留它依赖的 Cargo 工作区。在临时目录确认清单后再发布到新目录，同名目标会阻止导入。示例工程保留上游 Git 仓库结构，可在工程目录的上级找到检出根目录 `source`。
+
+## ArkGuard 规则
+
+[混淆配置](../crates/project/src/scanner/obfuscation.rs)按模块读取 `build-profile.json5` 的 Release 变体，缺省时读取公共 `buildOption.arkOptions.obfuscation.ruleOptions`。保存只更新 `buildOptionSet` 中名为 `release` 的规则开关和文件列表，以及当前选中的规则文件。未指定规则路径时默认使用 `./obfuscation-rules.txt`。
+
+编辑器保留多个自定义规则文件，允许引用工程内的共享文本文件。保存使用清单和规则的版本摘要校验并记录本地历史。发布计划根据产品筛选模块目标，逐个校验规则，拒绝关闭混淆的指令或含糊的目标映射。
+
+## 系统能力预检
+
+桌面端构建、运行、调试和生成热补丁前通过 `ProjectService::validate_syscap` 检查目标模块根目录及 `src/main` 中的 `syscap.json`、`rpcid.json` 和 `rpcid.sc`。清理任务跳过预检。产品可覆盖应用级编译与兼容版本。批量发布时，先按各产品的实际模块路径和目标逐项预检，全部通过后才开始构建。
+
+工程服务检查系统能力配置，将生产环境的能力增删项和 API 等级转换为 RPCID 输入。配置的本地 SDK 提供 `syscap_tool` 时，在临时目录中执行编码和解码，已有二进制仅做解码。工具错误、超时和取消会中止当前流程。未安装该工具时只进行本地配置检查，最终产物仍由构建工具生成。
+
+## 文件重构事务
+
+`prepare_resource` 复用资源校验及 JSON/JSON5 补丁逻辑，预览阶段不会创建文件或目录。确认后，`apply_source_plan` 检查根目录边界、符号链接、目标重名和原文快照。源码、资源和路由配置一起写入，修改前保留本地历史。若文件在预览后发生变化，请刷新预览。撤销同样检查当前文本，只移除本次新建且仍与计划一致的文件。
+
+## 端云一体化
+
+“端云一体化应用”模板（`cloud_program`）生成 Stage 端侧模块、`CloudProgram/cloudconfig.json`、一个可本地调用的 `hello` 函数和 ArkTS 调用接口。已有工程可以在 CloudDev 工具窗口添加资源。模板由本项目生成，不依赖云账号。
+
+[工程服务](../crates/project/src/cloud.rs)按以下目录识别云资源。新建时先检查名称、字段类型和目标冲突，再写入临时文件并以不覆盖方式发布。已有同名资源需要在编辑器中修改。
+
+| 目录 | 内容 |
+| --- | --- |
+| `CloudProgram/cloudfunctions/<name>` | CommonJS 入口 `index.js` 与 `package.json` |
+| `CloudProgram/clouddb/objecttypes` | 对象类型 JSON，例如 `{"id":"number","title":"string","read":"boolean"}` |
+| `CloudProgram/clouddb/models` | 服务端 TypeScript 模型 |
+| `CloudProgram/clouddb/data` | 与同名对象的字段和类型完全匹配的 JSON 数组 |
+| `CloudProgram/arkdata/utd` | 以 JSON 对象描述的 ArkData UTD 定义 |
+| `<module>/src/main/ets/cloud` | 当前模块的 ArkTS 类型与函数调用接口 |
+
+端侧接口接受调用方提供的异步调用函数。实际部署、目标应用和认证由[外部适配器](module-build.md#agc-云服务适配器)管理。项目中不写入登录令牌。
+
+## Kit 目录与插入条件
+
+目录从所选 SDK 的 `ets/kits` 声明读取公开导出。HMS 扩展依赖相应 SDK，OpenHarmony 产品不展示 HMS 分类。随 IDE 提供的示例位于 `crates/project/src/kit/snippets.toml`。每个示例指定所属 Kit、导出符号、成员、插入位置、支持的设备和 API 范围。片段按 Stage 工程、元服务、卡片配置、设备类型、产品最低 API 及 `syscap.json` 的排除列表检查。
+
+权限只按模板明确列出的需求补齐。现有权限条目会保留，新条目使用模块现有的 `src/main/resources/base/element/string.json`。当同名理由已有其他内容时，会分配新的资源名。请先补齐缺失的基础资源文件，再预览需要权限的片段。
+
+## 合作伙伴 SDK 目录
+
+在用户配置目录下的 `open-deveco/partner-sdks.toml` 中维护 `[[partners]]` 列表。目录由本机用户提供，工程不能通过同名文件自动注册 SDK。每个包名只能出现一次。以下条目展示字段格式，实际接入时请替换为可信仓库和对应产品的信息。
+
+```toml
+[[partners]]
+name = "Maps"
+publisher = "Example"
+category = "Maps"
+package = "@example/maps"
+version = "1.0.0"
+description = "Map components for ArkUI"
+guide = "Add the package to the module that displays the map."
+permissions = ["ohos.permission.INTERNET"]
+compatibility = "Stage, API 12+"
+api = "MapView"
+registry = "https://packages.example.org/ohpm/"
+```
+
+`permissions`、`compatibility`、`api` 和 `registry` 可以省略。未指定仓库时使用 OHPM 默认来源。自定义仓库使用无凭据的 HTTPS 地址，回环测试服务也支持 `http://127.0.0.1`。安装前核对包的实际来源，确认后将其追加到工程根目录 `.ohpmrc` 的 `registry` 列表。已有顺序、作用域、注释和其他配置会保留。

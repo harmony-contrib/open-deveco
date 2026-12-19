@@ -7,6 +7,8 @@ use tree_sitter::Language;
 pub const LANGUAGES: &[&str] = &[
     "arkts",
     "typescript",
+    "idl",
+    "taihe",
     "tsx",
     "javascript",
     "jsx",
@@ -21,6 +23,7 @@ pub const LANGUAGES: &[&str] = &[
     "go",
     "java",
     "html",
+    "hml",
     "css",
     "bash",
     "yaml",
@@ -33,6 +36,8 @@ pub fn for_path(path: &Path) -> Option<&'static str> {
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "ets" => "arkts",
+            "idl" => "idl",
+            "taihe" => "taihe",
             "ts" | "mts" | "cts" => "typescript",
             "tsx" => "tsx",
             "js" | "mjs" | "cjs" => "javascript",
@@ -48,6 +53,7 @@ pub fn for_path(path: &Path) -> Option<&'static str> {
             "go" => "go",
             "java" => "java",
             "html" | "htm" => "html",
+            "hml" => "hml",
             "css" => "css",
             "sh" | "bash" => "bash",
             "yml" | "yaml" => "yaml",
@@ -67,6 +73,22 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
         ),
         "javascript" | "jsx" => (js::LANGUAGE, js::HIGHLIGHT_QUERY),
         "typescript" => (ts::LANGUAGE_TYPESCRIPT, js::HIGHLIGHT_QUERY),
+        // Reuse the declaration grammar for lexical coloring. The SDK owns validation.
+        "idl" | "taihe" => (
+            ts::LANGUAGE_TYPESCRIPT,
+            r#"
+            (comment) @comment
+            (string) @string
+            (number) @number
+            ["interface" "function" "enum" "import" "from" "type"] @keyword
+            ((identifier) @keyword (#match? @keyword "^(in|out|inout|oneway|sequenceable|struct|union|package|namespace|extends)$"))
+            ((identifier) @type.builtin (#match? @type.builtin "^(int|long|short|float|double|void|boolean|bool|String|string|[iuf][0-9]+)$"))
+            (type_identifier) @type
+            (predefined_type) @type.builtin
+            (function_signature name: (identifier) @function)
+            (method_signature name: (property_identifier) @function)
+        "#,
+        ),
         "tsx" => (ts::LANGUAGE_TSX, js::HIGHLIGHT_QUERY),
         "c" => (tree_sitter_c::LANGUAGE, tree_sitter_c::HIGHLIGHT_QUERY),
         "cpp" => (tree_sitter_cpp::LANGUAGE, tree_sitter_c::HIGHLIGHT_QUERY),
@@ -102,7 +124,7 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
             tree_sitter_java::LANGUAGE,
             tree_sitter_java::HIGHLIGHTS_QUERY,
         ),
-        "html" => (
+        "html" | "hml" => (
             tree_sitter_html::LANGUAGE,
             tree_sitter_html::HIGHLIGHTS_QUERY,
         ),
@@ -132,7 +154,17 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
         queries.highlights.push('\n');
         queries.highlights.push_str(extra);
     }
-    if id == "html" {
+    if id == "hml" {
+        queries.highlights.push_str(
+            r#"
+            ((text) @variable (#match? @variable "[{][{]"))
+            ((attribute_value) @variable (#match? @variable "[{][{]"))
+            (attribute (attribute_name) @event (quoted_attribute_value (attribute_value) @function)
+             (#match? @event "^on[a-zA-Z]+$"))
+        "#,
+        );
+    }
+    if matches!(id, "html" | "hml") {
         queries.injections = tree_sitter_html::INJECTIONS_QUERY.into();
     }
     if matches!(id, "arkts" | "typescript" | "tsx" | "javascript" | "jsx") {

@@ -100,6 +100,7 @@ impl ProjectService for FallbackStub {
     }
     fn detect_project(&self, root: &Path) -> CoreResult<ProjectInfo> {
         Ok(ProjectInfo {
+            arkui_x: None,
             name: "open-deveco".into(),
             root: root.to_path_buf(),
             bundle_name: Some("com.opendeveco.sample".into()),
@@ -318,10 +319,10 @@ impl LogService for FallbackStub {
     }
     fn set_level(&self, _: LogRecordLevel) {}
     fn log_dir(&self) -> PathBuf {
-        PathBuf::from("logs")
+        open_deveco_core::AppPaths::discover().log_dir
     }
     fn current_log_file(&self) -> PathBuf {
-        PathBuf::from("logs/open-deveco.log")
+        self.log_dir().join("open-deveco.log")
     }
     fn write(&self, _: LogRecordLevel, _: &str, _: &str) -> CoreResult<bool> {
         Ok(false)
@@ -376,6 +377,11 @@ impl open_deveco_core::TestService for FallbackStub {
     ) -> CoreResult<open_deveco_core::TestRunReport> {
         Err(CoreError::NotImplemented("Hypium"))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_services() -> AppServices {
+    fallback_services()
 }
 
 fn fallback_services() -> AppServices {

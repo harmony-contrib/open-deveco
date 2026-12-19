@@ -1,7 +1,7 @@
 use super::ToolchainSettings;
 use std::{path::PathBuf, sync::Arc};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum PreviewDevice {
     #[default]
     Phone,
@@ -13,7 +13,7 @@ pub enum PreviewDevice {
 }
 
 /// Physical pixel dimensions, including any rotation. Scale is a percentage.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct PreviewDeviceProfile {
     pub device: PreviewDevice,
     pub width: u32,
@@ -31,13 +31,43 @@ impl Default for PreviewDeviceProfile {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct PreviewPreset {
+    pub id: String,
+    pub profile: PreviewDeviceProfile,
+    /// Optional device mask radius in physical pixels.
+    pub corner_radius: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewReload {
+    /// Explicit reload, new file or a changed target.
+    Build,
+    /// A saved file. Keep the runtime if the changed subtree is replaceable.
+    Live,
+    /// Device configuration only. Reuse the selected build.
+    Profiles,
+}
+
 impl PreviewDeviceProfile {
+    pub fn valid(&self) -> bool {
+        (20..=3000).contains(&self.width)
+            && (20..=3000).contains(&self.height)
+            && (120..=640).contains(&self.dpi)
+            && (85..=200).contains(&self.font_scale)
+            && (1..=32).contains(&self.locale.len())
+            && self
+                .locale
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    }
+
     pub fn new(device: PreviewDevice) -> Self {
         let (width, height, dpi) = match device {
             PreviewDevice::Phone => (1080, 2340, 480),
-            PreviewDevice::Folded => (1080, 2520, 480),
-            PreviewDevice::Unfolded => (2200, 2480, 420),
-            PreviewDevice::Tablet => (2560, 1600, 320),
+            PreviewDevice::Folded => (1080, 2504, 520),
+            PreviewDevice::Unfolded => (2224, 2496, 520),
+            PreviewDevice::Tablet => (2560, 1600, 400),
             PreviewDevice::TwoInOne => (2560, 1440, 240),
             PreviewDevice::Wearable => (466, 466, 320),
         };
