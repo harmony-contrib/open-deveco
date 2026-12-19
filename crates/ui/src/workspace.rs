@@ -1772,6 +1772,8 @@ mod tests {
             app.press("新建文件或文件夹")?;
             app.wait_for(action)?;
             app.press(action)?;
+            // The outgoing menu can still intercept a press on a narrow surface.
+            app.wait_for_gone("模块…", Duration::from_secs(1))?;
             app.wait_for("创建")?;
             app.press("取消")?;
             app.wait_for_gone("创建", Duration::from_secs(1))?;
