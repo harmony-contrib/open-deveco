@@ -44,6 +44,7 @@
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 无线连接、文件与应用管理、截屏与投屏控制、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局与截屏快照抓取、bounds 解析与 Hit-Test、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
+| [module-harmonyos.md](./module-harmonyos.md) | `open-deveco-harmonyos` | ArkUI 宿主、离线编辑与工程挂载 | 实验性 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 工程检查、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
 | [module-toolchain.md](./module-toolchain.md) | `open-deveco-toolchain` | 公共进程执行、取消、诊断定位和文件发现 | 已集成 |

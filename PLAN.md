@@ -135,7 +135,7 @@
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
    - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
-   - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
+   - [#24](https://github.com/harmony-contrib/open-deveco/issues/24) [鸿蒙宿主](docs/module-harmonyos.md) 在 ArkUI 表面复用欢迎页与工作区，提供应用内代码分析、编辑和预览。设备桥接、终端与远程构建另行接入。
 
 ---
 

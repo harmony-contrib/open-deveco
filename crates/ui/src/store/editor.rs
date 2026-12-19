@@ -668,8 +668,9 @@ pub fn open_in_terminal(index: usize) {
                 .to_owned(),
         )
     });
-    if let Some(dir) = dir {
-        terminal::open(dir);
+    if let Some(_dir) = dir {
+        #[cfg(feature = "terminal")]
+        terminal::open(_dir);
         state().update(|s| {
             s.show_bottom_panel = true;
             s.active_bottom_tab = BottomTab::Terminal;

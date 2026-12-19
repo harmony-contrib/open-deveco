@@ -2,6 +2,8 @@
 
 [open-deveco-syntax](../crates/syntax/src/lib.rs) 只依赖核心契约和解析库。桌面宿主将同一实例注入编辑器与语言插件适配器。打开文件即可高亮，SDK、工程索引和语言服务可在随后就绪。ArkTS 类型推导、补全与导航见 [LSP 模块](module-lsp.md) 和 [ArkTS 原生服务](arkts-server.md)。
 
+[鸿蒙宿主](module-harmonyos.md)保留内置 Tree-sitter 和 TextMate 解析，构建时排除独立的 Wasm 语法进程及其运行时。
+
 ## 语言选择
 
 内置解析器列表和文件类型映射在 [builtin.rs](../crates/syntax/src/builtin.rs)。`SyntaxService::language_for_path` 选择高亮模式，`LanguageId` 选择语义服务。例如 `.tsx` 与 `.ts` 分别使用 TSX 和 TypeScript 语法，共享同一工程的 tsrs 进程。

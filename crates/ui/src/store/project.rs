@@ -147,6 +147,10 @@ pub fn welcome_notice() -> Option<SharedString> {
 
 /// 打开/导入本地鸿蒙项目目录，写入 SQLite 数据库并加载该目录真实文件树。
 pub fn open_project_dialog() {
+    if let Some(home) = app_services().project.project_directory() {
+        crate::modals::folders::choose(home.to_owned(), None);
+        return;
+    }
     spawn(async move {
         let picked = pick_paths(
             OpenDialog::folders()
@@ -343,6 +347,7 @@ fn open_folders(paths: Vec<PathBuf>) {
         .list_ohpm_modules(&project.root)
         .unwrap_or_default();
     super::git::reset();
+    #[cfg(feature = "terminal")]
     if current_project_root() != project.root {
         terminal::reset();
     }

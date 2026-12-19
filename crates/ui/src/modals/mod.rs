@@ -2,6 +2,7 @@
 
 pub(crate) fn is_open() -> bool {
     crate::store::dialog_open()
+        || folders::is_open()
         || crate::windows::attach::is_open()
         || crate::windows::breakpoints::is_open()
         || crate::windows::scaffold::is_open()
@@ -24,6 +25,7 @@ pub(crate) fn dismiss_on_escape(close: fn()) {
 
 pub mod dialogs;
 pub mod entry;
+pub(crate) mod folders;
 pub mod lsp;
 mod refactor;
 pub use refactor::refactor_dialog;

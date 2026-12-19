@@ -2,6 +2,8 @@
 
 - **路径**：[../crates/lsp/](../crates/lsp/)
 - **定位**：实现 `LspService` Trait，采用“Rust 原生第一层 + JSON-RPC 2.0 Sidecar 第二层”的混合多语言智能引擎，支持离线零依赖响应与外挂完整语义服务扩展。
+受应用沙箱限制的宿主可调用 `LspManager::in_process()`，只使用应用内解析和语义检查，避免启动外部语言服务器。
+
 [原生服务构建说明](arkts-server.md)记录了 OXC 锁定规则。IDE 离线解析和原生服务都使用 OHOS OXC 提交 `1526b2c9`。`oxc_span`、`oxc_allocator`、`oxc_parser` 为 0.159.0。`oxc_formatter` 的包版本为 0.79.0，与解析器来自同一提交。`cargo tree --locked -i oxc_span` 可检查工作区中的实际使用方。
 
 - **关键依赖**：`open-deveco-core`、`oxc_allocator` / `oxc_parser` / `oxc_ast` / `oxc_semantic` / `oxc_formatter` / `oxc_span` (`OHOS 1526b2c9`, MIT)、`tree-sitter` + `tree-sitter-arkts`（MIT，ArkUI 折叠范围 AST 解析）、`json5`、`jsonschema` 0.66.1（MIT）、`serde`、`serde_json`、`toml`、`log`。

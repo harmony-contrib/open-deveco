@@ -6,6 +6,8 @@
 
 ---
 
+宿主可通过 `ProjectManager::with_project_directory` 设置默认项目目录。目录选择器通过 `ProjectService::child_directories` 列出当前目录的直接子目录，按路径排序，不递归遍历，也不跟随子目录符号链接。应用能访问的路径由宿主的文件权限决定。
+
 欢迎页通过 `ProjectService::project_template_hint` 读取内置工程模板的标记。先检查 `AppScope/app.json5` 中的元服务类型，再识别 Rust、仓颉、C++ 清单和 ArkTS 源目录。只探测模板约定的位置，无法识别时返回 `None`。此操作不打开工程、不递归扫描，也不写入历史记录。
 
 ## 1. 文件结构

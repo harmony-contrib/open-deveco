@@ -23,6 +23,9 @@ use crate::store;
 // ── 通用辅助函数 ─────────────────────────────────────────────────────────────
 
 fn default_projects_dir() -> String {
+    if let Some(dir) = app_services().project.project_directory() {
+        return dir.display().to_string();
+    }
     let base = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -56,6 +59,10 @@ fn pick_confirm_label() -> &'static str {
 }
 
 fn open_folder_picker(title_text: String, initial_value: String, on_picked: fn(String)) {
+    if app_services().project.project_directory().is_some() {
+        super::folders::choose(PathBuf::from(initial_value), Some(on_picked));
+        return;
+    }
     let confirm_label = pick_confirm_label();
     spawn(async move {
         let mut dialog = OpenDialog::folders()

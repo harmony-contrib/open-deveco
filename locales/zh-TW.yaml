@@ -222,6 +222,7 @@ run_config:
   hot_tip: "使用 Debug HAP 建置熱重載修補程式，在建置面板停止。"
 
 terminal:
+  unavailable: "目前裝置不支援本機終端機。"
   local: "本機"
   presets: "新增預設工作階段"
   options: "終端機選項"
@@ -348,6 +349,10 @@ scaffold:
   form_hint: "同時建立卡片和設定，並在 module.json5 中註冊卡片擴充功能。"
 
 modals:
+  projects_home: "專案目錄"
+  parent_folder: "上一層目錄"
+  empty_folders: "沒有子目錄"
+  choose_folder: "選取資料夾"
   choose_template: "選擇專案範本"
   template_unavailable: "範本已無法使用"
   configure_project: "設定專案"
@@ -795,6 +800,7 @@ panels:
   ohpm_duplicate_scope: "同名套件存在多個範圍，請在清單移除指定項目。"
 
 status:
+  host_error: "無法初始化工作區"
   ready: "就緒"
   detected_toolchain: "已完成本機 SDK 與工具鏈自動偵測"
   saved_toolchain: "已將 SDK 與工具鏈設定儲存至 SQLite"

@@ -222,6 +222,7 @@ run_config:
   hot_tip: "Build patches for a Debug HAP. Stop in the Build panel."
 
 terminal:
+  unavailable: "Local terminals are unavailable on this device."
   local: "Local"
   presets: "New Predefined Session"
   options: "Terminal Options"
@@ -348,6 +349,10 @@ scaffold:
   form_hint: "Create the card and its profile and register the form extension in module.json5."
 
 modals:
+  projects_home: "Projects directory"
+  parent_folder: "Parent directory"
+  empty_folders: "No subdirectories"
+  choose_folder: "Select Folder"
   choose_template: "Choose Your Ability Template"
   template_unavailable: "Template is no longer available"
   configure_project: "Configure Your Project"
@@ -795,6 +800,7 @@ panels:
   ohpm_duplicate_scope: "This package occurs in multiple scopes. Remove the intended entry in the manifest."
 
 status:
+  host_error: "Could not initialize the workspace"
   ready: "Ready"
   detected_toolchain: "Local SDK and toolchain auto-detection finished"
   saved_toolchain: "Saved SDK and toolchain settings to SQLite"

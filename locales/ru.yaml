@@ -222,6 +222,7 @@ run_config:
   hot_tip: "Создание патчей для Debug HAP. Остановка на панели сборки."
 
 terminal:
+  unavailable: "На этом устройстве локальный терминал недоступен."
   local: "Локальный"
   presets: "Новый сеанс из профиля"
   options: "Параметры терминала"
@@ -348,6 +349,10 @@ scaffold:
   form_hint: "Будут созданы виджет и профиль, а расширение будет добавлено в module.json5."
 
 modals:
+  projects_home: "Каталог проектов"
+  parent_folder: "Родительская папка"
+  empty_folders: "Нет вложенных папок"
+  choose_folder: "Выбрать папку"
   choose_template: "Выберите шаблон проекта"
   template_unavailable: "Шаблон больше недоступен"
   configure_project: "Настройте проект"
@@ -795,6 +800,7 @@ panels:
   ohpm_duplicate_scope: "Пакет есть в нескольких разделах. Удалите нужную запись в манифесте."
 
 status:
+  host_error: "Не удалось открыть рабочую область"
   ready: "Готово"
   detected_toolchain: "Автопоиск локального SDK и инструментов завершён"
   saved_toolchain: "Настройки SDK и инструментов сохранены в SQLite"

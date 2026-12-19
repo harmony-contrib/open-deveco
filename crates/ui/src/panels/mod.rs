@@ -15,6 +15,7 @@ pub mod references;
 pub mod resource_index;
 pub mod search;
 pub mod structure_outline;
+#[cfg(feature = "terminal")]
 pub mod terminal;
 pub(crate) mod testing;
 
@@ -26,6 +27,7 @@ pub use previewer::previewer_body;
 pub use problems::problems_panel;
 pub use project_tree::left_explorer_panel;
 pub use references::references_panel;
+#[cfg(feature = "terminal")]
 pub use terminal::terminal_panel;
 
 use nsh_base::theme;
@@ -35,6 +37,20 @@ use nsh_core::prelude::*;
 use crate::controls::lucide_icon;
 use crate::i18n::tr;
 use crate::icons::Lucide;
+
+#[cfg(not(feature = "terminal"))]
+pub(crate) fn terminal_panel() -> impl IntoElement {
+    use crate::store::{self, BottomTab};
+    when(
+        || store::show_bottom_panel() && store::active_bottom_tab() == BottomTab::Terminal,
+        || {
+            view()
+                .flex_1()
+                .p_3()
+                .child(text(tr("terminal.unavailable")))
+        },
+    )
+}
 
 pub(crate) fn profiler_panel() -> impl IntoElement {
     use crate::store::{self, BottomTab};

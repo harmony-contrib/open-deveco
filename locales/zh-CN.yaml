@@ -222,6 +222,7 @@ run_config:
   hot_tip: "使用 Debug HAP 配置构建热重载补丁，在构建面板停止。"
 
 terminal:
+  unavailable: "当前设备不支持本地终端。"
   local: "本地"
   presets: "新建预设会话"
   options: "终端选项"
@@ -348,6 +349,10 @@ scaffold:
   form_hint: "同时创建卡片和配置，并在 module.json5 中注册卡片扩展。"
 
 modals:
+  projects_home: "项目目录"
+  parent_folder: "上级目录"
+  empty_folders: "没有子目录"
+  choose_folder: "选择文件夹"
   choose_template: "选择项目模板"
   template_unavailable: "模板已不可用"
   configure_project: "配置项目"
@@ -795,6 +800,7 @@ panels:
   ohpm_duplicate_scope: "同名包存在于多个作用域，请在清单中指定要移除的项。"
 
 status:
+  host_error: "无法初始化工作区"
   ready: "就绪"
   detected_toolchain: "已完成本机 SDK 与工具链自动探测"
   saved_toolchain: "已保存 SDK 与工具链设置到 SQLite"

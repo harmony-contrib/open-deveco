@@ -43,9 +43,7 @@ fn native(registry: &mut Registry) {
 /// Open-DevEco 跨平台根组件，显式声明 NSH 桌面主窗口，默认进入欢迎页。
 #[component]
 pub fn App() -> impl IntoElement {
-    plugins::initialize();
-    highlighter::register_ide_languages();
-    i18n::init_i18n(store::ui_language());
+    initialize_ui();
     store::discover_devices(services::app_services().device, false);
     store::emulator::refresh(false);
     let _emulator_poll = set_interval(std::time::Duration::from_millis(400), store::emulator::poll);
@@ -87,9 +85,50 @@ fn bind_main_shortcut(key: &str, run: impl Fn() + 'static) {
     });
 }
 
+fn initialize_ui() {
+    plugins::initialize();
+    highlighter::register_ide_languages();
+    i18n::init_i18n(store::ui_language());
+}
+
+/// Render the welcome screen and workbench inside a host-owned surface.
+/// Child windows follow the capabilities of the NSH host.
+pub fn embedded_app(
+    services: open_deveco_core::CoreResult<open_deveco_core::AppServices>,
+) -> impl IntoElement {
+    match services {
+        Ok(services) => {
+            set_app_services(services);
+            initialize_ui();
+            // A host-owned surface outlives its last tool window. NSH must
+            // not terminate the Ability when the project wizard is dismissed.
+            set_quit_mode(QuitMode::Explicit);
+            nsh_core::element::desktop::on_app_quit(|| async { store::session::save() });
+            view()
+                .w_full()
+                .h_full()
+                .p_safe_area()
+                .bg(|| theme().background)
+                .child(shell())
+                .into_element()
+        }
+        Err(error) => {
+            i18n::init_i18n(store::ui_language());
+            view()
+                .p_4()
+                .child(text(nsh_core::t!("status.host_error")))
+                .child(text(error.to_string()))
+                .into_element()
+        }
+    }
+}
+
 fn root_content() -> impl IntoElement {
     app_menu::install();
+    shell()
+}
 
+fn shell() -> impl IntoElement {
     view()
         .relative()
         .flex_1()
@@ -110,6 +149,7 @@ fn root_content() -> impl IntoElement {
             workspace::workspace_shell,
         ))
         .child(modals::new_project_modal())
+        .child(modals::folders::window())
         .child(modals::clone_repo_modal())
         .child(windows::attach::window())
         .child(windows::breakpoints::window())

@@ -1639,15 +1639,20 @@ fn status_bar() -> impl IntoElement {
                     || spinner_icon(14., || color(theme().ring)),
                 ))
                 .child(
-                    text(store::status_message)
-                        .test_id("workspace-status")
-                        .tooltip(nsh_base::tooltip().child(text(store::status_message)))
+                    view()
                         .max_w(relative(0.32))
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().muted_foreground),
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .tooltip(nsh_base::tooltip().child(text(store::status_message)))
+                        .child(
+                            text(store::status_message)
+                                .test_id("workspace-status")
+                                .w_full()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .line_height(LineHeight::Normal)
+                                .text_color(move || theme().muted_foreground),
+                        ),
                 ),
         )
         .child(
@@ -1835,6 +1840,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "terminal")]
     fn terminal_dock_spans_the_workspace_and_restores_after_maximize() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
         config.environment.os = Os::MacOs;

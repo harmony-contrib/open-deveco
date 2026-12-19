@@ -156,6 +156,14 @@ pub trait LspService: Send + Sync {
 pub trait ProjectService: Send + Sync {
     fn name(&self) -> &'static str;
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
+    /// Hosts without reliable native folder selection can provide a default project directory.
+    fn project_directory(&self) -> Option<&Path> {
+        None
+    }
+    /// List the immediate child directories, without indexing projects or reading their files.
+    fn child_directories(&self, _parent: &Path) -> CoreResult<Vec<PathBuf>> {
+        Err(crate::CoreError::NotImplemented("directory browser"))
+    }
     fn list_recent_projects(&self) -> CoreResult<Vec<RecentProjectRecord>>;
     /// Best-effort badge for a recent project, without opening or indexing it.
     fn project_template_hint(&self, _root: &Path) -> Option<ProjectTemplateKind> {
