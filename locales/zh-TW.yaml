@@ -719,6 +719,21 @@ fault:
   analysis: "故障分析"
   no_frames: "找不到堆疊框架"
 
+resource_checks:
+  create: "建立翻譯檔案"
+  quick: "顯示快速修正"
+  missing: "缺少翻譯"
+  redundant: "多餘的翻譯"
+  format: "格式化參數不一致"
+  quantity: "缺少複數類別"
+  length: "陣列元素數量不一致"
+  hybrid: "字串中混用了多種語言"
+  direction: "在從右至左的版面中使用 start/end。"
+  symmetry: "檢查從右至左版面的內外邊距是否對稱。"
+  insert: "插入待翻譯的預留項目"
+  remove: "刪除多餘的翻譯"
+  fill: "補齊缺少的複數類別"
+
 inspection:
   undone: "已復原工作區編輯"
   fix_project: "修復報告中所有檔案"

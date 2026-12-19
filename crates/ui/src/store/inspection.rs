@@ -101,11 +101,18 @@ fn scan() {
     );
 }
 
-pub(crate) fn script(path: &Path) -> bool {
+pub(crate) fn fixable(path: &Path) -> bool {
     matches!(
         LanguageId::builtin(path),
         Some(LanguageId::ArkTs | LanguageId::TypeScript)
-    )
+    ) || (matches!(
+        path.extension().and_then(|s| s.to_str()),
+        Some("json" | "json5")
+    ) && path.parent().is_some_and(|p| p.ends_with("element"))
+        && path
+            .ancestors()
+            .nth(3)
+            .is_some_and(|p| p.ends_with("resources")))
 }
 pub(crate) fn fix_file(path: &Path) {
     super::open_tab_by_path(path);
@@ -116,7 +123,7 @@ pub(crate) fn fix_file(path: &Path) {
 
 pub(crate) fn fix_current() {
     if let Some((path, _)) = active_file_snapshot()
-        && script(&path)
+        && fixable(&path)
     {
         fix([path].into());
     }
@@ -127,7 +134,7 @@ pub(crate) fn fix_project() {
         r.items
             .iter()
             .flat_map(|ds| ds.iter())
-            .filter(|d| script(&d.file))
+            .filter(|d| fixable(&d.file))
             .map(|d| d.file.clone())
             .collect()
     });
@@ -335,6 +342,28 @@ mod tests {
             })
             .collect())
         }
+        fn code_actions(
+            &self,
+            path: &Path,
+            _: &str,
+            _: TextRange,
+        ) -> CoreResult<Vec<open_deveco_core::CodeAction>> {
+            Ok(vec![open_deveco_core::CodeAction {
+                title: "Insert placeholder translation · label".into(),
+                kind: Some("quickfix.i18n".into()),
+                edit: Some(open_deveco_core::WorkspaceEdit {
+                    file_edits: vec![open_deveco_core::FileEdit {
+                        file: path.to_owned(),
+                        edits: vec![TextEdit {
+                            range: TextRange::default(),
+                            new_text: "placeholder-".into(),
+                        }],
+                    }],
+                    ..Default::default()
+                }),
+                is_preferred: true,
+            }])
+        }
         fn fix_document(&self, _: &Path, content: &str) -> CoreResult<Vec<TextEdit>> {
             Ok(if content == "abc" {
                 vec![TextEdit {
@@ -418,6 +447,81 @@ mod tests {
         ui.wait_for("Buffers xyz xyz")?;
         ui.press("id:inspection.undo")?;
         ui.wait_for("Buffers abc abc")
+    }
+
+    #[component]
+    fn ResourceScreen() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        let relative = "entry/src/main/resources/en_US/element/string.json";
+        let file = Path::new("workspace").join(relative);
+        state().update(|s| {
+            s.project.root = "workspace".into();
+            s.files[1].path = relative.into();
+            s.files[1].full_path = file.clone();
+            s.files[1].display_name = "string.json".into();
+        });
+        report().set(Report {
+            workspace: true,
+            items: Some(Arc::new(vec![Diagnostic {
+                file,
+                line: 1,
+                column: 1,
+                code: Some("@i18n/translation-not-provided".into()),
+                message: "Translation not provided · en_US · string.label".into(),
+                severity: DiagnosticSeverity::Warning,
+                range: Some(TextRange::default()),
+            }])),
+            ..Default::default()
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(text(|| {
+                state().with(|s| format!("Active {}", s.active_file_index.unwrap()))
+            }))
+            .child(text(|| {
+                state()
+                    .with(|s| format!("Resource buffer {}", s.files[1].content.as_deref().unwrap()))
+            }))
+            .child(crate::panels::problems_panel())
+            .child(when(
+                store::show_code_actions_modal,
+                crate::modals::code_actions_modal,
+            ))
+    }
+
+    #[test]
+    fn resource_control_applies_a_quick_fix_refreshes_the_report_and_undoes() -> Result<(), String>
+    {
+        assert!(!fixable(Path::new("AppScope/app.json5")));
+        assert!(fixable(Path::new(
+            "entry/src/main/resources/ar/element/plural.json"
+        )));
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Inspector),
+            ..original
+        });
+        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+            ResourceScreen,
+        >()))
+        .unwrap();
+        ui.wait_for("Translation not provided · en_US · string.label")?;
+        ui.press("id:resource-check.quick")?;
+        ui.wait_for("Active 1")?;
+        ui.wait_for("Insert placeholder translation · label")?;
+        ui.press("Insert placeholder translation · label")?;
+        ui.wait_for("Resource buffer placeholder-abc")?;
+        ui.wait_for_gone(
+            "Translation not provided · en_US · string.label",
+            Duration::from_secs(2),
+        )?;
+        ui.press("id:inspection.undo")?;
+        ui.wait_for("Resource buffer abc")
     }
 
     #[test]

@@ -719,6 +719,21 @@ fault:
   analysis: "Fault Analysis"
   no_frames: "No stack frames found"
 
+resource_checks:
+  create: "Create translation file"
+  quick: "Show Quick-Fixes"
+  missing: "Translation not provided"
+  redundant: "Redundant translation"
+  format: "Inconsistent formatting arguments"
+  quantity: "Missing plural categories"
+  length: "Inconsistent number of array elements"
+  hybrid: "Hybrid string"
+  direction: "Use start/end for right-to-left layouts."
+  symmetry: "Check padding and margin symmetry for right-to-left layouts."
+  insert: "Insert placeholder translation"
+  remove: "Remove redundant translation"
+  fill: "Add missing plural categories"
+
 inspection:
   undone: "Workspace edit undone"
   fix_project: "Fix All Files in Report"

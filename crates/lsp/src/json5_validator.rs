@@ -1,6 +1,6 @@
 //! HarmonyOS JSON5 配置文件语法校验、Schema 检查、格式化、智能补全与 Hover 模块。
 
-mod locate;
+pub(crate) mod locate;
 mod permissions;
 mod schema;
 

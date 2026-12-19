@@ -163,6 +163,67 @@ pub(crate) fn upsert(
     Ok(path)
 }
 
+/// The editor can propose a missing resource file. Only accept one translatable
+/// record in a known language directory and use the same no-clobber commit as upsert.
+pub(crate) fn create_translation(
+    service: &dyn ProjectService,
+    root: &Path,
+    path: &Path,
+    contents: &str,
+) -> CoreResult<()> {
+    let root = root.canonicalize().map_err(io)?;
+    let Some(dir) = path.parent().filter(|p| p.ends_with("element")) else {
+        return Err(invalid("Expected element directory"));
+    };
+    let Some(language) = dir.parent() else {
+        return Err(invalid("Expected language directory"));
+    };
+    let Some(kind @ ("string" | "plural" | "strarray")) = path.file_stem().and_then(|s| s.to_str())
+    else {
+        return Err(invalid("Invalid translation kind"));
+    };
+    if path.extension().is_none_or(|ext| ext != "json")
+        || !directories(&root)
+            .iter()
+            .any(|(_, p)| Some(p.as_path()) == language.parent())
+        || language
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_none_or(|s| !valid_id(s) || matches!(s, "base" | "rawfile" | "resfile"))
+        || language.canonicalize().map_err(io)? != language
+    {
+        return Err(invalid("Invalid translation target"));
+    }
+    let data: Value = serde_json::from_str(contents).map_err(invalid)?;
+    let row = &data[kind][0];
+    let Some(name) = row["name"].as_str().filter(|name| valid_id(name)) else {
+        return Err(invalid("Invalid resource name"));
+    };
+    if data.as_object().is_none_or(|o| o.len() != 1)
+        || data[kind].as_array().is_none_or(|items| items.len() != 1)
+        || (kind == "string" && !row["value"].is_string())
+        || (kind != "string" && !row["value"].is_array())
+        || index_resources(&root)?
+            .iter()
+            .any(|r| r.file_path.parent() == Some(dir) && r.kind == kind && r.name == name)
+    {
+        return Err(invalid("Invalid or duplicate translation"));
+    }
+    if !dir.try_exists().map_err(io)? {
+        fs::create_dir(dir).map_err(io)?;
+    }
+    commit(
+        service,
+        &root,
+        &[Change {
+            path: path.into(),
+            original: None,
+            next: contents.into(),
+        }],
+        "Create translation",
+    )
+}
+
 pub(crate) fn thumbnail(root: &Path, path: &Path) -> CoreResult<ResourceThumbnail> {
     let root = root.canonicalize().map_err(io)?;
     if path.canonicalize().map_err(io)? != path

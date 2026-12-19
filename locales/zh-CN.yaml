@@ -719,6 +719,21 @@ fault:
   analysis: "故障分析"
   no_frames: "没有找到堆栈帧"
 
+resource_checks:
+  create: "创建翻译文件"
+  quick: "显示快速修复"
+  missing: "缺少翻译"
+  redundant: "冗余翻译"
+  format: "格式化参数不一致"
+  quantity: "缺少复数类别"
+  length: "数组元素数量不一致"
+  hybrid: "字符串中混用了多种语言"
+  direction: "在从右到左的布局中使用 start/end。"
+  symmetry: "检查从右到左布局的内外边距是否对称。"
+  insert: "插入待翻译的占位条目"
+  remove: "删除冗余翻译"
+  fill: "补齐缺失的复数类别"
+
 inspection:
   undone: "已撤销工作区编辑"
   fix_project: "修复报告中所有文件"

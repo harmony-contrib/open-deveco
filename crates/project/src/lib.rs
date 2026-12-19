@@ -621,6 +621,9 @@ impl ProjectService for ProjectManager {
     ) -> CoreResult<PathBuf> {
         scanner::resource_edit::upsert(self, root, edit)
     }
+    fn create_translation_file(&self, root: &Path, file: &Path, contents: &str) -> CoreResult<()> {
+        scanner::resource_edit::create_translation(self, root, file, contents)
+    }
     fn resource_thumbnail(
         &self,
         root: &Path,

@@ -316,7 +316,7 @@ fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<Editor
                 DiagnosticSeverity::Information => EditorDiagnosticSeverity::Info,
                 DiagnosticSeverity::Hint => EditorDiagnosticSeverity::Hint,
             };
-            ed.message = d.message.into();
+            ed.message = crate::i18n::diagnostic_message(&d).into();
             ed.code = d.code.map(Into::into);
             ed.source = Some("Open-DevEco LSP".into());
             ed

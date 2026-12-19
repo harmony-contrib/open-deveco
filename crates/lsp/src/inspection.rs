@@ -4,7 +4,10 @@ use walkdir::WalkDir;
 
 use crate::{
     LspManager,
-    oxc_engine::{lint::inspect, policy::Policy},
+    oxc_engine::{
+        lint::{inspect, inspect_with_rtl},
+        policy::Policy,
+    },
 };
 
 impl LspManager {
@@ -46,10 +49,33 @@ impl LspManager {
                     || !entry.file_type().is_dir()
                     || !policy.ignores_dir(entry.path())
             });
+        let mut roots = std::collections::BTreeSet::new();
+        let mut rtl = false;
+        let mut scripts = Vec::new();
         for entry in walk {
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
+            if entry.file_type().is_dir() {
+                rtl |= crate::i18n::rtl_directory(entry.path());
+            } else if entry.file_type().is_file() {
+                if let Some((resources, _)) = crate::i18n::resource(entry.path()) {
+                    roots.insert(resources.to_owned());
+                } else if matches!(
+                    LanguageId::builtin(entry.path()),
+                    Some(LanguageId::ArkTs | LanguageId::TypeScript)
+                ) {
+                    scripts.push(entry);
+                }
+            }
+        }
+        for resources in roots {
+            diagnostics.extend(
+                self.resource_report(&resources, &policy, None, crate::i18n::Request::Diagnostics)?
+                    .diagnostics,
+            );
+        }
+        for entry in scripts {
             let path = entry.path();
-            if !entry.file_type().is_file() || !policy.accepts(path) {
+            if !policy.accepts(path) {
                 continue;
             }
             let Some(kind @ (LanguageId::ArkTs | LanguageId::TypeScript)) =
@@ -63,7 +89,8 @@ impl LspManager {
                     .map_err(|e| CoreError::ProcessFailed(format!("{}: {e}", path.display())))?,
             };
             if self.dispatch(path, &text).script() {
-                diagnostics.extend(inspect(path, kind, &text, &policy, true).diagnostics);
+                diagnostics
+                    .extend(inspect_with_rtl(path, kind, &text, &policy, true, rtl).diagnostics);
             }
         }
         Ok(diagnostics)
@@ -72,7 +99,9 @@ impl LspManager {
     pub(super) fn script_fixes(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>> {
         let route = self.dispatch(path, content);
         if !route.script() {
-            return Ok(Vec::new());
+            return Ok(self
+                .resource_document(path, content, crate::i18n::Request::Batch)?
+                .fixes);
         }
         let policy = self.policy_for(path)?;
         let fixes = inspect(path, route.kind, content, &policy, false)

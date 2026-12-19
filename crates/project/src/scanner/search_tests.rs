@@ -219,3 +219,29 @@ fn symlinks_do_not_escape_search_or_resource_writes() {
     assert!(p.upsert_resource(&root, &edit).is_err());
     assert!(!dir.path().join("element").exists());
 }
+
+#[test]
+fn missing_translation_file_respects_module_boundaries_and_preserves_existing_data() {
+    let (_dir, p, root) = fixture();
+    let locale = root.join("entry/src/main/resources/en_US");
+    fs::create_dir_all(&locale).unwrap();
+    let path = locale.join("element/string.json");
+    let source = r#"{"string":[{"name":"title","value":"Map","comment":"[TODO]"}]}"#;
+    assert!(
+        p.create_translation_file(&root, &locale.join("element/color.json"), source)
+            .is_err()
+    );
+    assert!(
+        p.create_translation_file(&root, &root.join("element/string.json"), source)
+            .is_err()
+    );
+    p.create_translation_file(&root, &path, source).unwrap();
+    assert!(
+        p.create_translation_file(&root, &path, &source.replace("title", "other"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    fs::rename(&path, locale.join("element/other.json")).unwrap();
+    assert!(p.create_translation_file(&root, &path, source).is_err());
+    assert!(!path.exists());
+}

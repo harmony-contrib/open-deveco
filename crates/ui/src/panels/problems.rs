@@ -143,7 +143,7 @@ fn toolbar(filter: Signal<Filter>) -> View {
                         inspection::fix_current,
                     )
                     .disabled(|| {
-                        !store::active_file_snapshot().is_some_and(|(p, _)| inspection::script(&p))
+                        !store::active_file_snapshot().is_some_and(|(p, _)| inspection::fixable(&p))
                     })
                     .test_id("inspection.fix"),
                 )
@@ -221,7 +221,18 @@ fn issue(d: &Diagnostic) -> impl IntoElement {
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
     let diagnostic = d.clone();
-    let message = d.message.clone();
+    let message = crate::i18n::diagnostic_message(d);
+    let quick_file = file.clone();
+    let quick_range = d.range.filter(|_| {
+        matches!(
+            d.code.as_deref(),
+            Some(
+                "@i18n/translation-not-provided"
+                    | "@i18n/redundant-translation"
+                    | "@i18n/quantity-translation"
+            )
+        )
+    });
     let code = d.code.clone().unwrap_or_default();
     button()
         .w_full()
@@ -261,6 +272,26 @@ fn issue(d: &Diagnostic) -> impl IntoElement {
                 .text_size(px(11.5))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(when(
+            move || quick_range.is_some(),
+            move || {
+                let file = quick_file.clone();
+                icon_button(
+                    Lucide::Lightbulb,
+                    tr("resource_checks.quick"),
+                    || false,
+                    move || {
+                        store::open_diagnostic_location(file.clone(), line, col);
+                        if let Some(range) = quick_range
+                            && store::active_file_snapshot().is_some_and(|(path, _)| path == file)
+                        {
+                            store::request_code_actions(range);
+                        }
+                    },
+                )
+                .test_id("resource-check.quick")
+            },
+        ))
         .child(
             icon_button(
                 Lucide::Sparkles,
@@ -342,7 +373,7 @@ fn file_header(path: PathBuf, n: usize, closed: bool, filter: Signal<Filter>) ->
                     .text_color(|| theme().muted_foreground),
             ),
     );
-    if inspection::script(&path) {
+    if inspection::fixable(&path) {
         header = header.child(
             icon_button(
                 Lucide::Wrench,

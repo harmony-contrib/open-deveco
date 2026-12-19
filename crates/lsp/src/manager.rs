@@ -80,6 +80,7 @@ impl Sidecars {
 #[derive(Default)]
 pub struct LspManager {
     pub(crate) in_process_only: bool,
+    pub(super) i18n: crate::i18n::Cache,
     pub(super) lint_policy: crate::oxc_engine::policy::PolicyCache,
     pub(super) toolchains: HashMap<LanguageId, Arc<dyn open_deveco_core::LanguageToolchainService>>,
     pub(super) workspace_root: RwLock<Option<PathBuf>>,
@@ -366,6 +367,7 @@ impl LspManager {
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = servers.root.clone();
             self.docs.write().unwrap_or_else(|e| e.into_inner()).clear();
+            self.i18n.reset();
             self.resources
                 .write()
                 .unwrap_or_else(|e| e.into_inner())

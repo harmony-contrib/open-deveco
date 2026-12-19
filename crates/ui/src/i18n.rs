@@ -19,6 +19,40 @@ const ZH_TW_YAML: &str = include_str!("../../../locales/zh-TW.yaml");
 const EN_YAML: &str = include_str!("../../../locales/en.yaml");
 const RU_YAML: &str = include_str!("../../../locales/ru.yaml");
 
+pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
+    let key = match d.code.as_deref() {
+        Some("@i18n/translation-not-provided") => "resource_checks.missing",
+        Some("@i18n/redundant-translation") => "resource_checks.redundant",
+        Some("@i18n/inconsistent-formatting-arguments") => "resource_checks.format",
+        Some("@i18n/quantity-translation") => "resource_checks.quantity",
+        Some("@i18n/inconsistent-array-length") => "resource_checks.length",
+        Some("@i18n/hybrid-string") => "resource_checks.hybrid",
+        Some("@i18n/left-right-attribute") => "resource_checks.direction",
+        Some("@i18n/padding-margin-symmetry") => "resource_checks.symmetry",
+        _ => return d.message.clone(),
+    };
+    let title = tr_string(key)();
+    if let Some((_, detail)) = d.message.split_once(" · ") {
+        format!("{title} · {detail}")
+    } else {
+        title
+    }
+}
+
+pub(crate) fn localize_resource_action(action: &mut open_deveco_core::CodeAction) {
+    let Some((verb, name)) = action.title.split_once(" · ") else {
+        return;
+    };
+    let key = match verb {
+        "Create translation" => "resource_checks.create",
+        "Insert placeholder translation" => "resource_checks.insert",
+        "Remove redundant translation" => "resource_checks.remove",
+        "Add missing plural categories" => "resource_checks.fill",
+        _ => return,
+    };
+    action.title = format!("{} · {name}", tr_string(key)());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageOption {
     ZhCn,

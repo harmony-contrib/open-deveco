@@ -80,12 +80,13 @@ pub(super) enum Group {
     Strict,
     Performance,
     Security,
+    I18n,
 }
 
 macro_rules! rules {
     ($($name:ident, $group:ident, $level:ident, $code:literal $(| $alias:literal)*;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-        pub(super) enum Rule { $($name,)+ }
+        pub(crate) enum Rule { $($name,)+ }
         impl Rule {
             fn parse(code: &str) -> Option<Self> {
                 match code {
@@ -97,7 +98,10 @@ macro_rules! rules {
             fn preset(group: Group) -> impl Iterator<Item = (Self, Setting)> {
                 [$( (Group::$group, Self::$name, $code, Level::$level), )+]
                     .into_iter()
-                    .filter(move |(g, ..)| {
+                    .filter(move |(g, rule, ..)| {
+                        if *g == Group::I18n && matches!(group, Group::Strict | Group::Recommended) {
+                            return group == Group::Strict || *rule != Self::Hybrid;
+                        }
                         *g == group || (group == Group::Strict && *g == Group::Recommended)
                     })
                     .map(|(_, rule, code, level)| (rule, Setting { code: code.into(), level }))
@@ -106,6 +110,14 @@ macro_rules! rules {
     };
 }
 rules! {
+    Missing, I18n, Warning, "@i18n/translation-not-provided";
+    Redundant, I18n, Error, "@i18n/redundant-translation";
+    FormatArgs, I18n, Warning, "@i18n/inconsistent-formatting-arguments";
+    Quantity, I18n, Error, "@i18n/quantity-translation";
+    ArrayLength, I18n, Warning, "@i18n/inconsistent-array-length";
+    Hybrid, I18n, Warning, "@i18n/hybrid-string";
+    LeftRight, I18n, Warning, "@i18n/left-right-attribute";
+    Symmetry, I18n, Warning, "@i18n/padding-margin-symmetry";
     Var, Recommended, Error, "arkts-no-var" | "@arkts/no-var" | "no-var" | "@typescript-eslint/no-var";
     Any, Recommended, Warning, "arkts-no-any-unknown" | "@arkts/no-any-unknown" | "@typescript-eslint/no-explicit-any";
     Equality, Recommended, Warning, "arkts-no-loose-eq" | "@arkts/no-loose-eq" | "eqeqeq" | "@typescript-eslint/eqeqeq";
@@ -134,7 +146,7 @@ rules! {
     Eval, Security, Error, "@security/no-eval" | "no-eval";
 }
 
-pub(super) struct Setting {
+pub(crate) struct Setting {
     pub code: Box<str>,
     pub level: Level,
 }
@@ -142,6 +154,7 @@ pub(super) struct Setting {
 pub(crate) struct Policy {
     root: PathBuf,
     pub configured: bool,
+    pub(crate) allowed_terms: Vec<String>,
     files: GlobSet,
     ignore: GlobSet,
     settings: BTreeMap<Rule, Setting>,
@@ -181,6 +194,7 @@ impl Default for Policy {
         Self {
             root: PathBuf::new(),
             configured: false,
+            allowed_terms: Vec::new(),
             files: GlobSet::empty(),
             ignore: GlobSet::empty(),
             settings: Rule::preset(Group::Recommended).collect(),
@@ -206,6 +220,13 @@ impl Policy {
                 "performance" | "plugin:@performance/recommended" | "plugin:@performance/all" => {
                     Group::Performance
                 }
+                "plugin:@i18n/recommended" => {
+                    settings.extend(
+                        Rule::preset(Group::I18n).filter(|(rule, _)| *rule != Rule::Hybrid),
+                    );
+                    continue;
+                }
+                "i18n" | "plugin:@i18n/all" => Group::I18n,
                 "security" | "plugin:@security/recommended" | "plugin:@security/all" => {
                     Group::Security
                 }
@@ -222,10 +243,23 @@ impl Policy {
                 }
             }
         }
+        if let Some(value) = cfg.rules.remove("@i18n/*") {
+            for (rule, setting) in Rule::preset(Group::I18n) {
+                Self::override_rule(&mut settings, rule, &setting.code, &value)?;
+            }
+        }
+        let mut allowed_terms = Vec::new();
         for (code, value) in cfg.rules {
             let Some(rule) = Rule::parse(&code) else {
                 continue;
             };
+            if rule == Rule::Hybrid
+                && let Some(terms) = value.pointer("/1/allow")
+            {
+                allowed_terms =
+                    serde_json::from_value::<Vec<String>>(terms.clone()).map_err(invalid)?;
+                allowed_terms.retain(|word| !word.is_empty());
+            }
             Self::override_rule(&mut settings, rule, &code, &value)?;
         }
         if let Some(style) = &cfg.formatter {
@@ -234,6 +268,7 @@ impl Policy {
         Ok(Self {
             root: root.into(),
             configured: true,
+            allowed_terms,
             files: patterns(cfg.files)?,
             ignore: patterns(cfg.ignore)?,
             settings,
@@ -261,7 +296,7 @@ impl Policy {
         Ok(())
     }
 
-    pub(super) fn rule(&self, id: Rule) -> Option<&Setting> {
+    pub(crate) fn rule(&self, id: Rule) -> Option<&Setting> {
         self.settings.get(&id)
     }
     pub(crate) fn accepts(&self, path: &Path) -> bool {

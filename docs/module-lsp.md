@@ -18,6 +18,7 @@
 | [../crates/lsp/src/manager.rs](../crates/lsp/src/manager.rs) | `LspManager` 状态与 `OpenDoc` / `Sidecars` 定义，提供语言推断、打开文档快照、嵌入式 `arkts-lsp` 惰性启动（含 SDK/HMS 路径归一化与打开文档重放）及 `clangd` Sidecar 探测 |
 | [../crates/lsp/src/service.rs](../crates/lsp/src/service.rs) | `impl LspService for LspManager`，实现文档生命周期、格式化、诊断、补全、悬浮与跳转接口，并协调双层结果聚合 |
 | [../crates/lsp/src/oxc_engine/mod.rs](../crates/lsp/src/oxc_engine/mod.rs) | 第一层 Rust 原生引擎入口：声明各职责子模块并 `pub use` 重导出 `lint_arkts_or_ts` / `format_source_code` / `complete_arkts` / `hover_arkts` / `goto_definition_local` / `references_local` / `rename_local` / `code_actions_local` / `signature_help_local` / `inlay_hints_local` / `folding_ranges_arkts` / `workspace_symbols_local` / `byte_offset_to_line_col_1based` |
+| [i18n](../crates/lsp/src/i18n/) | 限定符资源检查、按资源键缓存、CLDR 复数类别、编辑器快速修复和批量编辑 |
 | [inspection.rs](../crates/lsp/src/inspection.rs) | 确定配置根目录、遍历工程、合并编辑器快照、校验修复结果 |
 | [oxc_engine/policy.rs](../crates/lsp/src/oxc_engine/policy.rs) | 解析与缓存配置，编译路径模式，注册规则及别名，生成格式化选项 |
 | [oxc_engine/lint.rs](../crates/lsp/src/oxc_engine/lint.rs) | 用 OXC 分析 ArkUI 结构、作用域、引用及注释，生成诊断和修复补丁 |
@@ -119,6 +120,39 @@
 | `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval` |
 
 工程扫描与编辑器快速修复共用分析结果的生成逻辑。批量修复会检查 `var` 声明所在作用域、重声明和声明前引用，并可处理未重新赋值的 `let`、`debugger` 和宽松相等运算。与 `null` 或 `undefined` 的宽松比较、`any` 类型替换以及移除 `@ts-ignore` 留给单项操作。存在语法错误时停用修复，批量修改后重新解析以校验语法。严格相等和块级声明可能改变运行时行为，保存前应检查改动。
+
+#### 国际化资源与 RTL 布局
+
+在 Problems 中运行工程检查，按 `@i18n/` 筛选，再点一条结果跳转到对应的 JSON、JSON5 或 ArkTS 源码。编辑器和工程检查共用 `code-linter.json5`。默认推荐规则包含下表中除混合语言外的七项，`i18n` 与 `plugin:@i18n/all` 可单独启用全部八项。`plugin:@i18n/recommended` 只启用七项推荐检查。
+
+| 规则（前缀 `@i18n/`） | 默认级别 | 检查内容 |
+| --- | --- | --- |
+| `translation-not-provided` | 警告 | 当前语言缺少 `base` 定义的条目 |
+| `redundant-translation` | 错误 | 当前语言定义的条目没有对应的 `base` 键 |
+| `inconsistent-formatting-arguments` | 警告 | 参数序号、类型与出现次数，允许 `%2$d %1$s` 调换 `%s %d` 的显示顺序 |
+| `quantity-translation` | 错误 | 目标语言 CLDR 基数复数类别是否齐全 |
+| `inconsistent-array-length` | 警告 | `strarray` 的元素个数 |
+| `hybrid-string` | 关闭 | 混用目标语言文字与其他文字，排除格式占位符和允许的词 |
+| `left-right-attribute` | 警告 | 使用物理方向的属性，建议改用 `start` 和 `end` |
+| `padding-margin-symmetry` | 警告 | 左右边距不对称 |
+
+可使用 `@i18n/*` 设置整组级别，再覆盖个别规则。以下配置额外检查混合语言，允许保留产品名。
+
+```json5
+{
+  ruleSet: ['recommended'],
+  rules: {
+    '@i18n/hybrid-string': ['warn', { allow: ['OpenHarmony'] }],
+    '@i18n/inconsistent-formatting-arguments': 'error'
+  }
+}
+```
+
+检查器在同一个 `resources` 目录中按资源种类和名称配对各语言 `element/*.json`、`element/*.json5` 文件。编辑器缓冲区优先于磁盘。更改值时只重新计算受影响的键，行列从当前文本重新定位。新增或移除文件、变更规则会重建对应索引。只有工程包含从右到左书写的语言目录时，才对 `.ets` 的 `margin`、`padding`、`align` 等调用检查方向。
+
+在诊断旁点灯泡可以复制 `base` 值、删除冗余条目或补全复数类别。同一组操作也可通过文件或工程批量修复执行。已有资源文件的单条修复与批量修复都只更新编辑缓冲，立即刷新工程报告，支持单步撤销。字符串的 `[TODO]` 标记保存在 `comment`，保留原值和已有说明。数组及复数占位项的标记保存在值开头，发布前应替换为实际译文。批量修复会删除冗余条目，请检查编辑结果并按需撤销。
+
+若目标语言缺少整个资源文件，问题定位到 `base` 中的名称。点灯泡选择目标语言可创建对应的 `string.json`、`strarray.json` 或 `plural.json`。该操作需要逐项选择，批量修复只编辑现有文件。遇到格式错误的来源数据时，会暂停相应范围的翻译检查，避免误删已有译文。
 
 ### 语言服务的注册、组合和替换
 
