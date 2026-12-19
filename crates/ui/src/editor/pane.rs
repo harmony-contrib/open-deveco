@@ -642,15 +642,19 @@ fn primary_editor_view() -> impl IntoElement {
                     }));
                     decorations.extend(store::git::decorations(false));
                     decorations.extend(hint_labels(false));
+                    decorations.extend(store::vision::decorations(false));
                     decorations
                 })
                 .blocks(|| {
                     let mut blocks = plugins::annotations::blocks();
+                    blocks.extend(store::vision::blocks(false));
                     blocks.extend(crate::panels::testing::lenses(false));
                     blocks
                 })
                 .render_block(|block| {
-                    if block.id.starts_with("hypium:") {
+                    if block.id.starts_with("vision:") {
+                        store::vision::render(false, block)
+                    } else if block.id.starts_with("hypium:") {
                         crate::panels::testing::render_lens(block)
                     } else {
                         plugins::annotations::render(block)
@@ -689,11 +693,12 @@ fn primary_editor_view() -> impl IntoElement {
                 })
                 .on_change(move |next: &SharedString| {
                     EditorTarget::Primary.changed(None);
-                    store::update_active_content(next.clone());
+                    store::update_active_content(store::vision::edit(false, next));
                 })
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
                     EditorTarget::Primary.changed(Some(selections));
                     if let Some(primary) = selections.last() {
+                        store::vision::moved(false, primary.head);
                         store::set_editor_cursor(primary.head.line, primary.head.column);
                         store::set_editor_cursor_pos(
                             primary.head.line.saturating_add(1),
@@ -904,11 +909,22 @@ fn split_editor_view() -> impl IntoElement {
                     decorations.extend(super::navigation::marks(true));
                     decorations.extend(store::git::decorations(true));
                     decorations.extend(hint_labels(true));
+                    decorations.extend(store::vision::decorations(true));
                     decorations.extend(syntax.get());
                     decorations
                 })
-                .blocks(|| crate::panels::testing::lenses(true))
-                .render_block(crate::panels::testing::render_lens)
+                .blocks(|| {
+                    let mut blocks = store::vision::blocks(true);
+                    blocks.extend(crate::panels::testing::lenses(true));
+                    blocks
+                })
+                .render_block(|block| {
+                    if block.id.starts_with("vision:") {
+                        store::vision::render(true, block)
+                    } else {
+                        crate::panels::testing::render_lens(block)
+                    }
+                })
                 .on_focus(move || {
                     focused.set(true);
                     EditorTarget::Split.focused()
@@ -919,6 +935,9 @@ fn split_editor_view() -> impl IntoElement {
                 })
                 .on_selection_change(|selections: &Vec<EditorSelection>| {
                     EditorTarget::Split.changed(Some(selections));
+                    if let Some(primary) = selections.last() {
+                        store::vision::moved(true, primary.head);
+                    }
                 })
                 .flex_1()
                 .w_full()
@@ -930,7 +949,7 @@ fn split_editor_view() -> impl IntoElement {
                 .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {
                     EditorTarget::Split.changed(None);
-                    store::update_split_content(next.clone());
+                    store::update_split_content(store::vision::edit(true, next));
                 }),
         )
 }

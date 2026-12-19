@@ -214,6 +214,10 @@ fn settings_window_content() -> impl IntoElement {
                                 || page(mcp::tools()),
                             ))
                             .child(when(
+                                || store::settings_page() == SettingsPage::ActionsOnSave,
+                                move || page(options::controls(SettingsPage::ActionsOnSave, query)),
+                            ))
+                            .child(when(
                                 || store::settings_page() == SettingsPage::Mcp,
                                 || page(mcp::settings()),
                             ))

@@ -5,7 +5,7 @@ mod changes;
 mod history;
 mod merge;
 mod remote;
-pub(crate) use changes::{editor_info, lint_changes};
+pub(crate) use changes::{editor_info, format_changes, lint_changes};
 mod review;
 mod workflows;
 pub use workflows::edit_rebase_sequence;

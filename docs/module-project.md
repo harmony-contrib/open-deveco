@@ -143,6 +143,10 @@
 
 `settings` 表中的 `workbench.keymap` 保存全局键位预设和各预设下的自定义绑定，切换工程时沿用当前预设。加载和保存都经过 [ProjectService](../crates/core/src/services.rs)，读写或反序列化失败时向调用方返回错误。
 
+## 仅格式化 Git 变更行
+
+编辑器使用文件所属的仓库，将未保存的缓冲区与 HEAD 对比，再从格式化结果中选择完全处于变更范围内的差异块。跨边界的纯空白修改可按行拆分，跨越未改行的结构性重写则整块保留原文。
+
 ## 调试监视表达式
 
 `ProjectService::load_watches` 和 `save_watches` 按工程根路径在本地 SQLite 设置表中读写有序表达式列表，键为 `debug.watches.<工程根路径>`。清空列表会删除该键。变量值和调试会话引用只在内存中保留。

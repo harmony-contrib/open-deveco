@@ -1132,16 +1132,7 @@ pub fn save_active_file() {
     if !crate::editor::manifest::apply_if_open() {
         return;
     }
-    if state().with_untracked(|s| {
-        s.preferences.format_on_save
-            && s.active_file_index
-                .and_then(|i| s.files.get(i))
-                .is_some_and(|f| f.dirty)
-    }) {
-        super::lsp::format_and_save();
-    } else {
-        write_active_file();
-    }
+    super::lsp::save::save();
 }
 
 pub(super) fn write_active_file() {

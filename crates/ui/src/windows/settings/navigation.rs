@@ -7,9 +7,25 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 17] = [
-    Appearance, Network, Logging, Sdk, Keymap, Editor, Font, Plugins, Assistant, Git, Build,
-    Toolchains, Languages, Terminal, Tools, Mcp, Exposed,
+const PAGES: [SettingsPage; 18] = [
+    Appearance,
+    Network,
+    Logging,
+    Sdk,
+    Keymap,
+    Editor,
+    Font,
+    Plugins,
+    Assistant,
+    Git,
+    Build,
+    Toolchains,
+    Languages,
+    Terminal,
+    Tools,
+    ActionsOnSave,
+    Mcp,
+    Exposed,
 ];
 
 fn label(page: SettingsPage) -> &'static str {
@@ -30,6 +46,7 @@ fn label(page: SettingsPage) -> &'static str {
         Build => "prefs.build",
         Toolchains => "welcome.toolchain_title",
         Languages => "prefs.languages",
+        ActionsOnSave => "vision.save",
         Terminal => "prefs.terminal",
     }
 }
@@ -41,6 +58,7 @@ fn parent(page: SettingsPage) -> Option<SettingsPage> {
         Toolchains => Some(Build),
         Exposed => Some(Mcp),
         Mcp => Some(Tools),
+        ActionsOnSave => Some(Tools),
         _ => None,
     }
 }
@@ -53,7 +71,6 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         return true;
     }
     let tags = match page {
-        Tools => "tools",
         Mcp => "mcp server clients approval audit",
         Exposed => "mcp server exposed tools filter",
         Appearance => "appearance theme language color",
@@ -69,6 +86,8 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Build => "build execution deployment jobs cache",
         Toolchains => "sdk node.js arkdown java_home hdc toolchain hvigorw stage previewbuild",
         Languages => "cangjie_home cjc cjpm cargo_home rust ohpm-rs clangd cmake ndk c++",
+        Tools => "tools",
+        ActionsOnSave => "actions on save reformat changed lines optimize imports cleanup linter",
         Terminal => "terminal shell environment variables",
     };
     tags.contains(q)

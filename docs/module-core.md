@@ -45,6 +45,10 @@
 - `fn import_sarif(&self, root: &Path, text: &str) -> CoreResult<Vec<Diagnostic>>` 将报告中的本地位置映射到工程文件。
 - `fn fix_document(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>>` 针对传入文本返回按位置排序、互不重叠的编辑。`TextRange` 行列从 0 开始，列按 UTF-16 计数。调用方通过 `TextEdit::apply_all` 应用到同一快照并管理撤销与保存。
 
+## 编辑器查询与保存动作
+
+`LspService` 通过 `DocumentHighlight`、`LinkedEditingRanges` 和 `CodeLens` 返回当前文档的范围和提示。光标查询接收取消标记。`CodeLens::targets` 可携带本地目标范围，未提供时按提示类型调用 `references` 或 `implementations`。`IdePreferences::save_actions` 按工程根目录记录 `SaveActions`，没有覆盖配置时沿用全局 `format_on_save`。`ProjectService::git_format_changes` 负责选取 Git 变更范围内的格式化结果。
+
 ## 工作台设置和会话
 
 [工作台模型](../crates/core/src/workbench.rs) 与 `ProjectService` 一起从 `open_deveco_core` 导出。

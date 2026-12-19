@@ -56,6 +56,7 @@ pub(crate) mod terminal;
 pub(crate) mod testing;
 mod tools;
 pub(crate) mod transfer;
+pub(crate) mod vision;
 
 pub use build::*;
 pub use debug::*;
@@ -63,6 +64,7 @@ pub use device::*;
 pub use editor::*;
 pub use execution::*;
 pub(crate) use lsp::refactor;
+pub(crate) use lsp::save::optimize_imports;
 pub use lsp::*;
 pub use ohpm::*;
 pub(crate) use plugin::{plugin_file, split_file_index};

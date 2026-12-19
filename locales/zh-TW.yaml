@@ -2237,6 +2237,27 @@ ai:
   call: "執行所選工具"
   attach: "將結果附加至對話"
 
+vision:
+  save: "儲存時動作"
+  reformat: "重新格式化程式碼"
+  changed: "僅變更行"
+  whole: "整個檔案"
+  optimize: "最佳化匯入"
+  optimize_save: "最佳化匯入"
+  cleanup: "執行程式碼清理"
+  types: "所有檔案類型"
+  any: "每次儲存"
+  profile: "專案設定"
+  project: "目前專案"
+  optimized: "已最佳化匯入"
+  unchanged: "未發現未使用的匯入"
+  failed: "編輯器操作失敗"
+  skipped: "檔案已儲存，未套用儲存時動作"
+  usages: "處引用"
+  implementations: "個實作"
+  usage: "處引用"
+  implementation: "個實作"
+
 prefs:
   preview: "輸入任意文字預覽"
   ok: "確定"

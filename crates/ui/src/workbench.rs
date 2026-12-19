@@ -115,6 +115,7 @@ actions! {
         "cpp.setter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Setter);
         "cpp.both", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::GetterSetter);
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
+        "vision.optimize", "ctrl+alt+o", "shift+alt+o", document, store::optimize_imports;
         "menu.code_lint", "", "", document, store::trigger_lint;
         "inspection.full", "", "", always, store::inspection::linter::full;
         "inspection.incremental", "", "", store::inspection::linter::git_available, store::inspection::linter::incremental;

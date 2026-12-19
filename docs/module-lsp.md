@@ -192,8 +192,15 @@ providers = ["completion", "hover"]
 
 - `targets` 可以指向语言族 `arkts`、`typescript`、`cpp`、`json5`、`rust`、`cangjie`、`plaintext`，或更具体的 `ets`、`javascript`、`javascriptreact`、`typescriptreact`、`c`、`json`，也可以指向第三方语言 ID。一个文件同时匹配多个目标时只调用一次。Wasm 的 `Request.language` 为注册 ID，`Request.data.languageId` 为匹配的目标。外部服务器收到的 `didOpen.languageId` 保留文件实际语言，例如 `ets`。
 - [分派器](../crates/lsp/src/dispatch.rs) 按 `priority` 降序选择，默认值为 0。同优先级的扩展先于内置服务，扩展之间按 ID 排序。悬浮、定义、重命名、签名和格式化采用首个有效响应。补全、诊断、引用、代码动作、内联提示、折叠及大纲合并各方结果并保留高优先级的重复项。设置 `exclusive = true` 的提供方返回非空结果时跳过后续提供方和本地回退，返回空列表或 `null` 时继续。每次文档请求最多访问 32 个扩展并合并 8,192 个条目。插件版本发生变化时丢弃旧响应。插件编辑校验失败会终止请求。
-- `providers` 声明 Wasm 回调。外部进程使用 `server = true`、`process.language-server` 授权和宿主单独指定的插件 ID、提供方 ID、绝对路径及参数。可通过 `methods` 限制服务器提供的能力，包括 `completion`、`diagnostics`、`format`、`hover`、`signatureHelp`、`definition`、`references`、`rename`、`codeAction`、`inlayHint`、`foldingRange`、`documentSymbol` 和 `workspaceSymbol`。同条目同时声明两种方式时，已声明的 Wasm 方法优先。外部服务器的工作区符号限定在匹配的打开文档或授权的工程清单内。显式声明 `workspaceSymbol` 可在首次搜索时启动服务器，省略 `methods` 时仅查询已连接且声明支持的服务器。
+- `providers` 声明 Wasm 回调。外部进程使用 `server = true`、`process.language-server` 授权和宿主单独指定的插件 ID、提供方 ID、绝对路径及参数。可通过 `methods` 限制服务器提供的能力，包括 `completion`、`diagnostics`、`format`、`hover`、`signatureHelp`、`definition`、`references`、`rename`、`codeAction`、`inlayHint`、`documentHighlight`、`codeLens`、`implementation`、`linkedEditingRange`、`foldingRange`、`documentSymbol` 和 `workspaceSymbol`。同条目同时声明两种方式时，已声明的 Wasm 方法优先。外部服务器的工作区符号限定在匹配的打开文档或授权的工程清单内。显式声明 `workspaceSymbol` 可在首次搜索时启动服务器，省略 `methods` 时仅查询已连接且声明支持的服务器。
 - [注册表单测](../crates/lsp/src/registry/tests.rs) 覆盖附加提供方的优先级、去重、空值、重新加载与授权范围。[内置服务](../crates/lsp/tests/builtin_sidecar.rs) 和 [外部服务](../crates/lsp/tests/plugin_sidecar.rs) 集成测试使用本地测试程序模拟真实的 Stdio JSON-RPC 会话。详见[插件宿主](module-plugin.md)。
+
+### 光标高亮、引用计数与导入整理
+
+- `documentHighlight` 返回文本、读和写三类范围。`linkedEditingRange` 仅在语言服务声明支持时启用，范围采用 UTF-16，修改前校验各段内容、边界和服务端提供的单词模式。移动光标会取消失效的请求。
+- `codeLens` 和 `codeLens/resolve` 提供声明上方的提示。宿主识别引用和实现计数，其他提示只显示文本，不运行服务端指定的命令。没有对应服务时，脚本使用 OXC 的作用域和语义绑定计算文件内引用，区分词法遮蔽和不同组件的同名成员。点击本地计数会列出产生对应计数的实际位置。外部服务的引用计数请求排除声明，实现计数通过 `textDocument/implementation` 定位。
+- 优化导入只请求 `source.organizeImports`。客户端校验当前文档的 URI、可选版本号和编辑范围，拒绝跨文件操作。ArkTS、TypeScript、JavaScript 的本地实现保留副作用导入和注释边界，整理兼容的相邻声明。C/C++ 依赖 clangd 提供相应的代码操作。
+- 保存时先对原始文档整理导入，再应用允许自动执行的脚本检查修复。中间文本使用快照格式化，避免把针对旧内容的语言服务器编辑套在新内容上。
 
 ### 独立语法文件和代码片段
 

@@ -19,6 +19,7 @@ mod resources;
 mod snippets;
 mod symbols;
 mod text;
+pub(crate) mod vision;
 
 pub use actions::{code_actions_local, inlay_hints_local, signature_help_local};
 pub use complete::{complete_arkts, refine_import_completions};

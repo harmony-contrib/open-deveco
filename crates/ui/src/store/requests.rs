@@ -18,6 +18,10 @@ pub(super) enum Query {
     Annotations,
     GitRoots,
     GitStatus,
+    VisionPrimary,
+    VisionSplit,
+    LensesPrimary,
+    LensesSplit,
     InlayPrimary,
     InlaySplit,
     GitPrimary,
@@ -50,6 +54,8 @@ pub(super) enum Query {
 impl Query {
     fn debounce(self) -> Option<Duration> {
         let ms = match self {
+            Self::VisionPrimary | Self::VisionSplit => 120,
+            Self::LensesPrimary | Self::LensesSplit => 250,
             Self::Analysis | Self::Annotations => 90,
             Self::Workspace | Self::Api => 70,
             Self::Inspection | Self::SearchText => 150,

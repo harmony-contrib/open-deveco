@@ -923,6 +923,17 @@ impl ProjectService for ProjectManager {
         self.with_git(|| git::vcs::lint_changes(root))
     }
 
+    fn git_format_changes(
+        &self,
+        root: &Path,
+        path: &str,
+        buffer: &str,
+        formatted: &str,
+    ) -> CoreResult<String> {
+        let info = self.git_line_changes(root, path, buffer, false)?;
+        Ok(git::vcs::format_changes(buffer, formatted, &info.changes))
+    }
+
     fn git_line_changes(
         &self,
         workspace_root: &Path,
