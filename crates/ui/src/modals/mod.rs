@@ -31,6 +31,7 @@ pub(crate) fn dismiss_on_escape(close: fn()) {
     );
 }
 
+pub(crate) mod cpp;
 pub mod dialogs;
 pub mod entry;
 pub(crate) mod folders;

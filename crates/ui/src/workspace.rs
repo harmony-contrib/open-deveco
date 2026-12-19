@@ -72,6 +72,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(status_bar())
         .child(when(store::editing_symbol, symbol_field))
         .child(when(store::showing_actions, actions_popup))
+        .child(when(store::cpp::visible, crate::modals::cpp::dialog))
         .child(when(
             store::show_workspace_symbol_modal,
             workspace_symbol_modal,
@@ -225,6 +226,12 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                     .disabled(|| !store::navigation::can_forward())
                     .into_element(),
                 menu_action(tr("navigation.goto"), crate::editor::navigation::open).into_element(),
+                menu_action(tr("cpp.switch"), store::cpp::switch)
+                    .disabled(|| !store::cpp::is_cpp())
+                    .into_element(),
+                menu_action(tr("cpp.import"), store::cpp::hierarchy)
+                    .disabled(|| !store::cpp::is_cpp())
+                    .into_element(),
                 menu_action(tr("navigation.mark"), store::navigation::toggle_bookmark)
                     .into_element(),
                 menu_action(tr("navigation.next"), store::navigation::next_bookmark)
@@ -257,6 +264,23 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                             .into_element(),
                     ],
                 )
+                .into_element(),
+                when(store::cpp::is_cpp, || {
+                    context_submenu(
+                        Some(Lucide::FileCode),
+                        tr("cpp.generate"),
+                        store::cpp::ACTIONS.map(|kind| {
+                            menu_action(tr(store::cpp::generate_key(kind)), move || {
+                                store::cpp::generate(kind)
+                            })
+                            .into_element()
+                        }),
+                    )
+                })
+                .into_element(),
+                when(store::cpp::cmake, || {
+                    menu_action(tr("cpp.insert"), store::cpp::insert)
+                })
                 .into_element(),
                 menu_action(tr("menu.code_lint"), store::trigger_lint).into_element(),
                 menu_action(tr("inspection.inspect"), store::inspection::start).into_element(),
@@ -1206,12 +1230,24 @@ fn native_actions() -> AnyElement {
             items.push(menu_divider().into_element());
         }
         for project in projects {
-            let entries = project.actions().map(|(action, key)| {
+            let mut entries: Vec<_> = project
+                .actions()
+                .map(|(action, key)| {
+                    let target = project.clone();
+                    menu_action(tr(key), move || store::native::start(&target, action))
+                        .disabled(store::build_busy)
+                        .into_element()
+                })
+                .collect();
+            if project.language == open_deveco_core::LanguageId::Cpp {
                 let target = project.clone();
-                menu_action(tr(key), move || store::native::start(&target, action))
-                    .disabled(store::build_busy)
-                    .into_element()
-            });
+                entries.insert(
+                    0,
+                    menu_action(tr("cpp.refresh"), move || store::native::refresh(&target))
+                        .disabled(store::build_busy)
+                        .into_element(),
+                );
+            }
             items.push(
                 context_submenu(Some(Lucide::Hammer), project.label.clone(), entries)
                     .into_element(),
@@ -1713,20 +1749,29 @@ fn right_auxiliary_panel() -> View {
                     )
                     .otherwise(|| {
                         when(
-                            || store::active_right_tab() == RightPanelTab::Notifications,
-                            crate::notices::timeline,
+                            || {
+                                store::active_right_tab() == RightPanelTab::Hierarchy
+                                    && store::cpp::read(|s| s.graph.is_some())
+                            },
+                            crate::panels::cpp::panel,
                         )
                         .otherwise(|| {
                             when(
-                                || store::active_right_tab() == RightPanelTab::Hvigor,
-                                crate::panels::hvigor::panel,
+                                || store::active_right_tab() == RightPanelTab::Notifications,
+                                crate::notices::timeline,
                             )
                             .otherwise(|| {
                                 when(
-                                    || store::active_right_tab() == RightPanelTab::Kits,
-                                    crate::panels::kit::panel,
+                                    || store::active_right_tab() == RightPanelTab::Hvigor,
+                                    crate::panels::hvigor::panel,
                                 )
-                                .otherwise(auxiliary_tools)
+                                .otherwise(|| {
+                                    when(
+                                        || store::active_right_tab() == RightPanelTab::Kits,
+                                        crate::panels::kit::panel,
+                                    )
+                                    .otherwise(auxiliary_tools)
+                                })
                             })
                         })
                     })

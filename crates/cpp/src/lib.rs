@@ -7,6 +7,8 @@ mod bindings;
 mod cmake;
 #[cfg(test)]
 use cmake::OUT;
+mod assistant;
+mod source_lists;
 use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
 use open_deveco_toolchain as tools;
 use std::env;
@@ -69,6 +71,9 @@ impl CppNdkManager {
 }
 
 impl LanguageToolchainService for CppNdkManager {
+    fn cpp_assistant(&self) -> Option<&dyn open_deveco_core::cpp::CppAssistant> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "cpp-manager(cmake+clangd+lldb)"
     }

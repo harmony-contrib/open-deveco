@@ -56,6 +56,8 @@ actions! {
     "menu.navigate" {
         "interaction.recent_tab", "ctrl+tab", "ctrl+tab", document, || store::navigation::cycle_tabs(false);
         "interaction.previous_tab", "ctrl+shift+tab", "ctrl+shift+tab", document, || store::navigation::cycle_tabs(true);
+        "cpp.switch", "alt+o", "alt+o", store::cpp::is_cpp, store::cpp::switch;
+        "cpp.import", "", "", store::cpp::is_cpp, store::cpp::hierarchy;
         "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
         "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
         "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
@@ -107,6 +109,11 @@ actions! {
         "source.api", "", "", always, source::reference::open;
     }
     "menu.code" {
+        "cpp.insert", "", "", store::cpp::cmake, store::cpp::insert;
+        "cpp.constructor", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Constructor);
+        "cpp.getter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Getter);
+        "cpp.setter", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::Setter);
+        "cpp.both", "", "", store::cpp::is_cpp, || store::cpp::generate(open_deveco_core::cpp::Generate::GetterSetter);
         "menu.code_format", "ctrl+alt+l", "shift+alt+f", document, store::format_active_file;
         "menu.code_lint", "", "", document, store::trigger_lint;
         "inspection.full", "", "", always, store::inspection::linter::full;
@@ -217,6 +224,14 @@ actions! {
 
 impl Action {
     fn default_key(&self, preset: KeymapPreset, apple: bool) -> &'static str {
+        // DevEco uses F10 on macOS. The VS Code preset reserves F10 for
+        // Step Over, and Option+O produces a printable character.
+        if apple && self.id == "cpp.switch" {
+            return match preset {
+                KeymapPreset::DevEco => "f10",
+                KeymapPreset::VsCode => "ctrl+alt+shift+o",
+            };
+        }
         if preset == KeymapPreset::VsCode {
             // F11 belongs to fullscreen on desktop hosts outside macOS.
             if !apple && self.id == "panels.debug_step_into" {
@@ -430,6 +445,28 @@ pub(crate) fn modifiers(state: Signal<DoubleShift>, m: Modifiers, chord: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_source_preserves_debug_shortcuts_on_macos() {
+        let switch = ACTIONS.iter().find(|a| a.id == "cpp.switch").unwrap();
+        for (preset, shortcut) in [
+            (KeymapPreset::DevEco, "f10"),
+            (KeymapPreset::VsCode, "ctrl+alt+shift+o"),
+        ] {
+            let mut prefs = KeymapSettings {
+                preset,
+                ..Default::default()
+            };
+            assert_eq!(switch.keys(&prefs, false), ["alt+o"]);
+            assert_eq!(switch.keys(&prefs, true), [shortcut]);
+            prefs
+                .overrides
+                .entry(preset)
+                .or_default()
+                .insert(switch.id.into(), "ctrl+f8".into());
+            assert_eq!(switch.keys(&prefs, true), ["ctrl+f8"]);
+        }
+    }
+
     #[test]
     fn presets_have_no_duplicate_or_invalid_shortcuts() {
         for preset in [KeymapPreset::DevEco, KeymapPreset::VsCode] {

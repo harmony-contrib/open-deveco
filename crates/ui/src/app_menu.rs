@@ -76,6 +76,12 @@ fn file(workspace: bool, document: bool) -> Item {
                 .into_iter()
                 .map(|kind| action(kind.key(), move || kind.open(None))),
         );
+        if store::cpp::available() {
+            new.extend(
+                store::cpp::CREATE
+                    .map(|(key, kind)| action(key, move || store::cpp::new_file(kind, None))),
+            );
+        }
         new.push(menu(
             "transfer.import",
             store::transfer::Mode::IMPORTS
@@ -208,6 +214,7 @@ fn view_menu() -> Item {
         RightPanelTab::Previewer,
         RightPanelTab::AppAnalyzer,
         RightPanelTab::Obfuscation,
+        RightPanelTab::Hierarchy,
     ] {
         items.push(action(tab.i18n_key(), move || {
             store::select_right_stripe_tab(tab)
@@ -283,10 +290,22 @@ fn build_menu(busy: bool) -> Item {
         items.push(Item::separator());
     }
     for project in projects {
-        let entries = project.actions().map(|(action, key)| {
+        let mut entries: Vec<_> = project
+            .actions()
+            .map(|(action, key)| {
+                let target = project.clone();
+                action_if(!busy, key, move || store::native::start(&target, action))
+            })
+            .collect();
+        if project.language == open_deveco_core::LanguageId::Cpp {
             let target = project.clone();
-            action_if(!busy, key, move || store::native::start(&target, action))
-        });
+            entries.insert(
+                0,
+                action_if(!busy, "cpp.refresh", move || {
+                    store::native::refresh(&target)
+                }),
+            );
+        }
         items.push(Item::submenu(project.label.to_string(), entries));
     }
     menu("menu.build", items)
@@ -361,6 +380,8 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     store::navigation::forward,
                 ),
                 action_if(document, "navigation.goto", crate::editor::navigation::open),
+                action_if(store::cpp::is_cpp(), "cpp.switch", store::cpp::switch),
+                action_if(store::cpp::is_cpp(), "cpp.import", store::cpp::hierarchy),
                 action_if(
                     document,
                     "navigation.mark",
@@ -413,10 +434,22 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                         action("inspection.import", store::inspection::linter::import),
                     ],
                 ),
-                menu(
-                    "source.generate",
-                    source_actions(true, document && store::source::available()),
-                ),
+                if store::cpp::is_cpp() {
+                    menu(
+                        "cpp.generate",
+                        store::cpp::ACTIONS.map(|kind| {
+                            action(store::cpp::generate_key(kind), move || {
+                                store::cpp::generate(kind)
+                            })
+                        }),
+                    )
+                } else {
+                    menu(
+                        "source.generate",
+                        source_actions(true, document && store::source::available()),
+                    )
+                },
+                action_if(store::cpp::cmake(), "cpp.insert", store::cpp::insert),
                 action_if(document, "menu.code_format", store::format_active_file),
                 action_if(document, "menu.code_lint", store::trigger_lint),
                 action("inspection.inspect", store::inspection::start),
@@ -593,6 +626,9 @@ pub(crate) fn install() {
                 store::navigation::can_back(),
                 store::navigation::can_forward(),
                 store::navigation::has_marks(),
+                store::cpp::is_cpp(),
+                store::cpp::cmake(),
+                store::cpp::available(),
             ),
             workspace,
             workspace && store::active_file_index().is_some(),

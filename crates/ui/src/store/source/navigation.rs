@@ -46,6 +46,9 @@ pub(super) fn reset() {
 }
 pub(super) fn show(tab: RightPanelTab) {
     state().update(|s| {
+        if tab == RightPanelTab::Hierarchy {
+            s.cpp.graph = None;
+        }
         s.open_right();
         s.active_right_tab = tab;
     });

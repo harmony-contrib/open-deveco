@@ -315,6 +315,37 @@ pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) 
             crate::app_menu::navigation_actions(true),
         ));
     }
+    if editor == EditorTarget::Primary && source_open() {
+        let at = open_deveco_core::TextPosition {
+            line: event.position.line,
+            column: event.position.column,
+        };
+        if store::cpp::is_cpp() {
+            items.push(MenuItem::new(nsh_core::t!("cpp.switch")).on_select(store::cpp::switch));
+            items.push(MenuItem::new(nsh_core::t!("cpp.import")).on_select(store::cpp::hierarchy));
+            items.push(MenuItem::submenu(
+                nsh_core::t!("cpp.generate"),
+                store::cpp::ACTIONS.map(|kind| {
+                    MenuItem::new(nsh_core::t!(store::cpp::generate_key(kind)))
+                        .on_select(move || store::cpp::generate_at(kind, at))
+                }),
+            ));
+            items.push(MenuItem::submenu(
+                nsh_core::t!("menu.refactor"),
+                [
+                    MenuItem::new(nsh_core::t!("modals.rename_symbol_title"))
+                        .on_select(store::begin_rename_symbol_at_cursor),
+                    MenuItem::new(nsh_core::t!("modals.code_actions_title"))
+                        .on_select(store::request_code_actions_at_cursor),
+                ],
+            ));
+        } else if store::cpp::cmake() {
+            items.push(
+                MenuItem::new(nsh_core::t!("cpp.insert"))
+                    .on_select(move || store::cpp::insert_at(at)),
+            );
+        }
+    }
     if editor == EditorTarget::Primary && store::refactor::available() {
         items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
     }

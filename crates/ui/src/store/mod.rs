@@ -23,6 +23,7 @@ pub(crate) mod analysis;
 mod build;
 pub(crate) mod cloud;
 pub(crate) mod configurations;
+pub(crate) mod cpp;
 pub(crate) mod kit;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
@@ -390,6 +391,7 @@ pub(super) struct IdeState {
     analysis: analysis::History,
     output_logs: Vec<SharedString>,
     native_projects: Vec<native::NativeProject>,
+    cpp: cpp::Session,
     native_job: Option<native::Job>,
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
@@ -694,6 +696,7 @@ impl Default for IdeState {
             analysis: Default::default(),
             output_logs,
             native_projects: Vec::new(),
+            cpp: Default::default(),
             native_job: None,
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
@@ -786,6 +789,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.show_new_project_modal
             || s.show_clone_repo_modal
             || s.creating_entry
+            || s.cpp.dialog.is_some()
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()
             || s.editing_symbol

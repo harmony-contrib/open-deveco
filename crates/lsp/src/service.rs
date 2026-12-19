@@ -108,6 +108,9 @@ impl LspService for LspManager {
         crate::source::export(req, job)
     }
 
+    fn cpp_language(&self) -> Option<&dyn open_deveco_core::cpp::CppLanguage> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "lsp-manager(oxc+json5+sidecar)"
     }

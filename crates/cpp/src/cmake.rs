@@ -213,6 +213,18 @@ pub(super) fn run(
     action: LanguageBuildAction,
     job: &mut LanguageBuildRequest<'_>,
 ) -> CoreResult<LanguageBuildReport> {
+    execute(action, job, false)
+}
+
+pub(super) fn refresh(job: &mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> {
+    execute(LanguageBuildAction::Build, job, true)
+}
+
+fn execute(
+    action: LanguageBuildAction,
+    job: &mut LanguageBuildRequest<'_>,
+    configure_only: bool,
+) -> CoreResult<LanguageBuildReport> {
     let mut report = LanguageBuildReport::default();
     let host = action == LanguageBuildAction::Test;
     let root = job.root;
@@ -227,6 +239,12 @@ pub(super) fn run(
                 return Ok(report);
             }
         } else if !dir.join("CMakeCache.txt").is_file() {
+            continue;
+        }
+        if configure_only {
+            report.artifacts.extend(tools::discover(&dir, true, |name| {
+                name == "compile_commands.json"
+            }));
             continue;
         }
         let mut build = Command::new(configure.get_program());
