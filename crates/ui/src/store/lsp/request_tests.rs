@@ -328,3 +328,40 @@ fn binding_edits_reject_stale_snapshots_and_preserve_history() -> Result<(), Str
     ui.press("Apply binding")?;
     ui.wait_for("Binding verified")
 }
+
+#[component]
+fn BindingPopupScreen() -> impl IntoElement {
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    let file = state().with_untracked(|s| s.files[1].full_path.clone());
+    super::publish_actions(
+        vec![open_deveco_core::CodeAction {
+            title: "Other fix".into(),
+            kind: Some("quickfix.other".into()),
+            edit: None,
+            is_preferred: true,
+        }],
+        Some(open_deveco_core::BindingEdit {
+            file,
+            before: "abc".into(),
+            after: "Generated binding".into(),
+            cursor: Default::default(),
+        }),
+        Vec::new(),
+        true,
+    );
+    view()
+        .child(text(crate::store::active_content))
+        .child(when(super::showing_actions, crate::modals::actions_popup))
+}
+
+#[test]
+fn return_applies_the_binding_before_other_preferred_quick_fixes() -> Result<(), String> {
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        BindingPopupScreen,
+    >()))
+    .expect("binding popup");
+    ui.wait_for("Other fix")?;
+    ui.press_key("enter")?;
+    ui.wait_for("Generated binding")
+}

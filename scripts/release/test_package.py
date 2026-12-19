@@ -85,6 +85,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest(self.root)
 
+    def test_pr_excludes_only_intel_mac_packages(self):
+        for target, extensions in FORMATS.items():
+            if target != "macos-x86_64":
+                for extension in extensions:
+                    (self.root / artifact(target, extension)).write_bytes(b"sample")
+        manifest(self.root, pull_request=True)
+        self.assertEqual(len((self.root / "SHA256SUMS.txt").read_text().splitlines()), 7)
+        with self.assertRaises(ValueError):
+            manifest(self.root)
+        (self.root / artifact("macos-arm64", "dmg")).unlink()
+        with self.assertRaises(ValueError):
+            manifest(self.root, pull_request=True)
+
     def test_reject_non_version_tags(self):
         for tag in ("v1.0.0/invalid", "v1.2", "v1.0.0;exit", "v1.0.0\n"):
             with patch.dict(os.environ, RELEASE_TAG=tag), self.assertRaises(ValueError):

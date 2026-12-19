@@ -3,11 +3,14 @@
 mod changes;
 mod detect;
 pub(crate) mod files;
+pub(crate) mod obfuscation;
 mod outline;
 pub(crate) mod resource_edit;
 mod resources;
 pub(crate) mod search;
+pub(crate) mod structure;
 mod templates;
+pub(crate) mod unused;
 
 use std::fs;
 use std::path::Path;
@@ -25,7 +28,9 @@ pub use outline::extract_outline;
 pub use resources::{index_resources, resolve_resource};
 
 pub use templates::create_project;
-pub(crate) use templates::native_sources;
+pub(crate) use templates::{
+    api as parse_sdk_api, native_sources, validate as validate_project, with_entry,
+};
 
 fn parse_json5<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;

@@ -64,7 +64,7 @@ open-deveco/
 4. **可插拔与演进模块规范**：
    - 对 [DEPENDENCIES.md](./DEPENDENCIES.md) 中标注为占位或持续演进的能力（如 `preview` 像素帧流、`profiler` 内存/Trace、HarmonyOS NEXT 闭源 SDK 适配、AGC 云签名、QEMU 模拟器等），必须在对应独立 Crate 或 `core` Trait 中保持清晰接口边界，不得将临时硬编码逻辑散落到其他模块中。
 5. **独立测试与可验证性**：
-   - 每个功能 crate 必须能够独立编译与执行单元测试（`cargo test -p <crate-name> -j 1`），不依赖 GUI 窗口环境即可验证业务逻辑（`lsp`、`project`、`build`、`test`、`device`、`dap`、`preview`、`profiler` 等均需保持无头可测）。
+   - 每个功能 crate 必须能够独立编译与执行单元测试（`cargo test -p <crate-name>`），不依赖 GUI 窗口环境即可验证业务逻辑（`lsp`、`project`、`build`、`test`、`device`、`dap`、`preview`、`profiler` 等均需保持无头可测）。
 
 ---
 
@@ -82,7 +82,7 @@ open-deveco/
   - 单次本地验证的环境、机器路径、操作记录、日志、通过数量、耗时、结果和未覆盖项。
   - 仅供某次 PR 评审使用的截图、录屏、前后对比、说明草稿、检查清单和报告。
 - **PR 材料存放在仓库外的临时目录**。验证结果和评审说明写入 PR 正文，图片和录屏通过 GitHub 附件提供。无法上传时在 PR 中说明缺口，禁止通过提交文件来获取链接。
-- **构建与测试并发限制**：在本地执行 `cargo build`、`cargo check`、`cargo test`、`cargo clippy` 等命令时，默认附加 `-j 1` 以避免并发编译导致内存溢出；磁盘空间紧张时推荐搭配 `CARGO_PROFILE_DEV_DEBUG=0`。
+- **编译并发**由 Cargo 根据可用资源决定，尊重用户的 Cargo 配置。磁盘空间紧张时可设置 `CARGO_PROFILE_DEV_DEBUG=0`。
 
 ---
 
@@ -94,26 +94,26 @@ open-deveco/
 
 ```bash
 # 全工作区编译检查（含测试目标）
-cargo check --workspace --tests -j 1
+cargo check --workspace --tests
 
 # 全工作区单元测试（含 NSH 无头 UI 测试，串行执行避免单机资源争抢）
-cargo test --workspace -j 1 -- --test-threads=1
+cargo test --workspace -- --test-threads=1
 
 # 与 CI 一致的格式和静态检查
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # 桌面宿主构建与无头服务装配自检
-cargo build -p open-deveco-desktop -j 1 && ./target/debug/open-deveco --headless
+cargo build -p open-deveco-desktop && ./target/debug/open-deveco --headless
 ```
 
 - **纯文档修改**（`README.md`、`AGENTS.md`、`CONTRIBUTING.md`、`PLAN.md`、`DEPENDENCIES.md`、`docs/` 等）：重点核查相对链接有效性、命令与符号名拼写准确性以及文档与现状一致性，无需为纯文档修改全量重编无关代码。
-- **涉及 `crates/ui` 或桌面宿主交互变更**：除运行 `cargo test -p open-deveco-ui -j 1 -- --test-threads=1` 无头组件测试外，还应在实际桌面端验证渲染与键鼠/焦点交互，并在 PR 中附带截图（无头通过不代表真实窗口渲染无误）。
-- **单模块改动**：可先运行 `cargo test -p <crate-name> -j 1` 快速回归，最终提交 PR 前须保证受影响工作区测试与 `--headless` 自检通过。
+- **涉及 `crates/ui` 或桌面宿主交互变更**：除运行 `cargo test -p open-deveco-ui -- --test-threads=1` 无头组件测试外，还应在实际桌面端验证渲染与键鼠/焦点交互，并在 PR 中附带截图（无头通过不代表真实窗口渲染无误）。
+- **单模块改动**：可先运行 `cargo test -p <crate-name>` 快速回归，最终提交 PR 前须保证受影响工作区测试与 `--headless` 自检通过。
 
 ### 4.2 并行 Agent / Subagent 执行约束
 
-- **禁止 Subagent 并发执行重型构建与测试**：Subagent / 协作 Worker **不要**执行 `cargo build`、`cargo test`、`cargo clippy` 或全工作区检查（多进程并发会迅速耗尽内存并触发磁盘争用）；仅在必要时执行单 crate 的 `cargo check -p <crate-name> -j 1` 确认编译通过。
+- **禁止 Subagent 并发执行重型构建与测试**：Subagent / 协作 Worker **不要**执行 `cargo build`、`cargo test`、`cargo clippy` 或全工作区检查（多进程并发会迅速耗尽内存并触发磁盘争用）；仅在必要时执行单 crate 的 `cargo check -p <crate-name>` 确认编译通过。
 - 由主控会话（或单一协调流程）在集成完毕后按顺序逐个运行全量 `cargo check`、`cargo test` 与 `--headless` 自检。
 - 若多 Agent 并行编辑代码，应通过独立 Git worktree 或明确不相交的文件/Crate 边界隔离修改。
 
@@ -196,7 +196,7 @@ ui: Update workspace.rs.                   # 错误：只说改了文件名且�
 - `## Public API`：**任何新增、修改或删除公开接口的 PR 必须列出**（包括 `open-deveco-core` 的 Trait/Method/DTO、公开配置键、CLI 参数、`locales` 结构契约等），按 Crate 分组给出真实签名与一行用途说明，确保评审者不看 diff 即可评估 API 设计；无则移除本节。
 - `## Breaking Changes`：当修改已有公开接口、配置格式或对外行为时，必须附带 `diff` 代码块展示新旧用法对比（向后兼容的增量调整不视为破坏性变更，但行为变化亦应说明）；无则移除本节。
 - `## Performance`：热路径性能优化附前后基准或耗时/内存对比；无则移除本节。
-- `## How to Test`：列出实际执行的检查命令（如 `cargo test --workspace -j 1 -- --test-threads=1`、`./target/debug/open-deveco --headless`）与复现步骤。
+- `## How to Test`：列出实际执行的检查命令（如 `cargo test --workspace -- --test-threads=1`、`./target/debug/open-deveco --headless`）与复现步骤。
 - `## Checklist`：勾选架构合规、AI 代码人工复核、全量单测、四语言同步、文档与截图要求。
 
 **PR 评审标准与输出顺序**：

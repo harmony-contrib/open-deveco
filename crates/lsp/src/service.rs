@@ -16,6 +16,10 @@ impl LspService for LspManager {
         "lsp-manager(oxc+json5+sidecar)"
     }
 
+    fn set_workspace_product(&self, workspace_root: &Path, product: &str) {
+        self.select_product(workspace_root, product);
+    }
+
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
         self.configure_backends(Some(workspace_root), toolchain);
     }
@@ -90,8 +94,22 @@ impl LspService for LspManager {
         }
     }
 
+    fn api_versions(&self) -> Vec<(u32, String)> {
+        self.sdk_root_snapshot()
+            .as_deref()
+            .map(crate::migration::versions)
+            .unwrap_or_default()
+    }
+    fn api_migration(
+        &self,
+        request: &open_deveco_core::ApiMigrationRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::ApiMigrationReport> {
+        self.scan_apis(request, cancel)
+    }
+
     fn lint_workspace(&self, root: &Path) -> CoreResult<Vec<Diagnostic>> {
-        self.inspect_scripts(root)
+        self.inspect_workspace(root)
     }
 
     fn fix_document(
@@ -99,6 +117,19 @@ impl LspService for LspManager {
         path: &Path,
         content: &str,
     ) -> CoreResult<Vec<open_deveco_core::TextEdit>> {
+        if path.ends_with("module.json5") {
+            return Ok(json5_validator::permission_actions(
+                path,
+                content,
+                self.sdk_root_snapshot().as_deref(),
+                None,
+            )
+            .into_iter()
+            .filter_map(|a| a.edit)
+            .flat_map(|e| e.file_edits)
+            .flat_map(|f| f.edits)
+            .collect());
+        }
         self.script_fixes(path, content)
     }
 
@@ -122,20 +153,25 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_json5_with(
+                LanguageId::Json5 => json5_validator::lint_with_plugins(
                     path,
                     content,
                     &self.resources_snapshot(),
                     self.workspace_root_snapshot().as_deref(),
                     self.sdk_root_snapshot().as_deref(),
+                    &route.registry.catalog.extensions,
                 ),
-                kind => policy
-                    .as_ref()
-                    .map(|p| {
-                        oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
-                            .diagnostics
-                    })
-                    .unwrap_or_default(),
+                kind => {
+                    let mut result = policy
+                        .as_ref()
+                        .map(|p| {
+                            oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
+                                .diagnostics
+                        })
+                        .unwrap_or_default();
+                    result.extend(self.compatibility(path, content, None).0);
+                    result
+                }
             },
             |d| {
                 // Oxk reports this rule with an ESLint namespace and a different
@@ -368,17 +404,28 @@ impl LspService for LspManager {
             },
             |d| d.code_actions(range),
             |_| {
-                if let Some(policy) = policy.as_deref() {
-                    oxc_engine::configured_actions(
+                if route.kind == LanguageId::Json5 {
+                    json5_validator::permission_actions(
                         path,
-                        route.kind,
                         content,
-                        range,
-                        &self.open_docs_snapshot(),
-                        policy,
+                        self.sdk_root_snapshot().as_deref(),
+                        Some(range),
                     )
                 } else {
-                    vec![]
+                    let mut actions = if let Some(policy) = policy.as_deref() {
+                        oxc_engine::configured_actions(
+                            path,
+                            route.kind,
+                            content,
+                            range,
+                            &self.open_docs_snapshot(),
+                            policy,
+                        )
+                    } else {
+                        vec![]
+                    };
+                    actions.extend(self.compatibility(path, content, Some(range)).1);
+                    actions
                 }
             },
             |action| (action.title.clone(), action.kind.clone()),

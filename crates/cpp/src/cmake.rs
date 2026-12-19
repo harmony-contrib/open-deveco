@@ -125,11 +125,15 @@ fn plans(root: &Path, settings: &ToolchainSettings, host: bool) -> CoreResult<Ve
         Options::load(root)?
     };
     let ndk = CppNdkManager::ndk_root(settings);
-    let cmake = CppNdkManager::resolve_ndk_tool(
-        ndk.as_deref(),
-        &["build-tools/cmake/bin"],
-        &["cmake", "cmake.exe"],
-    )
+    let cmake = if let Some(path) = &settings.cmake {
+        Some(PathBuf::from(path)).filter(|p| p.is_absolute() && p.is_file())
+    } else {
+        CppNdkManager::resolve_ndk_tool(
+            ndk.as_deref(),
+            &["build-tools/cmake/bin"],
+            &["cmake", "cmake.exe"],
+        )
+    }
     .ok_or_else(|| tools::failure("cmake not found in NDK or PATH"))?;
     let destination = root.join(OUT);
     let mut builds = Vec::new();

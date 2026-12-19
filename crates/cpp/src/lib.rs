@@ -92,24 +92,50 @@ impl LanguageToolchainService for CppNdkManager {
                 &["clang++"]
             },
         );
-        let cmake = Self::resolve_ndk_tool(
-            ndk.as_deref(),
-            &["build-tools/cmake/bin"],
-            if cfg!(target_os = "windows") {
-                &["cmake.exe", "cmake"]
-            } else {
-                &["cmake"]
-            },
-        );
-        let clangd = Self::resolve_ndk_tool(
-            ndk.as_deref(),
-            &["llvm/bin"],
-            if cfg!(target_os = "windows") {
-                &["clangd.exe", "clangd"]
-            } else {
-                &["clangd"]
-            },
-        );
+        let cmake = toolchain
+            .cmake
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .or_else(|| {
+                toolchain
+                    .cmake
+                    .is_none()
+                    .then(|| {
+                        Self::resolve_ndk_tool(
+                            ndk.as_deref(),
+                            &["build-tools/cmake/bin"],
+                            if cfg!(target_os = "windows") {
+                                &["cmake.exe", "cmake"]
+                            } else {
+                                &["cmake"]
+                            },
+                        )
+                    })
+                    .flatten()
+            });
+        let clangd = toolchain
+            .clangd
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .or_else(|| {
+                toolchain
+                    .clangd
+                    .is_none()
+                    .then(|| {
+                        Self::resolve_ndk_tool(
+                            ndk.as_deref(),
+                            &["llvm/bin"],
+                            if cfg!(target_os = "windows") {
+                                &["clangd.exe", "clangd"]
+                            } else {
+                                &["clangd"]
+                            },
+                        )
+                    })
+                    .flatten()
+            });
         let project_files = workspace_root
             .map(Self::discover_cpp_files)
             .unwrap_or_default();

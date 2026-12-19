@@ -1,6 +1,6 @@
 # Open-DevEco IDE 依赖与技术栈全景分析
 
-> **目标**：搭建一个当前面向 **Windows / Linux / macOS** 桌面平台（`crates/desktop`）、功能与 **DevEco Studio** 相当的开源 IDE（`open-deveco`），覆盖鸿蒙应用工程管理、ArkTS/ArkUI（及 C++/Rust/Cangjie）编辑与 LSP、构建打包、签名、设备连接、断点调试、UI 预览与性能分析等全链路能力。UI 层采用 **NSH（Native Shell, `https://nsh.dev/docs/`）** 编写，先落地桌面版，同时为未来通过 `nsh-platform-harmonyos` 适配鸿蒙版保留平滑路径。
+> **目标**：搭建一个当前面向 **Windows / Linux / macOS** 桌面平台（`crates/desktop`）、功能与 **DevEco Studio** 相当的开源 IDE（`open-deveco`），覆盖鸿蒙应用工程管理、ArkTS/ArkUI（及 C++/Rust/Cangjie）编辑与 LSP、构建打包、签名、设备连接、断点调试、UI 预览与性能分析等全链路能力。UI 层采用 **NSH（Native Shell, `https://nsh.dev/docs/`）** 编写，先落地桌面版，通过 `nsh-platform-harmonyos` 复用界面并接入鸿蒙沙箱。
 >
 > **说明**：本文档基于对 `github.com/ohos-rs`、`github.com/richerfu`、`github.com/harmony-contrib` 及其紧密关联的鸿蒙开源工具链社区（如 `ohosvscode` / Arkcode、OpenHarmony 官方工具链）的调研整理，并随阶段落地持续同步状态。尚未确认细节、暂无开源实现或属于官方闭源的部分均标注为 `[占位 / 待核验]` 或 `[已落地基础版 / 待深化]`。
 
@@ -37,26 +37,29 @@
 
 | 仓库名 | 来源 | 在 `Open-DevEco` 中的定位 | 建议用途（主用补充 / 备份） |
 | :--- | :--- | :--- | :--- |
-| **`zip`** | zip-rs (MIT) | 读取 HQF 目录并检查 ArkTS 字节码 | 复用 hapsigner 依赖版本，关闭默认功能 |
+| **`zip`** | zip-rs (MIT) | 读取 HQF 目录与 HAP/HSP/HAR/APP 包体，检查字节码和内嵌模块清单 | 关闭默认功能，构建模块通过 deflate-flate2-zlib-rs 读取压缩内容（zlib-rs，Zlib 许可证） |
+| **构建分析** | `regex` 1、`tar` 0.4、`flate2` 1（MIT 或 Apache-2.0） | 解析任务时长与 TAR/GZIP 格式的 HAR | 复用工作区版本 |
 | **`harmony-contrib/hapsigner-rs`** | `harmony-contrib` | **零 JRE 依赖的纯 Rust 鸿蒙包签名库与 CLI（`hap-sign`）**，支持 HAP V2/V3、CMS/PKCS#7、ECDSA/RSA-PSS、ZIP 对齐、`.abc`/`.so` `fs-verity` 代码签名、`sign-har` 及远端签名扩展接口 `ExternalSigner` | **已集成至 `crates/build`**：直接替代 `hap-sign-tool.jar`，摆脱 `JAVA_HOME` 强依赖；通过 `ExternalSigner` 桥接宿主注入的远端签名器 |
 | **ohpm-core 0.7.0** | harmony-contrib | 权利人单独授权，见下方说明 | crates/build 进程内安装、更新和卸载 |
 | **`harmony-contrib/tree-sitter-arkts`** | `harmony-contrib` | ArkTS 增量语法解析器（Tree-sitter 语法定义，原生覆盖 `@Entry` / `@Component` / ArkUI DSL 结构） | **`crates/syntax` 高亮与 `crates/lsp` 离线折叠**（MIT 协议，已通过 `tree-sitter` + git 依赖接入）：提供 struct / class / function / block / comment 精确折叠范围；`oxc_parser` 仍承担 Lint/格式化/补全 |
 | **[`harmony-contrib/ohos-qemu`](https://github.com/harmony-contrib/ohos-qemu)** | `harmony-contrib` | OpenHarmony 标准系统镜像与启动配置 | `crates/device` 发现本地镜像或按需下载，使用用户安装的 QEMU 启动并通过 HDC 连接 |
-| **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | **未来鸿蒙端宿主与工程模板参考**：支撑后续 `nsh-platform-harmonyos` 宿主适配及 Rust+ArkTS 混合应用工程模板演进 |
+| **`harmony-contrib/openharmony-ability`** | `harmony-contrib` | 纯 Rust 对接 OpenHarmony Ability 生命周期与系统胶水层 | 作为独立 Ability 集成参考。当前 UIAbility 由 NSH 的 ArkTS 桥接层提供 |
 
 ---
 
 ## 3. 全栈所需库清单（按子系统拆解）
 
-> 本项目采用 **纯 Rust + NSH（Native Shell）** 技术栈：`crates/ui` 基于平台无关的 `nsh-core` + `nsh-base` 编写 UI，当前由 `crates/desktop` 通过 **`nsh-platform-gpui`**（GPUI 统一桌面渲染后端，覆盖 Windows / Linux / macOS）运行在桌面端；未来只需对接 `nsh-platform-harmonyos` 即可复用同一套 UI 适配鸿蒙版。
+> 本项目采用 **纯 Rust + NSH（Native Shell）** 技术栈：`crates/ui` 基于平台无关的 `nsh-core` + `nsh-base` 编写 UI，当前由 `crates/desktop` 通过 **`nsh-platform-gpui`**（GPUI 统一桌面渲染后端，覆盖 Windows / Linux / macOS）运行在桌面端。鸿蒙应用由 [独立宿主](docs/module-harmonyos.md) 在 ArkUI 表面挂载共享界面。
 
 ### 3.1 IDE 宿主、NSH 界面框架与编辑器核心
 
 | 能力 | 选定库 / 组件（Rust + NSH） | 来源 | 作用说明 |
 | :--- | :--- | :--- | :--- |
+| **通知时间** | 「chrono」0.4（MIT OR Apache-2.0，clock） | crates.io | 按本地时区显示通知到达时间。 |
 | **跨平台 UI 运行时与引擎** | `nsh-core`、`nsh-engine`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / `https://nsh.dev/docs/` | Shadow Tree、响应式信号（`Signal` / `global`）、Flexbox/Grid 布局（Taffy）、独立桌面窗口（`desktop::window`）、原生文件选择器（`OpenDialog`）与窗口原语 |
 | **设备图像与录制（`crates/device`）** | `image` 0.25（MIT OR Apache-2.0，`jpeg`/`png`/`gif`） | crates.io | 为设备文件预览、Inspector 及屏幕镜像提供 PNG 图像，通过 `GifEncoder` 增量编码录制文件 |
 | **IDE 基础 UI 组件与编辑器** | `nsh-base`（`0.10.0`, Apache-2.0） | `longbridge/nsh` / crates.io | 内置 IDE 核心控件：`Editor`（Rope 缓冲区、高亮、折叠、诊断、补全）、`DiffView`、`Tabs`、`Tree`、`Resizable`、`SplitView`、`Button`、`Theme` |
+| **SDK 声明索引** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用工作区依赖提取 JSDoc 标签、Kit 导出、原生头文件与符号。控制流由已有的 ArkTS 语法树判定。 |
 | **Git 日志筛选** | `regex` 1（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本，供提交搜索切换正则模式。 |
 | **原生工具链执行** | `tempfile` 3 和 `libc` 0.2（MIT 或 Apache-2.0） | crates.io | 复用工作区版本，隔离格式化输入输出、取消 Unix 进程组。语言模块复用 toml 和 serde_json 解析清单和诊断。 |
 | **Git 行级差异** | `imara-diff` 0.2（Apache-2.0）和 `tempfile` 3（MIT 或 Apache-2.0） | crates.io | 复用锁文件中的版本。Histogram 比较 HEAD 和编辑缓冲区，冲突结果写入同目录临时文件后再替换。 |
@@ -69,14 +72,14 @@
 | **清单、安装与校验** | `toml` 1.2、`semver` 1、`sha2` 0.10、`tempfile` 3（MIT OR Apache-2.0） | crates.io | 清单解析、版本校验、内容摘要、暂存与原子替换。协议沿用 Serde 与 serde_json |
 | **界面图标（仅构建期）** | `lucide-static-svg`（`1.92.0`，MIT AND ISC）、`base64`（`0.22`，MIT OR Apache-2.0） | [Lucide SVG](https://crates.io/crates/lucide-static-svg)、[base64](https://crates.io/crates/base64)、[图标许可](assets/lucide.LICENSE) | `crates/ui/build.rs` 生成独立的具名 SVG 数据 URI，NSH 按主题绘制 |
 | **桌面端平台宿主（`crates/desktop`）** | `nsh-platform-gpui`（`0.10.0`，Apache-2.0），通过它引入 `gpui-fast`（`0.1.23`，Apache-2.0） | `longbridge/nsh` / crates.io | 统一在 Windows / Linux / macOS 三大桌面平台通过 GPUI GPU 加速绘制 `crates/ui`，并处理多窗口、输入法与剪贴板 |
-| **未来鸿蒙端扩展宿主（预留）** | `nsh-platform-harmonyos`（参考 `huacnlee/nsh-platform-harmonyos`） | crates.io / NSH 生态 | 后续接入鸿蒙版时挂载同一套 `crates/ui`，通过 ArkUI 原生渲染 |
+| **鸿蒙端应用宿主** | `nsh-platform-harmonyos` 0.10（Apache-2.0）与 `napi-build-ohos` 1.2（MIT） | crates.io | NSH ArkUI 渲染、原生文件选择和 N-API 链接。ArkTS 宿主依赖从锁定版本的包中提取 |
 | **无头 UI 测试框架** | `nsh-testing`（`0.10.0`，Apache-2.0，`Headless`） | `longbridge/nsh` / crates.io | 在无桌面窗口环境下运行真实 NSH 引擎，测试点击、输入、多窗口、视图状态与布局 |
 | **终端模拟与渲染** | `nsh-ghostty`（`0.10.0`，Apache-2.0） | [richerfu/nsh-ghostty](https://github.com/richerfu/nsh-ghostty) / crates.io | UI 采用 Canvas 渲染。通过 `ghostty-vt` 和 `ghostty-vt-sys`（0.9.0，MIT 或 Apache-2.0）链接 `libghostty-vt`（1.0.1，MIT）。关闭默认特性，沿用工程 PTY 服务。 |
 | **内置终端进程桥接（PTY）** | `portable-pty`（`0.9`，由 `crates/device` 管理） | crates.io | 驱动交互式 `arkdown`、`hdc shell` 终端会话 |
-| **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
+| **本地历史数据库与配置解析** | `rusqlite`（`0.43` `bundled`）、`dirs`（`6.0`，MIT OR Apache-2.0，供 core 的 ide 特性解析平台目录）、`json5`（`1.3`）、`serde` | crates.io | 持久化最近项目、工具链/语言/日志/OHPM 私服设置以及文件本地历史记录快照（`local_history` 表），并解析工程 JSON5 配置 |
 | **序列化与多语言配置** | `serde`、`serde_json`、`json5`、`serde-saphyr`（`1.3`） | crates.io | JSON-RPC / DAP / OHPM / `.cpuprofile`（`crates/profiler` 已接入 `serde_json`）序列化，以及 `locales/*.yaml` 四国语言加载 |
 | **文件监听与全文检索** | `notify` 8.2、`ignore` 0.4 和 `globset` 0.4（Unlicense 或 MIT）、`regex` 1（MIT 或 Apache-2.0） | crates.io | 文件监听、按 Git 规则遍历目录、文件掩码、Unicode 全词匹配与正则捕获组替换。复用 `sha2` 校验预览及 `tempfile` 暂存文件。 |
-| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片仅启用 PNG 和 JPEG 解码。 |
+| **资源编辑与缩略图** | `open-deveco-json5-edit`、`image` 0.25（MIT 或 Apache-2.0）、`resvg` 0.49（MIT 或 Apache-2.0，`raster-images`） | 工作区 / crates.io | 复用共享 JSON5 编辑器，写入前复核语义并保留注释。图片启用 PNG、JPEG、WebP 与 GIF 解码，媒体预览按工作区边界读取并以 RGBA 交给 NSH 渲染。`resvg` 仅表示分层图标向导的前景/背景 SVG 栅格化（与 GPUI/NSH 间接依赖同源）。 |
 
 ---
 
@@ -93,6 +96,7 @@
 | **ArkTS 语义分析** | `arkts-lsp`（oxk-zed 177d6cc，MIT）、OHOS OXC 0.159.0（1526b2c9，MIT）、tsrs 7.1.0-beta.tsrs2（fd5328b1，Apache-2.0） | [oxk-zed](https://github.com/harmony-contrib/oxk-zed) | ArkTS、TS、JS、JSON5 的诊断和导航 | 由[构建脚本](scripts/build-arkts-lsp.sh)按上游 Cargo.lock 构建，附带许可证和 NOTICE |
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
+| **权限检查与修复** | `hapsigner`、`open-deveco-json5-edit` | 复用工作区依赖 | 在内存中读取签名 Profile 的 ACL 声明，保留 JSON5 注释和严格 JSON 语法。不分发本地 SDK 数据。 |
 | **JSON5 配置校验** | `json5` + `jsonschema` 0.66.1（MIT） + 自研 HarmonyOS Schema | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`（根/模块）、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 与 `resources/*/element/{string,color,float,plural}.json`，支持精确行列定位、键名/枚举/权限（862 项）/资源补全与 Hover、跨文件 `srcEntry`/页面路径/资源引用检查，可由本地 SDK `schemas/` 目录覆盖 | **已集成**（`crates/lsp/src/json5_validator/`） |
 | **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
 | **仓颉 (Cangjie)（可选）** | `cjc`、`cjpm`、`LSPServer`、`cjfmt` | Cangjie SDK | 通过外部命令构建、测试、格式化和提供语言服务 | **已集成** |
@@ -106,9 +110,10 @@
 | 模块 | 所需库 / 仓库 | 来源 | 职责 | 状态 / 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | **工程与签名配置写回** | [open-deveco-json5-edit](docs/module-json5-edit.md) | 自研，GPL-3.0 | 复用已锁定的 json5、serde_json 与 regex，保留未改动字段、注释和换行。 |
-| **工程结构探测与模板脚手架** | 自研 Rust 扫描器（`crates/project/src/scanner/`，未来可参考 `ohosvscode/project-detector` 增强） | 自研 / `ohosvscode` | 扫描工作区、解析 `build-profile.json5` / `app.json5` / `module.json5`、多模块识别与 5 套内置工程模板脚手架（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`） | **已集成**（Phase 2 + Phase 6） |
+| **工程结构探测与模板脚手架** | 自研 Rust 扫描器（`crates/project/src/scanner/`，未来可参考 `ohosvscode/project-detector` 增强） | 自研 / `ohosvscode` | 扫描工作区、解析 `build-profile.json5` / `app.json5` / `module.json5`、多模块识别与 7 套内置工程模板脚手架（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop` / `WebAbility` / `ServiceWidget`） | **已集成**（Phase 2 + Phase 6） |
 | **配置文件类型定义** | 自研 Rust Structs + `serde` + `json5` | 自研 | `AppScope/app.json5`、`module.json5`、`build-profile.json5`、`oh-package.json5` 强类型解析 | **已集成** |
 | **资源映射与 `$r` 跳转** | 自研 `index_resources` / `resolve_resource`（`crates/project/src/scanner/resources.rs`） | 自研 | 解析 `resources/`（`base` / 限定符目录）并支持左侧 Resource 面板索引与点击跳转 | **基础版已集成**（多限定符精细解析与 LSP 虚拟符号可持续补强） |
+| **AI 助手** | 复用工作区 `ureq` 3（MIT 或 Apache-2.0）、`serde_json` 1 和 `tempfile` 3 | crates.io | [流式模型与 MCP](docs/module-ai.md)、原子写入非敏感偏好 | 已集成 |
 | **包管理集成（OHPM）** | ohpm-core =0.7.0、Tokio、ureq | harmony-contrib/ohpm-rs、crates.io | project 负责检索、清单读取和私服设置，build 进程内调用 install、update、uninstall | 已集成 |
 | **工作区全文检索、本地历史与 Git** | `rusqlite`（`local_history` 表）+ 系统 `git` CLI 隔离封装（`crates/project/src/git.rs`） | 自研 / 系统 Git | 工作区检索与替换（`search_workspace`、`replace_workspace_text`）、保存与替换前自动快照、本地历史对比恢复，以及带超时/防注入校验的 Git 分支、克隆、单文件提交历史、Diff 与回滚 | **已集成**（Phase 6） |
 
@@ -180,7 +185,7 @@
 | **PLACEHOLDER-05** | 工程同步 | 根清单与模块依赖、产品和目标检查 | 内置 ohpm-core 解析依赖后执行 arkdown check | 已实现 |
 | **`PLACEHOLDER-06`** | **AGC 云端服务与远端自动签名** | `SigningProvider` 提供材料管理与验签，`RemoteSigner` 通过 `hapsigner::ExternalSigner` 提供远端签名回调 | 宿主需接入实际账号、证书申请和分发服务，认证由外部提供者管理 |
 | **`PLACEHOLDER-07`** | **性能采样与符号反解** | 已支持设备采样、交互式火焰图、堆快照对比、帧与启动分析及 FaultLog 堆栈反解 | 后续扩展 `rawheap` 与能耗分析 |
-| **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | **Phase 6 已内置 5 套基础模板**（`EmptyAbility` / `AtomicService` / `NativeCpp` / `RustNative` / `CangjieInterop`）；更丰富的多设备/卡片/ArkWeb 模板与代码片段待扩充 | 在保持 `ProjectService::create_project` 不变的前提下支持加载外置开源模板仓库与自定义片段 |
+| **`PLACEHOLDER-08`** | **工程模板扩展与外部模板仓库** | 已支持[本地和 HTTPS 声明式清单](docs/module-project.md#外部模板清单)。复用 serde_json 与 ureq | 可扩展内置生成器与预设参数，禁止执行远端脚本 |
 
 ---
 
@@ -190,7 +195,8 @@
 
 1. **跨平台 UI 与桌面宿主（`crates/ui` + `crates/desktop`）**：
    - `crates/ui`：**NSH**（`nsh-core` + `nsh-base` + `nsh-ghostty` `0.10.0`，覆盖工作区停靠面板、独立 OS 工具窗口、多标签/分屏编辑器、Diff 视图与终端）
-   - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS；未来鸿蒙版新增宿主接入 `nsh-platform-harmonyos`）
+   - `crates/desktop`：`nsh-platform-gpui`（统一覆盖 Windows / Linux / macOS）
+   - `crates/harmonyos` 使用 `nsh-platform-harmonyos` 和系统分配的应用目录。
 2. **语言智能（`crates/lsp` + `crates/cj` / `rs` / `cpp`）**：
    - `oxc_parser` / `oxc_formatter` (`OHOS 1526b2c9`) + `json5` 提供第一层离线解析、Lint、格式化与导入补全
    - JSON-RPC 2.0 Stdio Sidecar 按需托管 `arkts-lsp`、`oxk` 与 NDK `clangd`
@@ -203,7 +209,7 @@
    - 双模式 DAP（`arkts-dap` / `lldb-dap`）+ 内置纯 Rust WebSocket ArkJS CDP 调试引擎
    - `ArkPreviewService`（ArkUI 结构化预览、SDK 帧流、输入和增量重载）与 `ArkProfilerService`（设备采样、CPU 与堆分析、帧及启动时间轴、FaultLog 分析）
 6. **Phase 7 重点深化方向**：
-   - `rawheap`与能耗分析（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）及 `nsh-platform-harmonyos` 鸿蒙端宿主。
+   - `rawheap`与能耗分析（`PLACEHOLDER-07`）、Hypium 测试框架、AGC 云签名（`PLACEHOLDER-06`）。
 
 ### ohpm-core 0.7.0 单独授权记录
 
@@ -212,3 +218,5 @@
 > 我代表权利人，授权 Open-DevEco 按 GPL-3.0 使用、修改和再分发 ohpm-core 0.7.0，可将此授权记录在仓库
 
 本授权仅覆盖 Open-DevEco 使用的 [ohpm-core 0.7.0](https://crates.io/crates/ohpm-core/0.7.0)。上游随包 LICENSE 仍保留权利声明。工作区精确锁定该版本，升级前须重新确认许可。运行时使用 Tokio（MIT），由构建服务在后台任务内创建。
+
+设备检查器复用 `rusqlite`（MIT，启用 bundled、hooks 与 limits）限制只读 SQL 的操作和资源用量，使用 `roxmltree`（MIT 或 Apache-2.0）解析 Preferences 并定位待改动的 XML 区间。

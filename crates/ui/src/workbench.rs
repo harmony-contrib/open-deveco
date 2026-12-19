@@ -49,6 +49,13 @@ macro_rules! actions {
 // IDs are stable locale keys, independent of the current language.
 actions! {
     "menu.navigate" {
+        "interaction.recent_tab", "ctrl+tab", "ctrl+tab", document, || store::navigation::cycle_tabs(false);
+        "interaction.previous_tab", "ctrl+shift+tab", "ctrl+shift+tab", document, || store::navigation::cycle_tabs(true);
+        "navigation.back", "alt+left", "alt+left", store::navigation::can_back, store::navigation::back;
+        "navigation.forward", "alt+right", "alt+right", store::navigation::can_forward, store::navigation::forward;
+        "navigation.goto", "mod+g", "ctrl+g", document, crate::editor::navigation::open;
+        "navigation.mark", "ctrl+f11", "", document, store::navigation::toggle_bookmark;
+        "navigation.next", "", "", store::navigation::has_marks, store::navigation::next_bookmark;
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
         "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
         "workbench.definition", "mod+b", "f12", document, definition;
@@ -65,6 +72,7 @@ actions! {
         "menu.settings", "ctrl+alt+s", "mod+,", always, store::open_preferences;
     }
     "menu.edit" {
+        "navigation.next_match", "alt+j", "mod+d", document, crate::editor::navigation::select_next;
         "lookup.find", "mod+f", "mod+f", document, || crate::editor::find::open(false);
         "lookup.replace", "mod+r", "ctrl+h", document, || crate::editor::find::open(true);
         "menu.find_in_files", "mod+shift+f", "mod+shift+f", always, crate::workspace::find_in_files;
@@ -89,12 +97,17 @@ actions! {
         "tabs.hilog", "", "", always, || store::select_bottom_stripe_tab(BottomTab::HiLog);
         "testing.title", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Tests);
         "tabs.references", "", "", always, || store::select_bottom_stripe_tab(BottomTab::References);
+        "ai.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Assistant);
         "tabs.previewer", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Previewer);
+        "sandbox.title", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Database);
+        "release.helper", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Obfuscation);
         "tabs.inspector", "", "", always, || store::select_right_stripe_tab(RightPanelTab::Inspector);
         "tabs.profiler", "", "", always, || store::select_bottom_stripe_tab(BottomTab::Profiler);
         "device_tools.files", "", "", always, crate::windows::device::open_files;
         "device_tools.mirror", "", "", always, crate::windows::device::open_mirror;
-        "tabs.problems", "", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
+        "migration.title", "", "", always, store::migration::open;
+        "inspection.hide", "shift+escape", "", || store::show_bottom_panel() && matches!(store::active_bottom_tab(),BottomTab::Problems|BottomTab::ApiChange), store::toggle_bottom_panel;
+        "tabs.problems", "mod+6", "mod+shift+m", always, || store::select_bottom_stripe_tab(BottomTab::Problems);
         "workbench.left", "", "mod+b", always, store::toggle_left_sidebar;
         "menu.toggle_bottom_panel", "", "mod+j", always, store::toggle_bottom_panel;
         "menu.toggle_right_panel", "", "", always, store::toggle_right_panel;
@@ -110,6 +123,8 @@ actions! {
             ||if let Some(i)=store::active_file_index(){store::native::generate_interface(i)};
         "menu.sync_project", "mod+alt+y", "mod+shift+y", idle, store::trigger_sync;
         "menu.build_target", "ctrl+f9", "mod+shift+b", idle, store::trigger_build;
+        "analysis.build", "", "", always, store::analysis::show;
+        "analysis.package", "", "", always, store::analysis::choose_package;
         "run_config.clean", "", "", idle, store::clean;
         "run_config.rebuild", "", "", idle, store::rebuild;
         "panels.build_cancel", "", "", store::can_cancel, store::cancel_active_build;
@@ -165,6 +180,11 @@ impl Action {
         }
         if apple {
             match self.id {
+                "navigation.back" => "mod+[",
+                "navigation.forward" => "mod+]",
+                "navigation.goto" => "mod+l",
+                "navigation.mark" => "f3",
+                "navigation.next_match" => "mod+d",
                 "toolbar.run" => "ctrl+r",
                 "toolbar.debug" => "ctrl+d",
                 "tabs.project" => "mod+1",
@@ -211,7 +231,13 @@ impl Action {
                 "workbench.commands" => keys.push("mod+shift+a"),
                 "modals.rename_symbol_title" => keys.push("f2"),
                 "lookup.find" if apple => keys.push("ctrl+f"),
-                "lookup.replace" => keys.push("ctrl+h"),
+                "navigation.goto" if apple => keys.extend(["mod+g", "ctrl+g"]),
+                "lookup.replace" => {
+                    keys.push("ctrl+h");
+                    if apple {
+                        keys.push("mod+h");
+                    }
+                }
                 "lookup.files" => keys.push("ctrl+shift+h"),
                 _ => {}
             }
@@ -231,6 +257,9 @@ impl Default for Preferences {
     }
 }
 
+pub(crate) fn apply_keymap(value: KeymapSettings) {
+    global::<Preferences>().set(Preferences(value));
+}
 pub(crate) fn settings() -> KeymapSettings {
     global::<Preferences>().get().0
 }
@@ -307,7 +336,17 @@ impl DoubleShift {
     }
 }
 
+pub(crate) fn cancel_shift_tap() {
+    let state = crate::projects::local::<DoubleShift>();
+    if state.get_untracked().first.is_some() {
+        state.update(|s| s.first = None);
+    }
+}
+
 pub(crate) fn key(state: Signal<DoubleShift>, e: &nsh_core::KeyEvent) {
+    if !e.modifiers.ctrl && !e.modifiers.cmd {
+        store::navigation::end_cycle();
+    }
     modifiers(
         state,
         e.modifiers,

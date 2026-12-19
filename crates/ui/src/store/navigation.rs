@@ -1,0 +1,379 @@
+//! Navigation uses paths, not transient indices in the project tree. History
+//! and bookmarks are scoped to the current project and use one-based locations.
+use super::{IdeState, ProjectTreeNode, state};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Location {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Navigation {
+    back: VecDeque<Location>,
+    forward: VecDeque<Location>,
+    marks: BTreeSet<(PathBuf, u32)>,
+    recent: VecDeque<PathBuf>,
+    cycling: Vec<PathBuf>,
+    pub(super) arriving: bool,
+}
+impl Navigation {
+    pub(super) fn visit_tab(&mut self, path: &Path) {
+        self.cycling.clear();
+        self.recent.retain(|item| item != path);
+        self.recent.push_front(path.to_path_buf());
+        self.recent.truncate(128);
+    }
+
+    pub(super) fn rename(&mut self, old: &Path, new: &Path) {
+        for path in self.recent.iter_mut().chain(&mut self.cycling) {
+            if path == old {
+                *path = new.to_path_buf();
+            }
+        }
+        for p in self.back.iter_mut().chain(self.forward.iter_mut()) {
+            if p.path == old {
+                p.path = new.to_path_buf();
+            }
+        }
+        self.marks = std::mem::take(&mut self.marks)
+            .into_iter()
+            .map(|(path, line)| {
+                if path == old {
+                    (new.to_path_buf(), line)
+                } else {
+                    (path, line)
+                }
+            })
+            .collect();
+    }
+}
+
+fn ordered_tabs(s: &IdeState) -> Vec<usize> {
+    let mut order = s.open_tabs.clone();
+    order.sort_by_key(|&idx| {
+        if s.active_file_index == Some(idx) {
+            0
+        } else {
+            s.files
+                .get(idx)
+                .and_then(|f| s.navigation.recent.iter().position(|p| *p == f.full_path))
+                .map_or(usize::MAX, |rank| rank + 1)
+        }
+    });
+    order
+}
+
+pub(crate) fn recent_tabs() -> Vec<usize> {
+    state().with(ordered_tabs)
+}
+
+pub(crate) fn end_cycle() {
+    if state().with_untracked(|s| !s.navigation.cycling.is_empty()) {
+        state().update(|s| s.navigation.cycling.clear());
+    }
+}
+
+/// Freeze the MRU order for a held modifier. File paths survive tree refreshes.
+pub(crate) fn cycle_tabs(backwards: bool) {
+    let Some((target, order)) = state().with_untracked(|s| {
+        let mut order = s.navigation.cycling.clone();
+        let path = |i: usize| s.files.get(i).map(|f| &f.full_path);
+        if order.is_empty() {
+            order = ordered_tabs(s)
+                .into_iter()
+                .filter_map(path)
+                .cloned()
+                .collect();
+        }
+        let active = path(s.active_file_index?)?;
+        let at = order.iter().position(|p| p == active)?;
+        for step in 1..order.len() {
+            let offset = if backwards { order.len() - step } else { step };
+            let next = &order[(at + offset) % order.len()];
+            if let Some(&idx) = s.open_tabs.iter().find(|&&i| path(i) == Some(next)) {
+                return Some((idx, order));
+            }
+        }
+        None
+    }) else {
+        return;
+    };
+    crate::editor::activate_file(target);
+    state().update(|s| s.navigation.cycling = order);
+}
+
+fn current(s: &IdeState) -> Option<Location> {
+    let file = s.files.get(s.active_file_index?)?;
+    Some(Location {
+        path: file.full_path.clone(),
+        line: s.editor_cursor_line,
+        column: s.editor_cursor_col,
+    })
+}
+fn push(stack: &mut VecDeque<Location>, point: Location) {
+    if stack.back() != Some(&point) {
+        if stack.len() == 128 {
+            stack.pop_front();
+        }
+        stack.push_back(point);
+    }
+}
+pub(super) fn remember(s: &mut IdeState) {
+    if let Some(point) = current(s) {
+        push(&mut s.navigation.back, point);
+        s.navigation.forward.clear();
+    }
+}
+pub(super) fn moved(s: &mut IdeState, line: u32) {
+    // Caret events from mounting a new buffer and applying a pending jump
+    // are part of the same navigation. Typing on adjacent lines is not a jump.
+    if s.pending_jump.is_none()
+        && !std::mem::take(&mut s.navigation.arriving)
+        && s.editor_cursor_line.abs_diff(line) >= 5
+    {
+        remember(s);
+    }
+}
+
+fn travel(forward: bool) {
+    let Some((idx, point)) = state().with_untracked(|s| {
+        let stack = if forward {
+            &s.navigation.forward
+        } else {
+            &s.navigation.back
+        };
+        let source = current(s);
+        stack
+            .iter()
+            .rev()
+            .filter(|p| Some(*p) != source.as_ref())
+            .find_map(|point| {
+                s.files
+                    .iter()
+                    .position(|f| f.full_path == point.path)
+                    .map(|i| (i, point.clone()))
+            })
+    }) else {
+        return;
+    };
+    let source = state().with_untracked(current);
+    super::editor::select(idx, false);
+    state().update(|s| {
+        if s.active_file_index != Some(idx) {
+            return;
+        }
+        let nav = &mut s.navigation;
+        let (from, to) = if forward {
+            (&mut nav.forward, &mut nav.back)
+        } else {
+            (&mut nav.back, &mut nav.forward)
+        };
+        while let Some(p) = from.pop_back() {
+            if p == point {
+                break;
+            }
+        }
+        if let Some(source) = source {
+            push(to, source);
+        }
+        request(s, point.line, point.column);
+    });
+}
+
+pub(super) fn request(s: &mut IdeState, line: u32, column: u32) {
+    s.navigation.arriving = true;
+    s.pending_jump = Some((line.saturating_sub(1), column.saturating_sub(1)));
+    s.editor_cursor_line = line;
+    s.editor_cursor_col = column;
+}
+pub(crate) fn can_back() -> bool {
+    state().with(|s| !s.navigation.back.is_empty())
+}
+pub(crate) fn can_forward() -> bool {
+    state().with(|s| !s.navigation.forward.is_empty())
+}
+pub(crate) fn back() {
+    travel(false)
+}
+pub(crate) fn forward() {
+    travel(true)
+}
+pub(crate) fn jump(line: u32, column: u32) {
+    state().update(|s| {
+        if (line, column) != (s.editor_cursor_line, s.editor_cursor_col) {
+            remember(s);
+        }
+        request(s, line, column);
+    });
+}
+
+/// The symbol provider uses one-based lines. A column is a UTF-16 caret
+/// offset like the editor's selection model.
+pub(crate) fn parse_target(value: &str, at: u32, text: &str) -> Option<(u32, u32)> {
+    let (line, column) = value.trim().split_once(':').unwrap_or((value, "1"));
+    let line = if line.trim().is_empty() && value.contains(':') {
+        at
+    } else {
+        line.trim().parse().ok()?
+    };
+    let column = column.trim().parse::<u32>().ok()?;
+    let row = text
+        .split('\n')
+        .nth(line.checked_sub(1)? as usize)?
+        .trim_end_matches('\r');
+    let offset = column.checked_sub(1)? as usize;
+    if offset > row.encode_utf16().count()
+        || row
+            .encode_utf16()
+            .nth(offset)
+            .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit))
+    {
+        return None;
+    }
+    Some((line, column))
+}
+
+pub(crate) fn toggle_bookmark() {
+    state().update(|s| {
+        if let Some(point) = current(s) {
+            let mark = (point.path, point.line);
+            if !s.navigation.marks.remove(&mark) {
+                s.navigation.marks.insert(mark);
+            }
+        }
+    });
+}
+pub(crate) fn bookmarks(split: bool) -> Vec<u32> {
+    state().with(|s| {
+        let idx = if split {
+            s.split_file_index
+        } else {
+            s.active_file_index
+        };
+        let Some(file) = idx.and_then(|i| s.files.get(i)) else {
+            return vec![];
+        };
+        s.navigation
+            .marks
+            .iter()
+            .filter_map(|(p, line)| (p == &file.full_path).then_some(*line))
+            .collect()
+    })
+}
+pub(crate) fn has_marks() -> bool {
+    state().with(|s| !s.navigation.marks.is_empty())
+}
+pub(crate) fn next_bookmark() {
+    if let Some((p, l)) = state().with_untracked(|s| {
+        let marks = &s.navigation.marks;
+        let here = current(s).map(|c| (c.path, c.line));
+        marks
+            .iter()
+            .find(|m| Some(*m) > here.as_ref())
+            .or_else(|| marks.first())
+            .cloned()
+    }) {
+        super::open_diagnostic_location(p, l, 1);
+    }
+}
+pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
+    if !nav.marks.iter().any(|(p, _)| p == path) {
+        return;
+    }
+    let equal = old
+        .split('\n')
+        .zip(new.split('\n'))
+        .take_while(|(a, b)| a == b)
+        .count() as u32;
+    let old_count = old.split('\n').count() as u32;
+    let count = new.split('\n').count() as u32;
+    if count == old_count {
+        return;
+    }
+    let tail = old
+        .rsplit('\n')
+        .zip(new.rsplit('\n'))
+        .take((old_count.min(count) - equal) as usize)
+        .take_while(|(a, b)| a == b)
+        .count() as u32;
+    nav.marks = std::mem::take(&mut nav.marks)
+        .into_iter()
+        .map(|(p, line)| {
+            let line = if p != path || line <= equal {
+                line
+            } else if line > old_count - tail {
+                count.saturating_sub(old_count.saturating_sub(line))
+            } else {
+                line.min(count - tail).max(1)
+            };
+            (p, line)
+        })
+        .collect();
+}
+
+pub(crate) fn children(parent: Option<&str>) -> Vec<ProjectTreeNode> {
+    state().with_untracked(|s| {
+        s.tree_nodes
+            .iter()
+            .filter(|n| n.parent_id.as_deref() == parent && (n.is_dir || n.file_index.is_some()))
+            .cloned()
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn navigation_requires_a_real_utf16_caret() {
+        let text = "one\n📦abc\n";
+        for (value, want) in [
+            ("1", Some((1, 1))),
+            (" 2:3 ", Some((2, 3))),
+            (":6", Some((2, 6))),
+            ("3:1", Some((3, 1))),
+            ("2:2", None),
+            ("4", None),
+            ("0", None),
+            ("1:0", None),
+            ("", None),
+            ("2:8", None),
+        ] {
+            assert_eq!(parse_target(value, 2, text), want, "{value}");
+        }
+    }
+    #[test]
+    fn initial_buffer_selection_is_part_of_the_file_switch() {
+        let mut s = IdeState::default();
+        s.files.push(super::super::FileEntry {
+            full_path: PathBuf::from("second.ets"),
+            path: "second.ets".into(),
+            display_name: "second.ets".into(),
+            content: Some("a\nb\nc\nd\ne\nf\ng\nh".into()),
+            language: open_deveco_core::LanguageId::ArkTs,
+            dirty: false,
+            pinned: false,
+        });
+        s.active_file_index = Some(0);
+        s.navigation.arriving = true;
+        moved(&mut s, 8);
+        assert!(s.navigation.back.is_empty());
+        s.editor_cursor_line = 8;
+        moved(&mut s, 1);
+        assert_eq!(s.navigation.back.back().unwrap().line, 8);
+    }
+    #[test]
+    fn bookmarks_track_inserted_and_removed_lines() {
+        let path = PathBuf::from("source.ets");
+        let mut nav = Navigation::default();
+        nav.marks.insert((path.clone(), 2));
+        edited(&mut nav, &path, "a\nb\nc", "a\nx\nb\nc");
+        assert!(nav.marks.contains(&(path.clone(), 3)));
+        edited(&mut nav, &path, "a\nx\nb\nc", "a\nb\nc");
+        assert!(nav.marks.contains(&(path, 2)));
+    }
+}

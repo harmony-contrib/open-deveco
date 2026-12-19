@@ -17,11 +17,11 @@ enum Field {
 struct Input(String);
 
 pub(super) fn close() {
-    global::<Field>().set(Field::Closed);
+    crate::projects::local::<Field>().set(Field::Closed);
 }
 
 fn edit(field: Field) {
-    let text = global::<Log>().with_untracked(|s| match field {
+    let text = crate::projects::local::<Log>().with_untracked(|s| match field {
         Field::User => match &s.filter.author {
             AuthorFilter::Text(text) => text.clone(),
             _ => String::new(),
@@ -34,13 +34,13 @@ fn edit(field: Field) {
             .unwrap_or_default(),
         Field::Closed => String::new(),
     });
-    global::<Input>().set(Input(text));
-    global::<Field>().set(field);
+    crate::projects::local::<Input>().set(Input(text));
+    crate::projects::local::<Field>().set(field);
 }
 
 fn apply(change: impl FnOnce(&mut Log)) {
     close();
-    global::<Log>().update(|s| {
+    crate::projects::local::<Log>().update(|s| {
         change(s);
         s.filter_by(s.branch.clone());
     });
@@ -110,7 +110,7 @@ const KINDS: [(&str, Option<bool>); 3] = [
 ];
 
 pub(super) fn controls() -> AnyElement {
-    let log = global::<Log>().get();
+    let log = crate::projects::local::<Log>().get();
     let mut refs = vec![
         item("vcs.all_branches", || apply(|s| s.branch = None)),
         item("vcs.choose_ref", || edit(Field::Branch)),
@@ -295,14 +295,14 @@ pub(super) fn controls() -> AnyElement {
 }
 
 pub(super) fn entry() -> AnyElement {
-    let field = global::<Field>().get();
+    let field = crate::projects::local::<Field>().get();
     let key = match field {
         Field::Closed => return view().into_element(),
         Field::User => "vcs.enter_user",
         Field::Path => "vcs.enter_path",
         Field::Branch => "vcs.choose_ref",
     };
-    let input = global::<Input>();
+    let input = crate::projects::local::<Input>();
     let error = signal(false);
     view()
         .w_full()

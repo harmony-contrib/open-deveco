@@ -8,7 +8,7 @@
 
 | 文档 | 覆盖阶段 | 核心交付 | 状态 |
 | :--- | :--- | :--- | :--- |
-| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 20 个产品模块）、依赖边界与约束 | 已完成 |
+| [phase-0-architecture.md](./phase-0-architecture.md) | **Phase 0** | GPL-3.0 协议、工作区独立 Crate 架构（现 21 个产品模块）、依赖边界与约束 | 已完成 |
 | [phase-1-ui-gpui.md](./phase-1-ui-gpui.md) | **Phase 1** | DevEco 风格工作区、NSH 控件库、GPUI 统一宿主、YAML 多语言与三端图标 | 已完成 |
 | [phase-2-project-terminal.md](./phase-2-project-terminal.md) | **Phase 2** | 工程深度解析、SQLite 持久化、`$r()` 资源索引、大纲、`notify` 监听与 PTY 终端 | 已完成 |
 | [phase-3-build-device-hilog.md](./phase-3-build-device-hilog.md) | **Phase 3** | `ohpm-core` / `arkdown` / 纯 Rust `hapsigner` 异步构建签名与 `hdc` / `hilog`、本地模拟器运行目标 | 已完成 |
@@ -17,13 +17,13 @@
 | [phase-6-preview-profiler-vcs.md](./phase-6-preview-profiler-vcs.md) | **Phase 6** | ArkUI 结构化预览与 SDK 探测、UI Inspector、`.cpuprofile`/FaultLog 分析、工作区全文检索、本地历史、Git、分作用域 OHPM 窗口、5 套工程模板与设置路径校验 | 已完成 |
 | [phase-7-platform.md](./phase-7-platform.md) | **Phase 7** | 本地 Rust / Wasm 插件、Core 协议、宿主与 SDK、独立设置窗口和工具扩展 | 进行中 |
 
-完整路线图见根目录 [../PLAN.md](../PLAN.md)。
+按工作流查阅 [DevEco Studio 能力矩阵](../PLAN.md#deveco-studio-能力矩阵)，或查看[分阶段开发计划](../PLAN.md)。
 
 ---
 
 [ArkTS 原生服务构建、安装与 macOS 打包](arkts-server.md)
 
-## 二、模块协作文档（按 Workspace Crate 划分，共 20 个产品模块）
+## 二、模块协作文档（按 Workspace Crate 划分，共 21 个产品模块）
 
 > **模块隔离红线**（详见 [../AGENTS.md](../AGENTS.md)）：
 > - `crates/core` 不得依赖任何业务模块；
@@ -34,15 +34,17 @@
 | :--- | :--- | :--- | :--- |
 | [module-syntax.md](./module-syntax.md) | `open-deveco-syntax` | Tree-sitter 高亮、语法树、结构查询与插件语法隔离 | 内置与插件可用 |
 | [module-plugin-sdk.md](./module-plugin-sdk.md) | `open-deveco-plugin-sdk` | Rust SDK、WIT 宿主调用、节点重构、覆盖率与 Git 示例 | v1.6 |
+| [module-ai.md](./module-ai.md) | `open-deveco-ai` | 模型配置、流式对话、代码建议与 MCP 工具 |
 | [module-plugin.md](./module-plugin.md) | `open-deveco-plugin` | 本地安装、Wasm、权限、扩展点与开发工具 | 本地可用 |
 | [module-core.md](./module-core.md) | `open-deveco-core` | 领域模型 DTO、`CoreError` 与后端、插件服务契约 | 核心稳定 |
 | [module-ui.md](./module-ui.md) | `open-deveco-ui` | 跨平台 NSH 视图、独立工具窗口、面板/弹窗、状态仓库、YAML 4 国语言、主题与高亮 | 核心可用 |
-| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、5 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
+| [module-project.md](./module-project.md) | `open-deveco-project` | HarmonyOS/OHPM 分作用域管理、7 套工程模板、全文检索、SQLite（历史/设置/本地历史）、[Git 工作流](./module-project.md#git-工作流)及[功能对照](./git-deveco-alignment.md)、工具链探测与 `notify` 监听 | 核心可用 |
 | [module-json5-edit.md](./module-json5-edit.md) | `open-deveco-json5-edit` | 工程与签名配置共用的保留注释编辑器 | 可用 |
-| [module-build.md](./module-build.md) | `open-deveco-build` | 异步流式命令执行器、诊断解析、产物检索与纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
+| [module-build.md](./module-build.md) | `open-deveco-build` | 构建执行、诊断与耗时分析、包体检查、产物检索及纯 Rust `hapsigner` 本地签名 | 可用（需本机 SDK/Arkdown） |
 | [module-test.md](./module-test.md) | `open-deveco-test` | Hypium 本地测试、设备测试与调试、失败定位和行及分支覆盖率 | 已集成 |
 | [module-device.md](./module-device.md) | `open-deveco-device` | `hdc` 无线连接、文件与应用管理、截屏与投屏控制、本地 QEMU 与 DevEco 模拟器、`hilog` 实时采集、`uitest dumpLayout` 布局与截屏快照抓取、bounds 解析与 Hit-Test、FaultLog 拉取与 `portable-pty` 终端 | 可用（PTY/解析完整，真机依赖 `hdc`） |
 | [module-log.md](./module-log.md) | `open-deveco-log` | 三级 `.log` 文件记录、按天/体积轮转与标准 `log` 桥接 | 核心稳定 |
+| [module-harmonyos.md](./module-harmonyos.md) | `open-deveco-harmonyos` | ArkUI 宿主、离线编辑与工程挂载 | 实验性 |
 | [module-desktop.md](./module-desktop.md) | `open-deveco-desktop` | `nsh-platform-gpui` 桌面宿主入口、后端与插件全局注入与三端应用图标 | 核心可用 |
 | [module-lsp.md](./module-lsp.md) | `open-deveco-lsp` | ArkTS 工程检查、自动修复、OXC 格式化、JSON5 校验与 `arkts-lsp`、`clangd`、`rust-analyzer`、`LSPServer` JSON-RPC 客户端 | 核心可用 |
 | [module-toolchain.md](./module-toolchain.md) | `open-deveco-toolchain` | 公共进程执行、取消、诊断定位和文件发现 | 已集成 |
@@ -58,32 +60,32 @@
 
 ## 三、协同开发常用命令
 
-为避免多线程并发编译导致内存溢出，**本地所有 `cargo` 命令须携带 `-j 1`**：
+以下命令使用 Cargo 默认编译并发或用户配置。
 
 ```bash
 # 全工作区静态检查
-cargo check --workspace -j 1
+cargo check --workspace
 
 # 单独测试某一功能模块（无需 GUI 环境）
-cargo test -p open-deveco-core -j 1
-cargo test -p open-deveco-project -j 1
-cargo test -p open-deveco-lsp -j 1 -- --test-threads=1
-cargo test -p open-deveco-cj -j 1
-cargo test -p open-deveco-rs -j 1
-cargo test -p open-deveco-cpp -j 1
-cargo test -p open-deveco-dap -j 1 -- --test-threads=1
-cargo test -p open-deveco-build -j 1
-cargo test -p open-deveco-device -j 1
-cargo test -p open-deveco-preview -j 1
-cargo test -p open-deveco-profiler -j 1
-cargo test -p open-deveco-log -j 1 -- --test-threads=1
-cargo test -p open-deveco-ui -j 1 -- --test-threads=1
-cargo test -p open-deveco-desktop -j 1
+cargo test -p open-deveco-core
+cargo test -p open-deveco-project
+cargo test -p open-deveco-lsp -- --test-threads=1
+cargo test -p open-deveco-cj
+cargo test -p open-deveco-rs
+cargo test -p open-deveco-cpp
+cargo test -p open-deveco-dap -- --test-threads=1
+cargo test -p open-deveco-build
+cargo test -p open-deveco-device
+cargo test -p open-deveco-preview
+cargo test -p open-deveco-profiler
+cargo test -p open-deveco-log -- --test-threads=1
+cargo test -p open-deveco-ui -- --test-threads=1
+cargo test -p open-deveco-desktop
 
 # 全工作区单元测试（含 NSH 无头 UI 测试）
-cargo test --workspace -j 1 -- --test-threads=1
+cargo test --workspace -- --test-threads=1
 
 # 构建并无头校验桌面版装配
-cargo build -p open-deveco-desktop -j 1
+cargo build -p open-deveco-desktop
 ./target/debug/open-deveco --headless
 ```

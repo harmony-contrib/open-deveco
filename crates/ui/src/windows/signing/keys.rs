@@ -136,7 +136,9 @@ fn next() {
             move |p| p.generate_key_and_csr(&request),
             move |()| {
                 close();
-                store::set_status_custom(format!("{} {path}", nsh_core::t!("signing.created")));
+                let message = format!("{} {path}", nsh_core::t!("signing.created"));
+                store::notices::post(store::notices::Level::Success, message.clone(), None);
+                store::set_status_custom(message);
             },
         );
     }

@@ -13,9 +13,9 @@ use nsh_base::{editor, resizable_panel, resizable_panel_group, theme};
 use nsh_core::LineHeight;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
-use open_deveco_core::{CompletionKind, DiagnosticSeverity, TextPosition, TextRange};
+use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
-use crate::controls::{icon_button, lucide_icon, with_context_menu};
+use crate::controls::{lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget, Target};
@@ -25,15 +25,23 @@ use super::tab_menu::tab_context_menu_items;
 
 fn unsaved_indicator() -> impl IntoElement {
     view()
+        .test_id("tab-unsaved")
         .accessible(true)
         .label(tr("editor.unsaved"))
         .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
-        .child(lucide_icon(Lucide::Asterisk, 13.0, || color(theme().ring)))
+        .child(
+            view()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(|| theme().ring),
+        )
 }
 
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
+    let package = computed(store::analysis::active_package);
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
@@ -46,6 +54,7 @@ pub fn editor_pane() -> impl IntoElement {
                 let idx = item.get_untracked();
                 let active = computed(move || store::active_file_index() == Some(idx));
                 let selected = move || active.get();
+                let hovered = signal(false);
                 let anchor = element_ref();
                 effect(move || {
                     if selected() {
@@ -59,6 +68,13 @@ pub fn editor_pane() -> impl IntoElement {
                 );
                 let tab_item = view()
                     .element_ref(&anchor)
+                    .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))
+                    .on_mouse_leave(move |_: &nsh_core::MouseEvent| hovered.set(false))
+                    .on_mouse_up(move |e: &nsh_core::MouseEvent| {
+                        if e.button == Some(nsh_core::MouseButton::Middle) {
+                            store::close_tab(idx);
+                        }
+                    })
                     .relative()
                     .h(px(40.0))
                     .flex_row()
@@ -84,6 +100,7 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("editor-tab-{idx}"))
                             .selected(selected)
+                            .tooltip(nsh_base::tooltip().child(text(move || store::tab_path(idx))))
                             .on_press(move || super::activate_file(idx))
                             .h_full()
                             .flex_row()
@@ -120,6 +137,12 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("close-tab-{idx}"))
                             .accessibility_label(tr("editor.close_tab"))
+                            .tooltip(
+                                nsh_base::tooltip()
+                                    .child(text(crate::controls::action_hint("editor.close_tab"))),
+                            )
+                            .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
+                            .focus_visible(|s| s.opacity(1.))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
                             .h(px(18.0))
@@ -170,6 +193,32 @@ pub fn editor_pane() -> impl IntoElement {
                 .border_color(move || theme().border)
                 .child(tab_bar)
                 .child(when(
+                    || store::open_tabs().len() > 1,
+                    || {
+                        crate::controls::icon_menu(
+                            Lucide::ChevronDown,
+                            "interaction.open_tabs",
+                            24.,
+                        )
+                        .child(dynamic(|| {
+                            store::navigation::recent_tabs()
+                                .into_iter()
+                                .map(|idx| {
+                                    crate::controls::context_menu_action(
+                                        (Some(idx) == store::active_file_index())
+                                            .then_some(Lucide::Check),
+                                        store::tab_label(idx),
+                                        None,
+                                        || false,
+                                        move || super::activate_file(idx),
+                                    )
+                                    .into_element()
+                                })
+                                .collect::<Vec<_>>()
+                        }))
+                    },
+                ))
+                .child(when(
                     move || store::active_file_index().is_some(),
                     || {
                         view()
@@ -177,9 +226,9 @@ pub fn editor_pane() -> impl IntoElement {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Columns2,
-                                tr("editor.split_right"),
+                                "editor.split_right",
                                 || store::split_mode() == Some(SplitDirection::Right),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -187,9 +236,9 @@ pub fn editor_pane() -> impl IntoElement {
                                     }
                                 },
                             ))
-                            .child(icon_button(
+                            .child(crate::controls::command_button(
                                 Lucide::Rows2,
-                                tr("editor.split_down"),
+                                "editor.split_down",
                                 || store::split_mode() == Some(SplitDirection::Down),
                                 || {
                                     if let Some(idx) = store::active_file_index() {
@@ -201,7 +250,16 @@ pub fn editor_pane() -> impl IntoElement {
                 )),
         )
         .child(when(
-            move || store::active_file_index().is_some(),
+            move || package.get().is_some(),
+            move || {
+                dynamic(move || match package.get() {
+                    Some(path) => super::package::inspector(path).into_element(),
+                    None => view().into_element(),
+                })
+            },
+        ))
+        .child(when(
+            move || store::active_file_index().is_some() && package.get().is_none(),
             || {
                 let extent = signal((0_f32, 0_f32));
                 view()
@@ -245,11 +303,37 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(plugins::editor_workspace(each(
-                                        store::primary_document,
-                                        Clone::clone,
-                                        |_, _| primary_editor_view(),
-                                    ))),
+                                    .child(
+                                        when(
+                                            || {
+                                                store::active_file_path().is_some_and(|p| {
+                                                    MediaKind::from_path(&p).is_some()
+                                                })
+                                            },
+                                            || {
+                                                dynamic(move || {
+                                                    let Some(path) = store::active_file_path()
+                                                    else {
+                                                        return view().into_element();
+                                                    };
+                                                    if MediaKind::from_path(&path).is_none() {
+                                                        return view().into_element();
+                                                    }
+                                                    super::media::media_preview_view(&path)
+                                                        .into_element()
+                                                })
+                                            },
+                                        )
+                                        .otherwise(|| {
+                                            plugins::editor_workspace(super::manifest::workspace(
+                                                each(
+                                                    store::primary_document,
+                                                    Clone::clone,
+                                                    |_, _| primary_editor_view(),
+                                                ),
+                                            ))
+                                        }),
+                                    ),
                             )
                             .child(
                                 resizable_panel()
@@ -379,9 +463,27 @@ fn to_editor_decorations(
     decos
 }
 
+fn hint_labels(split: bool) -> impl Iterator<Item = EditorDecoration> {
+    store::inlay_hints(split).into_iter().map(|h| {
+        let pos = EditorPosition::new(h.position.line, h.position.column);
+        let mut d = EditorDecoration::default();
+        d.range = EditorRange::new(pos, pos);
+        d.label = Some(h.label.into());
+        d.label_class = Some("bg-muted text-muted-foreground rounded-sm px-1 text-xs".into());
+        d
+    })
+}
+
+pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
+    nsh_core::FontFeatureSettings::new(&[(*b"liga", on as u32), (*b"calt", on as u32)])
+        .expect("valid OpenType features")
+}
+
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
+    let source = computed(store::active_content);
     let focused = super::find::source_focus();
+    reveal_on_keyboard(EditorTarget::Primary, focused);
     effect(move || {
         if !focused.get() {
             return;
@@ -420,6 +522,7 @@ fn primary_editor_view() -> impl IntoElement {
             store::set_editor_cursor(line, col);
             store::set_editor_cursor_pos(line.saturating_add(1), col.saturating_add(1));
             if let Some(api) = jump_ref.api::<EditorApi>() {
+                api.focus();
                 api.scroll_to_line(line);
                 api.set_selections(vec![EditorSelection::caret(EditorPosition::new(line, col))]);
             }
@@ -461,9 +564,31 @@ fn primary_editor_view() -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .child(super::find::bar(EditorTarget::Primary))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
                 .auto_focus(store::focus_binding())
+                .test_id("workspace-editor")
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| Some(store::format::indent(false).0))
+                .hard_tabs(|| Some(!store::format::indent(false).1))
+                .read_only(|| store::format::locked(false))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Primary))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -474,7 +599,7 @@ fn primary_editor_view() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .value(move || Some(store::active_content()))
+                .value(move || Some(store::format::display(source.get())))
                 .language(move || Some(store::active_editor_language()))
                 .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
                 .decorations(move || {
@@ -484,7 +609,16 @@ fn primary_editor_view() -> impl IntoElement {
                     decorations.extend(to_editor_decorations(breakpoints, paused_line));
                     decorations.extend(syntax.get());
                     decorations.extend(plugins::annotations::decorations());
+                    decorations.extend(super::navigation::marks(false));
+                    decorations.extend(store::rename_ranges().into_iter().map(|r| {
+                        let pos = |p: TextPosition| EditorPosition::new(p.line, p.column);
+                        let mut mark = EditorDecoration::default();
+                        mark.range = EditorRange::new(pos(r.start), pos(r.end));
+                        mark.class = Some("bg-blue-500/20 underline".into());
+                        mark
+                    }));
                     decorations.extend(store::git::decorations(false));
+                    decorations.extend(hint_labels(false));
                     decorations
                 })
                 .blocks(|| {
@@ -508,6 +642,8 @@ fn primary_editor_view() -> impl IntoElement {
                     )
                 })
                 .completion(true)
+                .inline_completion_delay(750.)
+                .on_inline_completion_request(store::ai::inline)
                 .completion_trigger_characters(vec![
                     ".".into(),
                     "@".into(),
@@ -626,74 +762,35 @@ fn primary_editor_view() -> impl IntoElement {
                 }),
         )
         .child(when(
-            move || store::signature_help().is_some(),
-            signature_help_popup,
+            move || {
+                store::signature_help().is_some()
+                    && !store::editing_symbol()
+                    && !store::showing_actions()
+            },
+            crate::modals::lsp::signature,
         ))
 }
 
-fn signature_help_popup() -> impl IntoElement {
-    view()
-        .absolute()
-        .left(px(12.0))
-        .bottom(px(12.0))
-        .max_w(px(560.0))
-        .p_2p5()
-        .flex_col()
-        .gap_1()
-        .rounded(move || theme().radius)
-        .bg(move || theme().popover)
-        .border_1()
-        .border_color(move || theme().border)
-        .shadow_lg()
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                help.signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                    .map(|sig| SharedString::from(sig.label.clone()))
-                    .unwrap_or_default()
-            })
-            .text_size(px(12.0))
-            .line_height(LineHeight::Normal)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(move || theme().popover_foreground),
-        )
-        .child(
-            text(move || -> SharedString {
-                let Some(help) = store::signature_help() else {
-                    return SharedString::from("");
-                };
-                let Some(sig) = help
-                    .signatures
-                    .get(help.active_signature as usize)
-                    .or_else(|| help.signatures.first())
-                else {
-                    return SharedString::from("");
-                };
-                let active = sig
-                    .parameters
-                    .get(help.active_parameter as usize)
-                    .map(|p| p.label.clone())
-                    .unwrap_or_default();
-                let doc = sig.documentation.clone().unwrap_or_default();
-                format!(
-                    "{}: {active}  {doc}",
-                    nsh_core::t!("panels.signature_active")
-                )
-                .into()
-            })
-            .text_size(px(11.5))
-            .line_height(LineHeight::Normal)
-            .text_color(move || theme().muted_foreground),
-        )
+fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
+    effect(move || {
+        if focused.get() && nsh_core::element::keyboard_height().0 > 0. {
+            nsh_core::element::after_render(move || {
+                if focused.get_untracked()
+                    && let Some((_, api)) = target.api()
+                    && let Some(selection) = api.selections().first()
+                {
+                    api.reveal_position(selection.head, false);
+                }
+            });
+        }
+    });
 }
 
 fn split_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Split.mount();
+    let source = computed(store::split_content);
     let focused = super::find::source_focus();
+    reveal_on_keyboard(EditorTarget::Split, focused);
     let syntax = EditorTarget::Split.syntax();
     let coverage = store::coverage_decorations(true);
     let hypium = store::testing::decorations(true);
@@ -750,8 +847,29 @@ fn split_editor_view() -> impl IntoElement {
                 ),
         )
         .child(super::find::bar(EditorTarget::Split))
+        .font_feature_settings(font_features(false))
+        .style_when(
+            || store::editor_pref(|p| p.ligatures),
+            |s| s.font_feature_settings(font_features(true)),
+        )
         .child(
             editor()
+                .font_family(|| {
+                    store::editor_pref(|p| {
+                        (!p.editor_font.is_empty())
+                            .then(|| SharedString::from(p.editor_font.clone()))
+                    })
+                })
+                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
+                .line_height(|| {
+                    store::editor_pref(|p| {
+                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
+                    })
+                })
+                .tab_size(|| Some(store::format::indent(true).0))
+                .hard_tabs(|| Some(!store::format::indent(true).1))
+                .read_only(|| store::format::locked(true))
+                .soft_wrap(|| store::editor_pref(|p| p.wrap))
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Split))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
@@ -760,7 +878,9 @@ fn split_editor_view() -> impl IntoElement {
                 .decorations(move || {
                     let mut decorations = coverage.get();
                     decorations.extend(hypium.get());
+                    decorations.extend(super::navigation::marks(true));
                     decorations.extend(store::git::decorations(true));
+                    decorations.extend(hint_labels(true));
                     decorations.extend(syntax.get());
                     decorations
                 })
@@ -782,7 +902,7 @@ fn split_editor_view() -> impl IntoElement {
                 .h_full()
                 .min_w(px(0.0))
                 .min_h(px(0.0))
-                .value(move || Some(store::split_content()))
+                .value(move || Some(store::format::display(source.get())))
                 .language(move || Some(store::split_editor_language()))
                 .accessibility_label(tr("editor.split_code_editor"))
                 .on_change(move |next: &SharedString| {

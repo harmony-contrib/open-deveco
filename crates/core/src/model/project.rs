@@ -131,6 +131,16 @@ pub struct ResourceEntry {
     pub line: u32,
 }
 
+/// A single inspection finding and the source revision on which it is based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedResource {
+    pub file: PathBuf,
+    pub line: u32,
+    pub kind: String,
+    pub name: String,
+    pub revision: [u8; 32],
+}
+
 /// 文件结构大纲符号（用于左侧 Structure 面板）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineSymbol {
@@ -147,13 +157,17 @@ pub struct ToolchainSettings {
     pub arkdown_path: Option<String>,
     /// Optional ohpm-rs executable for standalone Rust native builds only.
     pub ohpm_path: Option<String>,
-    /// Optional Hvigor wrapper for Stage previews and Hypium tests.
+    /// Optional Hvigor wrapper for Stage previews, releases and Hypium tests.
     pub hvigorw_path: Option<String>,
     pub disable_build_cache: bool,
     pub build_jobs: Option<std::num::NonZeroU16>,
     pub hdc_path: Option<String>,
     pub node_path: Option<String>,
     pub java_home: Option<String>,
+    pub cargo_home: Option<String>,
+    pub cangjie_home: Option<String>,
+    pub cmake: Option<String>,
+    pub clangd: Option<String>,
     pub ndk_path: Option<String>,
     pub previewer_path: Option<String>,
 }
@@ -262,15 +276,19 @@ pub enum ProjectTemplateKind {
     NativeCpp,
     RustNative,
     CangjieInterop,
+    WebAbility,
+    ServiceWidget,
 }
 
 impl ProjectTemplateKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::EmptyAbility,
         Self::AtomicService,
         Self::NativeCpp,
         Self::RustNative,
         Self::CangjieInterop,
+        Self::WebAbility,
+        Self::ServiceWidget,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -280,6 +298,8 @@ impl ProjectTemplateKind {
             Self::NativeCpp => "native_cpp",
             Self::RustNative => "rust_native",
             Self::CangjieInterop => "cangjie_interop",
+            Self::WebAbility => "web_ability",
+            Self::ServiceWidget => "service_widget",
         }
     }
 }
@@ -291,6 +311,7 @@ pub struct NewProjectConfig {
     pub project_name: String,
     pub bundle_name: String,
     pub template: ProjectTemplateKind,
+    pub options: super::ProjectOptions,
 }
 
 /// 工作区全文检索匹配条目（行和 UTF-16 列均从 1 开始）。
@@ -501,4 +522,14 @@ pub struct LanguageBuildReport {
     pub success: bool,
     pub diagnostics: Vec<super::Diagnostic>,
     pub artifacts: Vec<PathBuf>,
+}
+
+/// An indexed project inside an upstream repository. Opening never runs a project script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleProject {
+    pub name: String,
+    pub category: String,
+    pub repository: String,
+    pub path: String,
+    pub tags: Vec<String>,
 }
