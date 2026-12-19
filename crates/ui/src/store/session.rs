@@ -165,6 +165,7 @@ pub(super) fn restore_layout(s: &mut IdeState, saved: Option<&WorkspaceSession>)
     s.active_right_tab = [
         RightPanelTab::Previewer,
         RightPanelTab::Inspector,
+        RightPanelTab::Hierarchy,
         RightPanelTab::Assistant,
         RightPanelTab::Database,
         RightPanelTab::DeviceFiles,

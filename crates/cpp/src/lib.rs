@@ -3,6 +3,8 @@
 //! 负责探测 OpenHarmony / HarmonyOS NDK（`clang++`、`cmake`、`clangd`、`lldb-dap`），
 //! 检索工程 `CMakeLists.txt` 与 Hvigor/CMake 生成的 `compile_commands.json`。
 
+mod assistant;
+mod source_lists;
 use open_deveco_core::{LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest};
 use open_deveco_toolchain as tools;
 use std::env;
@@ -65,6 +67,9 @@ impl CppNdkManager {
 }
 
 impl LanguageToolchainService for CppNdkManager {
+    fn cpp_assistant(&self) -> Option<&dyn open_deveco_core::cpp::CppAssistant> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "cpp-manager(cmake+clangd+lldb)"
     }

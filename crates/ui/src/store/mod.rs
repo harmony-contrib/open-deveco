@@ -22,6 +22,7 @@ pub(crate) mod ai;
 pub(crate) mod analysis;
 mod build;
 pub(crate) mod configurations;
+pub(crate) mod cpp;
 pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
 mod debug;
 mod device;
@@ -183,6 +184,7 @@ impl BottomTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
+    Hierarchy,
     Assistant,
     Database,
     DeviceFiles,
@@ -193,6 +195,7 @@ pub enum RightPanelTab {
 impl RightPanelTab {
     pub fn i18n_key(self) -> &'static str {
         match self {
+            Self::Hierarchy => "cpp.hierarchy",
             Self::Assistant => "ai.title",
             Self::Database => "sandbox.title",
             Self::DeviceFiles => "device_tools.files",
@@ -345,6 +348,7 @@ pub(super) struct IdeState {
     analysis: analysis::History,
     output_logs: Vec<SharedString>,
     native_projects: Vec<native::NativeProject>,
+    cpp: cpp::Session,
     native_job: Option<native::Job>,
     native_diagnostics: Vec<Diagnostic>,
     diagnostics: Vec<Diagnostic>,
@@ -636,6 +640,7 @@ impl Default for IdeState {
             analysis: Default::default(),
             output_logs,
             native_projects: Vec::new(),
+            cpp: Default::default(),
             native_job: None,
             native_diagnostics: Vec::new(),
             diagnostics: Vec::new(),
@@ -719,6 +724,7 @@ pub(crate) fn dialog_open() -> bool {
             || s.profile_editor.is_some()
             || s.show_new_project_modal
             || s.show_clone_repo_modal
+            || s.cpp.dialog.is_some()
             || s.show_new_entry_modal
             || s.rename_target.is_some()
             || s.delete_target_rel.is_some()

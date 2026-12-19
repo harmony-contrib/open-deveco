@@ -116,6 +116,19 @@ pub(crate) fn menu(dir: Option<String>) -> Vec<AnyElement> {
         .into_element()
     };
     let mut entries: Vec<_> = Kind::ALL.into_iter().map(entry).collect();
+    if store::cpp::available() {
+        entries.extend(store::cpp::CREATE.map(|(key, kind)| {
+            let dir = dir.clone();
+            context_menu_action(
+                Some(Lucide::FileCode),
+                tr(key),
+                None,
+                || false,
+                move || store::cpp::new_file(kind, dir.as_deref()),
+            )
+            .into_element()
+        }));
+    }
     entries.push(
         crate::controls::context_submenu(
             Some(Lucide::LayoutGrid),

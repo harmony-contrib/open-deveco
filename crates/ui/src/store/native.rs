@@ -85,10 +85,30 @@ pub(super) fn reset(s: &mut IdeState) {
         job.cancel.store(true, Ordering::Release);
     }
     s.native_projects.clear();
+    cpp::reset(s);
     s.native_diagnostics.clear();
 }
 
 pub(crate) fn start(project: &NativeProject, action: LanguageBuildAction) {
+    run(project, action, false);
+}
+
+pub(crate) fn refresh(project: &NativeProject) {
+    if project.language != LanguageId::Cpp {
+        return;
+    }
+    if state().with(|s| {
+        s.files
+            .iter()
+            .any(|f| f.dirty && f.full_path == project.root.join("CMakeLists.txt"))
+    }) {
+        set_status_custom(nsh_core::t!("scaffold.save_first"));
+        return;
+    }
+    run(project, LanguageBuildAction::Build, true);
+}
+
+fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
     let services = app_services();
     let tool = match project.language {
         LanguageId::Cangjie => services.cj.clone(),
@@ -129,7 +149,13 @@ pub(crate) fn start(project: &NativeProject, action: LanguageBuildAction) {
                 let _ = tx.send(Event::Line(line));
             },
         };
-        let result = tool.run(action, &mut job);
+        let result = if refresh {
+            tool.cpp_assistant()
+                .ok_or(open_deveco_core::CoreError::NotImplemented("CMake"))
+                .and_then(|cpp| cpp.refresh(&mut job))
+        } else {
+            tool.run(action, &mut job)
+        };
         let _ = tx.send(Event::Done(result));
     });
 }
@@ -166,7 +192,10 @@ pub(super) fn poll() {
             !job.cancel.load(Ordering::Acquire) && result.as_ref().is_ok_and(|r| r.success),
             false,
         );
-        if job.language == LanguageId::Cpp && result.is_ok() {
+        if job.language == LanguageId::Cpp
+            && !job.cancel.load(Ordering::Acquire)
+            && result.as_ref().is_ok_and(|r| r.success)
+        {
             prepare(true);
         }
     }

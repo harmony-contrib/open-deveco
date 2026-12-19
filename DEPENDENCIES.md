@@ -95,7 +95,7 @@
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
 | **JSON5 配置校验** | `json5` + `jsonschema` 0.66.1（MIT） + 自研 HarmonyOS Schema | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`（根/模块）、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 与 `resources/*/element/{string,color,float,plural}.json`，支持精确行列定位、键名/枚举/权限（862 项）/资源补全与 Hover、跨文件 `srcEntry`/页面路径/资源引用检查，可由本地 SDK `schemas/` 目录覆盖 | **已集成**（`crates/lsp/src/json5_validator/`） |
-| **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
+| **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库。复用 Tree-sitter C++ 0.23.4（MIT）解析字段和包含指令，使用 tempfile 暂存 CMake 更新 | **已集成** |
 | **仓颉 (Cangjie)（可选）** | `cjc`、`cjpm`、`LSPServer`、`cjfmt` | Cangjie SDK | 通过外部命令构建、测试、格式化和提供语言服务 | **已集成** |
 | **Rust 鸿蒙原生（可选）** | [ohpm-rs 0.7.0](https://github.com/harmony-contrib/ohpm-rs/releases/tag/ohpm-cli-v0.7.0)、`rustfmt`、`rust-analyzer` | harmony-contrib、Rust | 外部 CLI 构建、格式化和语言服务，禁止链接 ohpm-core 和 ohpm-native | **已集成** |
 | **IDE 侧 LSP 客户端** | 自研 JSON-RPC 2.0 Stdio 客户端（`crates/lsp/src/jsonrpc.rs`） | 自研 | 驱动多语言 LSP 进程（`Content-Length` 帧）、文档同步、补全、Hover、跳转与诊断分发 | **已集成** |
@@ -122,7 +122,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **SDK 下载与版本管理** | 自研 Rust `sdk_manager`（`ureq` 3 + `sha2` + `zip` + `tar` + `flate2`）参考 `ohosvscode/sdk-downloader` | 自研 / `ohosvscode` | 本地多 API 版本/组件扫描、华为云镜像版本目录与 `.sha256` 探测（兼容自定义 JSON 清单）、Range 断点续传、SHA-256 校验、`.zip`/`.tar.gz` 整包与嵌套组件防路径穿越安全解压、卸载与工具链回填 | **已集成**（`crates/project/src/sdk_manager.rs` + `crates/ui` SDK Manager 页签）；HarmonyOS NEXT 闭源 SDK 仅支持指向本机已有 DevEco Studio SDK 目录 |
 | **构建任务编排** | @ohos-rs/arkdown | richerfu/arkdown | 通过 CLI 独立进程执行 check、build 和 clean | 已集成 |
-| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组 | 已集成 |
+| **参数分词** | shell-words 1.1.1 | crates.io，MIT 或 Apache-2.0 | UI 将带引号的构建、安装和启动选项解析为参数数组，C++ 索引从编译数据库提取包含路径 | 已集成 |
 | **资源编译工具** | `restool` | OpenHarmony SDK (`toolchains/`) | 编译 `resources/` 为二进制资源表（Arkdown 内部自动调用） | SDK 自带二进制 |
 | **Ark 编译器工具链** | `arkcompiler`（`es2abc` / `ets2abc` 等） | OpenHarmony SDK | 将 ArkTS/TS 编译为 `.abc` 方舟字节码（Arkdown 内部调用） | SDK 自带二进制 |
 | **应用签名工具** | **`harmony-contrib/hapsigner-rs`**（纯 Rust 零 JRE，`hapsigner` crate 已集成） | `harmony-contrib` | 使用 `.p12` / `.jks` / `.cer` / `.p7b` 对 `.hap` / `.hsp` / `.app` 执行 V2/V3 签名与 `fs-verity` 代码签名，生成本地调试证书和签名 Profile，通过 `ExternalSigner` 调度远端签名 | **已集成至 `crates/build`**（零 JRE 依赖） |

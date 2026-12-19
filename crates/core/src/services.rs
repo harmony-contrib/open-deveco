@@ -21,6 +21,9 @@ use crate::model::{
 
 /// 语言服务抽象接口（由 `crates/lsp` 实现）。
 pub trait LspService: Send + Sync {
+    fn cpp_language(&self) -> Option<&dyn crate::cpp::CppLanguage> {
+        None
+    }
     fn name(&self) -> &'static str;
     fn configure_workspace(&self, _workspace_root: &Path, _toolchain: &ToolchainSettings) {}
     /// Warm enabled native servers for detected project manifests. After a
@@ -1152,6 +1155,9 @@ pub trait LogService: Send + Sync {
 
 /// 独立语言扩展工具链抽象接口（分别由 `crates/cj`、`crates/rs`、`crates/cpp` 实现）。
 pub trait LanguageToolchainService: Send + Sync {
+    fn cpp_assistant(&self) -> Option<&dyn crate::cpp::CppAssistant> {
+        None
+    }
     fn name(&self) -> &'static str;
     fn language(&self) -> LanguageId;
     fn detect_toolchain(

@@ -21,6 +21,8 @@ walkdir.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true
+tree-sitter-cpp.workspace = true
+shell-words.workspace = true
 tree-sitter-arkts.workspace = true
 
 [[test]]

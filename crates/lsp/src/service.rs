@@ -12,6 +12,9 @@ use crate::oxc_engine;
 use crate::registry::{Adapter, Method, Source};
 
 impl LspService for LspManager {
+    fn cpp_language(&self) -> Option<&dyn open_deveco_core::cpp::CppLanguage> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "lsp-manager(oxc+json5+sidecar)"
     }

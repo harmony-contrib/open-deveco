@@ -203,3 +203,13 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -- --ignor
 ## 插件 API 1.6
 
 `LspService::refactor` 解析提供方，校验工作区和文档版本，以临时 URI 组织同语言快照。`Scope::resolve` 对照原文解析节点计划或文本替换，检查范围、重叠、无效更改和语法错误。每文件最多 256 项文本编辑，全计划最多 1024 项。编辑结果携带预览快照，提交前由 `validate_workspace_edit` 重新验证。插件调用只依赖语法服务，无需启动语言服务器。
+
+## C/C++ 编辑辅助
+
+在 C/C++ 文件中使用“导航 → 切换头文件与源文件”或 `Alt+O`（macOS 的 DevEco 键位方案使用 `F10`，VS Code 方案使用 `Control+Option+Shift+O`）。语言服务先向已启用的 clangd 请求 `textDocument/switchSourceHeader`，再查找同目录、同名文件及直接包含关系。所有候选结果均受当前工作区文件清单限制。
+
+“导航 → 包含层次结构”从当前文件打开右侧层次结构面板。默认显示包含它的文件，可切换到它包含的文件。树会标记循环并停止继续展开该分支，支持展开、折叠、刷新和跳转。双击节点打开文件，开启“单击跳转”后点击一次即可打开。索引使用未保存的缓冲区、Tree-sitter 识别的字面量包含指令、clangd 文档链接和 `compile_commands.json` 的包含目录。宏生成的头文件名、工程外的系统库和未纳入工作区的文件不会作为本地跳转目标。
+
+编辑器的“生成”菜单提供构造函数、Getter、Setter 及成对生成。选择类或结构体的字段后，[成员解析器](../crates/lsp/src/cpp/members.rs)为当前文档生成 `WorkspaceEdit`。存在对应实现文件时分开写入声明和定义，只有头文件时内联实现。操作保留已有缓冲区的未保存修改，提交前复核两个文件的文本。仅支持可安全解析的非模板类或结构体，跳过静态字段、数组和位域，常量字段不生成 Setter。
+
+新建类和 CMake 目标更新见 [C++ 工程辅助](module-cpp.md#编辑与新建)。

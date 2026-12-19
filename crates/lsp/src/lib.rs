@@ -8,6 +8,7 @@ pub mod json5_validator;
 pub mod jsonrpc;
 pub mod oxc_engine;
 
+mod cpp;
 mod dispatch;
 mod inspection;
 mod manager;

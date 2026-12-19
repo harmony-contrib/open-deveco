@@ -202,6 +202,7 @@ impl RightPanelTab {
             Self::Previewer => Lucide::Eye,
             Self::Database => Lucide::Database,
             Self::Inspector => Lucide::ScanEye,
+            Self::Hierarchy => Lucide::GitMerge,
         }
     }
 }
@@ -342,6 +343,7 @@ mod tests {
                     RightPanelTab::DeviceFiles,
                     RightPanelTab::Previewer,
                     RightPanelTab::Inspector,
+                    RightPanelTab::Hierarchy,
                 ]
                 .map(RightPanelTab::icon),
             )
