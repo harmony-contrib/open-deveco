@@ -8,7 +8,9 @@ mod ohpm;
 mod scaffold;
 mod scanner;
 mod sdk_manager;
+mod syscap_tool;
 mod toolchain;
+mod transfer;
 mod watcher;
 
 use std::path::{Path, PathBuf};
@@ -82,6 +84,26 @@ impl ProjectManager {
 }
 
 impl ProjectService for ProjectManager {
+    fn needs_ohpm_migration(&self, root: &Path) -> CoreResult<bool> {
+        transfer::needs_migration(root)
+    }
+    fn review_transfer(
+        &self,
+        root: &Path,
+        request: &open_deveco_core::transfer::ProjectTransfer,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::transfer::TransferReview> {
+        transfer::review(self, root, request, cancel)
+    }
+    fn apply_transfer(
+        &self,
+        root: &Path,
+        review: &open_deveco_core::transfer::TransferReview,
+        choices: &[open_deveco_core::transfer::TransferChoice],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<open_deveco_core::transfer::TransferReport> {
+        transfer::apply(self, root, review, choices, cancel)
+    }
     fn name(&self) -> &'static str {
         "project-manager(sqlite+fs+watch)"
     }

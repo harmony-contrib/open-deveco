@@ -10,6 +10,10 @@
 
 `ProjectService::project_directory()` 默认返回 `None`，UI 沿用系统文件选择器。在需要应用内目录选择器的宿主中，服务返回起始目录，并实现 `child_directories(&Path)` 供用户逐级浏览。选择目录后继续复用工程检测与文件树加载流程。
 
+## 工程资产交换
+
+[交换模型](../crates/core/src/transfer.rs)定义 `ProjectTransfer`、`TransferReview`、`TransferChoice` 与 `TransferReport`。宿主可通过 `ProjectService::needs_ohpm_migration` 在同步前检测旧工程，使用 `review_transfer` 预检请求，再以原预览和冲突选择调用 `apply_transfer`。两次调用都接受取消令牌，服务端在提交时重新检查预览。
+
 ## 构建分析
 
 [分析模型](../crates/core/src/analysis.rs)通过 `BuildService` 向工作台提供只读报告。`build_history` 与 `analyze_trace` 返回含时序、缓存状态和日志的构建记录。`analyze_package` 返回文件树、模块摘要、分类字节数和签名状态。`BuildReport::append_timings` 按执行顺序偏移各阶段的时间轴，未记录时间戳的任务保留空值。

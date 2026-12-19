@@ -137,6 +137,7 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                         menu_divider().into_element(),
                     ];
                     entries.extend(crate::windows::scaffold::menu(None));
+                    entries.push(crate::windows::transfer::imports(None));
                     entries.extend([
                         menu_divider().into_element(),
                         menu_action(tr("explorer.new_file"), || {
@@ -152,6 +153,10 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 })
                 .into_element(),
                 menu_action(tr("menu.open_project"), store::open_project_dialog).into_element(),
+                crate::windows::transfer::entry(store::transfer::Mode::ExportModule, None),
+                crate::windows::transfer::entry(store::transfer::Mode::ExportScope, None),
+                crate::windows::transfer::entry(store::transfer::Mode::Pcid, None),
+                crate::windows::transfer::entry(store::transfer::Mode::Migrate, None),
                 menu_action(tr("vcs.attach"), store::attach_folders).into_element(),
                 menu_action(tr("menu.save_file"), store::save_active_file).into_element(),
                 menu_divider().into_element(),

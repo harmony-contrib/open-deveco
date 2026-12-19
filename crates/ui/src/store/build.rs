@@ -72,6 +72,17 @@ pub fn trigger_sync() {
         return;
     }
 
+    match services.project.needs_ohpm_migration(&req.workspace_root) {
+        Ok(true) => {
+            super::transfer::open(super::transfer::Mode::Migrate, None);
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            set_status_custom(e.to_string());
+            return;
+        }
+    }
     state().update(|s| {
         s.job = Some(execution::Job::new(Activity::Sync));
         s.show_bottom_panel = true;

@@ -7,6 +7,7 @@ pub(crate) fn is_open() -> bool {
         || crate::windows::attach::is_open()
         || crate::windows::breakpoints::is_open()
         || crate::windows::scaffold::is_open()
+        || crate::store::transfer::is_open()
         || crate::windows::signing::is_open()
         || crate::plugins::dialog_open()
         || crate::plugins::vcs::merge::active()

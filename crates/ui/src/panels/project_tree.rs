@@ -120,6 +120,7 @@ fn view_menu() -> impl IntoElement {
 fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
     let add = crate::controls::icon_menu(Lucide::Plus, "explorer.new_entry", 26.)
         .children(crate::windows::scaffold::menu(None))
+        .child(crate::windows::transfer::imports(None))
         .child(menu_divider())
         .child(context_menu_action(
             Some(Lucide::FilePlus),
@@ -358,6 +359,9 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
 
                         let mut new_items =
                             crate::windows::scaffold::menu(Some(target_dir_for_menu.clone()));
+                        new_items.push(crate::windows::transfer::imports(Some(
+                            target_dir_for_menu.clone(),
+                        )));
                         new_items.extend([
                             menu_divider().into_element(),
                             context_menu_action(
@@ -388,6 +392,19 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             )
                             .into_element(),
                         ];
+                        if is_dir {
+                            menu_items.extend(
+                                store::transfer::directory_actions(&snapshot.id)
+                                    .iter()
+                                    .copied()
+                                    .map(|mode| {
+                                        crate::windows::transfer::entry(
+                                            mode,
+                                            Some(snapshot.id.to_string()),
+                                        )
+                                    }),
+                            );
+                        }
                         if let Some(idx) = file_idx {
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(crate::plugins::vcs::file_menu(idx));

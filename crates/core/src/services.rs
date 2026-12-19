@@ -154,6 +154,26 @@ pub trait LspService: Send + Sync {
 
 /// 工程识别、持久化与文件树加载抽象接口（由 `crates/project` 实现）。
 pub trait ProjectService: Send + Sync {
+    fn needs_ohpm_migration(&self, _root: &Path) -> CoreResult<bool> {
+        Ok(false)
+    }
+    fn review_transfer(
+        &self,
+        _root: &Path,
+        _request: &crate::transfer::ProjectTransfer,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::transfer::TransferReview> {
+        Err(crate::CoreError::NotImplemented("project transfer"))
+    }
+    fn apply_transfer(
+        &self,
+        _root: &Path,
+        _review: &crate::transfer::TransferReview,
+        _choices: &[crate::transfer::TransferChoice],
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<crate::transfer::TransferReport> {
+        Err(crate::CoreError::NotImplemented("project transfer"))
+    }
     fn name(&self) -> &'static str;
     fn detect_project(&self, workspace_root: &Path) -> CoreResult<ProjectInfo>;
     /// Hosts without reliable native folder selection can provide a default project directory.
