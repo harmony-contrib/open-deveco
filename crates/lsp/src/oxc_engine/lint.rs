@@ -11,6 +11,9 @@ use oxc_span::{GetSpan, Span};
 
 use super::policy::{Policy, Rule};
 
+mod arkui;
+mod native;
+
 pub(crate) struct Fix {
     pub title: &'static str,
     pub edit: TextEdit,
@@ -34,6 +37,7 @@ struct Checker<'s> {
     lines: Vec<usize>,
     out: Inspection,
     ark: bool,
+    rtl: bool,
 }
 
 pub(crate) fn inspect(
@@ -43,6 +47,39 @@ pub(crate) fn inspect(
     policy: &Policy,
     syntax: bool,
 ) -> Inspection {
+    inspect_with_rtl(path, language, content, policy, syntax, false)
+}
+
+pub(crate) fn inspect_with_rtl(
+    path: &Path,
+    language: LanguageId,
+    content: &str,
+    policy: &Policy,
+    syntax: bool,
+    rtl: bool,
+) -> Inspection {
+    let mut check = Checker {
+        path,
+        text: content,
+        policy,
+        ark: language == LanguageId::ArkTs,
+        rtl,
+        lines: std::iter::once(0)
+            .chain(content.match_indices('\n').map(|(i, _)| i + 1))
+            .collect(),
+        out: Inspection::default(),
+    };
+    if matches!(language, LanguageId::Cpp | LanguageId::Json5) {
+        if policy.accepts(path) {
+            if language == LanguageId::Cpp {
+                check.native()
+            } else {
+                check.abilities()
+            }
+        }
+        check.out.diagnostics.sort_by_key(|d| (d.line, d.column));
+        return check.out;
+    }
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, content, super::source_type(path, language))
         .with_options(ParseOptions {
@@ -50,16 +87,6 @@ pub(crate) fn inspect(
             ..Default::default()
         })
         .parse();
-    let mut check = Checker {
-        path,
-        text: content,
-        policy,
-        ark: language == LanguageId::ArkTs,
-        lines: std::iter::once(0)
-            .chain(content.match_indices('\n').map(|(i, _)| i + 1))
-            .collect(),
-        out: Inspection::default(),
-    };
     if syntax {
         for err in &parsed.diagnostics {
             let offset = err.labels.first().map_or(0, |l| l.offset());
@@ -98,6 +125,46 @@ pub(crate) fn inspect(
 }
 
 impl Checker<'_> {
+    fn abilities(&mut self) {
+        use crate::json5_validator::locate::{Segment, scan_objects};
+        if self.policy.rule(Rule::Ability).is_none()
+            || self.path.file_name().is_none_or(|f| f != "module.json5")
+        {
+            return;
+        }
+        let Ok(config) = json5::from_str::<serde_json::Value>(self.text) else {
+            return;
+        };
+        for property in scan_objects(self.text) {
+            let [
+                Segment::Key(module),
+                Segment::Key(group),
+                Segment::Index(index),
+                Segment::Key(key),
+            ] = property.path.as_slice()
+            else {
+                continue;
+            };
+            if module != "module"
+                || !matches!(group.as_str(), "abilities" | "extensionAbilities")
+                || key != "exported"
+            {
+                continue;
+            }
+            let entry = &config["module"][group][*index];
+            if entry["exported"] == true
+                && !entry["permissions"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                })
+            {
+                let range = property.key.unwrap_or(property.value);
+                self.emit(Rule::Ability, Span::new(range.start as u32,range.end as u32),
+                    "Review the exported ability. Declare permissions or verify callers if access should be restricted.",None);
+            }
+        }
+    }
+
     fn position(&self, offset: u32) -> (TextPosition, u32) {
         let offset = self
             .text
@@ -162,7 +229,15 @@ impl Checker<'_> {
                 );
             }
         }
+        let components = if self.ark {
+            arkui::Components::collect(sem)
+        } else {
+            arkui::Components::default()
+        };
         for node in sem.nodes().iter() {
+            if self.ark {
+                self.check_ui(sem, node.kind(), &components);
+            }
             match node.kind() {
                 AstKind::VariableDeclaration(decl) => self.declaration(sem, decl),
                 AstKind::TSAnyKeyword(it) if self.ark || self.policy.configured => self.emit(
@@ -367,7 +442,119 @@ impl Checker<'_> {
                 None,
             );
         }
+        if callee.is_specific_member_access("Math", "random")
+            && let Expression::StaticMemberExpression(member) = callee
+            && member.object.is_global_reference(sem.scoping())
+            && sem
+                .nodes()
+                .ancestor_kinds(it.node_id.get())
+                .take_while(|kind| {
+                    !matches!(
+                        kind,
+                        AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
+                    )
+                })
+                .any(|kind| match kind {
+                    AstKind::VariableDeclarator(d) => {
+                        d.id.get_binding_identifier()
+                            .is_some_and(|id| arkui::random_key(id.name.as_str()))
+                    }
+                    AstKind::ObjectProperty(p) => p
+                        .key
+                        .static_name()
+                        .and_then(|k| k.into_cow_str())
+                        .is_some_and(|k| arkui::random_key(&k)),
+                    AstKind::AssignmentExpression(a) => arkui::random_key(
+                        a.left
+                            .span()
+                            .source_text(self.text)
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or_default(),
+                    ),
+                    _ => false,
+                })
+        {
+            self.emit(
+                Rule::Random,
+                callee.span(),
+                "Use a secure random source for a token, nonce or credential.",
+                None,
+            );
+        }
+        if self.ark
+            && self.rtl
+            && let Expression::StaticMemberExpression(m) = callee
+        {
+            self.layout(m.property.name.as_str(), it.arguments.first());
+        }
         self.crypto(callee, &it.arguments);
+    }
+
+    fn layout(&mut self, method: &str, arg: Option<&Argument<'_>>) {
+        if !matches!(
+            method,
+            "margin" | "padding" | "align" | "alignRules" | "position" | "offset" | "textAlign"
+        ) {
+            return;
+        }
+        if let Some(Argument::StaticMemberExpression(m)) = arg
+            && matches!(method, "align" | "textAlign")
+        {
+            if matches!(
+                m.property.name.as_str(),
+                "Left" | "Right" | "TopLeft" | "TopRight" | "BottomLeft" | "BottomRight"
+            ) {
+                self.emit(
+                    Rule::LeftRight,
+                    m.property.span,
+                    "Use start/end for right-to-left layouts.",
+                    None,
+                );
+            }
+            return;
+        }
+        let Some(Argument::ObjectExpression(obj)) = arg else {
+            return;
+        };
+        let mut sides = [None, None];
+        let mut dynamic = false;
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
+                dynamic = true;
+                continue;
+            };
+            if prop.computed {
+                dynamic = true;
+                continue;
+            }
+            let Some(key) = prop.key.static_name() else {
+                continue;
+            };
+            let index = match key.as_str() {
+                Some("left") => 0,
+                Some("right") => 1,
+                _ => continue,
+            };
+            self.emit(
+                Rule::LeftRight,
+                prop.key.span(),
+                "Use start/end for right-to-left layouts.",
+                None,
+            );
+            sides[index] = Some(prop.value.span().source_text(self.text));
+        }
+        if matches!(method, "margin" | "padding")
+            && !dynamic
+            && sides[0].unwrap_or("0") != sides[1].unwrap_or("0")
+        {
+            self.emit(
+                Rule::Symmetry,
+                obj.span,
+                "Check padding and margin symmetry for right-to-left layouts.",
+                None,
+            );
+        }
     }
 
     fn iteration(&mut self, span: Span, count: usize) {

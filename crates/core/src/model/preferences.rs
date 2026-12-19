@@ -1,7 +1,7 @@
 //! Persistent IDE preferences and editable, revision-checked project metadata.
 use super::{ModuleTargetInfo, ProductInfo};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PullStrategy {
@@ -10,6 +10,25 @@ pub enum PullStrategy {
     Rebase,
     #[default]
     FastForward,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectOpening {
+    #[default]
+    Ask,
+    Current,
+    New,
+}
+
+/// Shared across desktop project windows. Group names are assigned to recent project paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WelcomeSettings {
+    pub opening: ProjectOpening,
+    pub dark: Option<bool>,
+    pub pinned: std::collections::BTreeSet<PathBuf>,
+    pub groups: BTreeMap<PathBuf, String>,
+    pub collapsed: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

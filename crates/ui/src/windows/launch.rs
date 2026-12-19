@@ -20,7 +20,7 @@ struct Review {
     error: String,
 }
 fn review() -> Signal<Review> {
-    global::<Review>()
+    crate::projects::local::<Review>()
 }
 fn close() {
     review().set(Default::default());

@@ -52,6 +52,8 @@ impl Catalog {
             .unwrap_or_default()
             .to_ascii_lowercase();
         Some(match language {
+            LanguageId::Hml => ("hml", "hml"),
+            LanguageId::Css => ("css", "css"),
             LanguageId::ArkTs => ("arkts", "ets"),
             LanguageId::TypeScript => (
                 "typescript",

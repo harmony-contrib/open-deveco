@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use open_deveco_core::path::canonicalize_clean;
 use open_deveco_core::{
     CoreError, CoreResult, OhpmDepScope, OhpmModuleDeps, OhpmRegistryPackage, OhpmSearchResult,
 };
@@ -70,12 +71,9 @@ fn read_oh_package_module(
         .chain(&dynamic_dependencies)
         .filter_map(|(_, spec)| {
             if let Some(name) = spec.strip_prefix("@module:") {
-                modules.get(name)?.canonicalize().ok()
+                canonicalize_clean(modules.get(name)?).ok()
             } else {
-                package_dir
-                    .join(spec.strip_prefix("file:")?)
-                    .canonicalize()
-                    .ok()
+                canonicalize_clean(&package_dir.join(spec.strip_prefix("file:")?)).ok()
             }
         })
         .collect();
@@ -92,6 +90,8 @@ fn read_oh_package_module(
 
 /// 列出工作区下根目录及各模块的 `oh-package.json5` 依赖。
 pub fn list_ohpm_modules(workspace_root: &Path) -> CoreResult<Vec<OhpmModuleDeps>> {
+    // Keep the caller's package paths for edits. Only dependency identities
+    // are compared against the project scanner's normalized module roots.
     let mut candidates = Vec::new();
     let root_pkg = workspace_root.join("oh-package.json5");
     if root_pkg.is_file() {
@@ -378,6 +378,44 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    #[test]
+    fn file_and_module_references_share_the_detected_workspace_namespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let shared = root.join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(
+            root.join("build-profile.json5"),
+            r#"{modules:[{name:'shared',srcPath:'./shared'}]}"#,
+        )
+        .unwrap();
+        fs::write(shared.join("oh-package.json5"), "{name:'shared'}").unwrap();
+        fs::write(
+            root.join("oh-package.json5"),
+            "{dependencies:{named:'@module:shared'}, dynamicDependencies:{local:'file:./shared'}}",
+        )
+        .unwrap();
+
+        let project = crate::scanner::detect_project(&root).unwrap();
+        let modules = list_ohpm_modules(&root).unwrap();
+        let expected = &project.modules[0].root;
+        assert_eq!(modules[0].package_dir, root);
+        assert_eq!(modules[1].package_dir, shared);
+        let opened = list_ohpm_modules(&project.root).unwrap();
+        assert_eq!(&opened[1].package_dir, expected);
+        assert_eq!(
+            opened[0].local_dependency_roots,
+            modules[0].local_dependency_roots
+        );
+        assert_eq!(modules[0].local_dependency_roots.len(), 2);
+        assert!(
+            modules[0]
+                .local_dependency_roots
+                .iter()
+                .all(|p| p == expected)
+        );
+    }
 
     #[test]
     fn lists_and_updates_oh_package_json5_dependencies() {

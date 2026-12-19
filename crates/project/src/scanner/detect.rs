@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::Path;
 
+use open_deveco_core::path::normalize_workspace_path;
 use open_deveco_core::{
     CoreError, CoreResult, ModuleInfo, ModuleKind, ModuleTargetInfo, ProductInfo, ProjectInfo,
     ProjectTemplateKind,
@@ -40,6 +40,8 @@ struct BuildProfileJson5 {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BuildProfileApp {
+    compile_sdk_version: Option<Value>,
+    compatible_sdk_version: Option<Value>,
     products: Option<Vec<BuildProfileProduct>>,
     build_mode_set: Option<Vec<BuildProfileTarget>>,
 }
@@ -110,6 +112,11 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
     {
         return Some(AtomicService);
     }
+    if root.join("CloudProgram/cloudconfig.json").is_file()
+        || root.join("CloudProgram/cloudfunctions").is_dir()
+    {
+        return Some(CloudProgram);
+    }
     if root.join("native/Cargo.toml").is_file() {
         return Some(RustNative);
     }
@@ -140,6 +147,30 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
     None
 }
 
+fn arkui_x(root: &Path) -> Option<open_deveco_core::ArkUiXInfo> {
+    let local_dir = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+            .then(|| path.to_owned())
+    };
+    let bridge = local_dir(&root.join(".arkui-x"));
+    let config = bridge
+        .iter()
+        .map(|p| p.as_path())
+        .chain(std::iter::once(root))
+        .map(|dir| dir.join("arkui-x-config.json5"))
+        .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
+    if bridge.is_none() && config.is_none() {
+        return None;
+    }
+    Some(open_deveco_core::ArkUiXInfo {
+        android: bridge.as_ref().and_then(|p| local_dir(&p.join("android"))),
+        ios: bridge.as_ref().and_then(|p| local_dir(&p.join("ios"))),
+        bridge,
+        config,
+    })
+}
+
 /// 识别并解析本地鸿蒙 / OpenHarmony 工程配置。
 pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if !workspace_root.exists() || !workspace_root.is_dir() {
@@ -149,7 +180,7 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         )));
     }
 
-    let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let root = normalize_workspace_path(workspace_root);
     let folder_name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -180,10 +211,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
                 compile_sdk_version: product
                     .compile_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compile_sdk_version.as_ref())
                     .and_then(json_value_as_string),
                 compatible_sdk_version: product
                     .compatible_sdk_version
                     .as_ref()
+                    .or_else(|| app?.compatible_sdk_version.as_ref())
                     .and_then(json_value_as_string),
             });
         }
@@ -191,6 +224,12 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if products.is_empty() {
         products.push(ProductInfo {
             name: "default".into(),
+            compile_sdk_version: app
+                .and_then(|a| a.compile_sdk_version.as_ref())
+                .and_then(json_value_as_string),
+            compatible_sdk_version: app
+                .and_then(|a| a.compatible_sdk_version.as_ref())
+                .and_then(json_value_as_string),
             ..Default::default()
         });
     }
@@ -214,6 +253,7 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         .map(|p| modules_from_profile(&root, p))
         .unwrap_or_default();
     Ok(ProjectInfo {
+        arkui_x: arkui_x(&root),
         products,
         build_modes,
         name: package_name.unwrap_or(folder_name),

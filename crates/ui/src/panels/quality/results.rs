@@ -1,0 +1,435 @@
+use super::*;
+use crate::panels::inspector;
+use nsh_core::{PointerEvents, element::ImageSrc};
+use open_deveco_core::{
+    OverdrawRegion, QualityOutcome, QualitySource, UiInspectorSnapshot, UiRect,
+};
+
+pub(super) fn rule_key(rule: Rule) -> &'static str {
+    use Rule::*;
+    match rule {
+        Touch => "quality.touch",
+        Overlap => "quality.overlap",
+        Clipping => "quality.clipping",
+        Accessibility => "quality.accessibility",
+        Contrast => "quality.contrast",
+        Stretch => "quality.stretch",
+        ColdStartMs => "quality.cold",
+        JankPercent => "quality.jank",
+        MainThreadMs => "quality.main",
+        DecodedImageMiB => "quality.image",
+        BackgroundLockMs => "quality.lock",
+        MemoryGrowthMiB => "quality.memory",
+        JsCrash => "quality.js",
+        NativeCrash => "quality.native",
+        Freeze => "quality.freeze",
+        PackageMiB => "quality.size",
+        Compression => "quality.compression",
+        Obfuscation => "quality.obfuscation",
+        Debuggable => "quality.debug",
+        PermissionReason => "quality.reason",
+    }
+}
+
+fn score(report: &AppQualityReport) -> String {
+    format!(
+        "{} / 100",
+        report
+            .score
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "—".into())
+    )
+}
+fn outcome(value: QualityOutcome) -> impl IntoElement {
+    let key = match value {
+        QualityOutcome::Pass => "quality.pass",
+        QualityOutcome::Warning => "quality.warn",
+        QualityOutcome::Fail => "quality.fail",
+        QualityOutcome::Unavailable => "quality.na",
+    };
+    text(tr(key))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(move || match value {
+            QualityOutcome::Pass => crate::theme::SUCCESS,
+            QualityOutcome::Warning => crate::theme::WARNING,
+            QualityOutcome::Fail => theme().destructive,
+            QualityOutcome::Unavailable => theme().muted_foreground,
+        })
+}
+
+pub(super) fn history() -> impl IntoElement {
+    dynamic(|| {
+        let reports = state().with(|s| s.reports.clone());
+        let mut list = column().child(heading("quality.history"));
+        if reports.is_empty() {
+            list = list.child(hint("quality.empty"))
+        }
+        for (index, report) in reports.iter().enumerate() {
+            let title = format!(
+                "{} · {} · {} · {}",
+                index + 1,
+                report.bundle,
+                report.product,
+                score(report)
+            );
+            list = list.child(secondary_button(title, move || {
+                state().update(|s| {
+                    s.page = Page::Report;
+                    s.selected = index;
+                    s.violation = None;
+                })
+            }));
+        }
+        list.into_element()
+    })
+}
+
+fn locate(source: &QualitySource) {
+    store::open_diagnostic_location(
+        store::current_project_root().join(&source.path),
+        source.line as u32,
+        source.column as u32,
+    );
+}
+
+fn level_color(n: u8) -> Hsla {
+    match n {
+        1 => rgb(0x2581fa),
+        2 => rgb(0x15ae79),
+        3 => rgb(0xffa800),
+        _ => rgb(0xf33743),
+    }
+    .into()
+}
+fn canvas(
+    snapshot: &UiInspectorSnapshot,
+    selected: UiRect,
+    regions: Vec<OverdrawRegion>,
+) -> impl IntoElement {
+    let (w, h) = (snapshot.screen_width.max(1), snapshot.screen_height.max(1));
+    let scale = (300. / w as f32).min(210. / h as f32);
+    let mut image_view = view()
+        .relative()
+        .w(px(w as f32 * scale))
+        .h(px(h as f32 * scale))
+        .bg(|| theme().background)
+        .overflow_hidden();
+    if let Some(png) = snapshot.screenshot_png.as_deref() {
+        let uri = SharedString::from(inspector::screenshot_data_uri(png));
+        image_view = image_view.child(
+            image(ImageSrc::from(uri))
+                .absolute()
+                .inset_0()
+                .w_full()
+                .h_full()
+                .object_fit(ResizeMode::Contain)
+                .pointer_events(PointerEvents::None),
+        );
+    }
+    for region in regions {
+        let rect = region.rect;
+        image_view = image_view.child(
+            view()
+                .absolute()
+                .left(relative(rect.left as f32 / w as f32))
+                .top(relative(rect.top as f32 / h as f32))
+                .w(relative(rect.width() as f32 / w as f32))
+                .h(relative(rect.height() as f32 / h as f32))
+                .bg(level_color(region.layers).opacity(0.38))
+                .pointer_events(PointerEvents::None),
+        );
+    }
+    image_view = image_view.child(inspector::overlay_box(selected, w, h, true));
+    scroll().w_full().h(px(h as f32 * scale + 6.)).child(
+        view()
+            .min_w(px(w as f32 * scale))
+            .w_full()
+            .items_center()
+            .justify_center()
+            .child(image_view),
+    )
+}
+
+fn selected_issue(report: &AppQualityReport, i: usize) -> View {
+    let issue = &report.violations[i];
+    let snapshot = &report.pages[issue.page];
+    let mut detail = column()
+        .child(
+            row()
+                .child(
+                    icon_button(
+                        Lucide::ChevronLeft,
+                        tr("quality.previous"),
+                        || false,
+                        move || state().update(|s| s.violation = i.checked_sub(1)),
+                    )
+                    .disabled(move || i == 0),
+                )
+                .child(
+                    text(format!(
+                        "{}/{} · {} #{} · {}",
+                        i + 1,
+                        report.violations.len(),
+                        issue.component,
+                        issue.node + 1,
+                        nsh_core::t!(rule_key(issue.rule))
+                    ))
+                    .text_size(px(12.)),
+                )
+                .child(
+                    icon_button(
+                        Lucide::ChevronRight,
+                        tr("quality.next"),
+                        || false,
+                        move || state().update(|s| s.violation = Some(i + 1)),
+                    )
+                    .disabled({
+                        let last = i + 1 == report.violations.len();
+                        move || last
+                    }),
+                ),
+        )
+        .child(canvas(snapshot, issue.rect, vec![]));
+    let mut actions = row().child(secondary_button(tr("quality.inspect"), move || {
+        let Some(report) = state().with_untracked(|s| s.reports.get(s.selected).cloned()) else {
+            return;
+        };
+        let issue = &report.violations[i];
+        inspector::inspect_quality_node(&report.pages[issue.page], issue.node);
+    }));
+    if let Some(src) = issue.source.clone() {
+        actions = actions.child(secondary_button(tr("quality.source"), move || locate(&src)));
+    }
+    if snapshot.screenshot_png.is_none() {
+        detail = detail.child(hint("quality.no_image"))
+    }
+    detail.child(actions)
+}
+
+pub(super) fn report() -> impl IntoElement {
+    dynamic(|| {
+        let Some((report, selected)) =
+            state().with(|s| Some((s.reports.get(s.selected)?.clone(), s.violation)))
+        else {
+            return view().into_element();
+        };
+        let mut body = column()
+            .child(
+                row()
+                    .child(heading("quality.report"))
+                    .child(
+                        text(score(&report))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.)),
+                    )
+                    .child(outcome(
+                        report.outcome.unwrap_or(QualityOutcome::Unavailable),
+                    )),
+            )
+            .child(
+                text(format!(
+                    "{} · {} / {}",
+                    report.bundle, report.product, report.build_mode
+                ))
+                .truncate()
+                .text_size(px(12.)),
+            )
+            .child(
+                row()
+                    .child(text(tr("quality.export")).text_size(px(12.)))
+                    .child(secondary_button("JSON", || {
+                        export(QualityFormat::Json, "json")
+                    }))
+                    .child(secondary_button("Markdown", || {
+                        export(QualityFormat::Markdown, "md")
+                    }))
+                    .child(secondary_button("HTML", || {
+                        export(QualityFormat::Html, "html")
+                    })),
+            );
+        if let Some(i) = selected {
+            body = body.child(selected_issue(&report, i))
+        }
+        let mut list = column().gap_1();
+        for check in &report.checks {
+            let rule = check.threshold.rule;
+            let finding = report.violations.iter().position(|v| v.rule == rule);
+            let source = check.source.clone();
+            let enabled = finding.is_some() || source.is_some();
+            let value = check.value.map_or_else(
+                || "—".to_owned(),
+                |v| {
+                    if v.fract() == 0. {
+                        format!("{v:.0}")
+                    } else {
+                        format!("{v:.2}")
+                    }
+                },
+            );
+            list = list.child(
+                button()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .w_full()
+                    .min_w(px(0.))
+                    .h(px(26.))
+                    .px_1()
+                    .gap_2()
+                    .items_center()
+                    .hover(|s| s.bg(|| theme().accent))
+                    .on_press(move || {
+                        if let Some(src) = &source {
+                            locate(src)
+                        } else if finding.is_some() {
+                            state().update(|s| s.violation = finding)
+                        }
+                    })
+                    .child(
+                        text(tr(rule_key(rule)))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(text(value).text_size(px(12.)))
+                    .child(outcome(check.outcome))
+                    .child(lucide_icon(
+                        if enabled {
+                            Lucide::ChevronRight
+                        } else {
+                            Lucide::Minus
+                        },
+                        12.,
+                        || color(theme().muted_foreground),
+                    )),
+            );
+        }
+        body.child(list)
+            .child(hint("quality.score_hint"))
+            .into_element()
+    })
+}
+
+pub(super) fn graphics() -> impl IntoElement {
+    column()
+        .child(heading("quality.graphics"))
+        .child(selectors())
+        .child(primary_icon_button(
+            Lucide::Scan,
+            tr("quality.capture"),
+            || run(None),
+        ))
+        .child(dynamic(|| {
+            let Some((frame, count, heat)) =
+                state().with(|s| Some((s.frame.clone()?, s.step, s.heat)))
+            else {
+                return hint("quality.graphics_hint").into_element();
+            };
+            let step = &frame.steps[count - 1];
+            let total = frame.steps.len();
+            let regions = if heat {
+                app_services().profiler.overdraw(&frame, count)
+            } else {
+                vec![]
+            };
+            let mut body = column().child(hint(if frame.layout_only {
+                "quality.estimate"
+            } else {
+                "quality.render"
+            }));
+            let mut scale = row().child(scope_chip(
+                tr("quality.heat"),
+                move || heat,
+                || state().update(|s| s.heat = !s.heat),
+            ));
+            for n in 1..=4 {
+                scale = scale.child(
+                    text(if n == 4 {
+                        "4×+".into()
+                    } else {
+                        format!("{n}×")
+                    })
+                    .text_size(px(12.))
+                    .text_color(level_color(n)),
+                );
+            }
+            body = body
+                .child(scale)
+                .child(canvas(&frame.snapshot, step.rect, regions));
+            if frame.snapshot.screenshot_png.is_none() {
+                body = body.child(hint("quality.no_image"))
+            }
+            let mut list = column().gap_0();
+            for (i, item) in frame.steps.iter().enumerate() {
+                let duration = item
+                    .duration_ms
+                    .map(|n| format!("{n:.2} ms"))
+                    .unwrap_or_else(|| "—".into());
+                list = list.child(
+                    button()
+                        .flex_row()
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_w(px(0.))
+                        .h(px(24.))
+                        .pl(px(4. + item.depth.min(14) as f32 * 8.))
+                        .pr_1()
+                        .items_center()
+                        .bg(move || {
+                            if count == i + 1 {
+                                theme().accent
+                            } else {
+                                theme().card
+                            }
+                        })
+                        .hover(|s| s.bg(|| theme().muted))
+                        .on_press(move || state().update(|s| s.step = i + 1))
+                        .child(
+                            text(item.name.clone())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.)),
+                        )
+                        .child(text(duration).text_size(px(12.))),
+                );
+            }
+            let bytes = |v: Option<u64>| v.map_or_else(|| "—".into(), |v| format!("{v} B"));
+            body.child(
+                row()
+                    .child(
+                        icon_button(
+                            Lucide::ChevronLeft,
+                            tr("quality.previous"),
+                            || false,
+                            || state().update(|s| s.step -= 1),
+                        )
+                        .disabled(move || count <= 1),
+                    )
+                    .child(text(format!("{count} / {total} · {}", step.name)).text_size(px(12.)))
+                    .child(
+                        icon_button(
+                            Lucide::ChevronRight,
+                            tr("quality.next"),
+                            || false,
+                            || state().update(|s| s.step += 1),
+                        )
+                        .disabled(move || count >= total),
+                    ),
+            )
+            .child(
+                text(format!(
+                    "{} {} · {} {}",
+                    nsh_core::t!("quality.texture"),
+                    bytes(step.texture_bytes),
+                    nsh_core::t!("quality.buffer"),
+                    bytes(step.framebuffer_bytes)
+                ))
+                .text_size(px(12.)),
+            )
+            .child(scroll().w_full().h(px(170.)).child(list))
+            .into_element()
+        }))
+}

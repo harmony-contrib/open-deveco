@@ -5,6 +5,7 @@ use crate::{
     dap_client::{DapClient, resolve_dap_adapter},
     inspection::pending,
 };
+use open_deveco_core::path::{canonicalize_clean, from_posix_rel_path, to_posix_rel_path};
 use open_deveco_core::{
     CoreError, CoreResult, DebugBackendKind, DebugSessionConfig, DebugSessionHandle,
     DebugSessionSnapshot, DebugSessionStatus, DebuggerType, LaunchJsonImport, RunConfiguration,
@@ -37,11 +38,17 @@ fn location(root: &Path, v: &Value) -> CoreResult<PathBuf> {
     if path
         .components()
         .any(|c| c == std::path::Component::ParentDir)
-        || !path.starts_with(root)
     {
         return Err(invalid("path must stay inside the project"));
     }
-    Ok(path)
+    if path.starts_with(root) {
+        return Ok(path);
+    }
+    // A literal Windows path may use the other spelling of the workspace
+    // drive or UNC prefix. Resolve the alias without probing the executable.
+    to_posix_rel_path(root, &path)
+        .and_then(|relative| from_posix_rel_path(root, &relative))
+        .ok_or_else(|| invalid("path must stay inside the project"))
 }
 
 fn parse(root: &Path, src: &str) -> CoreResult<Vec<LaunchJsonImport>> {
@@ -129,8 +136,8 @@ fn parse(root: &Path, src: &str) -> CoreResult<Vec<LaunchJsonImport>> {
 }
 
 pub(super) fn read(root: &Path) -> CoreResult<Vec<LaunchJsonImport>> {
-    let root = fs::canonicalize(root).map_err(invalid)?;
-    let path = fs::canonicalize(root.join(".vscode/launch.json")).map_err(invalid)?;
+    let root = canonicalize_clean(root).map_err(invalid)?;
+    let path = canonicalize_clean(&root.join(".vscode/launch.json")).map_err(invalid)?;
     if !path.starts_with(&root) || !path.is_file() {
         return Err(invalid("expected a project file"));
     }
@@ -209,6 +216,23 @@ impl DapManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_and_editor_launch_paths_stay_within_the_same_workspace() {
+        let native = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let workspace = canonicalize_clean(&native).unwrap();
+        let config = json!({"configurations": [{
+            "type": "lldb",
+            "request": "launch",
+            "program": native.join("bin/main"),
+            "cwd": workspace.join("bin")
+        }]});
+        let entry = parse(&workspace, &config.to_string()).unwrap().remove(0);
+        assert_eq!(entry.program, workspace.join("bin/main"));
+        assert_eq!(entry.cwd, workspace.join("bin"));
+        assert!(location(&workspace, &json!(native.with_file_name("other"))).is_err());
+        assert!(location(&workspace, &json!("bin/../main")).is_err());
+    }
+
     #[test]
     fn imports_native_configurations_without_tasks() {
         // read() always canonicalizes the project before expanding workspaceFolder.

@@ -8,11 +8,15 @@ pub mod cdp_bridge;
 pub mod dap_client;
 
 mod adapter;
+mod commands;
+#[cfg(test)]
+mod commands_roundtrip;
 mod controls;
 mod inspection;
 mod launch;
 mod manager;
 mod native;
+mod native_inspection;
 mod orchestration;
 mod service;
 mod source_map;
@@ -341,6 +345,7 @@ mod tests {
                                 "method": "Debugger.paused",
                                 "params": {
                                     "reason": "breakpoint",
+                                    "asyncStackTrace":{"description":"await","callFrames":[{"functionName":"request","url":"/tmp/Async.ets","lineNumber":1,"columnNumber":3}],"parent":{"description":"TaskPool","callFrames":[{"functionName":"dispatch","lineNumber":2,"columnNumber":0}]}},
                                     "callFrames": [{
                                         "callFrameId": "cf-0",
                                         "functionName": "onClick",
@@ -456,6 +461,14 @@ mod tests {
                 hit = true;
                 assert_eq!(snap.backend, DebugBackendKind::ArkCdp);
                 assert_eq!(snap.frames[0].line, 10);
+                assert_eq!(snap.frames[1].origin, open_deveco_core::FrameOrigin::Async);
+                assert_eq!(snap.frames[1].name, "[await] request");
+                assert_eq!(snap.frames[1].line, 2);
+                assert_eq!(snap.frames[2].name, "[TaskPool] dispatch");
+                assert!(
+                    dap.select_frame(&handle.session_id, snap.frames[1].id)
+                        .is_err()
+                );
                 assert_eq!(snap.variables[0].name, "count");
                 assert_eq!(snap.variables[0].value, "42");
                 break;

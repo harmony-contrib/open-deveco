@@ -1,4 +1,6 @@
 //! Live ArkUI frames and source navigation. The preview service owns the SDK session.
+mod console;
+mod profiles;
 use super::error_banner;
 use crate::controls::{
     config_menu, icon_button, icon_menu, lucide_icon, menu_action, text_field, version_badge,
@@ -11,8 +13,9 @@ use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 use nsh_core::{KeyEvent, LineHeight, TouchEvent, TouchPhase, WheelEvent, element::ImageSrc};
 use open_deveco_core::{
-    PreviewDevice, PreviewDeviceProfile, PreviewInputEvent, PreviewNode, PreviewRegion,
-    PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget, ToolchainSettings,
+    PreviewDevice, PreviewDeviceProfile, PreviewInputEvent, PreviewNode, PreviewPreset,
+    PreviewRegion, PreviewReload, PreviewRequest, PreviewSnapshot, PreviewState, PreviewTarget,
+    ToolchainSettings,
 };
 use std::{path::PathBuf, time::Duration};
 
@@ -36,7 +39,47 @@ struct Source {
 }
 
 #[derive(Clone, Copy)]
+struct Viewport {
+    target: Signal<PreviewTarget>,
+    frame: Signal<Option<ImageSrc>>,
+    screen: Signal<(u32, u32)>,
+    regions: Signal<Vec<PreviewRegion>>,
+    status: Signal<PreviewState>,
+    error: Signal<SharedString>,
+    fit: Signal<f32>,
+    available: Signal<f32>,
+    name: Signal<Option<String>>,
+    radius: Signal<Option<u32>>,
+}
+impl Viewport {
+    fn new() -> Self {
+        Self {
+            target: signal(PreviewTarget::default()),
+            frame: signal(None),
+            screen: signal((1, 1)),
+            regions: signal(Vec::new()),
+            status: signal(PreviewState::Stopped),
+            error: signal(SharedString::default()),
+            fit: signal(1.),
+            available: signal(300.),
+            name: signal(None),
+            radius: signal(None),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Panel {
+    index: usize,
+    views: [Viewport; 4],
+    active: Signal<usize>,
+    count: Signal<usize>,
+    manager: Signal<bool>,
+    draft: Signal<Option<profiles::Draft>>,
+    custom: Signal<Vec<PreviewPreset>>,
+    multi: Signal<bool>,
+    output: console::Log,
+
     source: Signal<Option<Source>>,
     snapshot: Signal<Option<PreviewSnapshot>>,
     target: Signal<PreviewTarget>,
@@ -58,6 +101,24 @@ struct Panel {
 }
 
 impl Panel {
+    fn slot(self, index: usize) -> Self {
+        let v = self.views[index];
+        Self {
+            index,
+            target: v.target,
+            screen: v.screen,
+            frame: v.frame,
+            regions: v.regions,
+            status: v.status,
+            error: v.error,
+            fit: v.fit,
+            available: v.available,
+            ..self
+        }
+    }
+    fn main(self) -> Self {
+        self.slot(0)
+    }
     fn lite(self) -> bool {
         self.source.with(|s| {
             s.as_ref().is_some_and(|source| {
@@ -77,14 +138,28 @@ impl Panel {
         if let Err(err) = app_services().preview.stop_preview() {
             log::warn!("Previewer: {err}");
         }
-        self.clear();
-        self.status.set(PreviewState::Stopped);
+        for i in 0..self.count.get_untracked() {
+            let slot = self.slot(i);
+            slot.clear();
+            slot.status.set(PreviewState::Stopped);
+        }
     }
 
     fn clear(self) {
         self.frame.set(None);
         self.regions.set(Vec::new());
         self.error.set(SharedString::default());
+    }
+
+    fn primary_only(self) {
+        self.count.set(1);
+        self.active.set(0);
+        self.multi.set(false);
+        self.settings.set(false);
+        self.manager.set(false);
+        for i in 1..self.views.len() {
+            self.slot(i).clear();
+        }
     }
 
     fn sync(
@@ -107,9 +182,10 @@ impl Panel {
                     Some("js" | "hml")
                 ) && path.components().any(|p| p.as_os_str() == "pages"));
             let inspecting = self.inspect.get_untracked()
-                && self
-                    .regions
-                    .with_untracked(|rs| rs.iter().any(|r| r.file == path));
+                && self.views.iter().take(self.count.get_untracked()).any(|v| {
+                    v.regions
+                        .with_untracked(|rs| rs.iter().any(|r| r.file == path))
+                });
             if source && !inspecting {
                 Some((path, Some(content)))
             } else {
@@ -149,6 +225,15 @@ impl Panel {
         {
             return;
         }
+        if previous.is_none() {
+            match app_services().project.preview_presets(&source.root) {
+                Ok(items) => self.custom.set(items),
+                Err(e) => self.output.append(0, e.to_string()),
+            }
+            self.multi.set(false);
+            self.count.set(1);
+            self.active.set(0);
+        }
         self.source.set(Some(source.clone()));
         let snapshot = match app_services().preview.render_snapshot(
             &source.entry,
@@ -173,33 +258,58 @@ impl Panel {
                 .snapshot
                 .with_untracked(|s| s.as_ref().is_none_or(|s| s.targets != snapshot.targets))
         {
-            self.target
-                .set(snapshot.targets.first().cloned().unwrap_or_default());
+            let mut next = snapshot.targets.first().cloned().unwrap_or_default();
+            if self.lite() {
+                self.primary_only();
+            }
+            if self.multi.get_untracked() && !self.lite() {
+                next.profile = self.target.get_untracked().profile;
+            } else {
+                self.views[0].name.set(None);
+                self.views[0].radius.set(None);
+            }
+            self.target.set(next);
         }
         self.snapshot.set(Some(snapshot));
         if reload && (self.live.get_untracked() || new_file) && !self.paused.get_untracked() {
-            self.launch(new_file);
+            if new_file {
+                self.launch(true)
+            } else {
+                self.launch_mode(PreviewReload::Live)
+            }
         }
     }
 
     fn launch(self, clear: bool) {
-        self.launch_mode(clear, false)
+        if clear {
+            for i in 0..self.count.get_untracked() {
+                self.slot(i).clear();
+            }
+        }
+        self.launch_mode(PreviewReload::Build);
     }
-    fn launch_mode(self, clear: bool, debug: bool) {
+    fn launch_mode(self, mode: PreviewReload) {
+        self.launch_as(mode, false)
+    }
+    fn launch_as(self, mode: PreviewReload, debug: bool) {
         let Some(source) = self.source.get_untracked() else {
             return;
         };
+        if self.paused.get_untracked() && mode == PreviewReload::Profiles {
+            return;
+        }
         self.paused.set(false);
-        if clear {
-            self.clear();
-        } else {
-            self.error.set(SharedString::default());
+        let mut profiles = vec![];
+        for index in 0..self.count.get_untracked() {
+            let slot = self.slot(index);
+            slot.error.set(SharedString::default());
+            profiles.push(slot.target.get_untracked().profile);
         }
         let request = PreviewRequest {
             entry_file: source.entry,
             root: source.root,
             toolchain: source.toolchain,
-            target: self.target.get_untracked(),
+            target: self.main().target.get_untracked(),
         };
         let service = app_services().preview;
         if let Some(target) = service.preview_debug_target() {
@@ -208,26 +318,25 @@ impl Panel {
         let result = if debug {
             store::start_preview_debug(request)
         } else {
-            service.reload_preview(request)
+            service.reload_profiles(request, &profiles, mode)
         };
         self.debugging.set(debug);
         if let Err(err) = result {
             self.stop();
-            self.error.set(err.to_string().into());
+            self.main().error.set(err.to_string().into());
         } else {
-            self.status.set(service.state());
+            self.main().status.set(service.state());
         }
     }
-
     fn profile(self, edit: impl FnOnce(&mut PreviewDeviceProfile)) {
         self.target.update(|t| edit(&mut t.profile));
-        self.launch(true);
+        self.launch_mode(PreviewReload::Profiles);
     }
-
     fn poll(self) {
         let service = app_services().preview;
-        let update = service.poll_preview();
-        if self.debugging.get_untracked() {
+        let (status, update) = service.poll_profile(self.index);
+        self.status.set(status);
+        if self.index == 0 && self.debugging.get_untracked() {
             if let Some(target) = service.preview_debug_target()
                 && !store::debug_active()
             {
@@ -237,9 +346,8 @@ impl Panel {
                 self.debugging.set(false);
             }
         }
-        self.status.set(service.state());
         for line in update.logs {
-            store::push_workspace_log(format!("[preview] {line}"));
+            self.output.append(self.index, line);
         }
         if let Some(frame) = update.frame {
             self.screen.set((frame.screen_width, frame.screen_height));
@@ -250,28 +358,41 @@ impl Panel {
             self.regions.set(regions);
         }
         if let Some(error) = update.error {
-            self.clear();
+            if status == PreviewState::Stopped {
+                self.clear();
+            }
             self.error.set(error.into());
         }
     }
 }
 
 pub fn previewer_body() -> impl IntoElement {
+    let views = std::array::from_fn(|_| Viewport::new());
+    let first = views[0];
     let panel = Panel {
+        index: 0,
+        views,
+        active: signal(0),
+        count: signal(1),
+        manager: signal(false),
+        draft: signal(None),
+        custom: signal(Vec::new()),
+        multi: signal(false),
+        output: console::Log::new(),
         source: signal(None),
         snapshot: signal(None),
-        target: signal(PreviewTarget::default()),
-        frame: signal(None),
-        screen: signal((1, 1)),
-        regions: signal(Vec::new()),
+        target: first.target,
+        frame: first.frame,
+        screen: first.screen,
+        regions: first.regions,
         inspect: signal(false),
+        status: first.status,
+        error: first.error,
         debugging: signal(false),
-        status: signal(PreviewState::Stopped),
-        error: signal(SharedString::default()),
         paused: signal(false),
         zoom: signal(0.),
-        fit: signal(1.),
-        available: signal(300.),
+        fit: first.fit,
+        available: first.available,
         live: signal(true),
         settings: signal(false),
         mask: signal(true),
@@ -284,7 +405,25 @@ pub fn previewer_body() -> impl IntoElement {
         let active = store::active_file_snapshot();
         untracked(|| panel.sync(root, revision, toolchain, active));
     });
-    let _poll = set_interval(Duration::from_millis(33), move || panel.poll());
+    let viewport = computed(store::emulator::controls::screen);
+    effect(move || {
+        if let Some((width, height)) = viewport.get() {
+            untracked(|| {
+                if !panel.lite() && panel.snapshot.with_untracked(Option::is_some) {
+                    panel.slot(panel.active.get_untracked()).profile(|profile| {
+                        profile.width = width;
+                        profile.height = height;
+                        profile.landscape = width > height;
+                    });
+                }
+            });
+        }
+    });
+    let _poll = set_interval(Duration::from_millis(33), move || {
+        for i in 0..panel.count.get_untracked() {
+            panel.slot(i).poll();
+        }
+    });
     let service = app_services().preview;
     nsh_core::element::desktop::on_app_quit(|| async {
         if let Err(e) = app_services().preview.stop_preview() {
@@ -301,6 +440,7 @@ pub fn previewer_body() -> impl IntoElement {
     });
     let room = signal(300f32);
     let height = signal(520f32);
+    let width = signal(300f32);
     let state = move || panel.status.get();
     let structural = move || {
         panel
@@ -338,7 +478,7 @@ pub fn previewer_body() -> impl IntoElement {
                         .flex_col()
                         .on_layout(move |b: &Bounds<Points>| {
                             height.set(b.size.height.0);
-                            panel.available.set(b.size.width.0);
+                            width.set(b.size.width.0);
                         })
                         .child(when(
                             move || !panel.error.get().is_empty(),
@@ -377,7 +517,8 @@ pub fn previewer_body() -> impl IntoElement {
                                 !panel.paused.get()
                                     && (panel.tree.get()
                                         || structural()
-                                        || !panel.error.get().is_empty())
+                                        || (!panel.error.get().is_empty()
+                                            && panel.frame.with(Option::is_none)))
                             },
                             move || {
                                 scroll()
@@ -387,15 +528,27 @@ pub fn previewer_body() -> impl IntoElement {
                             },
                         ))
                         .child(when(
-                            move || !panel.tree.get() && panel.frame.with(Option::is_some),
-                            move || device_view(panel, height),
+                            move || {
+                                !panel.tree.get()
+                                    && !structural()
+                                    && !panel.paused.get()
+                                    && panel.snapshot.with(Option::is_some)
+                                    && (panel.error.get().is_empty()
+                                        || panel.frame.with(Option::is_some))
+                            },
+                            move || profiles::grid(panel, width, height),
                         )),
                 )
                 .child(when(
                     move || panel.settings.get(),
-                    move || settings_panel(panel, room),
+                    move || dynamic(move || settings_panel(panel.slot(panel.active.get()), room)),
                 )),
         )
+        .child(console::footer(panel.output))
+        .child(when(
+            move || panel.manager.get(),
+            move || profiles::manager(panel, room),
+        ))
 }
 
 fn titlebar(panel: Panel) -> impl IntoElement {
@@ -478,8 +631,13 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                         if panel.debugging.get_untracked() {
                             panel.stop()
                         } else if !store::debug_active() && !store::build_busy() {
+                            // Only the primary canvas owns the debug transport.
+                            // Leave outline and selection mode before sending input.
                             panel.inspect.set(false);
-                            panel.launch_mode(true, true);
+                            panel.tree.set(false);
+                            panel.primary_only();
+                            panel.main().clear();
+                            panel.launch_as(PreviewReload::Build, true);
                         }
                     },
                 )
@@ -517,9 +675,13 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                 .child(menu_action(tr("panels.preview_settings"), move || {
                     panel.settings.update(|v| *v = !*v)
                 }))
-                .child(menu_action(tr("panels.preview_logs"), || {
-                    store::select_bottom_stripe_tab(store::BottomTab::BuildOutput)
-                })),
+                .child(menu_action(tr("panels.preview_logs"), move || {
+                    panel.output.toggle()
+                }))
+                .child(
+                    menu_action(tr("profiles.mocks"), move || profiles::create_mocks(panel))
+                        .disabled(move || panel.lite()),
+                ),
         )
         .child(icon_button(
             Lucide::Minus,
@@ -534,13 +696,9 @@ fn page_label(panel: Panel) -> SharedString {
         let Some(s) = source else {
             return SharedString::default();
         };
-        let path = s
-            .entry
-            .strip_prefix(&s.root)
-            .unwrap_or(&s.entry)
-            .with_extension("")
-            .to_string_lossy()
-            .replace('\\', "/");
+        let entry = s.entry.with_extension("");
+        let path = open_deveco_core::path::to_posix_rel_path(&s.root, &entry)
+            .unwrap_or_else(|| open_deveco_core::path::display_path(&entry));
         if let Some((module, route)) = path.split_once("/src/main/ets/") {
             let name = module.rsplit('/').next().unwrap_or(module);
             let target = panel.target.get();
@@ -568,33 +726,6 @@ fn widget_viewport(dimension: &str) -> (u32, u32) {
 }
 
 fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
-    let devices = move || {
-        DEVICES.into_iter().map(move |(device, key)| {
-            menu_action(tr(key), move || {
-                panel.profile(|p| {
-                    let next = PreviewDeviceProfile::new(device);
-                    p.device = device;
-                    p.width = next.width;
-                    p.height = next.height;
-                    p.dpi = next.dpi;
-                    p.landscape = next.landscape;
-                })
-            })
-        })
-    };
-    let cards = move || {
-        open_deveco_core::NewWidgetConfig::DIMENSIONS.map(move |d| {
-            menu_action(format!("{} · {d}", tr("widget.title")()), move || {
-                let (width, height) = widget_viewport(d);
-                panel.profile(|p| {
-                    p.width = width;
-                    p.height = height;
-                    p.dpi = 320;
-                    p.landscape = width > height;
-                });
-            })
-        })
-    };
     let zoom = move |factor: f32| {
         let fit = panel.fit.get_untracked();
         let current = panel.zoom.get_untracked();
@@ -635,7 +766,10 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                         config_menu(
                             Lucide::Layers,
                             move || page_label(panel),
-                            move || px((room.get() - 230.).max(42.)),
+                            move || {
+                                px((room.get() - if room.get() < 348. { 150. } else { 258. })
+                                    .max(60.))
+                            },
                             targets
                                 .into_iter()
                                 .map(|t| {
@@ -696,15 +830,20 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     .rounded(px(4.))
                     .border_1()
                     .border_color(|| theme().border)
-                    .child(
-                        icon_menu(Lucide::LayoutGrid, "panels.preview_devices", 26.)
-                            .children(devices())
-                            .children(cards()),
-                    )
+                    .child(icon_button(
+                        Lucide::LayoutGrid,
+                        tr("panels.preview_devices"),
+                        move || panel.manager.get(),
+                        move || {
+                            panel.settings.set(false);
+                            panel.draft.set(None);
+                            panel.manager.update(|v| *v = !*v);
+                        },
+                    ))
             },
         ))
         .child(when(
-            move || room.get() >= 300.,
+            move || room.get() >= 348.,
             move || {
                 icon_button(
                     Lucide::SquareDashed,
@@ -714,43 +853,70 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                 )
             },
         ))
-        .child(icon_button(
-            Lucide::ZoomOut,
-            tr("panels.preview_minus"),
-            || false,
-            move || zoom(0.8),
-        ))
-        .child(icon_button(
-            Lucide::ZoomIn,
-            tr("panels.preview_plus"),
-            || false,
-            move || zoom(1.25),
-        ))
-        .child(icon_button(
-            Lucide::Scan,
-            tr("panels.preview_fit"),
-            || false,
-            move || panel.zoom.set(0.),
-        ))
         .child(
-            button()
-                .accessibility_label(tr("panels.preview_actual"))
-                .h(px(26.))
-                .w(px(26.))
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || panel.zoom.set(1. / pixel_ratio()))
-                .child(
-                    text("1:1")
-                        .text_size(px(12.))
-                        .text_color(|| theme().muted_foreground),
-                ),
+            when(
+                move || room.get() < 348.,
+                move || {
+                    icon_menu(Lucide::ZoomIn, "panels.preview_plus", 26.)
+                        .child(menu_action(tr("panels.preview_plus"), move || zoom(1.25)))
+                        .child(menu_action(tr("panels.preview_minus"), move || zoom(0.8)))
+                        .child(menu_action(tr("panels.preview_fit"), move || {
+                            panel.zoom.set(0.)
+                        }))
+                        .child(menu_action(tr("panels.preview_actual"), move || {
+                            panel.zoom.set(1. / pixel_ratio())
+                        }))
+                        .child(menu_action(tr("panels.preview_mask"), move || {
+                            panel.mask.update(|v| *v = !*v)
+                        }))
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .flex_row()
+                    .gap_0p5()
+                    .child(icon_button(
+                        Lucide::ZoomOut,
+                        tr("panels.preview_minus"),
+                        || false,
+                        move || zoom(0.8),
+                    ))
+                    .child(icon_button(
+                        Lucide::ZoomIn,
+                        tr("panels.preview_plus"),
+                        || false,
+                        move || zoom(1.25),
+                    ))
+                    .child(icon_button(
+                        Lucide::Scan,
+                        tr("panels.preview_fit"),
+                        || false,
+                        move || panel.zoom.set(0.),
+                    ))
+                    .child(
+                        button()
+                            .accessibility_label(tr("panels.preview_actual"))
+                            .h(px(26.))
+                            .w(px(26.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .on_press(move || panel.zoom.set(1. / pixel_ratio()))
+                            .child(
+                                text("1:1")
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground),
+                            ),
+                    )
+            }),
         )
 }
 
 fn device_label(panel: Panel) -> SharedString {
+    if let Some(name) = panel.views[panel.index].name.get() {
+        return name.into();
+    }
     panel.target.with(|t| {
         if let Some(size) = open_deveco_core::NewWidgetConfig::DIMENSIONS
             .into_iter()
@@ -793,7 +959,7 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
         .collect()
     };
     let sizes = move || {
-        [85, 100, 115, 130, 150]
+        [85, 100, 115, 130, 150, 175, 200]
             .into_iter()
             .map(move |n| {
                 menu_action(SharedString::from(format!("{n}%")), move || {
@@ -879,8 +1045,10 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                             .child(when(
                                 move || !panel.lite() && matches("panels.preview_font"),
                                 move || {
-                                    view().flex_col().child(label("panels.preview_font")).child(
-                                        config_menu(
+                                    view()
+                                        .flex_col()
+                                        .child(label("panels.preview_font"))
+                                        .child(config_menu(
                                             Lucide::Type,
                                             move || {
                                                 panel.target.with(|t| {
@@ -889,8 +1057,8 @@ fn settings_panel(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                                             },
                                             || px(180.),
                                             sizes(),
-                                        ),
-                                    )
+                                        ))
+                                        .child(profiles::font_slider(panel))
                                 },
                             ))
                             .child(when(
@@ -946,7 +1114,9 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
     // Fit the full physical screen with room for the device controls and bezel.
     effect(move || {
         let (w, h) = panel.screen.get();
-        let fit = ((panel.available.get() - 40.) / w as f32).min((height.get() - 152.) / h as f32);
+        let reserved = if panel.count.get() > 1 { 94. } else { 152. };
+        let fit =
+            ((panel.available.get() - 40.) / w as f32).min((height.get() - reserved) / h as f32);
         panel.fit.set(fit.clamp(0.02, 1.));
     });
     let width = move || {
@@ -957,6 +1127,8 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
         let d = panel.target.with(|t| t.profile.device);
         if !panel.mask.get() {
             0.
+        } else if let Some(radius) = panel.views[panel.index].radius.get() {
+            width() * radius as f32 / panel.screen.get().0.max(1) as f32
         } else if d == PreviewDevice::Wearable {
             width() / 2.
         } else {
@@ -1008,11 +1180,14 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                         Lucide::ChevronLeft,
                         tr("panels.preview_back"),
                         || false,
-                        || {
-                            send(PreviewInputEvent::Key {
-                                key: "Escape".into(),
-                                down: true,
-                            })
+                        move || {
+                            send(
+                                panel.index,
+                                PreviewInputEvent::Key {
+                                    key: "Escape".into(),
+                                    down: true,
+                                },
+                            )
                         },
                     )
                 },
@@ -1036,8 +1211,12 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
             .child(icon_button(
                 Lucide::EllipsisVertical,
                 tr("panels.preview_settings"),
-                move || panel.settings.get(),
-                move || panel.settings.update(|v| *v = !*v),
+                move || panel.settings.get() && panel.active.get() == panel.index,
+                move || {
+                    let same = panel.active.get_untracked() == panel.index;
+                    panel.active.set(panel.index);
+                    panel.settings.update(|v| *v = !same || !*v)
+                },
             ))
     };
     let frame = view()
@@ -1101,25 +1280,28 @@ fn hit(regions: &[PreviewRegion], x: u32, y: u32) -> Option<&PreviewRegion> {
     })
 }
 
-fn send(event: PreviewInputEvent) {
-    if let Err(e) = app_services().preview.send_input(event) {
+fn send(index: usize, event: PreviewInputEvent) {
+    if let Err(e) = app_services().preview.send_profile_input(index, event) {
         log::warn!("Preview input: {e}");
     }
 }
 
-fn keyboard(e: &KeyEvent, down: bool) {
+fn keyboard(index: usize, e: &KeyEvent, down: bool) {
     if (e.modifiers.cmd || e.modifiers.ctrl) && !e.modifiers.alt_graph {
         return;
     }
     if e.key.chars().count() == 1 {
         if down {
-            send(PreviewInputEvent::Text(e.key.to_string()));
+            send(index, PreviewInputEvent::Text(e.key.to_string()));
         }
     } else {
-        send(PreviewInputEvent::Key {
-            key: e.key.to_string(),
-            down,
-        });
+        send(
+            index,
+            PreviewInputEvent::Key {
+                key: e.key.to_string(),
+                down,
+            },
+        );
     }
 }
 
@@ -1129,7 +1311,7 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
     effect(move || {
         let w = (size.get().0 * pixel_ratio()).round() as u32;
         if w > 1 && panel.status.get() == PreviewState::Running {
-            send(PreviewInputEvent::Viewport(w));
+            send(panel.index, PreviewInputEvent::Viewport(w));
         }
     });
     let point = move |pos| project_point(pos, size.get_untracked(), panel.screen.get_untracked());
@@ -1193,29 +1375,37 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
                         }
                         return;
                     }
-                    send(match e.phase {
-                        TouchPhase::Start => {
-                            focus.focus();
-                            PreviewInputEvent::Press(x, y)
-                        }
-                        TouchPhase::Move => PreviewInputEvent::Move(x, y),
-                        TouchPhase::End | TouchPhase::Cancel => PreviewInputEvent::Release(x, y),
-                    });
+                    send(
+                        panel.index,
+                        match e.phase {
+                            TouchPhase::Start => {
+                                focus.focus();
+                                PreviewInputEvent::Press(x, y)
+                            }
+                            TouchPhase::Move => PreviewInputEvent::Move(x, y),
+                            TouchPhase::End | TouchPhase::Cancel => {
+                                PreviewInputEvent::Release(x, y)
+                            }
+                        },
+                    );
                 })
                 .on_wheel(move |e: &WheelEvent| {
                     let (x, y) = point(e.position);
                     let delta = e.delta.points(px(32.)).y.0 * panel.screen.get_untracked().1 as f32
                         / size.get_untracked().1.max(1.);
                     if delta != 0. {
-                        send(PreviewInputEvent::Scroll {
-                            x,
-                            y,
-                            delta: delta.round() as i32,
-                        });
+                        send(
+                            panel.index,
+                            PreviewInputEvent::Scroll {
+                                x,
+                                y,
+                                delta: delta.round() as i32,
+                            },
+                        );
                     }
                 })
-                .on_key_down(|e: &KeyEvent| keyboard(e, true))
-                .on_key_up(|e: &KeyEvent| keyboard(e, false)),
+                .on_key_down(move |e: &KeyEvent| keyboard(panel.index, e, true))
+                .on_key_up(move |e: &KeyEvent| keyboard(panel.index, e, false)),
         )
 }
 

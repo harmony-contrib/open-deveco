@@ -84,7 +84,7 @@ impl DapManager {
         if backend != DebugBackendKind::LldbDap {
             client.configure_maps(config.workspace_root.as_deref(), config.product.as_deref());
         }
-        let (buffered, initial_bps) = crate::adapter::Startup::attach().configure(
+        let (mut buffered, initial_bps) = crate::adapter::Startup::attach().configure(
             &client,
             &ev_rx,
             "attach",
@@ -92,6 +92,13 @@ impl DapManager {
             caps["supportsConfigurationDoneRequest"] == true,
             config,
         )?;
+        if config.core_dump.is_some() && !buffered.iter().any(|event| event["event"] == "stopped") {
+            let list = client.threads_named()?;
+            let first = list
+                .first()
+                .ok_or_else(|| CoreError::ProcessFailed("No threads found in core dump".into()))?;
+            buffered.push(json!({"event":"stopped","body":{"threadId":first.id,"reason":"core"}}));
+        }
         self.publish_dap(
             client,
             ev_rx,
@@ -99,6 +106,7 @@ impl DapManager {
             DebugSessionSnapshot {
                 session_id,
                 backend,
+                offline: config.core_dump.is_some(),
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),
                 breakpoints: initial_bps,
@@ -183,8 +191,9 @@ impl DapManager {
         session_id: String,
         port: u16,
         config: &DebugSessionConfig,
+        target: Option<&str>,
     ) -> CoreResult<DebugSessionHandle> {
-        self.start_cdp(session_id, port, config, None)
+        self.start_cdp(session_id, port, config, target, None)
     }
 
     pub(super) fn start_cdp(
@@ -192,9 +201,10 @@ impl DapManager {
         session_id: String,
         port: u16,
         config: &DebugSessionConfig,
+        target: Option<&str>,
         source_map: Option<&std::path::Path>,
     ) -> CoreResult<DebugSessionHandle> {
-        let (client, ev_rx) = CdpClient::connect_local(port, source_map.is_some())?;
+        let (client, ev_rx) = CdpClient::connect_target(port, target, source_map.is_some())?;
         if let Some(map) = source_map {
             let root = config
                 .workspace_root
@@ -202,7 +212,11 @@ impl DapManager {
                 .ok_or_else(crate::inspection::invalid)?;
             client.prepare_preview(root, map)?;
         } else {
-            client.prepare(config.workspace_root.as_deref(), config.product.as_deref())?;
+            client.prepare(
+                config.workspace_root.as_deref(),
+                config.product.as_deref(),
+                config.local_test,
+            )?;
         }
 
         let mut initial_bps = Vec::new();

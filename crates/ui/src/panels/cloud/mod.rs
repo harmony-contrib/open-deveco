@@ -1,0 +1,546 @@
+//! CloudDev project explorer and local Cloud Functions Requestor.
+mod operation;
+use crate::{
+    controls::{
+        icon_button, item_background, lucide_icon, menu_action, option_checkbox, popup_menu,
+        primary_button, secondary_button, text_field,
+    },
+    i18n::{tr, tr_string},
+    icons::Lucide,
+    store::{
+        self, BottomTab,
+        cloud::{self, Action, busy, edit, get},
+    },
+};
+use nsh_base::{button, theme};
+use nsh_core::prelude::*;
+use open_deveco_core::cloud::*;
+pub(crate) use operation::analyzer;
+use std::path::Path;
+
+fn row() -> View {
+    view().flex_row().min_w(px(0.)).items_center().gap_1()
+}
+fn col() -> View {
+    view().flex_col().min_h(px(0.)).min_w(px(0.))
+}
+fn label(value: impl IntoReactive<SharedString>) -> impl IntoElement {
+    text(value)
+        .text_size(px(12.5))
+        .text_color(|| theme().foreground)
+}
+fn caption(key: &'static str) -> impl IntoElement {
+    text(tr(key))
+        .text_size(px(12.))
+        .text_color(|| theme().muted_foreground)
+}
+fn trigger(value: impl IntoReactive<SharedString>) -> View {
+    row()
+        .h(px(26.))
+        .px_2()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .child(
+            text(value)
+                .text_size(px(12.5))
+                .truncate()
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 12., || {
+            color(theme().muted_foreground)
+        }))
+}
+fn entry(
+    value: impl IntoReactive<SharedString>,
+    selected: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .w_full()
+        .h(px(26.))
+        .flex_shrink_0()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .rounded(px(4.))
+        .bg(move || item_background(selected, false))
+        .hover(move |s| s.bg(move || item_background(selected, true)))
+        .on_press(on_press)
+        .child(
+            text(value)
+                .truncate()
+                .text_size(px(13.))
+                .text_color(|| theme().foreground),
+        )
+}
+fn status() -> impl IntoElement {
+    col()
+        .gap_1()
+        .child(when(busy, || {
+            row()
+                .child(caption("signing.working"))
+                .child(secondary_button(tr("modals.cancel"), cloud::cancel))
+        }))
+        .child(when(
+            || get(|s| !s.status.is_empty()),
+            || label(|| get(|s| SharedString::from(s.status.clone()))),
+        ))
+}
+fn account() -> View {
+    col()
+        .gap_1()
+        .child(when(|| !cloud::configured(), || caption("cloud.setup")))
+        .child(when(
+            || cloud::configured() && get(|s| s.account.is_none()),
+            || {
+                secondary_button(tr("cloud.connect"), cloud::connect)
+                    .test_id("cloud.connect")
+                    .disabled(busy)
+            },
+        ))
+        .child(when(
+            || get(|s| s.account.is_some()),
+            || {
+                row()
+                    .child(
+                        text(|| get(|s| s.account.clone().unwrap_or_default()))
+                            .text_size(px(12.))
+                            .text_color(|| theme().muted_foreground)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(
+                        icon_button(
+                            Lucide::LogOut,
+                            tr("cloud.disconnect"),
+                            || false,
+                            cloud::disconnect,
+                        )
+                        .disabled(busy),
+                    )
+            },
+        ))
+}
+fn apps() -> impl IntoElement {
+    dynamic(|| {
+        let mut menu = popup_menu().trigger(
+            trigger(|| {
+                get(|s| {
+                    s.app
+                        .as_ref()
+                        .map(|a| SharedString::from(a.name.clone()))
+                        .unwrap_or_else(tr("cloud.select_app"))
+                })
+            })
+            .test_id("cloud.apps"),
+        );
+        for app in get(|s| s.apps.clone()) {
+            menu = menu.child(menu_action(
+                format!("{} · {}", app.name, app.bundle),
+                move || {
+                    if !busy() {
+                        edit(|s| s.select_app(Some(app.clone())))
+                    }
+                },
+            ));
+        }
+        menu
+    })
+}
+fn resource_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Program => "cloud.program",
+        Kind::Function => "cloud.function",
+        Kind::ObjectType => "cloud.object",
+        Kind::DataEntry => "cloud.data",
+        Kind::InvokeInterface => "cloud.interface",
+        Kind::ArkDataUtd => "cloud.utd",
+    }
+}
+fn draft(kind: Kind) {
+    edit(|s| {
+        s.pending = None;
+        s.draft = Some(kind);
+        s.name = s
+            .selected
+            .as_ref()
+            .filter(|r| {
+                matches!(
+                    (kind, r.kind),
+                    (Kind::InvokeInterface, Kind::Function) | (Kind::DataEntry, Kind::ObjectType)
+                )
+            })
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        s.definition = match kind {
+            Kind::DataEntry => r#"[{"id":1,"name":"Alice"}]"#,
+            Kind::ObjectType => r#"{"id":"number","name":"string"}"#,
+            Kind::ArkDataUtd => r#"{"description":"","filenameExtensions":[]}"#,
+            _ => "",
+        }
+        .into()
+    })
+}
+fn new_menu() -> impl IntoElement {
+    let mut menu = popup_menu().trigger(trigger(tr("cloud.new")).test_id("cloud.new"));
+    for kind in [
+        Kind::Program,
+        Kind::Function,
+        Kind::InvokeInterface,
+        Kind::ObjectType,
+        Kind::DataEntry,
+        Kind::ArkDataUtd,
+    ] {
+        menu = menu.child(menu_action(tr(resource_key(kind)), move || {
+            if !busy() {
+                draft(kind)
+            }
+        }))
+    }
+    menu
+}
+fn form() -> View {
+    col()
+        .gap_2()
+        .p_2()
+        .bg(|| theme().background)
+        .child(label(|| {
+            get(|s| tr(resource_key(s.draft.unwrap_or(Kind::Program)))())
+        }))
+        .child(when(
+            || get(|s| s.draft != Some(Kind::Program)),
+            || {
+                text_field()
+                    .test_id("cloud.name")
+                    .placeholder(tr_string("cloud.name"))
+                    .value(|| get(|s| s.name.clone()))
+                    .on_change(|v: &str| edit(|s| s.name = v.into()))
+            },
+        ))
+        .child(when(
+            || {
+                get(|s| {
+                    matches!(
+                        s.draft,
+                        Some(Kind::DataEntry | Kind::ObjectType | Kind::ArkDataUtd)
+                    )
+                })
+            },
+            || {
+                text_field()
+                    .test_id("cloud.json")
+                    .multiline(true)
+                    .h(px(80.))
+                    .value(|| get(|s| s.definition.clone()))
+                    .on_change(|v: &str| edit(|s| s.definition = v.into()))
+            },
+        ))
+        .child(
+            row()
+                .flex_wrap()
+                .child(
+                    primary_button(tr("modals.create"), cloud::create)
+                        .test_id("cloud.create")
+                        .disabled(busy),
+                )
+                .child(
+                    secondary_button(tr("modals.cancel"), || edit(|s| s.draft = None))
+                        .disabled(busy),
+                ),
+        )
+}
+fn list() -> View {
+    let (resources, selected) = get(|s| (s.files.resources.clone(), s.selected.clone()));
+    let mut tree = col().gap_1();
+    if resources.is_empty() {
+        return tree.child(secondary_button(tr("cloud.program"), || {
+            draft(Kind::Program)
+        }));
+    }
+    let mut group = None;
+    for r in resources {
+        if group != Some(r.kind) && r.kind != Kind::Program {
+            group = Some(r.kind);
+            tree = tree.child(caption(resource_key(r.kind)))
+        }
+        let name = r.name.clone();
+        tree = tree.child(entry(name, selected.as_ref() == Some(&r), move || {
+            if busy() {
+                return;
+            }
+            edit(|s| {
+                s.selected = Some(r.clone());
+                s.pending = None;
+            });
+            let path = match r.kind {
+                Kind::Program => return,
+                Kind::Function => {
+                    cloud::request(r.name.clone());
+                    r.path.join("index.js")
+                }
+                _ => r.path.clone(),
+            };
+            store::open_diagnostic_location(path, 1, 1);
+        }))
+    }
+    tree
+}
+fn mapping_name(path: &Path) -> String {
+    path.components()
+        .rev()
+        .take(3)
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("/")
+}
+fn mappings() -> impl IntoElement {
+    dynamic(|| {
+        let mut menu = popup_menu().trigger(trigger(|| {
+            get(|s| {
+                s.mapping
+                    .as_ref()
+                    .map(|p| SharedString::from(mapping_name(p)))
+                    .unwrap_or_else(tr("cloud.mapping"))
+            })
+        }));
+        menu = menu.child(menu_action(tr("cloud.raw"), || set_mapping(None)));
+        for path in get(|s| s.files.archives.clone()) {
+            menu = menu.child(menu_action(mapping_name(&path), move || {
+                set_mapping(Some(path.clone()))
+            }));
+        }
+        menu
+    })
+}
+fn set_mapping(path: Option<std::path::PathBuf>) {
+    if busy() {
+        return;
+    }
+    let selected = get(|s| s.selected_fault);
+    edit(|s| s.mapping = path);
+    if let Some(i) = selected {
+        cloud::inspect(i)
+    }
+}
+fn confirm() -> View {
+    col()
+        .p_2()
+        .gap_2()
+        .bg(|| theme().background)
+        .child(label(|| {
+            get(|s| {
+                let name = s.app.as_ref().map_or("", |a| a.name.as_str());
+                let Some(action) = &s.pending else {
+                    return SharedString::default();
+                };
+                let (key, target) = match action {
+                    Action::Deploy(r) => ("cloud.deploy", r.name.clone()),
+                    Action::Sync => ("cloud.sync", "CloudDB".into()),
+                    Action::Mapping(p) => ("cloud.send", mapping_name(p)),
+                };
+                format!("{} · {target} → {name}", tr(key)()).into()
+            })
+        }))
+        .child(caption("cloud.confirm"))
+        .child(
+            row()
+                .flex_wrap()
+                .child(
+                    primary_button(tr("modals.ok"), cloud::confirm)
+                        .test_id("cloud.confirm")
+                        .disabled(busy),
+                )
+                .child(secondary_button(tr("modals.cancel"), || {
+                    edit(|s| s.pending = None)
+                })),
+        )
+}
+fn no_app() -> bool {
+    busy() || get(|s| s.app.is_none())
+}
+pub(crate) fn sidebar() -> View {
+    col()
+        .flex_1()
+        .w_full()
+        .test_id("cloud.explorer")
+        .child(
+            row()
+                .px_2()
+                .py_1()
+                .justify_between()
+                .child(new_menu())
+                .child(
+                    icon_button(
+                        Lucide::RefreshCw,
+                        tr("cloud.refresh"),
+                        || false,
+                        cloud::refresh,
+                    )
+                    .disabled(busy),
+                ),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.)).child(
+                col()
+                    .w_full()
+                    .p_2()
+                    .gap_2()
+                    .child(when(|| get(|s| s.draft.is_some()), form))
+                    .child(dynamic(list))
+                    .child(account())
+                    .child(when(cloud::configured, apps))
+                    .child(when(|| get(|s| s.pending.is_some()), confirm))
+                    .child(when(
+                        || get(|s| s.pending.is_none()),
+                        || {
+                            row()
+                                .flex_wrap()
+                                .child(
+                                    secondary_button(tr("cloud.deploy"), || {
+                                        edit(|s| s.pending = s.selected.clone().map(Action::Deploy))
+                                    })
+                                    .test_id("cloud.deploy")
+                                    .disabled(|| no_app() || get(|s| s.selected.is_none())),
+                                )
+                                .child(
+                                    secondary_button(tr("cloud.sync"), || {
+                                        edit(|s| s.pending = Some(Action::Sync))
+                                    })
+                                    .disabled(no_app),
+                                )
+                        },
+                    ))
+                    .child(caption("cloud.mapping"))
+                    .child(mappings())
+                    .child(
+                        secondary_button(tr("cloud.send"), || {
+                            edit(|s| s.pending = s.mapping.clone().map(Action::Mapping))
+                        })
+                        .disabled(|| {
+                            no_app() || get(|s| s.mapping.is_none() || s.pending.is_some())
+                        }),
+                    )
+                    .child(when(
+                        || get(|s| s.app.is_some()),
+                        || {
+                            option_checkbox(
+                                "cloud.auto",
+                                || get(|s| s.auto_upload),
+                                cloud::allow_upload,
+                            )
+                        },
+                    ))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(secondary_button(
+                                tr("signing.upload"),
+                                crate::windows::signing::open_upload,
+                            ))
+                            .child(
+                                secondary_button(tr("cloud.review"), cloud::review)
+                                    .disabled(no_app),
+                            ),
+                    )
+                    .child(status()),
+            ),
+        )
+}
+fn functions() -> impl IntoElement {
+    dynamic(|| {
+        let mut menu = popup_menu().trigger(trigger(|| {
+            get(|s| {
+                if s.function.is_empty() {
+                    tr("cloud.function")()
+                } else {
+                    s.function.clone().into()
+                }
+            })
+        }));
+        for resource in get(|s| s.files.resources.clone())
+            .into_iter()
+            .filter(|r| r.kind == Kind::Function)
+        {
+            menu = menu.child(menu_action(resource.name.clone(), move || {
+                if !busy() {
+                    cloud::request(resource.name.clone())
+                }
+            }))
+        }
+        menu
+    })
+}
+fn unavailable() -> bool {
+    busy() || get(|s| s.function.is_empty())
+}
+pub(crate) fn requestor() -> View {
+    col()
+        .size_full()
+        .test_id("cloud.requestor")
+        .child(
+            super::panel_toolbar()
+                .child(super::panel_title(BottomTab::Requestor))
+                .child(
+                    row()
+                        .child(functions())
+                        .child(
+                            icon_button(
+                                Lucide::Play,
+                                tr("toolbar.run"),
+                                || false,
+                                || cloud::invoke(false),
+                            )
+                            .test_id("cloud.run")
+                            .disabled(unavailable),
+                        )
+                        .child(
+                            icon_button(
+                                Lucide::Bug,
+                                tr("toolbar.debug"),
+                                || false,
+                                || cloud::invoke(true),
+                            )
+                            .test_id("cloud.debug")
+                            .disabled(|| {
+                                unavailable() || store::build_busy() || store::debug_active()
+                            }),
+                        ),
+                )
+                .child(super::hide_tool()),
+        )
+        .child(
+            row()
+                .flex_1()
+                .min_h(px(0.))
+                .items_stretch()
+                .p_2()
+                .gap_2()
+                .child(
+                    col().flex_1().gap_1().child(caption("cloud.body")).child(
+                        text_field()
+                            .flex_1()
+                            .w_full()
+                            .multiline(true)
+                            .test_id("cloud.body")
+                            .value(|| get(|s| s.body.clone()))
+                            .on_change(|v: &str| edit(|s| s.body = v.into())),
+                    ),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .gap_1()
+                        .child(caption("cloud.response"))
+                        .child(
+                            scroll()
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(label(|| get(|s| s.response.clone()))),
+                        )
+                        .child(status()),
+                ),
+        )
+}

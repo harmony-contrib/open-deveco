@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
 
 use nsh_core::platform::Locale;
 use nsh_core::prelude::*;
@@ -18,6 +17,40 @@ const ZH_CN_YAML: &str = include_str!("../../../locales/zh-CN.yaml");
 const ZH_TW_YAML: &str = include_str!("../../../locales/zh-TW.yaml");
 const EN_YAML: &str = include_str!("../../../locales/en.yaml");
 const RU_YAML: &str = include_str!("../../../locales/ru.yaml");
+
+pub(crate) fn diagnostic_message(d: &open_deveco_core::Diagnostic) -> String {
+    let key = match d.code.as_deref() {
+        Some("@i18n/translation-not-provided") => "resource_checks.missing",
+        Some("@i18n/redundant-translation") => "resource_checks.redundant",
+        Some("@i18n/inconsistent-formatting-arguments") => "resource_checks.format",
+        Some("@i18n/quantity-translation") => "resource_checks.quantity",
+        Some("@i18n/inconsistent-array-length") => "resource_checks.length",
+        Some("@i18n/hybrid-string") => "resource_checks.hybrid",
+        Some("@i18n/left-right-attribute") => "resource_checks.direction",
+        Some("@i18n/padding-margin-symmetry") => "resource_checks.symmetry",
+        _ => return d.message.clone(),
+    };
+    let title = tr_string(key)();
+    if let Some((_, detail)) = d.message.split_once(" · ") {
+        format!("{title} · {detail}")
+    } else {
+        title
+    }
+}
+
+pub(crate) fn localize_resource_action(action: &mut open_deveco_core::CodeAction) {
+    let Some((verb, name)) = action.title.split_once(" · ") else {
+        return;
+    };
+    let key = match verb {
+        "Create translation" => "resource_checks.create",
+        "Insert placeholder translation" => "resource_checks.insert",
+        "Remove redundant translation" => "resource_checks.remove",
+        "Add missing plural categories" => "resource_checks.fill",
+        _ => return,
+    };
+    action.title = format!("{} · {name}", tr_string(key)());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageOption {
@@ -136,22 +169,6 @@ fn flatten_value(prefix: Option<&str>, value: &Value, out: &mut HashMap<String, 
     }
 }
 
-fn candidate_locale_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.join("locales"));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
-    {
-        dirs.push(parent.join("locales"));
-        if let Some(grandparent) = parent.parent() {
-            dirs.push(grandparent.join("locales"));
-        }
-    }
-    dirs
-}
-
 fn load_language_entries(lang: LanguageOption) -> HashMap<String, String> {
     let mut entries = parse_yaml_translations(lang.embedded_yaml()).unwrap_or_else(|err| {
         log::error!("Failed to parse embedded {}: {err}", lang.file_name());
@@ -159,24 +176,17 @@ fn load_language_entries(lang: LanguageOption) -> HashMap<String, String> {
     });
 
     // 若磁盘 `locales/<lang>.yaml` 存在（开发环境或外部定制语言包），允许热覆盖内置条目。
-    for dir in candidate_locale_dirs() {
-        let path = dir.join(lang.file_name());
-        if path.is_file() {
-            match fs::read_to_string(&path) {
-                Ok(raw) => match parse_yaml_translations(&raw) {
-                    Ok(disk_entries) => {
-                        entries.extend(disk_entries);
-                        break;
-                    }
-                    Err(err) => {
-                        log::warn!("Ignoring invalid locale YAML {}: {err}", path.display());
-                    }
-                },
-                Err(err) => {
-                    log::warn!("Failed to read locale YAML {}: {err}", path.display());
-                }
-            }
-        }
+    let path = open_deveco_core::AppPaths::discover()
+        .resource_dir
+        .join("locales")
+        .join(lang.file_name());
+    match fs::read_to_string(&path) {
+        Ok(raw) => match parse_yaml_translations(&raw) {
+            Ok(disk_entries) => entries.extend(disk_entries),
+            Err(err) => log::warn!("Ignoring invalid locale YAML {}: {err}", path.display()),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => log::warn!("Failed to read locale YAML {}: {err}", path.display()),
     }
 
     entries

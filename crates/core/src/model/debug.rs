@@ -53,6 +53,68 @@ pub struct DebugThread {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameOrigin {
+    ArkTs,
+    Async,
+    Native,
+    Adapter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchAccess {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataBreakpoint {
+    pub name: String,
+    pub data_id: String,
+    pub access: WatchAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepTarget {
+    pub id: i64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugCommand {
+    StepTargets,
+    StepInto(i64),
+    Watch {
+        parent: i64,
+        name: String,
+        access: WatchAccess,
+    },
+    RemoveWatch(String),
+    ReadMemory {
+        address: String,
+        offset: i64,
+        count: u32,
+    },
+    Disassemble {
+        address: String,
+        offset: i64,
+        count: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebugResponse {
+    Done,
+    StepTargets(Vec<StepTarget>),
+    Memory {
+        address: String,
+        bytes: Vec<u8>,
+        unreadable: u32,
+    },
+    Instructions(Vec<(String, String)>),
+}
+
 /// Frame identifiers and source lines belong to the current pause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugExecutionControl {
@@ -116,6 +178,8 @@ pub struct PreviewDebugTarget {
 /// 调试调用栈帧。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugStackFrame {
+    pub origin: FrameOrigin,
+    pub instruction_pointer: Option<String>,
     pub module: Option<String>,
     pub can_restart: bool,
     pub id: i64,
@@ -136,6 +200,7 @@ pub struct DebugScope {
 /// 调试变量值条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugVariable {
+    pub memory_reference: Option<String>,
     pub name: String,
     pub value: String,
     pub var_type: Option<String>,
@@ -159,6 +224,8 @@ pub enum DebugSessionStatus {
 /// 调试会话实时快照（供 UI 调试控制台/栈/变量窗格读取）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DebugSessionSnapshot {
+    pub data_breakpoints: Vec<DataBreakpoint>,
+    pub offline: bool,
     pub capabilities: DebugCapabilities,
     pub display: VariableDisplayOptions,
     pub session_id: String,
@@ -184,6 +251,10 @@ pub struct DebugSessionSnapshot {
 /// 调试会话启动配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DebugSessionConfig {
+    /// Open an offline LLDB core, without launching or attaching to a process.
+    pub core_dump: Option<PathBuf>,
+    /// Use the SDK Local Test previewer and its dedicated source maps.
+    pub local_test: bool,
     pub device_id: String,
     pub bundle_name: String,
     pub ability_name: Option<String>,

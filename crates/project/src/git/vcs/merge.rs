@@ -108,7 +108,16 @@ impl Repository<'_> {
         {
             self.recover_base(&mut regions, [a, b, c])?;
         }
-        let incoming = if let Some(hash) = self.merge_head()? {
+        let incoming_hash = match self.progress()? {
+            Some(open_deveco_core::plugin::vcs::Progress::Rebasing) => {
+                Some(self.resolve("REBASE_HEAD")?)
+            }
+            Some(open_deveco_core::plugin::vcs::Progress::CherryPicking) => {
+                Some(self.resolve("CHERRY_PICK_HEAD")?)
+            }
+            _ => self.merge_head()?,
+        };
+        let incoming = if let Some(hash) = incoming_hash {
             let refs = self.git(&[
                 "for-each-ref",
                 "--points-at",

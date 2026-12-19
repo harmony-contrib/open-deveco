@@ -270,6 +270,7 @@ pub(super) fn form() -> impl IntoElement {
         |_| submit(),
         "modals.project_name",
     )
+    .test_id("wizard-name")
     .auto_focus(true);
     let bundle = styled_modal_input(
         move || state.with(|s| s.config.bundle_name.clone()),
@@ -288,11 +289,9 @@ pub(super) fn form() -> impl IntoElement {
         .value(move || {
             state.with(|s| {
                 s.location.clone().unwrap_or_else(|| {
-                    s.config
-                        .parent_dir
-                        .join(&s.config.project_name)
-                        .display()
-                        .to_string()
+                    open_deveco_core::path::display_path(
+                        &s.config.parent_dir.join(&s.config.project_name),
+                    )
                 })
             })
         })
@@ -364,7 +363,11 @@ pub(super) fn form() -> impl IntoElement {
             .text_size(px(12.))
             .text_color(|| theme().muted_foreground),
         );
+    let compact = signal(false);
     view()
+        .on_layout(move |b: &Bounds<Points>| {
+            compact.set(b.size.width.0 < 670. || b.size.height.0 < 305.)
+        })
         .w_full()
         .flex_1()
         .min_h(px(0.))
@@ -393,6 +396,7 @@ pub(super) fn form() -> impl IntoElement {
         .child(
             view()
                 .w(px(214.))
+                .style_when(move || compact.get(), |s| s.hidden())
                 .h_full()
                 .flex_col()
                 .items_center()

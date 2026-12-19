@@ -58,12 +58,18 @@ pub(crate) fn attach_defaults() -> (String, DebuggerType) {
     })
 }
 
+pub(crate) fn open_dump(file: PathBuf, symbols: Option<PathBuf>) {
+    let mut cfg =
+        state().with(|s| debug_config(s, String::new(), String::new(), DebuggerType::Native));
+    cfg.core_dump = Some(file);
+    cfg.initial_breakpoints.clear();
+    cfg.exceptions = ExceptionBreakpoints::None;
+    cfg.watches.clear();
+    cfg.native_symbol_dirs = symbols.into_iter().collect();
+    attach(cfg, None)
+}
+
 pub(crate) fn attach_process(device: String, process: DeviceProcessInfo, mode: DebuggerType) {
-    if build_busy() || debug_active() {
-        return;
-    }
-    let root = current_project_root();
-    let services = app_services();
     let bundle = process
         .bundle_name
         .split(':')
@@ -72,6 +78,15 @@ pub(crate) fn attach_process(device: String, process: DeviceProcessInfo, mode: D
         .to_owned();
     let mut cfg = state().with(|s| debug_config(s, device.clone(), bundle, mode));
     cfg.pid = Some(process.pid);
+    attach(cfg, Some((device, process)))
+}
+fn attach(cfg: DebugSessionConfig, target: Option<(String, DeviceProcessInfo)>) {
+    if build_busy() || debug_active() {
+        return;
+    }
+    let root = current_project_root();
+    let services = app_services();
+
     let job = execution::Job::new(Activity::Debug);
     let cancel = job.token();
     state().update(|s| {
@@ -87,15 +102,17 @@ pub(crate) fn attach_process(device: String, process: DeviceProcessInfo, mode: D
     let stale = nsh_core::t!("attach.stale");
     crate::plugins::background_task(
         move |_| {
-            services
-                .device
-                .configure_toolchain(cfg.toolchain.as_ref().unwrap());
-            let processes = services
-                .device
-                .list_processes(&device)
-                .map_err(|e| e.to_string())?;
-            if !processes.contains(&process) {
-                return Err(stale);
+            if let Some((device, process)) = target {
+                services
+                    .device
+                    .configure_toolchain(cfg.toolchain.as_ref().unwrap());
+                let processes = services
+                    .device
+                    .list_processes(&device)
+                    .map_err(|e| e.to_string())?;
+                if !processes.contains(&process) {
+                    return Err(stale);
+                }
             }
             cancel.check().map_err(|e| e.to_string())?;
             start(&services, cfg).map_err(|e| e.to_string())
@@ -184,6 +201,11 @@ pub(super) fn deploy(debug: bool) {
         None
     };
     if let Some(key) = error {
+        notices::post(
+            notices::Level::Warning,
+            nsh_core::t!(key),
+            Some(notices::Action::Toolchain),
+        );
         state().update(|s| {
             s.status_message = StatusText::Key(key);
             push_log(s, nsh_core::t!(key));
@@ -197,6 +219,11 @@ pub(super) fn deploy(debug: bool) {
         match state().with(configurations::deployment_requests) {
             Ok(reqs) => reqs,
             Err(error) => {
+                notices::post(
+                    notices::Level::Error,
+                    error.clone(),
+                    Some(notices::Action::Output),
+                );
                 state().update(|s| {
                     s.status_message = StatusText::DebugNotice(error.clone().into());
                     push_log(s, error);
@@ -207,7 +234,13 @@ pub(super) fn deploy(debug: bool) {
     } else {
         Vec::new()
     };
-    let reloadable = launch
+    let targets = if debug {
+        vec![device_id.clone()]
+    } else {
+        run_targets()
+    };
+    let reloadable = targets.len() == 1
+        && launch
         && install
         && req.build_mode == BuildMode::Debug
         && (!debug || config.debugger != DebuggerType::Native);
@@ -264,6 +297,8 @@ pub(super) fn deploy(debug: bool) {
             }
             for (index, request) in requests.into_iter().enumerate() {
                 cancel.check()?;
+                services.project.validate_syscap(&request, cancel.flag())?;
+                cancel.check()?;
                 let result = if index == 0 && reloadable {
                     services.build.run_reloadable(&request)?
                 } else {
@@ -290,6 +325,7 @@ pub(super) fn deploy(debug: bool) {
         })()
         .map_err(|e| e.to_string());
         let mut started_hilog = false;
+        let mut launch_pid = None;
         let mut debug_session = None;
         let deploy_note =
             report
@@ -297,47 +333,80 @@ pub(super) fn deploy(debug: bool) {
                 .ok()
                 .filter(|rep| rep.success)
                 .map(|_| -> Result<String, String> {
-                    cancel.check().map_err(|e| e.to_string())?;
-                    if install {
+                    let deploy_one = |device_id: &str| -> Result<String, String> {
+                        cancel.check().map_err(|e| e.to_string())?;
+                        if install {
+                            services
+                                .device
+                                .install_packages(
+                                    device_id,
+                                    &packages,
+                                    config.replace,
+                                    &config.install_args,
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
+                        if !launch {
+                            return Ok(format!("{installed} {selected_module}"));
+                        }
+                        cancel.check().map_err(|e| e.to_string())?;
+                        let mut launch_args = config.launch_args.clone();
+                        for (enabled, flag) in [
+                            (config.multi_thread_check, "-R"),
+                            (config.enhanced_error, "-E"),
+                            (config.sanitizer == Some(Sanitizer::Address), "-C"),
+                        ] {
+                            if enabled && !launch_args.iter().any(|a| a == flag) {
+                                launch_args.push(flag.into());
+                            }
+                        }
+                        let native = config.debugger == DebuggerType::Native;
                         services
                             .device
-                            .install_packages(
-                                &device_id,
-                                &packages,
-                                config.replace,
-                                &config.install_args,
-                            )
+                            .launch_ability(&LaunchConfig {
+                                device_id: device_id.to_owned(),
+                                bundle_name: bundle_name.clone(),
+                                ability_name: ability_name.clone(),
+                                module_name: Some(selected_module.clone()),
+                                debug_mode: debug && !native,
+                                auto_webview: config.auto_webview,
+                                allow_multiple: config.allow_multiple,
+                                launch_args,
+                            })
                             .map_err(|e| e.to_string())?;
-                    }
-                    if !launch {
-                        return Ok(format!("{installed} {selected_module}"));
-                    }
-                    cancel.check().map_err(|e| e.to_string())?;
-                    let mut launch_args = config.launch_args;
-                    for (enabled, flag) in [
-                        (config.multi_thread_check, "-R"),
-                        (config.enhanced_error, "-E"),
-                        (config.sanitizer == Some(Sanitizer::Address), "-C"),
-                    ] {
-                        if enabled && !launch_args.iter().any(|a| a == flag) {
-                            launch_args.push(flag.into());
+                        Ok(format!("{launched} {bundle_name}/{ability_name}"))
+                    };
+                    if targets.len() > 1 {
+                        let mut failed = false;
+                        let mut notes = vec![];
+                        // Build and sign once. The checked targets have independent
+                        // installation and launch outcomes, even after a peer fails.
+                        for group in targets.chunks(8) {
+                            std::thread::scope(|scope| {
+                                let jobs = group
+                                    .iter()
+                                    .map(|target| (target, scope.spawn(|| deploy_one(target))))
+                                    .collect::<Vec<_>>();
+                                for (target, job) in jobs {
+                                    let result = job
+                                        .join()
+                                        .unwrap_or_else(|_| Err(format!("{operation} {target}")));
+                                    failed |= result.is_err();
+                                    notes.push(format!(
+                                        "{target}: {}",
+                                        result.unwrap_or_else(|e| e)
+                                    ));
+                                }
+                            });
                         }
+                        let summary = notes.join("\n");
+                        return if failed { Err(summary) } else { Ok(summary) };
                     }
-                    let native = config.debugger == DebuggerType::Native;
-                    services
-                        .device
-                        .launch_ability(&LaunchConfig {
-                            device_id: device_id.clone(),
-                            bundle_name: bundle_name.clone(),
-                            ability_name: ability_name.clone(),
-                            module_name: Some(selected_module.clone()),
-                            debug_mode: debug && !native,
-                            auto_webview: config.auto_webview,
-                            allow_multiple: config.allow_multiple,
-                            launch_args,
-                        })
-                        .map_err(|e| e.to_string())?;
-                    if debug {
+                    let note = deploy_one(&device_id)?;
+                    if !launch {
+                        return Ok(note);
+                    }
+                    if debug || (reloadable && config.auto_apply) {
                         let deadline =
                             std::time::Instant::now() + std::time::Duration::from_secs(5);
                         let pid = loop {
@@ -347,14 +416,20 @@ pub(super) fn deploy(debug: bool) {
                                 .resolve_pid(&device_id, &bundle_name)
                                 .map_err(|e| e.to_string())?
                             {
-                                break found;
+                                break Some(found);
                             }
                             if std::time::Instant::now() >= deadline {
-                                return Err(format!("No running process for {bundle_name}"));
+                                if debug {
+                                    return Err(format!("No running process for {bundle_name}"));
+                                }
+                                break None;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         };
-                        settings.pid = Some(pid);
+                        settings.pid = pid;
+                        launch_pid = pid;
+                    }
+                    if debug {
                         cancel.check().map_err(|e| e.to_string())?;
                         let session = start(&services, settings).map_err(|e| e.to_string());
                         if session.is_ok() {
@@ -372,6 +447,8 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                launch_pid,
+                profile: config.name,
             }
         } else {
             BuildJobKind::Run {
@@ -379,6 +456,8 @@ pub(super) fn deploy(debug: bool) {
                 bundle_name,
                 ability_name,
                 request: req,
+                launch_pid,
+                profile: config.name,
             }
         };
         let _ = tx.send(BuildJobOutcome {
@@ -575,7 +654,8 @@ fn dispatch(run: impl FnOnce(&dyn DapService, &str) -> CoreResult<()> + Send + '
     let Some(sid) = live_session_id() else {
         return;
     };
-    let jobs = global::<std::rc::Rc<std::cell::RefCell<Queue>>>().with_untracked(Clone::clone);
+    let jobs = crate::projects::local::<std::rc::Rc<std::cell::RefCell<Queue>>>()
+        .with_untracked(Clone::clone);
     let running = jobs.borrow().running;
     {
         let mut q = jobs.borrow_mut();
@@ -663,6 +743,7 @@ pub(super) fn release(sid: String) {
 }
 
 pub fn debug_stop() {
+    super::cloud::cancel_debug();
     if let Some(sid) = live_session_id() {
         let service = app_services().preview;
         if service
@@ -696,4 +777,74 @@ pub fn debug_evaluate_expr() {
         return;
     }
     dispatch(move |d, id| d.evaluate(id, None, &expr).map(|_| ()))
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Inspection {
+    session: String,
+    revision: u64,
+    pub pending: bool,
+    pub response: Option<DebugResponse>,
+    pub error: String,
+}
+pub(crate) fn inspection() -> Inspection {
+    let value = global::<Inspection>().get();
+    if read_debug(|s| s.session_id == value.session && s.revision == value.revision) == Some(true) {
+        value
+    } else {
+        Inspection::default()
+    }
+}
+pub(crate) fn dismiss_inspection() {
+    global::<Inspection>().set(Inspection::default());
+}
+pub(crate) fn inspect(command: DebugCommand) {
+    let Some((id, revision)) = read_debug(|s| (s.session_id.clone(), s.revision)) else {
+        return;
+    };
+    if inspection().pending {
+        return;
+    }
+    let mut value = Inspection {
+        session: id.clone(),
+        revision,
+        pending: true,
+        ..Default::default()
+    };
+    global::<Inspection>().set(value.clone());
+    let dap = app_services().dap;
+    crate::plugins::background_task(
+        move |_| {
+            dap.debug_command(&id, revision, command)
+                .map_err(|e| e.to_string())
+        },
+        move |reply| {
+            if global::<Inspection>().get_untracked() != value {
+                return;
+            }
+            value.pending = false;
+            match reply {
+                Ok(DebugResponse::Done) => {
+                    dismiss_inspection();
+                    poll_runtime_streams();
+                    return;
+                }
+                Ok(response) => value.response = Some(response),
+                Err(e) => {
+                    report_error(e.clone());
+                    value.error = e;
+                }
+            }
+            global::<Inspection>().set(value);
+        },
+    )
+}
+pub(crate) fn smart_step() {
+    if !can_resume() {
+        return;
+    }
+    if !show_bottom_panel() || active_bottom_tab() != BottomTab::Debug {
+        select_bottom_stripe_tab(BottomTab::Debug);
+    }
+    inspect(DebugCommand::StepTargets);
 }

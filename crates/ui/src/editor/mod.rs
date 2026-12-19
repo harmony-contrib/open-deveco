@@ -2,6 +2,7 @@
 
 pub(crate) mod find;
 pub(crate) mod manifest;
+pub mod media;
 pub(crate) mod navigation;
 mod package;
 pub mod pane;

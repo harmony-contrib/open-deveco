@@ -1,0 +1,85 @@
+//! UI-facing controls for a single, explicitly enabled workspace server.
+//! No transport objects or bearer credentials are stored in settings.
+
+use crate::{CoreResult, Diagnostic, ProjectInfo, RunConfigurations};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub enabled: bool,
+    pub port: u16,
+    pub hidden: BTreeSet<String>,
+    pub allow: BTreeSet<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 64342,
+            hidden: BTreeSet::new(),
+            allow: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub requires_approval: bool,
+}
+
+/// Collected on the UI thread only when a request needs live editor state.
+#[derive(Default)]
+pub struct View {
+    pub editors: Vec<PathBuf>,
+    pub active: Option<PathBuf>,
+    pub profiles: Option<RunConfigurations>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub build_log: Vec<String>,
+    pub busy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub id: u64,
+    pub tool: &'static str,
+    pub details: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Audit {
+    pub tool: &'static str,
+    pub arguments: String,
+    pub elapsed_ms: u64,
+    pub outcome: Outcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Stdio,
+    Http,
+}
+
+pub trait Session: Send + Sync {
+    fn port(&self) -> u16;
+    /// Returns the requested snippet only in response to an explicit copy action.
+    fn snippet(&self, client: &str, transport: Transport) -> CoreResult<String>;
+    fn poll(&self, view: &mut dyn FnMut() -> View) -> (Option<Approval>, Vec<Audit>);
+    fn decide(&self, id: u64, permit: bool);
+    fn stop(&self);
+}
+
+pub trait Service: Send + Sync {
+    fn clients(&self) -> Vec<&'static str>;
+    fn tools(&self) -> Vec<Tool>;
+    fn start(&self, project: ProjectInfo, settings: Settings) -> CoreResult<Arc<dyn Session>>;
+}

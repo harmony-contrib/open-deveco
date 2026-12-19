@@ -108,9 +108,9 @@ impl TransportHandle {
 
 impl DapManager {
     pub(super) fn control(&self, sid: &str, command: DebugExecutionControl) -> CoreResult<()> {
-        let session = self.get_session(sid)?;
+        let session = self.execution_session(sid)?;
         let s = session.snapshot.lock().unwrap().clone();
-        if !matches!(s.status, DebugSessionStatus::Paused { .. }) {
+        if s.offline || !matches!(s.status, DebugSessionStatus::Paused { .. }) {
             return Err(invalid());
         }
         match command {
@@ -164,7 +164,7 @@ impl DapManager {
     }
 
     pub(super) fn display(&self, sid: &str, options: VariableDisplayOptions) -> CoreResult<()> {
-        let session = self.get_session(sid)?;
+        let session = self.frame_session(sid, None)?;
         let frame = {
             let mut s = session.snapshot.lock().unwrap();
             let refresh = s.display.mute != options.mute;
@@ -184,7 +184,7 @@ impl DapManager {
         Ok(())
     }
     pub(super) fn copy_json(&self, sid: &str, parent: i64, name: &str) -> CoreResult<String> {
-        let session = self.get_session(sid)?;
+        let session = self.frame_session(sid, None)?;
         let (revision, variable) = {
             let s = session.snapshot.lock().unwrap();
             if s.selected_frame_id.is_none() || s.display.mute {

@@ -13,6 +13,7 @@ pub(crate) fn pending(expressions: &[String]) -> Vec<DebugVariable> {
     expressions
         .iter()
         .map(|name| DebugVariable {
+            memory_reference: None,
             name: name.clone(),
             value: String::new(),
             var_type: None,
@@ -32,6 +33,7 @@ pub(crate) fn clear(s: &mut Snapshot) {
         w.value.clear();
         w.var_type = None;
         w.variables_reference = 0;
+        w.memory_reference = None;
     }
 }
 
@@ -51,6 +53,7 @@ pub(crate) trait Inspector {
                     w.value = e.to_string();
                     w.var_type = Some("Error".into());
                     w.variables_reference = 0;
+                    w.memory_reference = None;
                 }
             }
         }
@@ -62,7 +65,7 @@ pub(crate) trait Inspector {
             log::warn!("threads: {e}");
             Vec::new()
         });
-        let frames = self.stack(thread).unwrap_or_else(|e| {
+        let mut frames = self.stack(thread).unwrap_or_else(|e| {
             snapshot.lock().unwrap().console_lines.push(e.to_string());
             Vec::new()
         });
@@ -71,6 +74,24 @@ pub(crate) trait Inspector {
             let mut snap = snapshot.lock().unwrap();
             clear(&mut snap);
             snap.threads = threads;
+            use open_deveco_core::{DebugBackendKind as Backend, FrameOrigin as Origin};
+            for frame in &mut frames {
+                if frame.origin != Origin::Async {
+                    frame.origin = match snap.backend {
+                        Backend::LldbDap
+                            if frame
+                                .file
+                                .as_deref()
+                                .is_some_and(|p| !crate::orchestration::native_file(p)) =>
+                        {
+                            Origin::ArkTs
+                        }
+                        Backend::LldbDap => Origin::Native,
+                        Backend::Plugin => Origin::Adapter,
+                        _ => Origin::ArkTs,
+                    }
+                }
+            }
             snap.frames = frames;
             snap.active_thread_id = Some(thread);
             snap.console_lines
@@ -88,9 +109,13 @@ pub(crate) trait Inspector {
     }
 
     fn select(&self, snapshot: &Mutex<Snapshot>, frame: i64) -> CoreResult<()> {
-        let (revision, watches) = {
+        let (revision, watches, read_pc) = {
             let mut s = snapshot.lock().unwrap();
-            if !s.frames.iter().any(|f| f.id == frame) {
+            if !s
+                .frames
+                .iter()
+                .any(|f| f.id == frame && f.origin != open_deveco_core::FrameOrigin::Async)
+            {
                 return Err(invalid());
             }
             if s.display.mute {
@@ -103,12 +128,31 @@ pub(crate) trait Inspector {
                     watch.value.clear();
                     watch.var_type = None;
                     watch.variables_reference = 0;
+                    watch.memory_reference = None;
                 }
                 return Ok(());
             }
-            (s.revision, s.watches.clone())
+            let read_pc = s.backend == open_deveco_core::DebugBackendKind::LldbDap
+                && s.frames
+                    .iter()
+                    .any(|f| f.id == frame && f.instruction_pointer.is_none());
+            (s.revision, s.watches.clone(), read_pc)
         };
         let scopes = self.scopes_for(frame)?;
+        let pc = if read_pc {
+            match self
+                .inspect(frame, "$pc", "watch")
+                .and_then(|v| crate::native_inspection::address(v.value.trim()))
+            {
+                Ok(value) => Some(format!("0x{value:x}")),
+                Err(error) => {
+                    log::debug!("No instruction pointer for frame {frame}: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut children = std::collections::BTreeMap::new();
         let mut variables = Vec::new();
         let mut errors = Vec::new();
@@ -128,6 +172,11 @@ pub(crate) trait Inspector {
         }
         s.revision += 1;
         s.selected_frame_id = Some(frame);
+        if let Some(pc) = pc
+            && let Some(f) = s.frames.iter_mut().find(|f| f.id == frame)
+        {
+            f.instruction_pointer = Some(pc);
+        }
         s.variables = variables;
         s.scopes = scopes;
         s.children = children;
