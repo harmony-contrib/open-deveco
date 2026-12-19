@@ -18,11 +18,11 @@ use std::sync::{
 struct ActiveTool(Option<Arc<AtomicBool>>);
 
 pub(crate) fn tool_running() -> bool {
-    global::<ActiveTool>().with(|s| s.0.is_some())
+    crate::projects::local::<ActiveTool>().with(|s| s.0.is_some())
 }
 
 pub(crate) fn cancel_tool() {
-    global::<ActiveTool>().with(|s| {
+    crate::projects::local::<ActiveTool>().with(|s| {
         if let Some(token) = &s.0 {
             token.store(true, Ordering::Release);
         }
@@ -60,7 +60,7 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
     let services = app_services();
     let workspace = current_project_root();
     let token = Arc::new(AtomicBool::new(false));
-    global::<ActiveTool>().set(ActiveTool(Some(token.clone())));
+    crate::projects::local::<ActiveTool>().set(ActiveTool(Some(token.clone())));
     let request = ToolRequest {
         id: action.id.clone(),
         operation: operation.clone(),
@@ -86,7 +86,7 @@ fn start(action: ToolAction, operation: TestRequest, refresh: bool) {
     crate::plugins::background_task(
         move |_| services.plugin_tools.run(request),
         move |result| {
-            global::<ActiveTool>().set(ActiveTool(None));
+            crate::projects::local::<ActiveTool>().set(ActiveTool(None));
             let current =
                 workspace == current_project_root() && current_screen() == AppScreen::Workspace;
             if !current

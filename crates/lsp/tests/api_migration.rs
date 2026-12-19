@@ -76,6 +76,55 @@ fn at(line: u32) -> TextRange {
 const IMPORT: &str = "import { camera as lens } from '@kit.CameraKit';\n";
 
 #[test]
+fn product_diagnostics_and_actions_are_local_to_each_workspace_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (first, file) = setup(root);
+    let tools = ToolchainSettings {
+        sdk_path: Some(root.join("sdk").display().to_string()),
+        ..Default::default()
+    };
+    let second = LspManager::in_process();
+    second.configure_workspace(root, &tools);
+    write(
+        &root.join("build-profile.json5"),
+        "{app:{compileSdkVersion:26,products:[{name:'default',compatibleSdkVersion:20},{name:'pro',compatibleSdkVersion:12}]}}",
+    );
+    write(
+        &root.join("entry/src/main/module.json5"),
+        "{module:{name:'entry',deviceTypes:['phone']}}",
+    );
+    let source = format!("{IMPORT}lens.capture();");
+    write(&file, &source);
+    let check = |lsp: &LspManager, warn: bool| {
+        let since = |rows: Vec<open_deveco_core::Diagnostic>| {
+            rows.iter()
+                .any(|d| d.file == file && d.code.as_deref() == Some("ohos-api-since"))
+        };
+        assert_eq!(since(lsp.lint_document(&file, &source).unwrap()), warn);
+        assert_eq!(since(lsp.lint_workspace(root).unwrap()), warn);
+        assert_eq!(
+            lsp.code_actions(&file, &source, at(1))
+                .unwrap()
+                .iter()
+                .any(|a| a.kind.as_deref() == Some("quickfix.ohos.canIUse")),
+            warn
+        );
+    };
+    first.set_workspace_product(root, "pro");
+    first.set_workspace_product(&root.join("unrelated"), "default");
+    second.set_workspace_product(root, "default");
+    check(&first, true);
+    check(&second, false);
+    first.set_workspace_product(root, "default");
+    check(&first, false);
+    first.set_workspace_product(root, "pro");
+    first.configure_workspace(&root.join("unrelated"), &tools);
+    first.configure_workspace(root, &tools);
+    check(&first, false);
+}
+
+#[test]
 fn imported_calls_use_device_intersection_and_only_matching_positive_guards() {
     let tmp = tempfile::tempdir().unwrap();
     let (lsp, file) = setup(tmp.path());

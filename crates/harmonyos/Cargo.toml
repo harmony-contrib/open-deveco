@@ -1,0 +1,32 @@
+[package]
+name = "open-deveco-harmonyos"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+open-deveco-core = { workspace = true, features = ["ide"] }
+open-deveco-log.workspace = true
+open-deveco-project.workspace = true
+open-deveco-lsp.workspace = true
+open-deveco-syntax.workspace = true
+open-deveco-preview.workspace = true
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+open-deveco-ui.workspace = true
+nsh-core.workspace = true
+nsh-platform-harmonyos.workspace = true
+
+[build-dependencies]
+napi-build-ohos.workspace = true
+
+[dev-dependencies]
+open-deveco-ui.workspace = true
+nsh-core.workspace = true
+tempfile.workspace = true
+nsh-engine.workspace = true
+nsh-testing.workspace = true

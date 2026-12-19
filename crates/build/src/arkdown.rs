@@ -47,8 +47,6 @@ pub(super) fn build_args(req: &BuildRequest) -> CoreResult<Vec<String>> {
         req.target_name.clone(),
         "--mode".into(),
         req.build_mode.as_str().into(),
-        "--clearScreen".into(),
-        "false".into(),
     ];
     if target != BuildTarget::App {
         name(&req.module_name)?;

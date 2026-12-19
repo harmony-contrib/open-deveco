@@ -103,7 +103,7 @@ def compile_server(source):
         if not (source / required).is_file():
             cli.error(f"Missing oxk-zed file: {source / required}")
     cmd = ["cargo", "build", "--locked", "--manifest-path", str(source / "Cargo.toml"),
-           "-p", "arkts-lsp", "-j", "1", "--bin", "arkts-lsp", "--profile", args.profile,
+           "-p", "arkts-lsp", "--bin", "arkts-lsp", "--profile", args.profile,
            "--target-dir", str(build), "--message-format=json-render-diagnostics"]
     if args.profile == "dev":
         # System resource indexing scans large DevEco SDK files on startup.

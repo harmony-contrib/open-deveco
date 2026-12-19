@@ -8,6 +8,69 @@ use super::*;
 
 use super::requests::{Query, Ticket};
 
+#[derive(Default, Clone)]
+struct Hints([Vec<InlayHint>; 2]);
+pub(crate) fn inlay_hints(split: bool) -> Vec<InlayHint> {
+    crate::projects::local::<Hints>().with(|h| h.0[split as usize].clone())
+}
+pub(crate) fn watch_inlay_hints(split: bool) {
+    let lane = if split {
+        Query::InlaySplit
+    } else {
+        Query::InlayPrimary
+    };
+    let doc = computed(move || {
+        if !editor_pref(|p| p.inlay_hints) {
+            return None;
+        }
+        let i = if split {
+            split_file_index()
+        } else {
+            active_file_index()
+        }?;
+        let f = plugin_file(i)?;
+        let content = f
+            .content
+            .filter(|v| !v.is_empty() && v.len() <= 1024 * 1024)?;
+        Some((f.full_path, content))
+    });
+    effect(move || {
+        let snapshot = doc.get();
+        untracked(|| {
+            lane.cancel();
+            let publish = move |items| {
+                crate::projects::local::<Hints>().update(|h| h.0[split as usize] = items)
+            };
+            publish(Vec::new());
+            let Some((path, content)) = snapshot else {
+                return;
+            };
+            let lsp = app_services().lsp;
+            lane.schedule(
+                move |_, _| {
+                    let line = content.bytes().filter(|b| *b == b'\n').count() as u32;
+                    let column = content
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .encode_utf16()
+                        .count() as u32;
+                    let range = TextRange {
+                        start: TextPosition::default(),
+                        end: TextPosition { line, column },
+                    };
+                    lsp.inlay_hints(&path, &content, range)
+                        .map_err(|e| e.to_string())
+                },
+                move |result| match result {
+                    Ok(items) => publish(items),
+                    Err(e) => log::debug!("Inlay hints: {e}"),
+                },
+            );
+        });
+    });
+}
+
 pub(super) mod history;
 pub(crate) mod refactor;
 #[cfg(test)]
@@ -138,15 +201,31 @@ pub fn trigger_lint() {
 
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
+    format_current(false)
+}
+pub(super) fn format_and_save() {
+    format_current(true)
+}
+fn format_current(save: bool) {
+    if super::format::locked(false) {
+        if save {
+            super::editor::write_active_file();
+        }
+        return;
+    }
     let Some((path, text)) = active_file_snapshot() else {
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&path).is_some() {
+        return;
+    }
     query_document(
         Query::Format,
         &path,
         &text,
         |lsp, path, content| lsp.format_document(path, content),
         move |result| {
+            // Formatting is best effort. The query guard discards stale replies.
             state().update(|s| {
                 let Some(idx) = s.active_file_index else {
                     return;
@@ -162,9 +241,16 @@ pub fn format_active_file() {
                 let services = app_services();
                 match result {
                     Ok(formatted) => {
-                        if formatted != content.as_str() {
+                        let formatted = super::format::encode(&s.formats, file, formatted.into());
+                        if formatted != content {
                             if let Some(file) = s.files.get_mut(idx) {
-                                file.content = Some(formatted.clone().into());
+                                super::navigation::edited(
+                                    &mut s.navigation,
+                                    &full_path,
+                                    &content,
+                                    &formatted,
+                                );
+                                file.content = Some(formatted.clone());
                                 file.dirty = true;
                             }
                             let _ = services
@@ -190,7 +276,10 @@ pub fn format_active_file() {
                         push_log(s, format!("[lsp] Format error ({rel_path}): {err}"));
                     }
                 }
-            })
+            });
+            if save {
+                super::editor::write_active_file();
+            }
         },
     );
 }
@@ -306,8 +395,8 @@ pub fn request_hover(line: u32, column: u32, diagnostics: &[String], page_x: f32
             state().update(|s| {
                 s.hover_tooltip = Some(HoverTooltip {
                     text: combined.into(),
-                    x: page_x + 12.0,
-                    y: page_y + 14.0,
+                    x: page_x,
+                    y: page_y,
                 });
                 s.status_message = StatusText::Custom(
                     format!("{}{first_line}", nsh_core::t!("status.hover_prefix")).into(),
@@ -430,7 +519,7 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
     s.folding_ranges.clear();
     s.outline.clear();
     s.code_actions.clear();
-    s.show_code_actions_modal = false;
+    s.showing_actions = false;
     schedule_active_analysis(services, s);
 }
 
@@ -441,6 +530,10 @@ pub(super) fn schedule_active_analysis(services: &AppServices, s: &IdeState) {
         Query::Analysis.cancel();
         return;
     };
+    if open_deveco_core::MediaKind::from_path(&file.full_path).is_some() {
+        Query::Analysis.cancel();
+        return;
+    }
     let Some(content) = file.content.as_ref() else {
         Query::Analysis.cancel();
         return;
@@ -543,7 +636,7 @@ pub fn refresh_signature_help() {
         return;
     };
     let ch = char_before_cursor(content.as_str(), line, column);
-    if matches!(ch, Some('(') | Some(',')) {
+    if matches!(ch, Some('(') | Some(',')) || signature_help().is_some() {
         query_document(
             Query::Signature,
             &full_path,
@@ -552,7 +645,16 @@ pub fn refresh_signature_help() {
             move |result| {
                 state().update(|s| {
                     if (s.cursor_line, s.cursor_column) == (line, column) {
-                        s.signature_help = result.ok().flatten();
+                        let mut next = result
+                            .ok()
+                            .flatten()
+                            .filter(|help| !help.signatures.is_empty());
+                        if let (Some(current), Some(help)) = (&s.signature_help, &mut next)
+                            && current.signatures == help.signatures
+                        {
+                            help.active_signature = current.active_signature;
+                        }
+                        s.signature_help = next;
                     }
                 })
             },
@@ -561,6 +663,23 @@ pub fn refresh_signature_help() {
         Query::Signature.cancel();
         state().update(|s| s.signature_help = None);
     }
+}
+
+pub(crate) fn hide_signature() {
+    Query::Signature.cancel();
+    state().update(|s| s.signature_help = None);
+}
+
+pub(crate) fn step_signature(forward: bool) {
+    state().update(|s| {
+        if let Some(help) = &mut s.signature_help {
+            let n = help.signatures.len() as u32;
+            if n > 1 {
+                help.active_signature =
+                    (help.active_signature + if forward { 1 } else { n - 1 }) % n;
+            }
+        }
+    });
 }
 
 pub fn signature_help() -> Option<SignatureHelp> {
@@ -622,8 +741,8 @@ pub fn clear_reference_results() {
     });
 }
 
-pub fn show_rename_symbol_modal() -> bool {
-    state().with(|s| s.show_rename_symbol_modal)
+pub fn editing_symbol() -> bool {
+    state().with(|s| s.editing_symbol)
 }
 
 pub fn rename_symbol_old_name() -> String {
@@ -708,11 +827,15 @@ pub fn plugin_rename_request() -> bool {
 
 fn apply_rename(services: &AppServices, edit: WorkspaceEdit, old_name: &str, new_name: &str) {
     let result = apply_workspace_edit(services, edit, "symbol rename");
+    if result.is_ok() {
+        Query::References.cancel();
+        nsh_core::element::after_render(|| crate::plugins::EditorTarget::Primary.focus_source());
+    }
     state().update(|s| {
         s.plugin_preview = None;
         match result {
             Ok(count) => {
-                s.show_rename_symbol_modal = false;
+                s.editing_symbol = false;
                 s.rename_symbol_error = None;
                 s.status_message = StatusText::Custom(
                     format!(
@@ -734,7 +857,39 @@ pub fn rename_symbol_error() -> Option<SharedString> {
     state().with(|s| s.rename_symbol_error.clone())
 }
 
+pub(crate) fn rename_start() -> Option<(u32, u32)> {
+    let (line, at) = state().with(|s| s.rename_symbol_position)?;
+    let (_, content) = active_file_snapshot()?;
+    let (left, _) = cursor_parts(&content, line, at)?;
+    let units = left
+        .rsplit(|c| !is_symbol_char(c))
+        .next()?
+        .encode_utf16()
+        .count();
+    Some((line, at.saturating_sub(units as u32)))
+}
+
+pub(crate) fn rename_ranges() -> Vec<TextRange> {
+    state().with(|s| {
+        if !s.editing_symbol {
+            return vec![];
+        }
+        if let Some(preview) = &s.plugin_preview {
+            return preview
+                .edit
+                .file_edits
+                .iter()
+                .filter(|edit| Some(&edit.file) == s.rename_symbol_file.as_ref())
+                .flat_map(|edit| edit.edits.iter().map(|e| e.range))
+                .collect();
+        }
+        s.rename_ranges.clone()
+    })
+}
+
 pub fn begin_rename_symbol(line: u32, column: u32) {
+    hide_signature();
+    close_code_actions();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
@@ -746,13 +901,33 @@ pub fn begin_rename_symbol(line: u32, column: u32) {
     };
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = true;
+        s.editing_symbol = true;
         s.rename_symbol_old_name = word.clone();
         s.rename_symbol_new_name = word;
         s.rename_symbol_file = Some(full_path.clone());
         s.rename_symbol_position = Some((line, column));
+        s.rename_ranges.clear();
         s.rename_symbol_error = None;
     });
+    query_document(
+        Query::References,
+        &full_path,
+        &content,
+        move |lsp, path, source| lsp.references(path, source, TextPosition { line, column }, true),
+        move |result| {
+            if let Ok(refs) = result {
+                state().update(|s| {
+                    if s.editing_symbol && s.rename_symbol_position == Some((line, column)) {
+                        s.rename_ranges = refs
+                            .into_iter()
+                            .filter(|r| Some(&r.file) == s.rename_symbol_file.as_ref())
+                            .map(|r| r.range)
+                            .collect()
+                    }
+                });
+            }
+        },
+    );
 }
 
 pub fn begin_rename_symbol_at_cursor() {
@@ -761,10 +936,11 @@ pub fn begin_rename_symbol_at_cursor() {
 }
 
 pub fn cancel_rename_symbol() {
+    Query::References.cancel();
     Query::Rename.cancel();
     state().update(|s| {
         s.plugin_preview = None;
-        s.show_rename_symbol_modal = false;
+        s.editing_symbol = false;
         s.rename_symbol_error = None;
     });
 }
@@ -814,7 +990,7 @@ pub fn commit_rename_symbol() {
         &content,
         move |lsp, path, text| lsp.rename(path, text, TextPosition { line, column }, &proposed),
         move |result| {
-            if !show_rename_symbol_modal() || rename_symbol_new_name().trim() != new_name {
+            if !editing_symbol() || rename_symbol_new_name().trim() != new_name {
                 return;
             }
             match result {
@@ -846,6 +1022,7 @@ pub fn commit_rename_symbol() {
 }
 
 pub fn request_code_actions(range: TextRange) {
+    hide_signature();
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
@@ -924,7 +1101,7 @@ pub fn request_code_actions(range: TextRange) {
             state().update(|s| {
                 if actions.is_empty() {
                     s.status_message = StatusText::Key("status.no_code_actions");
-                    s.show_code_actions_modal = false;
+                    s.showing_actions = false;
                     s.code_actions.clear();
                 } else {
                     s.status_message = StatusText::Custom(
@@ -932,15 +1109,15 @@ pub fn request_code_actions(range: TextRange) {
                             .into(),
                     );
                     s.code_actions = actions;
-                    s.show_code_actions_modal = true;
+                    s.showing_actions = true;
                 }
             })
         },
     );
 }
 
-pub fn show_code_actions_modal() -> bool {
-    state().with(|s| s.show_code_actions_modal)
+pub fn showing_actions() -> bool {
+    state().with(|s| s.showing_actions)
 }
 
 pub fn request_code_actions_at_cursor() {
@@ -957,9 +1134,10 @@ pub fn code_actions() -> Vec<CodeAction> {
 }
 
 pub fn close_code_actions() {
+    Query::Actions.cancel();
     super::inspection::report().update(|s| s.editor_actions.clear());
     state().update(|s| {
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         s.code_actions.clear();
     });
 }
@@ -1299,7 +1477,7 @@ impl PluginUndo {
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
         s.code_actions.clear();
-        s.show_code_actions_modal = false;
+        s.showing_actions = false;
         let catalog = services.plugins.catalog();
         let mut secondary = Vec::new();
         for change in &self.changes {

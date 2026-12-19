@@ -298,3 +298,6 @@ pub fn discover_artifact(
             .is_ok_and(|date| date >= started),
     })
 }
+
+mod timings;
+pub(crate) use timings::{history, task_timings, trace};

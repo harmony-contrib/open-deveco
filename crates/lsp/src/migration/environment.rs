@@ -123,19 +123,15 @@ impl Environment {
         sdk_root: &Path,
         root: &Path,
         module: &Path,
-        request: Option<&open_deveco_core::ApiMigrationRequest>,
+        product_name: &str,
+        levels: Option<(u32, u32)>,
     ) -> Self {
         let config = module.join("src/main/module.json5");
         let manifest = sdk::json(&config).unwrap_or_default();
         let build = sdk::json(&root.join("build-profile.json5")).unwrap_or_default();
-        let levels = request.map(|r| (r.from_api, r.to_api));
-        let product = request
-            .and_then(|r| {
-                build["app"]["products"]
-                    .as_array()?
-                    .iter()
-                    .find(|v| v["name"] == r.product_name)
-            })
+        let product = build["app"]["products"]
+            .as_array()
+            .and_then(|items| items.iter().find(|v| v["name"] == product_name))
             .or_else(|| sdk::product(&build))
             .unwrap_or(&Value::Null);
         let min = sdk::api(&product["compatibleSdkVersion"])

@@ -259,25 +259,23 @@ impl LspManager {
         source: &str,
         selection: Option<TextRange>,
     ) -> (Vec<Diagnostic>, Vec<CodeAction>) {
-        let Some(root) = self.workspace_root_snapshot() else {
-            return Default::default();
-        };
-        if !file.starts_with(&root)
-            || !matches!(
-                LanguageId::builtin(file),
-                Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
-            )
-        {
+        if !matches!(
+            LanguageId::builtin(file),
+            Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
+        ) {
             return Default::default();
         }
-        let Some(sdk) = self.sdk_root_snapshot() else {
+        let Some((root, product, sdk)) = self.compatibility_context() else {
             return Default::default();
         };
+        if !file.starts_with(&root) {
+            return Default::default();
+        }
         let module = file
             .ancestors()
             .find(|d| d.join("src/main/module.json5").is_file())
             .unwrap_or(&root);
-        let env = Environment::load(&sdk, &root, module, None);
+        let env = Environment::load(&sdk, &root, module, &product, None);
         let check = Check::run(&self.api_catalog, &env, "", file, source, selection);
         (
             check.findings.into_iter().map(|f| f.diagnostic).collect(),
@@ -310,7 +308,13 @@ impl LspManager {
             if !src.is_dir() {
                 continue;
             }
-            let env = Environment::load(&sdk, &req.root, &module.root, Some(req));
+            let env = Environment::load(
+                &sdk,
+                &req.root,
+                &module.root,
+                &req.product_name,
+                Some((req.from_api, req.to_api)),
+            );
             if env.dirs.is_empty() {
                 return Err(CoreError::InvalidInput(
                     "No installed SDK declarations for API scan".into(),

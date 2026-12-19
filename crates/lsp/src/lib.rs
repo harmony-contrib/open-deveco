@@ -545,6 +545,39 @@ struct Index {
     }
 
     #[test]
+    fn rename_follows_the_local_binding_and_utf16_ranges() {
+        let lsp = LspManager::new();
+        lsp.open_document(Path::new("Other.ets"), LanguageId::ArkTs, "let count = 3;")
+            .unwrap();
+        let source = "const count=0;\nfunction demo(){'📚'; var count=1; return count; }\nconsole.log(count)";
+        let prefix = "function demo(){'📚'; var c";
+        let edit = lsp
+            .rename(
+                Path::new("Review.ets"),
+                source,
+                TextPosition {
+                    line: 1,
+                    column: prefix.encode_utf16().count() as u32,
+                },
+                "amount",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(edit.file_edits.len(), 1);
+        let ranges =
+            TextRange::byte_ranges(source, edit.file_edits[0].edits.iter().map(|e| e.range))
+                .unwrap();
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges.iter().all(|span| &source[span.clone()] == "count"));
+        assert!(
+            edit.file_edits[0]
+                .edits
+                .iter()
+                .all(|e| e.range.start.line == 1)
+        );
+    }
+
+    #[test]
     fn references_rename_and_workspace_symbols_work_locally() {
         let lsp = LspManager::new();
         let helper = Path::new("Helper.ets");
@@ -609,6 +642,27 @@ struct Index {
         let syms = lsp.workspace_symbols("greet").unwrap();
         assert!(syms.iter().any(|s| s.name == "greet"));
         assert!(syms.iter().any(|s| s.file.ends_with("Helper.ets")));
+    }
+
+    #[test]
+    fn signature_overloads_stay_with_the_defining_document() {
+        let lsp = LspManager::new();
+        let src = "function pick(a: string): string;\nfunction pick(a: number, b: string): string;\n'📚'; pick(1,)";
+        let prefix = "'📚'; pick(1,";
+        let help = lsp
+            .signature_help(
+                Path::new("Test.ets"),
+                src,
+                TextPosition {
+                    line: 2,
+                    column: prefix.encode_utf16().count() as u32,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(help.active_parameter, 1);
+        assert_eq!(help.signatures.len(), 2);
+        assert_eq!(help.signatures[1].parameters.len(), 2);
     }
 
     #[test]

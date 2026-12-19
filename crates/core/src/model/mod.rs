@@ -1,9 +1,13 @@
+mod manifest;
+pub use manifest::*;
 mod search;
 pub use search::*;
 mod testing;
 pub use testing::*;
 mod build;
+mod release;
 mod signing;
+pub use release::*;
 pub use signing::{
     CertificateInfo, KeyRequest, ProductSigning, SignatureVerification, SigningSettings,
 };
@@ -11,10 +15,14 @@ mod debug;
 mod device;
 mod emulator;
 pub use emulator::*;
+mod creation;
 mod event;
 mod lsp;
+mod preferences;
 mod preview;
+pub use preferences::*;
 mod project;
+pub use creation::*;
 pub use preview::{
     PreviewDevice, PreviewDeviceProfile, PreviewFrame, PreviewInputEvent, PreviewRegion,
     PreviewRequest, PreviewTarget, PreviewUpdate,
@@ -50,7 +58,7 @@ pub use project::{
     ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig, NewProjectConfig,
     OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage, OhpmSearchResult,
     OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
-    UnusedResource, WorkspaceSearchMatch,
+    RecentProjectRecord, ResourceEntry, SampleProject, ScaffoldResult, SdkComponentKind,
+    SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
+    ToolchainSettings, UnusedResource, WorkspaceSearchMatch,
 };

@@ -15,6 +15,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Only accept an entire literal first argument. An alias, interpolation,
+// escape or expression must not turn a lookup into a misleading partial name.
+fn literal_argument(tail: &str) -> Option<&str> {
+    let arg = tail.trim_start().strip_prefix('(')?.trim_start();
+    let quote = arg
+        .chars()
+        .next()
+        .filter(|&c| matches!(c, '\'' | '"' | '`'))?;
+    let (value, rest) = arg[1..].split_once(quote)?;
+    (!value.is_empty() && !value.contains(['\\', '$']) && rest.trim_start().starts_with([',', ')']))
+        .then_some(value)
+}
+
 pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
     let entries = index_resources(root)?;
     if entries.is_empty() {
@@ -28,7 +41,7 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
         r"([a-zA-Z_0-9.-]+)"
     ))
     .unwrap();
-    let calls = Regex::new(r#"\$(r|rawfile)\s*\(\s*([^)]*)"#).unwrap();
+    let calls = Regex::new(r"\$(r|rawfile)\b").unwrap();
     let walker = ignore::WalkBuilder::new(&root)
         .standard_filters(false)
         .filter_entry(|e| {
@@ -42,17 +55,36 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
     for e in walker {
         let entry = e.map_err(io)?;
         let path = entry.path();
+        if entry.file_type().is_some_and(|t| t.is_symlink()) {
+            // A linked directory may hide an entire source tree.
+            return Ok(Vec::new());
+        }
         if !matches!(
-            path.extension().and_then(|e| e.to_str()),
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some(
                 "ets"
                     | "ts"
                     | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "jsx"
+                    | "tsx"
                     | "json5"
                     | "json"
                     | "jsonc"
                     | "xml"
                     | "cpp"
+                    | "cc"
+                    | "cxx"
+                    | "hpp"
+                    | "hh"
+                    | "hxx"
+                    | "inc"
+                    | "inl"
+                    | "ipp"
                     | "c"
                     | "h"
                     | "rs"
@@ -62,10 +94,6 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
             )
         ) {
             continue;
-        }
-        if entry.file_type().is_some_and(|t| t.is_symlink()) {
-            // A linked source may contain references that are not in the saved-file graph.
-            return Ok(Vec::new());
         }
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
@@ -82,31 +110,39 @@ pub(crate) fn inspect(root: &Path) -> CoreResult<Vec<UnusedResource>> {
             used.insert((kind.to_string(), m[3].to_string()));
         }
         for m in calls.captures_iter(&source) {
-            let arg = m[2].split(',').next().unwrap_or_default().trim();
-            let plain = arg.len() > 1
-                && arg.starts_with(['"', '\'', '`'])
-                && arg.as_bytes().first() == arg.as_bytes().last()
-                && !arg.contains(['+', '\\', '$']);
+            let arg = literal_argument(&source[m.get(0).unwrap().end()..]);
             if &m[1] == "rawfile" {
-                if plain {
-                    used.insert(("rawfile".into(), arg[1..arg.len() - 1].to_string()));
+                if let Some(name) =
+                    arg.filter(|s| !s.split('/').any(|p| matches!(p, "" | "." | "..")))
+                {
+                    used.insert(("rawfile".into(), name.to_string()));
                 } else {
                     dynamic.insert("rawfile");
                 }
-            } else if !plain {
+            } else if !arg.is_some_and(|name| refs.find(name).is_some_and(|m| m.as_str() == name)) {
                 dynamic.extend(["string", "media", "color", "profile"])
             }
         }
-        if source.contains("getStringByName") || source.contains("getStringValueByName") {
+        if source.contains("getString") || source.contains("OH_ResourceManager_GetString") {
             dynamic.insert("string");
         }
-        if source.contains("getMedia") || source.contains("getDrawableDescriptorByName") {
+        if source.contains("getMedia")
+            || source.contains("getDrawableDescriptor")
+            || source.contains("OH_ResourceManager_GetMedia")
+            || source.contains("OH_ResourceManager_GetDrawableDescriptor")
+        {
             dynamic.insert("media");
         }
-        if source.contains("getColorByName") {
+        if source.contains("getColor") || source.contains("OH_ResourceManager_GetColor") {
             dynamic.insert("color");
         }
-        if source.contains("getRawFile") || source.contains("rawfile/") {
+        if source.contains("getRawFile")
+            || source.contains("rawfile/")
+            || source.contains("getRawFd")
+            || source.contains("isRawDir")
+            || source.contains("OH_ResourceManager_OpenRaw")
+            || source.contains("OH_ResourceManager_IsRawDir")
+        {
             dynamic.insert("rawfile");
         }
     }
@@ -324,6 +360,75 @@ mod tests {
                 && !updated.contains("unused")
         );
         assert!(service.unused_resources(&root).unwrap().is_empty());
+    }
+    #[test]
+    fn recheck_preserves_native_and_indirect_resource_lookups() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let service = ProjectManager::with_db_path(temp.path().join("state.db"));
+        let base = root.join("entry/src/main");
+        file(&base, "resources/rawfile/logo.bin", "raw");
+        file(&base, "resources/base/media/banner.png", "image");
+        for kind in ["string", "color"] {
+            file(
+                &base,
+                &format!("resources/base/element/{kind}.json"),
+                &format!("{{{kind}:[{{name:'theme',value:'value'}}]}}"),
+            );
+        }
+        let rows = inspect(&root).unwrap();
+        assert_eq!(rows.len(), 4);
+        file(
+            &base,
+            "cpp/reader.cpp",
+            r#"OH_ResourceManager_OpenRawFile(mgr, "logo.bin");"#,
+        );
+        assert!(clean(&service, &root, &rows).is_err());
+        assert!(base.join("resources/rawfile/logo.bin").exists());
+        assert_eq!(inspect(&root).unwrap().len(), 3);
+        file(
+            &base,
+            "cpp/icons.hpp",
+            "OH_ResourceManager_GetMediaByName(mgr, name, out, len);",
+        );
+        file(
+            &base,
+            "cpp/settings.cc",
+            "OH_ResourceManager_GetStringByName(mgr, name, out);",
+        );
+        file(
+            &base,
+            "cpp/theme.cxx",
+            "OH_ResourceManager_GetColorByName(mgr, name, out);",
+        );
+        assert!(inspect(&root).unwrap().is_empty());
+        fs::remove_dir_all(base.join("cpp")).unwrap();
+        for source in [
+            "const f = $rawfile; const r = $r;",
+            "$rawfile /* asset */ (name); $r /* theme */ (key);",
+            "$rawfile('prefix' && 'logo.bin'); $r(`app.color.${name}`);",
+        ] {
+            file(&base, "ets/page.ets", source);
+            assert!(inspect(&root).unwrap().is_empty(), "{source}");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn linked_source_directory_invalidates_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let service = ProjectManager::with_db_path(temp.path().join("state.db"));
+        let base = root.join("entry/src/main");
+        let image = "resources/base/media/icon.png";
+        file(&base, image, "image");
+        let rows = inspect(&root).unwrap();
+        assert_eq!(rows.len(), 1);
+        let shared = temp.path().join("shared");
+        file(&shared, "Page.ets", "$r('app.media.icon')");
+        std::os::unix::fs::symlink(&shared, base.join("ets")).unwrap();
+        assert!(inspect(&root).unwrap().is_empty());
+        assert!(clean(&service, &root, &rows).is_err());
+        assert!(base.join(image).exists());
     }
     #[test]
     fn stale_batch_and_dynamic_lookups_never_delete_assets() {

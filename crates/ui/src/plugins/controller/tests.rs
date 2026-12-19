@@ -266,7 +266,7 @@ fn welcome_opens_settings_at_plugins_then_switches_to_appearance() -> Result<(),
     ui.wait_for("暂未安装插件")?;
     ui.press("外观与行为")?;
     ui.wait_for("主题配色")?;
-    ui.press("关闭")
+    ui.press("取消")
 }
 
 #[component]
@@ -284,6 +284,10 @@ fn PluginManager() -> impl IntoElement {
         }))
         .child(plugins::settings_plugins())
         .child(plugins::settings_themes())
+        .child(crate::controls::primary_button("Apply", || {
+            let draft = crate::store::draft_theme();
+            mutate(move |service| service.set_theme(draft.as_deref()));
+        }))
 }
 
 #[test]
@@ -302,6 +306,8 @@ fn enabling_theme_and_revoking_permissions_activates_then_restores_tokens() -> R
     ui.press("Allow and Enable")?;
     ui.wait_for("Ocean")?;
     ui.press("Ocean")?;
+    ui.wait_for("theme 1 false")?;
+    ui.press("Apply")?;
     ui.wait_for("theme 2 true")?;
     ui.press("Disable")?;
     ui.wait_for("theme 3 false")

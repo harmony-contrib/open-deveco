@@ -161,7 +161,18 @@ pub(super) fn resolve_import_file(
 ) -> Option<PathBuf> {
     if spec.starts_with("./") || spec.starts_with("../") {
         let base_dir = current_path.parent()?;
-        let raw_target = base_dir.join(spec);
+        // A document opened from memory need not exist on disk. Match
+        // ./Helper and ../lib/Helper against its lexical workspace path.
+        let mut raw_target = base_dir.to_owned();
+        for segment in spec.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." if raw_target.file_name().is_some() => {
+                    raw_target.pop();
+                }
+                name => raw_target.push(name),
+            }
+        }
         return probe_arkts_entry_file(&raw_target, open_docs);
     }
 

@@ -71,7 +71,7 @@ fn versions(p: &ProjectInfo, name: &str) -> (Option<u32>, Option<u32>) {
     )
 }
 pub(crate) fn assistant() -> Signal<Assistant> {
-    global::<Assistant>()
+    crate::projects::local::<Assistant>()
 }
 pub(crate) fn visible() -> bool {
     assistant().with(|a| a.visible)
@@ -96,6 +96,52 @@ fn show() {
 
 pub(crate) fn open() {
     show();
+    configure();
+}
+
+// Product and SDK changes do not edit the buffer. Revoke pending
+// diagnostics and fixes explicitly, even when the active file did not change.
+pub(super) fn product_changed(previous: &str) {
+    let product = configurations::active_product();
+    if product == previous {
+        return;
+    }
+    let services = app_services();
+    services
+        .lsp
+        .set_workspace_product(&super::current_project_root(), &product);
+    inputs_changed();
+}
+
+pub(super) fn inputs_changed() {
+    if super::current_screen() != super::AppScreen::Workspace {
+        return;
+    }
+    let services = app_services();
+    Query::Lint.cancel();
+    super::lsp::close_code_actions();
+    state().update(|s| super::lsp::refresh_active_lsp_analysis(&services, s));
+    super::inspection::changed();
+    if retire_scan() {
+        configure();
+    }
+}
+
+// Keep user choices but discard the old SDK catalog, results and pending requests.
+fn retire_scan() -> bool {
+    Query::Migration.cancel();
+    Query::MigrationVersions.cancel();
+    let old = assistant().get_untracked();
+    assistant().set(Assistant {
+        memory: old.memory,
+        excluded: old.excluded,
+        settings: old.settings,
+        ..Default::default()
+    });
+    old.visible
+}
+
+fn configure() {
     let product = configurations::active_product();
     let project = state().with_untracked(|s| s.project.clone());
     assistant().update(|a| {
@@ -131,33 +177,65 @@ pub(super) fn profile_changed() {
             let product = configurations::active_product();
             let old = state().with_untracked(|s| versions(&s.project, &product));
             let new = versions(&updated, &product);
-            if old == new || updated.root != super::current_project_root() {
+            if updated.root != super::current_project_root() {
                 return;
             }
-            let range = [(old.1, new.1), (old.0, new.0), (new.0, new.1)]
-                .into_iter()
-                .find_map(|(a, b)| {
-                    let (a, b) = (a?, b?);
-                    (a != b).then_some((a.min(b), a.max(b)))
-                });
-            state().update(|s| s.project = updated.clone());
-            if let Some((from, to)) = range {
-                cancel();
-                open();
-                assistant().update(|s| {
-                    s.configure(&updated, &product);
-                    s.excluded.clear();
-                    for n in [from, to] {
-                        s.levels.entry(n).or_insert_with(|| format!("API {n}"));
-                    }
-                    s.from = from;
-                    s.to = to;
-                });
-                scan();
+            if old == new {
+                // Keep the inactive products current for the next variant switch.
+                if state().with_untracked(|s| s.project.products != updated.products) {
+                    state().update(|s| s.project.products = updated.products);
+                }
+                return;
             }
+            state().update(|s| s.project = updated);
+            rescan_changed_levels(old, new);
         },
     );
 }
+
+type Levels = (Option<u32>, Option<u32>);
+
+pub(super) fn active_levels() -> Levels {
+    state().with_untracked(|s| versions(&s.project, &configurations::active(s).product_name))
+}
+
+// Project Structure replaces the model before the file watcher runs. Compare
+// to its original levels here and supersede any stale detection already in flight.
+pub(super) fn structure_saved(previous: &str, old: Levels) {
+    Query::MigrationProfile.cancel();
+    if configurations::active_product() == previous {
+        rescan_changed_levels(old, active_levels());
+    } else {
+        product_changed(previous);
+    }
+}
+
+fn rescan_changed_levels(old: Levels, new: Levels) {
+    if old == new {
+        return;
+    }
+    let visible = retire_scan();
+    let range = [(old.1, new.1), (old.0, new.0), (new.0, new.1)]
+        .into_iter()
+        .find_map(|(a, b)| {
+            let (a, b) = (a?, b?);
+            (a != b).then_some((a.min(b), a.max(b)))
+        });
+    if let Some((from, to)) = range {
+        open();
+        assistant().update(|s| {
+            for n in [from, to] {
+                s.levels.entry(n).or_insert_with(|| format!("API {n}"));
+            }
+            s.from = from;
+            s.to = to;
+        });
+        scan();
+    } else if visible {
+        configure();
+    }
+}
+
 pub(crate) fn cancel() {
     Query::Migration.cancel();
     assistant().update(|s| {
@@ -218,8 +296,17 @@ mod tests {
         ModuleInfo, ModuleKind, ProductInfo, SysCapDiagnostic,
     };
     use std::{path::Path, sync::atomic::AtomicBool, time::Duration};
-    struct Stub;
+    #[derive(Default)]
+    struct Stub {
+        alternate_sdk: AtomicBool,
+    }
     impl LspService for Stub {
+        fn configure_workspace(&self, _: &Path, tools: &open_deveco_core::ToolchainSettings) {
+            self.alternate_sdk.store(
+                tools.sdk_path.is_some(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
         fn name(&self) -> &'static str {
             "API scan"
         }
@@ -233,6 +320,12 @@ mod tests {
             Ok(vec![])
         }
         fn api_versions(&self) -> Vec<(u32, String)> {
+            if self
+                .alternate_sdk
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return vec![(20, "API 20".into())];
+            }
             vec![
                 (12, "API 12".into()),
                 (18, "API 18".into()),
@@ -275,19 +368,27 @@ mod tests {
             set_app_services(self.0.clone());
         }
     }
-    #[component]
-    fn Screen() -> impl IntoElement {
+    fn seed() {
         crate::theme::apply_ide_theme();
         crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
         crate::plugins::initialize();
         store::seed_plugin_editor();
         state().update(|s| {
             s.project.root = "workspace".into();
-            s.project.products = vec![ProductInfo {
-                compile_sdk_version: Some("26.0.0(26)".into()),
-                compatible_sdk_version: Some("12".into()),
-                ..Default::default()
-            }];
+            s.project.products = vec![
+                ProductInfo {
+                    name: "default".into(),
+                    compile_sdk_version: Some("26.0.0(26)".into()),
+                    compatible_sdk_version: Some("12".into()),
+                    ..Default::default()
+                },
+                ProductInfo {
+                    name: "pro".into(),
+                    compile_sdk_version: Some("18".into()),
+                    compatible_sdk_version: Some("12".into()),
+                    ..Default::default()
+                },
+            ];
             s.project.modules = ["entry", "shared"]
                 .into_iter()
                 .map(|name| ModuleInfo {
@@ -304,21 +405,93 @@ mod tests {
             }
         });
         open();
+    }
+
+    #[component]
+    fn Screen() -> impl IntoElement {
+        seed();
         view()
             .size_full()
             .flex_col()
             .child(text(|| {
                 state().with(|s| format!("Active {}", s.active_file_index.unwrap()))
             }))
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        let previous = configurations::active_product();
+                        state().update(|s| {
+                            s.profiles.items[s.profiles.active].product_name = "pro".into()
+                        });
+                        product_changed(&previous);
+                    })
+                    .child(text("Switch product")),
+            )
             .child(crate::panels::migration::panel())
             .child(when(settings_open, crate::panels::migration::settings))
     }
+    #[component]
+    fn LevelsScreen() -> impl IntoElement {
+        seed();
+        assistant().update(|a| {
+            a.memory = 4096;
+            a.excluded.insert("shared".into());
+        });
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        let mut next = state().with_untracked(|s| s.project.clone());
+                        next.products[0].compile_sdk_version = Some("30".into());
+                        store::refresh_structure(next);
+                    })
+                    .child(text("Save profile")),
+            )
+            .child(
+                nsh_base::button()
+                    .on_press(|| {
+                        store::set_draft_sdk_path("different-sdk".into());
+                        store::apply_toolchain_draft();
+                    })
+                    .child(text("Switch SDK")),
+            )
+            .child(text(|| {
+                assistant().with(|a| format!("Levels {:?}", a.levels.keys().collect::<Vec<_>>()))
+            }))
+            .child(crate::panels::migration::panel())
+    }
+
+    #[test]
+    fn structure_save_scans_same_product_and_sdk_switch_replaces_levels() -> Result<(), String> {
+        let original = app_services();
+        let _restore = Restore(original.clone());
+        set_app_services(AppServices {
+            lsp: Arc::new(Stub::default()),
+            ..original
+        });
+        let mut config =
+            nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<LevelsScreen>());
+        config.viewport = nsh_engine::Size::new(px(1150.), px(550.));
+        let mut ui = Headless::start(config).unwrap();
+        ui.wait_for("Levels [12, 18, 26]")?;
+        ui.press("Save profile")?;
+        let scan = "Scan 26 to 30 in 1 modules with 4096 MB";
+        ui.wait_for(scan)?;
+        ui.press("Switch SDK")?;
+        ui.wait_for("Levels [12, 20, 30]")?;
+        ui.wait_for_gone(scan, Duration::from_secs(1))?;
+        ui.press("id:migration.start")?;
+        ui.wait_for("Scan 12 to 30 in 1 modules with 4096 MB")
+    }
+
     #[test]
     fn scan_filters_settings_collapse_and_jump() -> Result<(), String> {
         let original = app_services();
         let _restore = Restore(original.clone());
         set_app_services(AppServices {
-            lsp: Arc::new(Stub),
+            lsp: Arc::new(Stub::default()),
             ..original
         });
         let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Screen>());
@@ -342,6 +515,10 @@ mod tests {
         ui.press("id:migration.group")?;
         ui.press("id:migration.result")?;
         ui.wait_for("Active 1")?;
+        ui.press("Switch product")?;
+        ui.wait_for_gone(result, Duration::from_secs(1))?;
+        ui.press("id:migration.start")?;
+        ui.wait_for("Scan 12 to 18 in 1 modules with 3072 MB")?;
         Ok(())
     }
 }

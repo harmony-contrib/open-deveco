@@ -16,6 +16,10 @@ impl LspService for LspManager {
         "lsp-manager(oxc+json5+sidecar)"
     }
 
+    fn set_workspace_product(&self, workspace_root: &Path, product: &str) {
+        self.select_product(workspace_root, product);
+    }
+
     fn configure_workspace(&self, workspace_root: &Path, toolchain: &ToolchainSettings) {
         self.configure_backends(Some(workspace_root), toolchain);
     }
@@ -141,12 +145,13 @@ impl LspService for LspManager {
             },
             |d| d.diagnostics(),
             |_| match route.kind {
-                LanguageId::Json5 => json5_validator::lint_json5_with(
+                LanguageId::Json5 => json5_validator::lint_with_plugins(
                     path,
                     content,
                     &self.resources_snapshot(),
                     self.workspace_root_snapshot().as_deref(),
                     self.sdk_root_snapshot().as_deref(),
+                    &route.registry.catalog.extensions,
                 ),
                 kind => {
                     let mut result = policy
