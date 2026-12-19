@@ -285,3 +285,12 @@ pub struct WorkspaceSymbol {
     pub file: PathBuf,
     pub range: TextRange,
 }
+
+/// A reversible, single-buffer native binding suggestion. Positions use UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingEdit {
+    pub file: PathBuf,
+    pub before: String,
+    pub after: String,
+    pub cursor: TextPosition,
+}

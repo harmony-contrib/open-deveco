@@ -689,6 +689,7 @@ fn release_workspace_documents(services: &AppServices) {
         s.folding_ranges.clear();
         s.signature_help = None;
         s.code_actions.clear();
+        s.binding_edit = None;
         s.show_code_actions_modal = false;
         s.reference_results.clear();
     });

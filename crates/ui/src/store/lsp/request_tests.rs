@@ -273,3 +273,58 @@ mod refactoring {
         ui.wait_for_gone("Undo Plugin Changes", Duration::from_secs(1))
     }
 }
+
+#[component]
+fn BindingScreen() -> impl IntoElement {
+    crate::plugins::initialize();
+    crate::store::seed_plugin_editor();
+    let done = signal(false);
+    view()
+        .flex_col()
+        .child(
+            button()
+                .on_press(move || {
+                    let path = std::path::PathBuf::from("napi_init.cpp");
+                    state().update(|s| {
+                        s.files[1].full_path = path.clone();
+                        s.files[1].language = open_deveco_core::LanguageId::Cpp;
+                        s.files[1].dirty = true;
+                    });
+                    let mut edit = open_deveco_core::BindingEdit {
+                        file: path,
+                        before: "old".into(),
+                        after: "abc new".into(),
+                        cursor: Default::default(),
+                    };
+                    assert!(!super::apply_binding(edit.clone()));
+                    edit.before = "abc".into();
+                    assert!(super::apply_binding(edit));
+                    assert_eq!(crate::store::active_content().as_str(), "abc new");
+                    assert!(crate::store::undo_plugin_workspace_edit());
+                    assert_eq!(crate::store::active_content().as_str(), "abc");
+                    assert!(state().with_untracked(|s| s.files[1].dirty));
+                    assert!(crate::store::redo_plugin_workspace_edit());
+                    assert_eq!(crate::store::active_content().as_str(), "abc new");
+                    done.set(true);
+                })
+                .child(text("Apply binding")),
+        )
+        .child(text(move || {
+            if done.get() {
+                "Binding verified"
+            } else {
+                "Waiting"
+            }
+        }))
+}
+
+#[test]
+fn binding_edits_reject_stale_snapshots_and_preserve_history() -> Result<(), String> {
+    let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
+        BindingScreen,
+    >()))
+    .expect("binding actions");
+    ui.wait_for("Waiting")?;
+    ui.press("Apply binding")?;
+    ui.wait_for("Binding verified")
+}

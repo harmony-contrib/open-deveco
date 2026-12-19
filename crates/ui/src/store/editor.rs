@@ -77,6 +77,19 @@ pub fn can_close_unmodified_tabs() -> bool {
     })
 }
 
+pub(crate) fn primary_document() -> Vec<(SharedString, u64)> {
+    state().with(|s| {
+        s.active_file_index
+            .and_then(|index| s.files.get(index))
+            .map(|f| (f.path.clone(), s.binding_revision))
+            .into_iter()
+            .collect()
+    })
+}
+
+pub(crate) fn focus_binding() -> bool {
+    state().with_untracked(|s| s.binding_revision != 0 && s.pending_jump.is_some())
+}
 pub fn active_file_index() -> Option<usize> {
     state().with(|s| s.active_file_index)
 }
@@ -137,6 +150,7 @@ pub fn refresh_plugin_languages() {
         // Auxiliary providers may serve native languages too.
         if s.active_file_index.is_some() {
             s.code_actions.clear();
+            s.binding_edit = None;
             s.show_code_actions_modal = false;
             s.signature_help = None;
             s.reference_results.clear();
@@ -227,7 +241,11 @@ pub fn active_language_label() -> SharedString {
             LanguageId::Cpp => "C++",
             LanguageId::Cangjie => "Cangjie",
             LanguageId::Rust => "Rust",
-            LanguageId::PlainText => "Plain",
+            LanguageId::PlainText => match file.full_path.extension().and_then(|s| s.to_str()) {
+                Some("idl") => "IDL",
+                Some("taihe") => "Taihe",
+                _ => "Plain",
+            },
             LanguageId::Plugin => {
                 return app_services()
                     .plugins

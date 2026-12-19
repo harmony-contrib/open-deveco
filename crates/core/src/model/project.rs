@@ -482,6 +482,7 @@ pub struct SdkManagerConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguageBuildAction {
+    GenerateBindings,
     Build,
     Clean,
     Test,

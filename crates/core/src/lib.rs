@@ -36,9 +36,9 @@ pub use syntax::{NoSyntax, SyntaxRegion, SyntaxService, SyntaxStructure};
 pub use error::{CoreError, CoreResult};
 #[cfg(feature = "ide")]
 pub use model::{
-    AbilityKind, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget, BuildTask,
-    CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind, DebugScope,
-    DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
+    AbilityKind, BindingEdit, BuildArtifact, BuildMode, BuildReport, BuildRequest, BuildTarget,
+    BuildTask, CertificateInfo, CodeAction, CompletionItem, CompletionKind, DebugBackendKind,
+    DebugScope, DebugSessionConfig, DebugSessionHandle, DebugSessionSnapshot, DebugSessionStatus,
     DebugStackFrame, DebugThread, DebugVariable, DebuggerType, Deployment, DeviceFileEntry,
     DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen, DeviceState,
     Diagnostic, DiagnosticSeverity, EmulatorBackend, EmulatorCommand, EmulatorDownload,

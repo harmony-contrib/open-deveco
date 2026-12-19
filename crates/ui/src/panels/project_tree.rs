@@ -389,6 +389,18 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             .into_element(),
                         ];
                         if let Some(idx) = file_idx {
+                            if store::native::interface_file(idx) {
+                                menu_items.push(
+                                    context_menu_action(
+                                        Some(Lucide::Hammer),
+                                        tr("menu.generate_interface"),
+                                        None,
+                                        store::build_busy,
+                                        move || store::native::generate_interface(idx),
+                                    )
+                                    .into_element(),
+                                );
+                            }
                             menu_items.push(menu_divider().into_element());
                             menu_items.push(crate::plugins::vcs::file_menu(idx));
                             menu_items.push(

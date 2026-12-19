@@ -201,3 +201,12 @@ OXK_PATH="$(command -v oxk)" cargo test -p open-deveco-lsp --test oxk -j 1 -- --
 ## 插件 API 1.6
 
 `LspService::refactor` 解析提供方，校验工作区和文档版本，以临时 URI 组织同语言快照。`Scope::resolve` 对照原文解析节点计划或文本替换，检查范围、重叠、无效更改和语法错误。每文件最多 256 项文本编辑，全计划最多 1024 项。编辑结果携带预览快照，提交前由 `validate_workspace_edit` 重新验证。插件调用只依赖语法服务，无需启动语言服务器。
+
+## 原生导航与接口编译
+
+[原生互操作符号](module-interop.md)支持从 ArkTS 跳转至对应实现，以及从实现反查用法。
+
+保存 `.idl` 或 `.taihe` 后，右键单击项目树中的文件或在命令面板选择“生成接口代码”。SDK 可指向包含 `default/openharmony` 的根目录或 OpenHarmony 目录。输出位于源文件旁的 `build/generated/<文件名>/`，重新生成会替换该目录，请将自行编写的实现放在其他位置。编译失败时保留上次成功结果，定位信息进入问题面板。
+
+- IDL 通过 `toolchains/idl` 分别生成 TypeScript 接口和 C++ Stub、Proxy。
+- Taihe 通过 `toolchains/taihe/bin/taihec` 生成 ABI、C++ 接口与实现模板。IDE 为独立函数生成 ArkTS 声明，支持基础数值、布尔、字符串、数组和可选类型。自定义类型、注解和类接口需要对应 SDK 的完整语言后端。

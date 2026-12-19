@@ -430,6 +430,7 @@ pub(super) fn refresh_active_lsp_analysis(services: &AppServices, s: &mut IdeSta
     s.folding_ranges.clear();
     s.outline.clear();
     s.code_actions.clear();
+    s.binding_edit = None;
     s.show_code_actions_modal = false;
     schedule_active_analysis(services, s);
 }
@@ -849,18 +850,68 @@ pub fn request_code_actions(range: TextRange) {
     let Some((full_path, content)) = active_file_snapshot() else {
         return;
     };
-    query_document(
+    let native = full_path.ends_with("index.d.ts");
+    let candidate = native
+        || matches!(
+            full_path.extension().and_then(|e| e.to_str()),
+            Some("cpp" | "cc" | "cxx")
+        );
+    let buffers = candidate.then(|| {
+        state().with_untracked(|s| {
+            s.files
+                .iter()
+                .filter(|f| f.dirty)
+                .filter_map(|f| Some((f.full_path.clone(), f.content.as_ref()?.to_string())))
+                .collect()
+        })
+    });
+    request(
         Query::Actions,
+        app_services(),
         &full_path,
         &content,
-        move |lsp, path, text| lsp.code_actions(path, text, range),
+        move |services, path, text, _| {
+            let mut edit = None;
+            if let Some(buffers) = buffers {
+                match services.cpp.binding_edit(path, text, range.start, &buffers) {
+                    Ok(value) => edit = value,
+                    Err(err) => log::warn!("NAPI action unavailable: {err}"),
+                }
+            }
+            let actions = match services.lsp.code_actions(path, text, range) {
+                Err(err) if edit.is_some() => {
+                    log::warn!("Language server actions unavailable: {err}");
+                    Vec::new()
+                }
+                other => other?,
+            };
+            Ok((actions, edit))
+        },
         move |result| {
             state().update(|s| {
-                let actions = result.unwrap_or_default();
+                let (mut actions, edit) = result.unwrap_or_default();
+                s.binding_edit = edit;
+                if s.binding_edit.is_some() {
+                    let key = if native {
+                        "menu.native_implementation"
+                    } else {
+                        "menu.native_declaration"
+                    };
+                    actions.insert(
+                        0,
+                        CodeAction {
+                            title: nsh_core::t!(key).to_string(),
+                            kind: Some("quickfix.napi".into()),
+                            edit: None,
+                            is_preferred: true,
+                        },
+                    );
+                }
                 if actions.is_empty() {
                     s.status_message = StatusText::Key("status.no_code_actions");
                     s.show_code_actions_modal = false;
                     s.code_actions.clear();
+                    s.binding_edit = None;
                 } else {
                     s.status_message = StatusText::Custom(
                         format!("{}: {}", nsh_core::t!("status.code_actions"), actions.len())
@@ -872,6 +923,14 @@ pub fn request_code_actions(range: TextRange) {
             })
         },
     );
+}
+
+pub(crate) fn binding_history_available(redo: bool) -> bool {
+    history::binding_history_available(redo)
+}
+
+pub(crate) fn has_binding_action() -> bool {
+    state().with_untracked(|s| s.binding_edit.is_some())
 }
 
 pub fn show_code_actions_modal() -> bool {
@@ -895,13 +954,49 @@ pub fn close_code_actions() {
     state().update(|s| {
         s.show_code_actions_modal = false;
         s.code_actions.clear();
+        s.binding_edit = None;
     });
+}
+
+fn apply_binding(edit: open_deveco_core::BindingEdit) -> bool {
+    super::open_tab_by_path(&edit.file);
+    let change = state().with_untracked(|s| {
+        let index = s.active_file_index?;
+        let f = s.files.get(index)?;
+        let before = f.content.as_ref()?;
+        if f.full_path != edit.file || before.as_str() != edit.before {
+            return None;
+        }
+        Some(PluginBuffer {
+            index,
+            path: f.full_path.clone(),
+            before: before.clone(),
+            after: edit.after.into(),
+            was_dirty: f.dirty,
+            after_dirty: true,
+            was_open: true,
+        })
+    });
+    if !change.is_some_and(|buffer| apply_buffers(vec![buffer], Some(edit.cursor))) {
+        return false;
+    }
+    super::open_diagnostic_location(edit.file, edit.cursor.line + 1, edit.cursor.column + 1);
+    true
 }
 
 pub fn apply_code_action(index: usize) {
     let Some(action) = state().with(|s| s.code_actions.get(index).cloned()) else {
         return;
     };
+    if index == 0
+        && let Some(binding) = state().with_untracked(|s| s.binding_edit.clone())
+    {
+        close_code_actions();
+        if !apply_binding(binding) {
+            state().update(|s| s.status_message = StatusText::Key("status.binding_changed"));
+        }
+        return;
+    }
     close_code_actions();
     let Some(edit) = action.edit else {
         state().update(|s| {
@@ -1094,6 +1189,7 @@ pub(super) struct PluginBuffer {
 
 #[derive(Clone)]
 pub(super) struct PluginUndo {
+    binding_cursor: Option<TextPosition>,
     generation: u64,
     inventory: Option<i64>,
     root: PathBuf,
@@ -1188,12 +1284,28 @@ impl PluginUndo {
             root: s.project.root.clone(),
             generation: snapshot.generation,
             inventory: snapshot.inventory_revision,
+            binding_cursor: None,
             changes,
         })
     }
 
     /// No fallible work or external side effects between buffer assignments.
     fn commit(&self, s: &mut IdeState, undo: bool) {
+        if let Some(cursor) = self.binding_cursor
+            && s.active_file_index == Some(self.changes[0].index)
+        {
+            // The controlled editor records replacements as local edits. A binding
+            // transaction already owns this replacement, including its undo/redo.
+            s.binding_revision = s.binding_revision.wrapping_add(1);
+            let line = if undo {
+                cursor
+                    .line
+                    .min(self.changes[0].before.lines().count().saturating_sub(1) as u32)
+            } else {
+                cursor.line
+            };
+            s.pending_jump = Some((line, if undo { 0 } else { cursor.column }));
+        }
         for change in &self.changes {
             let file = &mut s.files[change.index];
             if undo {
@@ -1223,6 +1335,7 @@ impl PluginUndo {
         s.reference_results.clear();
         s.workspace_symbol_results.clear();
         s.code_actions.clear();
+        s.binding_edit = None;
         s.show_code_actions_modal = false;
         let catalog = services.plugins.catalog();
         let mut secondary = Vec::new();
@@ -1281,6 +1394,9 @@ impl PluginUndo {
 /// Publish local fixes as a single undo step. Leave unopened files in
 /// editor buffers for review without ever writing to disk.
 pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
+    apply_buffers(changes, None)
+}
+fn apply_buffers(changes: Vec<PluginBuffer>, binding_cursor: Option<TextPosition>) -> bool {
     let services = app_services();
     let generation = services.plugins.catalog().generation;
     let mut applied = false;
@@ -1301,6 +1417,7 @@ pub(super) fn apply_inspection(changes: Vec<PluginBuffer>) -> bool {
             return;
         }
         let batch = PluginUndo {
+            binding_cursor,
             generation,
             root: s.project.root.clone(),
             inventory: None,

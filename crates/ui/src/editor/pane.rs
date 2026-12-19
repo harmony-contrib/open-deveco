@@ -245,7 +245,11 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(plugins::editor_workspace(primary_editor_view())),
+                                    .child(plugins::editor_workspace(each(
+                                        store::primary_document,
+                                        Clone::clone,
+                                        |_, _| primary_editor_view(),
+                                    ))),
                             )
                             .child(
                                 resizable_panel()
@@ -378,6 +382,32 @@ fn to_editor_decorations(
 fn primary_editor_view() -> impl IntoElement {
     let editor_ref = EditorTarget::Primary.mount();
     let focused = super::find::source_focus();
+    effect(move || {
+        if !focused.get() {
+            return;
+        }
+        for (key, redo) in [("mod+z", false), ("mod+shift+z", true), ("mod+y", true)] {
+            if store::binding_history_available(redo) {
+                nsh_core::element::on_key_with(
+                    key,
+                    nsh_core::element::KeyOptions {
+                        when: nsh_core::keymap::When::Always,
+                        over_focused: nsh_core::keymap::OverFocused::Always,
+                        ..Default::default()
+                    },
+                    move |_| {
+                        if !crate::modals::is_open() {
+                            if redo {
+                                store::redo_plugin_workspace_edit();
+                            } else {
+                                store::undo_plugin_workspace_edit();
+                            }
+                        }
+                    },
+                );
+            }
+        }
+    });
     let syntax = EditorTarget::Primary.syntax();
     let coverage = store::coverage_decorations(false);
     let hypium = store::testing::decorations(false);
@@ -433,6 +463,7 @@ fn primary_editor_view() -> impl IntoElement {
         .child(super::find::bar(EditorTarget::Primary))
         .child(
             editor()
+                .auto_focus(store::focus_binding())
                 .component_ref(&editor_ref)
                 .search(|| super::find::query(EditorTarget::Primary))
                 .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {

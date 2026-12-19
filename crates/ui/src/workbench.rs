@@ -106,6 +106,8 @@ actions! {
         "vcs.commit_tab", "mod+k", "", plugins::vcs::commit_available, plugins::vcs::open;
     }
     "menu.build" {
+        "menu.generate_interface", "", "", ||idle() && store::active_file_index().is_some_and(store::native::interface_file),
+            ||if let Some(i)=store::active_file_index(){store::native::generate_interface(i)};
         "menu.sync_project", "mod+alt+y", "mod+shift+y", idle, store::trigger_sync;
         "menu.build_target", "ctrl+f9", "mod+shift+b", idle, store::trigger_build;
         "run_config.clean", "", "", idle, store::clean;

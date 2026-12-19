@@ -6,6 +6,7 @@ members = [
     "crates/lsp",
     "crates/syntax",
     "crates/toolchain",
+    "crates/interop",
     "crates/cj",
     "crates/rs",
     "crates/cpp",
@@ -40,6 +41,7 @@ open-deveco-ui = { path = "crates/ui" }
 open-deveco-lsp = { path = "crates/lsp" }
 open-deveco-syntax = { path = "crates/syntax" }
 open-deveco-toolchain = { path = "crates/toolchain" }
+open-deveco-interop = { path = "crates/interop" }
 open-deveco-cj = { path = "crates/cj" }
 open-deveco-rs = { path = "crates/rs" }
 open-deveco-cpp = { path = "crates/cpp" }

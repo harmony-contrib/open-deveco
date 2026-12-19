@@ -67,6 +67,7 @@
 
 ### Phase 4：多语言 LSP、Lint 与格式化（`crates/lsp` — 已完成）
 
+- [跨语言互操作](docs/module-interop.md)支持 ArkTS 跳转至原生实现、反查引用、NAPI 双向生成和仓颉产物同步。CMake 按模块 ABI 分目录构建，主机测试使用 CTest。IDL 与 Taihe 文件可调用外部 SDK 生成接口。
 - **第一层（Rust 原生离线）**：集成 `oxc_parser` / `oxc_formatter` / `oxc_allocator` / `oxc_span` (`OHOS 1526b2c9`) 实现 `.ets`/`.ts` 毫秒级解析、ArkTS Code Linter、格式化、本地符号补全/Hover/跳转（含 `@kit.*` / `@ohos.*` / `oh_modules` 导入解析），及 `json5` 工程配置校验与格式化。
 - **第二层（JSON-RPC 2.0 Sidecar）**：标准 `Content-Length` Stdio 客户端按需探测并托管 `arkts-lsp`（OHOS OXC + tsrs） 与 NDK `clangd`，缺失时平滑回退第一层。
 
