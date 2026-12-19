@@ -45,8 +45,8 @@
 
 ## 4. 测试与运行命令
 
-- 单元测试：`cargo test -p open-deveco-desktop -j 1`
-- 构建二进制：`cargo build -p open-deveco-desktop -j 1`
+- 单元测试：`cargo test -p open-deveco-desktop`
+- 构建二进制：`cargo build -p open-deveco-desktop`
 - 无头检查：`./target/debug/open-deveco --headless`
 - 图形启动：`./target/debug/open-deveco`
 
@@ -61,12 +61,12 @@
 [打包入口](../scripts/release/package.py) 使用 Python 3.11 以上版本，读取 [nsh.json](../crates/desktop/nsh.json) 和 Cargo 发行目录。设置 `RELEASE_TAG` 可指定版本，未设置时采用桌面清单中的版本。准备好[本机工具链](../.github/actions/setup-desktop/action.yml)后，从仓库根目录执行以下命令。Windows 的 shell 脚本使用 Git Bash。
 
 ```bash
-cargo build --release --locked -p open-deveco-desktop -j 1
+cargo build --release --locked -p open-deveco-desktop
 scripts/build-arkts-lsp.sh --profile release
 python3 scripts/release/package.py
 ```
 
-- macOS 分别构建 ARM64 和 Intel 应用，使用系统的 `iconutil`、`codesign`、`ditto` 和 `hdiutil` 生成应用归档与 DMG。默认采用临时签名。标签工作流可从 `MACOS_CERTIFICATE` 与 `MACOS_CERTIFICATE_PASSWORD` 导入 Developer ID Application 身份。签名不包含 Apple 公证。
+- 标签发布和手动打包会同时生成 macOS ARM64 与 Intel 应用。PR 的 macOS 打包检查仅在 ARM64 上执行。两种架构均使用系统的 `iconutil`、`codesign`、`ditto` 和 `hdiutil` 生成应用归档与 DMG。默认采用临时签名。标签工作流可从 `MACOS_CERTIFICATE` 与 `MACOS_CERTIFICATE_PASSWORD` 导入 Developer ID Application 身份。签名不包含 Apple 公证。
 - Windows x64 需要 WiX Toolset 3.14，`WIX` 指向其安装根目录。安装包与便携 ZIP 使用同一份文件。设置 `WINDOWS_CERTIFICATE` 与 `WINDOWS_CERTIFICATE_PASSWORD` 后，标签工作流对两个程序及 MSI 执行 Authenticode 签名。未配置时产物不带发行者签名。
 - 两个平台的证书均以 Base64 编码的 PKCS#12 存入 GitHub Actions Secrets，密码单独保存。手动运行和 PR 不读取签名凭据。
 - Linux x86_64 使用 `dpkg-deb`、AppImage 工具和固定版本的运行时。将[工作流](../.github/workflows/release.yml)中指定的两个 AppImage 文件放在 `RUNNER_TEMP` 指向的目录中并校验其摘要。便携包仍需要系统的图形库，AppImage 直接挂载还需要 FUSE。

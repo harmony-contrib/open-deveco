@@ -39,7 +39,7 @@ Arkdown 0.1.7 支持 debug、release 和 test。工程声明的其他模式原�
 
 原子保存产生的临时文件可能被监听器判为缺失的源文件，见 [Arkdown #36](https://github.com/richerfu/arkdown/issues/36)。
 
-本地回归执行 `cargo test --locked -p open-deveco-build -j 1 -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
+本地回归执行 `cargo test --locked -p open-deveco-build -- --test-threads=1`。测试使用临时工程、文件依赖和可记录参数的测试工具，独立验证作用域、错误中止、签名与输出定位。实机运行仍需可用的 HDC 设备及匹配签名。
 
 ## 产品与签名材料
 

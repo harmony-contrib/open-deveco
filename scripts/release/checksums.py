@@ -1,11 +1,17 @@
 """Reject partial or mixed-version artifacts before producing the release manifest."""
 from hashlib import file_digest
+import os
 
 from layout import DIST, FORMATS, artifact
 
 
-def manifest(folder):
-    required = {artifact(os_name, ext) for os_name, exts in FORMATS.items() for ext in exts}
+def manifest(folder, *, pull_request=False):
+    required = {
+        artifact(os_name, ext)
+        for os_name, exts in FORMATS.items()
+        if not (pull_request and os_name == "macos-x86_64")
+        for ext in exts
+    }
     output = folder / "SHA256SUMS.txt"
     actual = {item.name for item in folder.iterdir() if item != output}
     if actual != required:
@@ -21,4 +27,4 @@ def manifest(folder):
 
 
 if __name__ == "__main__":
-    manifest(DIST)
+    manifest(DIST, pull_request=os.environ.get("GITHUB_EVENT_NAME") == "pull_request")

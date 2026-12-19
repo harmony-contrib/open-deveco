@@ -132,7 +132,7 @@
 5. **多语言深水区、三端 CI 与鸿蒙原生宿主**：
    - [x] 通过[工具链执行层](docs/module-toolchain.md) 支持仓颉、Rust 和 C/C++ 子工程构建、清理、格式化和编译诊断，接入 rust-analyzer、LSPServer 和 clangd。Rust 原生构建使用 ohpm-rs。
    - [x] [#16](https://github.com/harmony-contrib/open-deveco/issues/16) [混合调试](docs/module-dap.md) 支持附加应用进程、管理端侧 LLDB 服务、在 ArkTS 与 Native（C/C++、Rust、仓颉）之间切换调试上下文。
-   - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux、Apple Silicon 和 Intel Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
+   - [x] [#21](https://github.com/harmony-contrib/open-deveco/issues/21) [CI](.github/workflows/ci.yml) 覆盖 Windows、Linux 和 Apple Silicon Mac 的编译、静态检查、工作区测试与桌面宿主自检。[发布工作流](.github/workflows/release.yml) 按版本标签打包并生成 SHA-256 清单。
    - 新增 `crates/harmonyos` 接入 `nsh-platform-harmonyos`，直接复用 `crates/ui` 运行到鸿蒙设备。
 
 ---
@@ -140,8 +140,8 @@
 ## 3. 工程执行规范提醒
 
 - **严守单模块隔离与依赖方向**：禁止在 `crates/ui` 中直接执行外部 CLI 或协议解析，跨模块协作一律通过 `crates/core` Trait / DTO 或 `crates/desktop` 编排完成。
-- **每个功能模块必须独立可测**：`core`、`project`、`build`、`device`、`lsp`、`dap`、`preview`、`profiler`、`log`、`cj`、`rs`、`cpp` 在无 GUI 状态下通过 `cargo test -p <crate> -j 1` 独立验证逻辑正确性。
-- **构建并发限制**：本地所有 `cargo` 编译、检查、测试统一附加 `-j 1` 防止内存溢出。
+- **每个功能模块必须独立可测**：`core`、`project`、`build`、`device`、`lsp`、`dap`、`preview`、`profiler`、`log`、`cj`、`rs`、`cpp` 在无 GUI 状态下通过 `cargo test -p <crate>` 独立验证逻辑正确性。
+- **编译并发**采用 Cargo 默认设置或用户配置。
 
 ### Issue #3 构建与运行配置
 
