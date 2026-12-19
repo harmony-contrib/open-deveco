@@ -257,7 +257,17 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
     let file = d.file.clone();
     let (line, col) = (d.line, d.column);
     let diagnostic = d.clone();
-    let message = d.message.clone();
+    let message = crate::i18n::diagnostic_message(d);
+    let quick_range = d.range.filter(|_| {
+        matches!(
+            d.code.as_deref(),
+            Some(
+                "@i18n/translation-not-provided"
+                    | "@i18n/redundant-translation"
+                    | "@i18n/quantity-translation"
+            )
+        )
+    });
     let code = d.code.clone().unwrap_or_default();
     let mut line_view = row().w_full();
     if !inspect && let Some(entry) = inspection::unused_entry(d) {
@@ -270,6 +280,22 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
             )
             .disabled(|| report().with(|s| s.busy || s.cleaning))
             .test_id("inspection.remove_unused"),
+        );
+    } else if let Some(range) = quick_range {
+        let path = file.clone();
+        line_view = line_view.child(
+            icon_button(
+                Lucide::Lightbulb,
+                tr("resource_checks.quick"),
+                || false,
+                move || {
+                    store::open_diagnostic_location(path.clone(), line, col);
+                    if store::active_file_snapshot().is_some_and(|(p, _)| p == path) {
+                        store::request_code_actions(range)
+                    }
+                },
+            )
+            .test_id("resource-check.quick"),
         );
     } else if !inspect
         && matches!(

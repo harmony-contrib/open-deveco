@@ -359,3 +359,38 @@ fn layered_icon_writes_assets_and_manifest() {
     };
     assert!(p.create_layered_icon(&root, &bad).is_err());
 }
+
+#[test]
+fn missing_translation_file_respects_module_boundaries_and_preserves_existing_data() {
+    let (_dir, p, root) = fixture();
+    let locale = root.join("entry/src/main/resources/en_US");
+    fs::create_dir_all(&locale).unwrap();
+    let path = locale.join("element/string.json");
+    let source = r#"{"string":[{"name":"title","value":"Map","comment":"[TODO]"}]}"#;
+    assert!(
+        p.create_translation_file(&root, &locale.join("element/color.json"), source)
+            .is_err()
+    );
+    assert!(
+        p.create_translation_file(&root, &root.join("element/string.json"), source)
+            .is_err()
+    );
+    let workspace = open_deveco_core::path::canonicalize_clean(&root).unwrap();
+    let target = workspace.join("entry/src/main/resources/en_US/element/string.json");
+    let traversal = workspace.join("entry/src/main/resources/base/../en_US/element/string.json");
+    assert!(
+        p.create_translation_file(&workspace, &traversal, source)
+            .is_err()
+    );
+    assert!(!path.exists());
+    p.create_translation_file(&workspace, &target, source)
+        .unwrap();
+    assert!(
+        p.create_translation_file(&root, &path, &source.replace("title", "other"))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    fs::rename(&path, locale.join("element/other.json")).unwrap();
+    assert!(p.create_translation_file(&root, &path, source).is_err());
+    assert!(!path.exists());
+}

@@ -739,4 +739,20 @@ fn lint_scope_uses_net_worktree_lines_and_preserves_index() {
     assert_eq!(std::fs::read(repo.0.join(".git/index")).unwrap(), index);
 }
 
+#[test]
+fn lint_scope_includes_resource_elements_without_unrelated_json() {
+    let repo = Repo::new("lint-elements");
+    let element = repo.0.join("entry/src/main/resources/zh_CN/element");
+    std::fs::create_dir_all(&element).unwrap();
+    std::fs::write(element.join("string.json"), "{\"string\":[]}").unwrap();
+    std::fs::write(element.join("phrases.json5"), "{string:[]}").unwrap();
+    std::fs::write(repo.0.join("string.json"), "{}").unwrap();
+    let changes = lint_changes(&repo.0).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|c| {
+        c.relative_path
+            .starts_with("entry/src/main/resources/zh_CN/element")
+    }));
+}
+
 mod workflows;

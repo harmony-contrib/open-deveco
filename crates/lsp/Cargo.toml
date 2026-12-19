@@ -10,6 +10,9 @@ json5.workspace = true
 regex.workspace = true
 open-deveco-json5-edit.workspace = true
 hapsigner.workspace = true
+icu_locale.workspace = true
+icu_plurals.workspace = true
+icu_properties.workspace = true
 jsonschema = { version = "0.66.1", default-features = false }
 log.workspace = true
 open-deveco-interop.workspace = true

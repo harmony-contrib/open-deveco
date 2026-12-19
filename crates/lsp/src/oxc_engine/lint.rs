@@ -37,6 +37,7 @@ struct Checker<'s> {
     lines: Vec<usize>,
     out: Inspection,
     ark: bool,
+    rtl: bool,
 }
 
 pub(crate) fn inspect(
@@ -46,11 +47,23 @@ pub(crate) fn inspect(
     policy: &Policy,
     syntax: bool,
 ) -> Inspection {
+    inspect_with_rtl(path, language, content, policy, syntax, false)
+}
+
+pub(crate) fn inspect_with_rtl(
+    path: &Path,
+    language: LanguageId,
+    content: &str,
+    policy: &Policy,
+    syntax: bool,
+    rtl: bool,
+) -> Inspection {
     let mut check = Checker {
         path,
         text: content,
         policy,
         ark: language == LanguageId::ArkTs,
+        rtl,
         lines: std::iter::once(0)
             .chain(content.match_indices('\n').map(|(i, _)| i + 1))
             .collect(),
@@ -469,7 +482,79 @@ impl Checker<'_> {
                 None,
             );
         }
+        if self.ark
+            && self.rtl
+            && let Expression::StaticMemberExpression(m) = callee
+        {
+            self.layout(m.property.name.as_str(), it.arguments.first());
+        }
         self.crypto(callee, &it.arguments);
+    }
+
+    fn layout(&mut self, method: &str, arg: Option<&Argument<'_>>) {
+        if !matches!(
+            method,
+            "margin" | "padding" | "align" | "alignRules" | "position" | "offset" | "textAlign"
+        ) {
+            return;
+        }
+        if let Some(Argument::StaticMemberExpression(m)) = arg
+            && matches!(method, "align" | "textAlign")
+        {
+            if matches!(
+                m.property.name.as_str(),
+                "Left" | "Right" | "TopLeft" | "TopRight" | "BottomLeft" | "BottomRight"
+            ) {
+                self.emit(
+                    Rule::LeftRight,
+                    m.property.span,
+                    "Use start/end for right-to-left layouts.",
+                    None,
+                );
+            }
+            return;
+        }
+        let Some(Argument::ObjectExpression(obj)) = arg else {
+            return;
+        };
+        let mut sides = [None, None];
+        let mut dynamic = false;
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(prop) = prop else {
+                dynamic = true;
+                continue;
+            };
+            if prop.computed {
+                dynamic = true;
+                continue;
+            }
+            let Some(key) = prop.key.static_name() else {
+                continue;
+            };
+            let index = match key.as_str() {
+                Some("left") => 0,
+                Some("right") => 1,
+                _ => continue,
+            };
+            self.emit(
+                Rule::LeftRight,
+                prop.key.span(),
+                "Use start/end for right-to-left layouts.",
+                None,
+            );
+            sides[index] = Some(prop.value.span().source_text(self.text));
+        }
+        if matches!(method, "margin" | "padding")
+            && !dynamic
+            && sides[0].unwrap_or("0") != sides[1].unwrap_or("0")
+        {
+            self.emit(
+                Rule::Symmetry,
+                obj.span,
+                "Check padding and margin symmetry for right-to-left layouts.",
+                None,
+            );
+        }
     }
 
     fn iteration(&mut self, span: Span, count: usize) {

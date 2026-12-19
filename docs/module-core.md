@@ -18,6 +18,8 @@
 
 ## 工程目录选择
 
+`ProjectService::create_translation_file(root, file, contents)` 供国际化快速修复创建尚不存在的语言资源文件。默认返回 `NotImplemented`，具体实现负责核对工程边界和资源内容。
+
 `ProjectService::project_directory()` 默认返回 `None`，UI 沿用系统文件选择器。在需要应用内目录选择器的宿主中，服务返回起始目录，并实现 `child_directories(&Path)` 供用户逐级浏览。选择目录后继续复用工程检测与文件树加载流程。
 
 ## 工程资产交换

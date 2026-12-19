@@ -4,7 +4,10 @@ use walkdir::WalkDir;
 
 use crate::{
     LspManager,
-    oxc_engine::{lint::inspect, policy::Policy},
+    oxc_engine::{
+        lint::{inspect, inspect_with_rtl},
+        policy::Policy,
+    },
 };
 
 fn inspection_kind(path: &Path) -> Option<LanguageId> {
@@ -64,10 +67,25 @@ impl LspManager {
             if !policy.accepts(&path) {
                 continue;
             }
-            let Some(kind) = inspection_kind(&path) else {
+            let rows = if let Some((resources, _)) = crate::i18n::resource(&path) {
+                self.resource_report(
+                    resources,
+                    &policy,
+                    Some((&path, &change.source)),
+                    crate::i18n::Request::Diagnostics,
+                )?
+                .diagnostics
+            } else if let Some(kind) = inspection_kind(&path) {
+                self.inspect_source(
+                    &path,
+                    kind,
+                    &change.source,
+                    &policy,
+                    self.rtl_project(&path),
+                )
+            } else {
                 continue;
             };
-            let rows = self.inspect_source(&path, kind, &change.source, &policy);
             diagnostics.extend(rows.into_iter().filter(|d| {
                 change
                     .lines
@@ -83,12 +101,13 @@ impl LspManager {
         kind: LanguageId,
         source: &str,
         policy: &Policy,
+        rtl: bool,
     ) -> Vec<Diagnostic> {
         let mut rows = self.compatibility(path, source, None).0;
         if matches!(kind, LanguageId::Cpp | LanguageId::Json5)
             || self.dispatch(path, source).script()
         {
-            rows.extend(inspect(path, kind, source, policy, true).diagnostics);
+            rows.extend(inspect_with_rtl(path, kind, source, policy, true, rtl).diagnostics);
         }
         rows
     }
@@ -129,11 +148,20 @@ impl LspManager {
                     || !entry.file_type().is_dir()
                     || !policy.ignores_dir(entry.path())
             });
+        let mut roots = std::collections::BTreeSet::new();
+        let mut rtl = false;
+        let mut files = Vec::new();
         for entry in walk {
             let entry = entry.map_err(|e| CoreError::ProcessFailed(e.to_string()))?;
-            let path = entry.path();
+            if entry.file_type().is_dir() {
+                rtl |= crate::i18n::rtl_directory(entry.path());
+            }
             if !entry.file_type().is_file() {
                 continue;
+            }
+            let path = entry.path();
+            if let Some((resources, _)) = crate::i18n::resource(path) {
+                roots.insert(resources.to_owned());
             }
             let kind = match LanguageId::builtin(path) {
                 Some(LanguageId::Json5) if crate::json5_validator::workspace_config(path) => {
@@ -146,6 +174,16 @@ impl LspManager {
                 }
                 _ => continue,
             };
+            files.push((entry, kind));
+        }
+        for directory in roots {
+            diagnostics.extend(
+                self.resource_report(&directory, &policy, None, crate::i18n::Request::Diagnostics)?
+                    .diagnostics,
+            );
+        }
+        for (entry, kind) in files {
+            let path = entry.path();
             let text = match open.remove(path) {
                 Some(text) => text,
                 None => fs::read_to_string(path)
@@ -161,7 +199,7 @@ impl LspManager {
                 ));
             }
             if inspection_kind(path).is_some() && policy.accepts(path) {
-                diagnostics.extend(self.inspect_source(path, kind, &text, &policy));
+                diagnostics.extend(self.inspect_source(path, kind, &text, &policy, rtl));
             }
         }
         Ok(diagnostics)
@@ -170,7 +208,9 @@ impl LspManager {
     pub(super) fn script_fixes(&self, path: &Path, content: &str) -> CoreResult<Vec<TextEdit>> {
         let route = self.dispatch(path, content);
         if !route.script() {
-            return Ok(Vec::new());
+            return Ok(self
+                .resource_document(path, content, crate::i18n::Request::Batch)?
+                .fixes);
         }
         let policy = self.policy_for(path)?;
         let fixes = inspect(path, route.kind, content, &policy, false)

@@ -776,6 +776,15 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<std::path::PathBuf> {
         Err(crate::CoreError::NotImplemented("edit resource"))
     }
+    /// Create one absent localized element file without replacing an existing translation.
+    fn create_translation_file(
+        &self,
+        _root: &Path,
+        _file: &Path,
+        _contents: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("create translation file"))
+    }
     fn resource_thumbnail(
         &self,
         _root: &Path,

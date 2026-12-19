@@ -45,7 +45,7 @@
 - `search_workspace` 在磁盘上按相对路径排序检索。默认应用嵌套的 `.gitignore` 规则，跳过构建与依赖目录、符号链接、非 UTF-8、含 NUL 和大于 2 MiB 的文件。文件名模式（如 `*.ets`）匹配任意层级，含斜线的模式从根目录匹配，排除规则优先。行号与 UTF-16 列号从 1 开始。
 - `preview_presets` 和 `save_preview_presets` 按工程根目录读写[预览器](module-preview.md)的自定义设备配置，存储在本机设置数据库。
 - `preview_workspace_replace` 预览单个命中或全部匹配，返回每个文件的首处改动片段、总数和内容摘要。正则模式用 `$1` 或 `${name}` 引用捕获组。确认时 `replace_workspace_text` 重新计算并核对预览，单文件输出限 4 MiB，原文和结果合计限 128 MiB。每个原文件先存入本地历史，再逐个替换。写入失败时尝试恢复已写文件并报告恢复错误。
-- `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
+- `resource_catalog` 枚举 AppScope 和模块资源目录，扫描静态资源表达式。动态拼接的名称可能漏报，注释和同名资源也可能影响判断。`upsert_resource` 在指定目录和限定符下新增或更新 string、color、float。更新要求原值匹配，保留 JSON5 注释和其他字段。`create_translation_file` 在已有语言目录中按资源类型创建缺失的翻译文件，检查同目录重名条目和符号链接，用禁止覆盖的原子写入保护已存在的文件。`resource_thumbnail` 只解码资源目录内的 PNG 和 JPEG，返回最大 160 × 100 的 RGBA 图像。
 - `resource_table` 汇总指定目录下 string/color/float 在各限定符 `element/{kind}.json(.json5)` 的值（base 列优先，缺失值留空），`delete_resource` 在核对原值后删除单个限定符条目并写入本地历史。`read_media_preview` 仅读取工作区内文件（单文件上限 64 MiB）：PNG/JPEG/WebP/GIF 解码为 RGBA，SVG 返回原文并按 `width`/`height` 或 `viewBox` 推断尺寸。`create_layered_icon` 校验 `media_dir` 位于资源目录的限定符 `media` 下，将前景与可选背景（或纯色背景）栅格化为 512 × 512 的 `{name}_foreground.png` / `{name}_background.png` 并写入 `layered_image.json`，二进制与配置均经统一写入校验与历史记录。
 - **SDK Manager（`sdk_manager.rs`）**：
   - `scan_installed_versions` 递归扫描 `API*` 版本目录（兼容 `<sdk>/APIxx` 与 `<sdk>/default/openharmony/APIxx`），根据 `ets`/`js`/`native`/`toolchains`/`previewer`/`cangjie` 子目录与 `oh-uni-package.json` 推断组件并统计磁盘占用；

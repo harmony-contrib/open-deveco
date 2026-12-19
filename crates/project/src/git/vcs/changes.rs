@@ -91,12 +91,22 @@ pub(crate) fn lint_changes(workspace: &Path) -> CoreResult<Vec<open_deveco_core:
     let mut files = Vec::new();
     for (path, previous) in paths {
         let relative = Path::new(&path);
-        if !matches!(
-            LanguageId::builtin(relative),
-            Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
-        ) && relative
-            .file_name()
-            .is_none_or(|name| name != "module.json5")
+        let element = matches!(
+            relative.extension().and_then(|e| e.to_str()),
+            Some("json" | "json5")
+        ) && relative.parent().is_some_and(|p| p.ends_with("element"))
+            && relative
+                .ancestors()
+                .nth(3)
+                .is_some_and(|p| p.ends_with("resources"));
+        if !element
+            && !matches!(
+                LanguageId::builtin(relative),
+                Some(LanguageId::ArkTs | LanguageId::TypeScript | LanguageId::Cpp)
+            )
+            && relative
+                .file_name()
+                .is_none_or(|name| name != "module.json5")
         {
             continue;
         }

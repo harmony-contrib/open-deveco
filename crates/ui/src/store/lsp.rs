@@ -1095,6 +1095,7 @@ fn publish_actions(
     native: bool,
 ) {
     for action in &mut actions {
+        crate::i18n::localize_resource_action(action);
         if action.kind.as_deref() == Some("quickfix.ohos.canIUse")
             && let Some(test) = action.title.strip_prefix("Wrap with ")
         {
@@ -1259,7 +1260,59 @@ pub fn apply_code_action(index: usize) {
         refactor::preview_code_action(action.title, edit);
         return;
     }
+    if action.kind.as_deref() == Some("quickfix.i18n") {
+        match apply_resource_fix(&edit) {
+            Ok(()) => set_status_custom(format!(
+                "{} · {}",
+                nsh_core::t!("status.code_action_applied"),
+                action.title
+            )),
+            Err(error) => set_status_custom(format!(
+                "{} · {error}",
+                nsh_core::t!("status.code_action_failed")
+            )),
+        }
+        return;
+    }
     let services = app_services();
+    if action.kind.as_deref() == Some("quickfix.i18n.create") {
+        if let [file] = edit.file_edits.as_slice()
+            && let [change] = file.edits.as_slice()
+            && change.range == TextRange::default()
+            && let Some(folder) = file.file.parent()
+            && !has_dirty_path(|p| p.starts_with(folder))
+        {
+            let root = current_project_root();
+            let source = change.new_text.clone();
+            let path = file.file.clone();
+            let target = root.clone();
+            crate::plugins::background_task(
+                move |_| {
+                    services
+                        .project
+                        .create_translation_file(&target, &path, &source)
+                        .map(|_| path)
+                        .map_err(|e| e.to_string())
+                },
+                move |result| {
+                    if current_project_root() != root {
+                        return;
+                    }
+                    match result {
+                        Ok(path) => {
+                            files_written(std::slice::from_ref(&path));
+                            open_tab_by_path(&path);
+                            inspection::changed();
+                        }
+                        Err(error) => set_status_custom(error),
+                    }
+                },
+            );
+        } else {
+            set_status_custom(nsh_core::t!("inspection.changed").to_string());
+        }
+        return;
+    }
     match apply_workspace_edit(&services, edit, "code action") {
         Ok(_) => {
             state().update(|s| {
@@ -1282,6 +1335,37 @@ pub fn apply_code_action(index: usize) {
             });
         }
     }
+}
+
+// Resource edits replace the current buffer. Use the inspection undo stack so
+// Problems refreshes immediately and a tab switch cannot write a closed file.
+fn apply_resource_fix(edit: &WorkspaceEdit) -> Result<(), String> {
+    let stale = || nsh_core::t!("inspection.changed").to_string();
+    let [change] = edit.file_edits.as_slice() else {
+        return Err(stale());
+    };
+    let input = state().with_untracked(|s| {
+        let index = s.active_file_index?;
+        let file = s.files.get(index)?;
+        if file.full_path != change.file || !s.open_tabs.contains(&index) {
+            return None;
+        }
+        Some((index, file.content.clone()?, file.dirty))
+    });
+    let (index, before, was_dirty) = input.ok_or_else(stale)?;
+    let after = TextEdit::apply_all(&before, &change.edits).map_err(|err| err.to_string())?;
+    if !apply_inspection(vec![PluginBuffer {
+        path: change.file.clone(),
+        index,
+        before,
+        after: after.into(),
+        was_dirty,
+        after_dirty: true,
+        was_open: true,
+    }]) {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 pub fn show_workspace_symbol_modal() -> bool {

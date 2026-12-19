@@ -261,7 +261,7 @@ impl LspService for LspManager {
         .then(|| self.policy_for(path))
         .transpose()?;
         let authoritative = std::cell::Cell::new(false);
-        route.merge(
+        let mut diagnostics = route.merge(
             Method::Diagnostics,
             |adapter, client| {
                 if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
@@ -298,8 +298,15 @@ impl LspService for LspManager {
                     let mut result = policy
                         .as_ref()
                         .map(|p| {
-                            oxc_engine::lint::inspect(path, kind, content, p, !authoritative.get())
-                                .diagnostics
+                            oxc_engine::lint::inspect_with_rtl(
+                                path,
+                                kind,
+                                content,
+                                p,
+                                !authoritative.get(),
+                                self.rtl_project(path),
+                            )
+                            .diagnostics
                         })
                         .unwrap_or_default();
                     result.extend(self.compatibility(path, content, None).0);
@@ -322,7 +329,12 @@ impl LspService for LspManager {
                 }
                 (d.line, d.column, d.message.clone())
             },
-        )
+        )?;
+        diagnostics.extend(
+            self.resource_document(path, content, crate::i18n::Request::Diagnostics)?
+                .diagnostics,
+        );
+        Ok(diagnostics)
     }
 
     fn complete(
@@ -536,7 +548,7 @@ impl LspService for LspManager {
     ) -> CoreResult<Vec<CodeAction>> {
         let route = self.dispatch(path, content);
         let policy = route.script().then(|| self.policy_for(path)).transpose()?;
-        route.merge(
+        let mut actions = route.merge(
             Method::CodeAction,
             |adapter, c| {
                 if adapter == Adapter::Linter && policy.as_ref().is_some_and(|p| p.configured) {
@@ -571,7 +583,12 @@ impl LspService for LspManager {
                 }
             },
             |action| (action.title.clone(), action.kind.clone()),
-        )
+        )?;
+        actions.extend(
+            self.resource_document(path, content, crate::i18n::Request::QuickFix(range))?
+                .actions,
+        );
+        Ok(actions)
     }
 
     fn signature_help(
@@ -766,6 +783,7 @@ impl LspService for LspManager {
 
     fn update_resource_index(&self, entries: Vec<ResourceEntry>) {
         log::info!("Updated LSP resource index: {} entries", entries.len());
+        self.i18n.update(&entries);
         *self.resources.write().unwrap_or_else(|e| e.into_inner()) = entries;
     }
 

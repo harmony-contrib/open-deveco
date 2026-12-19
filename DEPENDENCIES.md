@@ -99,6 +99,7 @@ ArkTS 重构复用工作区的 OHOS OXC、`open-deveco-json5-edit` 和 `regex`�
 | **ArkTS 格式化与静态检查** | `@ohos-rs/oxk`（MIT） | [oxk](https://www.npmjs.com/package/@ohos-rs/oxk) | `oxk format --lsp` 和 `oxk lint --lsp` | 可选外部程序，不在工程内安装或执行依赖 |
 | **旧版 Node 服务** | `OPEN_DEVECO_ARKTS_LS` | 用户指定的绝对路径 | 仅在未发现原生服务时使用 | 未配置时跳过 |
 | **权限检查与修复** | `hapsigner`、`open-deveco-json5-edit` | 复用工作区依赖 | 在内存中读取签名 Profile 的 ACL 声明，保留 JSON5 注释和严格 JSON 语法。不分发本地 SDK 数据。 |
+| **国际化资源检查** | `icu_plurals`、`icu_locale`、`icu_properties` 2.4，配套 `icu_plurals_data`、`icu_locale_data`、`icu_properties_data` 及 `fixed_decimal` 0.7（Unicode-3.0），`regex` 1（MIT / Apache-2.0） | ICU4X / crates.io | CLDR 基数复数类别、文字与书写方向、格式参数解析。分发时保留 Unicode 版权与许可声明。复用工作区 `open-deveco-json5-edit` 生成编辑 | 已集成于 `crates/lsp` |
 | **JSON5 配置校验** | `json5` + `jsonschema` 0.66.1（MIT） + 自研 HarmonyOS Schema | crates.io / 自研 | 校验与补全 `app.json5`、`module.json5`、`build-profile.json5`（根/模块）、`oh-package.json5`、`hvigor-config.json5`、`code-linter.json5`、`main_pages.json`、`form_config.json`、`router_map.json`、`syscap.json` 与 `resources/*/element/{string,color,float,plural}.json`，支持精确行列定位、键名/枚举/权限（862 项）/资源补全与 Hover、跨文件 `srcEntry`/页面路径/资源引用检查，可由本地 SDK `schemas/` 目录覆盖 | **已集成**（`crates/lsp/src/json5_validator/`） |
 | **C / C++ (Native NDK)** | CMake、Ninja、clangd、clang-format | LLVM / OHOS NDK | 外部命令构建、格式化和查询编译数据库 | **已集成** |
 | **仓颉 (Cangjie)（可选）** | `cjc`、`cjpm`、`LSPServer`、`cjfmt` | Cangjie SDK | 通过外部命令构建、测试、格式化和提供语言服务 | **已集成** |
