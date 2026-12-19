@@ -52,6 +52,7 @@ actions! {
         "workbench.everywhere", "mod+p", "mod+p", always, plugins::open_everywhere;
         "workbench.commands", "mod+shift+p", "mod+shift+p", always, plugins::open_palette;
         "workbench.definition", "mod+b", "f12", document, definition;
+        "workbench.lite_companion", "", "", ||store::lite_companion().is_some(), store::open_lite_companion;
         "modals.workspace_symbol_title", "ctrl+alt+shift+n", "mod+shift+o", always, store::open_workspace_symbol_modal;
         "menu.references", "alt+f7", "shift+f12", document, store::find_references_at_cursor;
         "explorer.locate_file", "", "", document, store::locate_active_file;

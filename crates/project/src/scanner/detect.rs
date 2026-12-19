@@ -123,6 +123,30 @@ pub(crate) fn project_template_hint(root: &Path) -> Option<ProjectTemplateKind> 
         .then_some(EmptyAbility)
 }
 
+fn arkui_x(root: &Path) -> Option<open_deveco_core::ArkUiXInfo> {
+    let local_dir = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+            .then(|| path.to_owned())
+    };
+    let bridge = local_dir(&root.join(".arkui-x"));
+    let config = bridge
+        .iter()
+        .map(|p| p.as_path())
+        .chain(std::iter::once(root))
+        .map(|dir| dir.join("arkui-x-config.json5"))
+        .find(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()));
+    if bridge.is_none() && config.is_none() {
+        return None;
+    }
+    Some(open_deveco_core::ArkUiXInfo {
+        android: bridge.as_ref().and_then(|p| local_dir(&p.join("android"))),
+        ios: bridge.as_ref().and_then(|p| local_dir(&p.join("ios"))),
+        bridge,
+        config,
+    })
+}
+
 /// 识别并解析本地鸿蒙 / OpenHarmony 工程配置。
 pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
     if !workspace_root.exists() || !workspace_root.is_dir() {
@@ -197,6 +221,7 @@ pub fn detect_project(workspace_root: &Path) -> CoreResult<ProjectInfo> {
         .map(|p| modules_from_profile(&root, p))
         .unwrap_or_default();
     Ok(ProjectInfo {
+        arkui_x: arkui_x(&root),
         products,
         build_modes,
         name: package_name.unwrap_or(folder_name),

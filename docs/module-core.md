@@ -184,3 +184,9 @@ cargo tree -p demo-tools --target wasm32-wasip2 -e features
 `SourceBreakpoint` 以文件和从 1 开始的行号标识源码位置，默认启用。调试服务使用 `DebugSessionConfig` 接收初始断点、异常模式、产品与 Watch 表达式。`DebugSessionSnapshot` 包含线程、选中帧、作用域、变量树、Watch 结果及 `revision`，调用方只在当前暂停上下文使用变量引用。
 
 `BuildService::run_reloadable` 在 `BuildReport::reload_ready` 标记符号表是否可用。`BuildService::build_patch` 返回 `HotReloadPatch`，其中 `package` 交给 `DeviceService::apply_patch`，可选的 `source_map` 交给 `DapService::update_source_map`。三个服务通过宿主编排协作。
+
+## Stage 组件与 Lite 语言
+
+`ProjectService` 的 `add_worker`、`add_insight_intent` 和 `add_startup_task` 分别接收 `NewWorkerConfig`、`NewInsightIntentConfig` 和 `NewStartupTaskConfig`，返回包含主文件、已变更文件和新工程快照的 `ScaffoldResult`。扩展能力通过 `AbilityKind::Extension(ExtensionAbilityTemplateKind)` 传入 `add_ability`。
+
+`ProjectInfo.arkui_x` 记录可选的桥接目录、配置及 Android、iOS 子目录。普通工程使用 `None`。`LanguageId::Hml` 和 `LanguageId::Css` 供工程扫描、编辑器和语言服务共享。

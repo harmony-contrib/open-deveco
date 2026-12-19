@@ -225,6 +225,9 @@ fn menu_groups() -> Vec<(&'static str, Vec<AnyElement>)> {
                 menu_action(tr("workbench.commands"), crate::plugins::open_palette).into_element(),
                 menu_action(tr("workbench.definition"), crate::workbench::definition)
                     .into_element(),
+                menu_action(tr("workbench.lite_companion"), store::open_lite_companion)
+                    .disabled(|| store::lite_companion().is_none())
+                    .into_element(),
                 menu_action(
                     tr("modals.workspace_symbol_title"),
                     store::open_workspace_symbol_modal,

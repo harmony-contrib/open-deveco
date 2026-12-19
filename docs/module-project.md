@@ -83,9 +83,17 @@
 
 - 模块写入根 `build-profile.json5` 的 `modules`，记录 `srcPath`、目标及所选产品。根 `oh-package.json5` 通过 OHPM 的 `@module:名称` 引用模块。HAR、HSP 和原生 HAR 写入 `dependencies`，应用和卡片模块只写入 `overrides`，避免将 HAP 安装为库。
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
+- [Stage 向导](../crates/project/src/scaffold/stage.rs)在所选模块的 `src/main/ets/workers/` 下创建 Worker，并将源码相对路径追加至该模块 `build-profile.json5` 的 `buildOption.sourceOption.workers`。名称以英文字母开头，限定为 1 至 31 个英文字母、数字或下划线。
+- 启动任务写入 `ets/startup/`，按 `module.appStartup` 查找配置。首次创建时补充 `$profile:startup_config` 和 `AppStartupConfig.ets`，后续保留现有配置入口并追加任务。
+- 每个意图在 `ets/insightintent/<名称>/` 内生成独立的 `IntentExecutorImpl.ets`。模块的 `ohos.insightIntent` 元数据默认指向 `$profile:insight_intent`。执行模式决定绑定已有的前台或后台 UIAbility、UIExtensionAbility 或 ServiceExtensionAbility。输入和输出参数为 JSON 对象数组。
+- 扩展模板支持 EmbeddedUI、UI、Backup、WorkScheduler、Service、DataShare、Driver 和 RemoteNotification。备份扩展通过 `ohos.extension.backup` 关联 `$profile:backup_config`。Service 与 DataShare 需要系统 SDK 和系统应用权限，其他扩展也需遵循目标设备、API 版本和对应 Kit 的权限要求。
 - [写入计划](../crates/project/src/scaffold/plan.rs)先检查路径、重复注册、文件冲突和配置格式，再按文件发布。新文件禁止覆盖，已有配置在替换前比对原文。失败时尝试恢复已写文件，只清理本次创建且仍为空的目录。多文件提交期间若进程崩溃，磁盘可能保留部分新文件。
 
 执行 `cargo test -p open-deveco-project scaffold` 覆盖六种模板、路由和 Ability 注册、非法目录、配置冲突与回滚。
+
+### ArkUI-X 识别
+
+[工程扫描](../crates/project/src/scanner/detect.rs)检测根目录的 `.arkui-x/` 或 `arkui-x-config.json5`。配置文件优先从桥接目录读取路径。Android 和 iOS 目录分别记录，允许只存在一个平台。工程窗口标题使用 `[ArkUI-X]` 标识，运行配置仍按鸿蒙模块解析。
 
 ## 工程变体和运行配置
 

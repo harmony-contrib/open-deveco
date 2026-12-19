@@ -10,11 +10,13 @@ pub mod oxc_engine;
 
 mod dispatch;
 mod inspection;
+mod lite;
 mod manager;
 mod oxk;
 mod plugin;
 mod registry;
 mod service;
+mod text;
 
 pub use manager::LspManager;
 

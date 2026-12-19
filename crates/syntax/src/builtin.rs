@@ -21,6 +21,7 @@ pub const LANGUAGES: &[&str] = &[
     "go",
     "java",
     "html",
+    "hml",
     "css",
     "bash",
     "yaml",
@@ -48,6 +49,7 @@ pub fn for_path(path: &Path) -> Option<&'static str> {
             "go" => "go",
             "java" => "java",
             "html" | "htm" => "html",
+            "hml" => "hml",
             "css" => "css",
             "sh" | "bash" => "bash",
             "yml" | "yaml" => "yaml",
@@ -102,7 +104,7 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
             tree_sitter_java::LANGUAGE,
             tree_sitter_java::HIGHLIGHTS_QUERY,
         ),
-        "html" => (
+        "html" | "hml" => (
             tree_sitter_html::LANGUAGE,
             tree_sitter_html::HIGHLIGHTS_QUERY,
         ),
@@ -132,7 +134,17 @@ pub fn grammar(id: &str) -> Result<(Language, GrammarQueries), String> {
         queries.highlights.push('\n');
         queries.highlights.push_str(extra);
     }
-    if id == "html" {
+    if id == "hml" {
+        queries.highlights.push_str(
+            r#"
+            ((text) @variable (#match? @variable "[{][{]"))
+            ((attribute_value) @variable (#match? @variable "[{][{]"))
+            (attribute (attribute_name) @event (quoted_attribute_value (attribute_value) @function)
+             (#match? @event "^on[a-zA-Z]+$"))
+        "#,
+        );
+    }
+    if matches!(id, "html" | "hml") {
         queries.injections = tree_sitter_html::INJECTIONS_QUERY.into();
     }
     if matches!(id, "arkts" | "typescript" | "tsx" | "javascript" | "jsx") {

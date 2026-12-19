@@ -81,6 +81,8 @@ pub(crate) fn file_icon_for_path(path: &str, lang: Option<LanguageId>) -> IconSp
         "sh" | "bat" | "ps1" => icon(Lucide::FileTerminal, Success),
         _ => match LanguageId::builtin(path).or(lang) {
             Some(LanguageId::ArkTs) => icon(Lucide::FileCodeCorner, Code),
+            Some(LanguageId::Hml) => icon(Lucide::CodeXml, Warning),
+            Some(LanguageId::Css) => icon(Lucide::Braces, Accent),
             Some(LanguageId::TypeScript) => icon(Lucide::FileCode, Accent),
             Some(LanguageId::Json5) => icon(Lucide::Braces, Data),
             Some(LanguageId::Cpp) => icon(Lucide::CodeXml, Accent),

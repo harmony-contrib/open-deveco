@@ -309,6 +309,27 @@ pub trait ProjectService: Send + Sync {
     ) -> CoreResult<crate::ScaffoldResult> {
         Err(crate::CoreError::NotImplemented("add page"))
     }
+    fn add_worker(
+        &self,
+        _root: &Path,
+        _config: &crate::NewWorkerConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add worker"))
+    }
+    fn add_startup_task(
+        &self,
+        _root: &Path,
+        _config: &crate::NewStartupTaskConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add startup_task"))
+    }
+    fn add_insight_intent(
+        &self,
+        _root: &Path,
+        _config: &crate::NewInsightIntentConfig,
+    ) -> CoreResult<crate::ScaffoldResult> {
+        Err(crate::CoreError::NotImplemented("add insight_intent"))
+    }
     fn add_ability(
         &self,
         _root: &Path,

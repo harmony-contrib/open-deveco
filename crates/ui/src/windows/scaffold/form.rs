@@ -2,7 +2,7 @@ use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use super::{
-    Draft, Kind, Step, ability_name, advance, change, draft,
+    Draft, Extension, Kind, Mode, Step, ability_name, advance, change, draft,
     gallery::{self, Tile},
 };
 use crate::controls::{
@@ -156,8 +156,7 @@ fn module_picker() -> View {
                     })),
             )
             .children(modules.into_iter().map(|name| {
-                menu_action(name.clone(), move || change(|d| d.module.clone_from(&name)))
-                    .into_element()
+                menu_action(name.clone(), move || change(|d| d.select_module(&name))).into_element()
             })),
     )
 }
@@ -184,7 +183,12 @@ fn path_preview() -> impl IntoElement {
                 .unwrap_or(&path)
                 .to_path_buf();
             if !d.name.is_empty() {
-                relative.push(format!("{}.ets", d.name));
+                if d.kind == Kind::Intent {
+                    relative.push(&d.name);
+                    relative.push("IntentExecutorImpl.ets");
+                } else {
+                    relative.push(format!("{}.ets", d.name));
+                }
             }
             relative
                 .to_string_lossy()
@@ -272,6 +276,157 @@ fn module(tile: Tile) -> impl IntoElement {
     )
 }
 
+fn picker<T: Copy + 'static, const N: usize>(
+    key: &'static str,
+    options: [T; N],
+    label: fn(T) -> SharedString,
+    selected: fn(&Draft) -> T,
+    set: fn(&mut Draft, T),
+) -> View {
+    form_row(
+        key,
+        popup_menu()
+            .trigger(
+                field_frame()
+                    .w_full()
+                    .h(px(28.))
+                    .test_id(key)
+                    .child(
+                        text(move || draft().with(|d| label(selected(d))))
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.)),
+                    )
+                    .child(lucide_icon(Lucide::ChevronDown, 14., || {
+                        color(theme().muted_foreground)
+                    })),
+            )
+            .children(options.into_iter().map(|item| {
+                menu_action(move || label(item), move || change(|d| set(d, item))).into_element()
+            })),
+    )
+}
+
+fn stage(kind: Kind) -> View {
+    let single = draft().with_untracked(|d| {
+        !d.module.is_empty()
+            && d.project
+                .iter()
+                .flat_map(|p| &p.modules)
+                .filter(|m| kind.can_use(m.kind))
+                .count()
+                == 1
+    });
+    let mut form = view()
+        .w_full()
+        .flex_col()
+        .gap_3()
+        .child((!single).then(module_picker));
+    if kind == Kind::Extension {
+        form = form.child(picker(
+            "scaffold.type",
+            Extension::ALL,
+            |v| v.class_name().into(),
+            |d| d.extension,
+            Draft::select_extension,
+        ));
+    }
+    form = form.child(input(
+        match kind {
+            Kind::Worker => "scaffold.worker_name",
+            Kind::Intent => "scaffold.intent_name",
+            Kind::Startup => "scaffold.task_name",
+            _ => "scaffold.ability_name",
+        },
+        true,
+        |d| &d.name,
+        |d, v| d.name = v.into(),
+    ));
+    form = match kind {
+        Kind::Worker => return form,
+        Kind::Extension => form
+            .child(input(
+                "scaffold.directory",
+                false,
+                |d| &d.directory,
+                |d, v| d.directory = v.into(),
+            ))
+            .child(exported())
+            .child(when(
+                || {
+                    draft()
+                        .with(|d| matches!(d.extension, Extension::DataShare | Extension::Service))
+                },
+                || {
+                    text(tr("scaffold.system_sdk"))
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
+                },
+            )),
+        Kind::Startup => form
+            .child(labeled_checkbox(
+                tr("scaffold.wait_main"),
+                || draft().with(|d| d.wait),
+                |v| change(|d| d.wait = v),
+            ))
+            .child(labeled_checkbox(
+                tr("scaffold.manual_start"),
+                || draft().with(|d| d.exclude),
+                |v| change(|d| d.exclude = v),
+            )),
+        Kind::Intent => form
+            .child(input(
+                "scaffold.domain",
+                false,
+                |d| &d.domain,
+                |d, v| d.domain = v.into(),
+            ))
+            .child(input(
+                "scaffold.version",
+                false,
+                |d| &d.version,
+                |d, v| d.version = v.into(),
+            ))
+            .child(picker(
+                "scaffold.mode",
+                [
+                    Mode::Foreground,
+                    Mode::Background,
+                    Mode::UiExtension,
+                    Mode::ServiceExtension,
+                ],
+                |m| match m {
+                    Mode::Foreground => tr("scaffold.foreground")(),
+                    Mode::Background => tr("scaffold.background")(),
+                    Mode::UiExtension => "UIExtensionAbility".into(),
+                    Mode::ServiceExtension => "ServiceExtensionAbility".into(),
+                },
+                |d| d.mode,
+                |d, v| d.mode = v,
+            ))
+            .child(input(
+                "scaffold.bound_ability",
+                false,
+                |d| &d.ability_name,
+                |d, v| d.ability_name = v.into(),
+            ))
+            .child(input(
+                "scaffold.inputs",
+                false,
+                |d| &d.inputs,
+                |d, v| d.inputs = v.into(),
+            ))
+            .child(input(
+                "scaffold.outputs",
+                false,
+                |d| &d.outputs,
+                |d, v| d.outputs = v.into(),
+            )),
+        _ => unreachable!(),
+    };
+    form.child(form_row("scaffold.location", path_preview()))
+}
+
 fn source(kind: Kind) -> impl IntoElement {
     let ability = matches!(kind, Kind::Form | Kind::Ability);
     view()
@@ -312,6 +467,7 @@ fn source(kind: Kind) -> impl IntoElement {
 pub(super) fn fields(step: Step) -> impl IntoElement {
     let (tile, kind) = draft().with_untracked(|d| (d.template, d.kind));
     let body = match step {
+        Step::Source if kind.stage() => stage(kind).into_element(),
         Step::Source => source(kind).into_element(),
         Step::Module => module(tile).into_element(),
         Step::Ability => view()

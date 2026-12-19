@@ -53,8 +53,13 @@ pub fn window_title() -> String {
     state().with(|s| match s.screen {
         AppScreen::Welcome => nsh_core::t!("app.welcome_title"),
         AppScreen::Workspace => format!(
-            "Open-DevEco — {} ({})",
+            "Open-DevEco — {}{} ({})",
             s.project.name,
+            if s.project.arkui_x.is_some() {
+                " [ArkUI-X]"
+            } else {
+                ""
+            },
             s.project.root.display()
         ),
     })

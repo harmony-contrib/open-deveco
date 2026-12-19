@@ -283,6 +283,11 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                     "workbench.definition",
                     crate::workbench::definition,
                 ),
+                action_if(
+                    store::lite_companion().is_some(),
+                    "workbench.lite_companion",
+                    store::open_lite_companion,
+                ),
                 action(
                     "modals.workspace_symbol_title",
                     store::open_workspace_symbol_modal,

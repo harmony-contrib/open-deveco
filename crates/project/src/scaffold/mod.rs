@@ -1,6 +1,9 @@
 //! Incremental Stage-model scaffolding for existing workspaces.
 mod plan;
+mod stage;
 mod templates;
+use stage::extension;
+pub(super) use stage::{add_insight_intent, add_startup_task, add_worker};
 
 use crate::scanner;
 use open_deveco_core::{
@@ -161,6 +164,10 @@ fn ability(
             )?;
             plan.create(file.clone(), templates::ui_ability(name, route))?;
         }
+        AbilityKind::Extension(kind) => {
+            let body = extension(plan, module, kind, name, &mut entry)?;
+            plan.create(file.clone(), body)?;
+        }
         AbilityKind::Form => {
             plan.create(file.clone(), templates::form(name))?;
             let card = format!("{name}Card");
@@ -208,7 +215,11 @@ pub(super) fn add_ability(root: &Path, c: &NewAbilityConfig) -> CoreResult<Scaff
                     .as_array()
                     .ok_or_else(|| invalid(format!("Expected array: {key}")))?
                 {
-                    if item["name"] == c.name || item["srcEntry"] == entry["srcEntry"] {
+                    if item["name"] == c.name
+                        || item["srcEntry"] == entry["srcEntry"]
+                        || (entry["type"] == "backup" && item["type"] == "backup")
+                        || (entry["uri"].is_string() && item["uri"] == entry["uri"])
+                    {
                         return Err(invalid(format!("Ability already exists: {}", c.name)));
                     }
                 }
@@ -226,7 +237,7 @@ pub(super) fn add_ability(root: &Path, c: &NewAbilityConfig) -> CoreResult<Scaff
                 );
                 "abilities"
             }
-            AbilityKind::Form => "extensionAbilities",
+            AbilityKind::Form | AbilityKind::Extension(_) => "extensionAbilities",
         };
         list(&mut doc["module"], key)?.push(entry);
         Ok(())

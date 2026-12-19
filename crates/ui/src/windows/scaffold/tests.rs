@@ -6,6 +6,7 @@ use std::time::Duration;
 
 fn project() -> ProjectInfo {
     ProjectInfo {
+        arkui_x: None,
         name: "demo".into(),
         root: "/project".into(),
         bundle_name: None,
@@ -25,7 +26,7 @@ fn project() -> ProjectInfo {
                 name: "default".into(),
                 apply_to_products: vec![],
             }],
-            abilities: vec![],
+            abilities: vec!["EntryAbility".into()],
             device_types: vec![],
         }],
     }
@@ -49,6 +50,10 @@ fn Harness() -> impl IntoElement {
         .flex_col()
         .child(primary_button("Module", || start(Kind::Module)))
         .child(primary_button("Page", || start(Kind::Page)))
+        .child(primary_button("Thread", || start(Kind::Worker)))
+        .child(primary_button("Task", || start(Kind::Startup)))
+        .child(primary_button("Intent", || start(Kind::Intent)))
+        .child(primary_button("Extension", || start(Kind::Extension)))
         .child(module_window())
         .child(source_window())
 }
@@ -118,4 +123,70 @@ fn module_request_keeps_entry_type_product_filter_and_export_choice() {
     assert_eq!(c.products, ["pro"]);
     assert_eq!(c.directory, Path::new("libs"));
     assert!(!c.exported);
+}
+
+#[test]
+fn stage_wizards_validate_and_cancel_from_each_source_form() -> Result<(), String> {
+    let mut app = start_harness();
+    app.wait_for("Thread")?;
+    app.press("Thread")?;
+    app.wait_for("id:scaffold.worker_name")?;
+    app.wait_for("worker")?;
+    app.clear("id:scaffold.worker_name")?;
+    app.type_text("id:scaffold.worker_name", "1bad")?;
+    app.wait_for(
+        "Worker 名称须为 1 至 31 个字符，以英文字母开头，只能包含英文字母、数字和下划线。",
+    )?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.worker_name", Duration::from_secs(1))?;
+    app.press("Task")?;
+    app.wait_for("entry/src/main/ets/startup/AppStartupTask.ets")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.task_name", Duration::from_secs(1))?;
+    app.press("Intent")?;
+    app.wait_for("EntryAbility")?;
+    app.wait_for("entry/src/main/ets/insightintent/OpenPage/IntentExecutorImpl.ets")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.intent_name", Duration::from_secs(1))?;
+    app.press("Extension")?;
+    app.wait_for("id:scaffold.type")?;
+    app.press("id:scaffold.type")?;
+    app.press("BackupExtensionAbility")?;
+    app.wait_for("MyBackupExtensionAbility")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:scaffold.type", Duration::from_secs(1))
+}
+
+#[test]
+fn stage_requests_preserve_user_edits_and_validate_payloads() {
+    let start = |kind| {
+        Draft::start(
+            kind,
+            project(),
+            Path::new("/project/entry/src/main/ets"),
+            "entry",
+            true,
+        )
+    };
+    let mut worker = start(Kind::Worker);
+    assert!(matches!(worker.request(),Request::Worker(c) if c.name=="worker"));
+    worker.name = "a".repeat(32);
+    assert_eq!(worker.error_key(), Some("scaffold.invalid_worker"));
+    let mut intent = start(Kind::Intent);
+    intent.inputs = "[1]".into();
+    assert_eq!(intent.error_key(), Some("scaffold.invalid_params"));
+    intent.inputs = r#"[{"name":"query"}]"#.into();
+    assert!(
+        matches!(intent.request(),Request::Intent(c) if c.input_params[0]["name"]=="query" && c.ability=="EntryAbility")
+    );
+    let mut extension = start(Kind::Extension);
+    extension.name = "CustomName".into();
+    extension.select_extension(Extension::Backup);
+    assert!(
+        matches!(extension.request(),Request::Ability(c) if c.name=="CustomName" && c.kind==AbilityKind::Extension(Extension::Backup) && !c.exported)
+    );
+    let task = start(Kind::Startup);
+    assert!(
+        matches!(task.request(),Request::Startup(c) if c.wait_on_main_thread&&!c.exclude_from_auto_start)
+    );
 }

@@ -87,6 +87,7 @@ describe(
         fs::write(base.join("Ignored.ets"), "describe('ignored',()=>{});").unwrap();
     }
     let project = ProjectInfo {
+        arkui_x: None,
         name: "project".into(),
         root,
         bundle_name: Some("org.demo".into()),

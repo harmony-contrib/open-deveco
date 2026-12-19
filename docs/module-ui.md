@@ -229,3 +229,9 @@ config = { title = "Card", extensions = ["demo"], filenames = ["Demofile"], edit
 从「文件 → 新建」、工程树加号或右键「新建」进入[向导](../crates/ui/src/windows/scaffold/mod.rs)。模块向导可按名称、HAR、HSP 或 Feature 搜索。空白 Ability 在第二步选 Feature 或 Entry，第三步配置 Ability 名称和导出权限。库模板在第二步完成。页面和组件沿用所选 `ets` 子目录，显示预期文件路径。回车执行当前主操作，Esc 放弃草稿。
 
 [状态同步](../crates/ui/src/store/scaffold.rs)在后台调用 `ProjectService`。创建后刷新文件树、资源、受影响的干净标签和模块信息，自动定位并打开源文件。主工程新增模块时追加运行配置并保留当前选择。附加目录中的向导写入对应工程，顶部运行配置仍归主工程。顶部产品菜单按模块过滤目标，勾选当前组合，切换后按所选产品检查 SDK。
+
+### Stage 组件和 Lite 编辑
+
+在已有模块下选择「新建 → Worker」。填写名称后按回车或点击「完成」，向导会同时注册编译路径。扩展 Ability、InsightIntent 和 AppStartup 启动任务需要 Entry 或 Feature 模块。扩展类型可从下拉列表切换，已填写的自定义名称和目录会保留。意图需绑定同一模块中符合执行模式的 Ability，无参数时填写 `[]`。注册配置有未保存编辑时请先保存。
+
+选择「导航 → 下一个 Lite 组件关联文件」可在同一目录中按 HML、CSS、JS、TS 的顺序切换同名文件，跳过缺少的文件。使用「转到定义」可以从 HML 事件或数据绑定跳到脚本声明，也能在 HML 的类名、ID 和 CSS 选择器间双向跳转。

@@ -99,6 +99,8 @@ pub fn plugin_language_id(name: &str) -> String {
     let catalog = app_services().plugins.catalog();
     match LanguageId::from_path(path, &catalog) {
         LanguageId::ArkTs => "arkts",
+        LanguageId::Hml => "hml",
+        LanguageId::Css => "css",
         LanguageId::TypeScript => "typescript",
         LanguageId::Json5 => "json5",
         LanguageId::Cpp => "cpp",
@@ -222,6 +224,8 @@ pub fn active_language_label() -> SharedString {
         };
         match file.language {
             LanguageId::ArkTs => "ArkTS",
+            LanguageId::Hml => "HML",
+            LanguageId::Css => "CSS",
             LanguageId::TypeScript => "TypeScript",
             LanguageId::Json5 => "JSON5",
             LanguageId::Cpp => "C++",
@@ -319,6 +323,34 @@ pub fn select_bottom_stripe_tab(tab: BottomTab) {
         s.active_bottom_tab = tab;
         s.maximized_bottom_tab = None;
     });
+}
+
+pub(crate) fn lite_companion() -> Option<usize> {
+    state().with(|s| {
+        let path = &s.files.get(s.active_file_index?)?.full_path;
+        let order = ["hml", "css", "js", "ts"];
+        let extension = path.extension()?.to_str()?;
+        let current = order.iter().position(|&ext| ext == extension)?;
+        let mut indices = [None; 4];
+        for (i, f) in s.files.iter().enumerate() {
+            if f.full_path.parent() == path.parent()
+                && f.full_path.file_stem() == path.file_stem()
+                && let Some(index) = order
+                    .iter()
+                    .position(|&ext| f.full_path.extension().and_then(|e| e.to_str()) == Some(ext))
+            {
+                indices[index] = Some(i);
+            }
+        }
+        indices[0]?;
+        (1..order.len()).find_map(|n| indices[(current + n) % order.len()])
+    })
+}
+
+pub(crate) fn open_lite_companion() {
+    if let Some(index) = lite_companion() {
+        select_file(index)
+    }
 }
 
 pub fn select_file(index: usize) {

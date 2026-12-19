@@ -71,7 +71,9 @@ impl LspService for LspManager {
             return Ok(content.to_owned());
         }
         match route.kind {
-            LanguageId::Plugin | LanguageId::PlainText => Ok(content.to_owned()),
+            LanguageId::Hml | LanguageId::Css | LanguageId::Plugin | LanguageId::PlainText => {
+                Ok(content.to_owned())
+            }
             LanguageId::Json5 => json5_validator::format_json5(content),
             LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
                 Err(CoreError::NotImplemented(
@@ -156,8 +158,6 @@ impl LspService for LspManager {
         pos: TextPosition,
     ) -> CoreResult<Vec<CompletionItem>> {
         let route = self.dispatch(path, content);
-        let docs = self.open_docs_snapshot();
-        let sdk_ets_dirs = self.sdk_ets_dirs();
         let sidecar_items = std::cell::RefCell::new(Vec::<CompletionItem>::new());
         let mut import_refined: Option<Vec<CompletionItem>> = None;
         let result = route.merge(
@@ -170,6 +170,9 @@ impl LspService for LspManager {
             |d| d.complete(pos),
             |native| match route.kind {
                 _ if native => vec![],
+                LanguageId::Hml | LanguageId::Css => {
+                    self.lite_completion(path, route.kind, content, pos)
+                }
                 LanguageId::Json5 => json5_validator::complete_json5_with(
                     path,
                     content,
@@ -178,6 +181,8 @@ impl LspService for LspManager {
                     self.sdk_root_snapshot().as_deref(),
                 ),
                 _ if route.script() => {
+                    let docs = self.open_docs_snapshot();
+                    let sdk_ets_dirs = self.sdk_ets_dirs();
                     let sidecar = sidecar_items.borrow();
                     if let Some(items) = oxc_engine::refine_import_completions(
                         path,
@@ -252,6 +257,12 @@ impl LspService for LspManager {
             |c| c.goto_definition(path, pos),
             |d| d.goto_definition(pos),
         )?;
+        if result.is_none()
+            && matches!(route.kind, LanguageId::Hml | LanguageId::Css)
+            && route.local_enabled()
+        {
+            return Ok(self.lite_definition(path, route.kind, content, pos));
+        }
         if result.is_none() && route.script() {
             return Ok(oxc_engine::goto_definition_local(
                 path,

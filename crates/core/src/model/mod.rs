@@ -45,12 +45,13 @@ pub use lsp::{
     WorkspaceEditSnapshot, WorkspaceSymbol,
 };
 pub use project::{
-    AbilityKind, GitCommitEntry, LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest,
-    LanguageToolchainReport, LocalHistoryEntry, ModuleInfo, ModuleKind, ModuleTargetInfo,
-    ModuleTemplate, NewAbilityConfig, NewModuleConfig, NewPageConfig, NewProjectConfig,
-    OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage, OhpmSearchResult,
-    OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind, ProjectTreeItem,
-    RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind, SdkDownloadProgress,
-    SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo, ToolchainSettings,
-    WorkspaceSearchMatch,
+    AbilityKind, ArkUiXInfo, ExtensionAbilityTemplateKind, GitCommitEntry, InsightIntentMode,
+    LanguageBuildAction, LanguageBuildReport, LanguageBuildRequest, LanguageToolchainReport,
+    LocalHistoryEntry, ModuleInfo, ModuleKind, ModuleTargetInfo, ModuleTemplate, NewAbilityConfig,
+    NewInsightIntentConfig, NewModuleConfig, NewPageConfig, NewProjectConfig, NewStartupTaskConfig,
+    NewWorkerConfig, OhpmDepScope, OhpmModuleDeps, OhpmOperation, OhpmRegistryPackage,
+    OhpmSearchResult, OutlineSymbol, PageKind, ProductInfo, ProjectInfo, ProjectTemplateKind,
+    ProjectTreeItem, RecentProjectRecord, ResourceEntry, ScaffoldResult, SdkComponentKind,
+    SdkDownloadProgress, SdkDownloadStage, SdkInstalledVersion, SdkManagerConfig, SdkPackageInfo,
+    ToolchainSettings, WorkspaceSearchMatch,
 };

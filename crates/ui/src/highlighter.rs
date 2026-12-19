@@ -56,6 +56,14 @@ static JSON5_LANGUAGE: EditorLanguage = EditorLanguage::new("JSON5")
     .block_comment("/*", "*/")
     .tab_size(2);
 
+static HML_LANGUAGE: EditorLanguage = EditorLanguage::new("HML")
+    .extensions(&["hml"])
+    .block_comment("<!--", "-->")
+    .brackets(&[('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')])
+    .auto_close(&[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')])
+    .word_chars("-$")
+    .tab_size(2);
+
 static CANGJIE_LANGUAGE: EditorLanguage = EditorLanguage::new("Cangjie")
     .extensions(&["cj"])
     .line_comment("//")
@@ -74,6 +82,7 @@ pub(crate) fn register_ide_languages() {
     register_language(&CMAKE_LANGUAGE);
     register_language(&ARKTS_LANGUAGE);
     register_language(&JSON5_LANGUAGE);
+    register_language(&HML_LANGUAGE);
     Overlay::initialize();
     register_plugin_languages(&app_services().plugins.catalog());
 }
