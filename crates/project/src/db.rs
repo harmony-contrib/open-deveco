@@ -771,7 +771,8 @@ mod recent_tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let db = ProjectDb::new(base.join("welcome.db"));
-        let [missing, restored, skipped] = ["missing", "restored", "skipped"].map(|name| {
+        let names = ["missing", "restored", "skipped"];
+        for name in names {
             let root = base.join(name);
             db.upsert_project(&ProjectInfo {
                 root: root.clone(),
@@ -783,8 +784,12 @@ mod recent_tests {
                 build_modes: Vec::new(),
             })
             .unwrap();
-            root
-        });
+        }
+        // Confirm the exact keys shown by Welcome. A canonical temporary
+        // path on Windows may still have a verbatim prefix at insertion.
+        let recent = db.list_recent().unwrap();
+        let [missing, restored, skipped] =
+            names.map(|name| recent.iter().find(|p| p.name == name).unwrap().root.clone());
         db.save_local_history(&missing, "README.md", "saved", None)
             .unwrap();
         fs::create_dir(&restored).unwrap();
