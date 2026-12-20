@@ -105,6 +105,8 @@
 [生成器](../crates/project/src/scaffold/mod.rs)在已有工程中按模板规划文件，生成结果供 Arkdown 使用。无需执行构建命令或安装依赖。
 
 - 模块写入根 `build-profile.json5` 的 `modules`，记录 `srcPath`、目标及所选产品。根 `oh-package.json5` 通过 OHPM 的 `@module:名称` 引用模块。HAR、HSP 和原生 HAR 写入 `dependencies`，应用和卡片模块只写入 `overrides`，避免将 HAP 安装为库。
+- 新工程和新增模块共用 [Hvigor 脚手架](../crates/project/src/scaffold/hvigor.rs)。根 `hvigorfile.ts` 注册 `appTasks`，`hvigor/hvigor-config.json5` 声明模型版本。应用与卡片模块使用 `hapTasks`，静态库与原生库使用 `harTasks`，动态共享库使用 `hspTasks`。新增模块时只补齐缺失的工程级文件，保留原有脚本、配置与 `.gitignore`。默认 Stage 模板保留最低兼容版本，由本机 SDK 提供编译版本。选择其他编译版本时将其写入产品配置。`ohosTest` 仅供设备测试使用，不参与普通构建和发布目标选择。
+- 模块的 `build-profile.json5` 在业务目标之外声明 `ohosTest`。Stage 测试入口是 `src/ohosTest/ets/test/List.test.ets`，FA 空白工程的测试入口是 `src/ohosTest/js/test/List.test.js`。工程通过外部工具链执行 Hvigor。
 - 页面在 `module.pages` 指向的配置中注册不带扩展名的相对路由，默认使用 `main_pages.json`。组件导出 ArkUI 结构体。UIAbility 生成独立的启动页，卡片扩展生成卡片源文件和对应的 `forms` 配置。两类 Ability 分别写入 `abilities` 和 `extensionAbilities`。
 - [Stage 向导](../crates/project/src/scaffold/stage.rs)在所选模块的 `src/main/ets/workers/` 下创建 Worker，并将源码相对路径追加至该模块 `build-profile.json5` 的 `buildOption.sourceOption.workers`。名称以英文字母开头，限定为 1 至 31 个英文字母、数字或下划线。
 - 启动任务写入 `ets/startup/`，按 `module.appStartup` 查找配置。首次创建时补充 `$profile:startup_config` 和 `AppStartupConfig.ets`，后续保留现有配置入口并追加任务。

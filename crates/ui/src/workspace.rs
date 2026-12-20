@@ -1169,7 +1169,7 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
         .child(command_menu_action(
             Some(Lucide::Plus),
             "menu.new_project",
-            store::create_project_stub,
+            store::open_new_project_modal,
         ))
         .child(command_menu_action(
             Some(Lucide::FolderPlus),

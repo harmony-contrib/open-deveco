@@ -189,11 +189,6 @@ pub fn open_project_dialog() {
     });
 }
 
-/// 打开新建工程多模板向导弹窗。
-pub fn create_project_stub() {
-    open_new_project_modal();
-}
-
 /// 识别并持久化项目到 SQLite，同时从磁盘扫描该路径下的真实文件树。
 pub fn import_and_open_project(folder: PathBuf) {
     open_folders(vec![folder]);

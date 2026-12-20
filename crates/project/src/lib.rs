@@ -1549,7 +1549,13 @@ mod tests {
                 .join("AppScope/resources/base/media/app_icon.svg")
                 .is_file()
         );
-        assert!(!empty_info.root.join("hvigorfile.ts").exists());
+        for path in [
+            "hvigorfile.ts",
+            "hvigor/hvigor-config.json5",
+            "entry/hvigorfile.ts",
+        ] {
+            assert!(empty_info.root.join(path).is_file(), "{path}");
+        }
         assert!(
             fs::read_to_string(empty_info.root.join("entry/src/main/module.json5"))
                 .unwrap()

@@ -405,7 +405,7 @@ fn project_actions(compact: bool) -> impl IntoElement {
         (
             Lucide::Plus,
             "welcome.new_project",
-            store::create_project_stub as fn(),
+            store::open_new_project_modal as fn(),
         ),
         (
             Lucide::FolderOpen,

@@ -64,7 +64,25 @@ fn creates_all_module_templates_and_keeps_lossless_root_registrations() {
         assert_eq!(result.project.modules.len(), i + 1);
         let module = &result.project.modules[i];
         assert_eq!(module.kind, kind);
-        assert_eq!(module.targets.len(), 1);
+        assert_eq!(module.targets.len(), 2);
+        assert_eq!(module.targets[1].name, "ohosTest");
+        let system = match kind {
+            ModuleKind::Entry | ModuleKind::Feature => "hapTasks",
+            ModuleKind::Har => "harTasks",
+            ModuleKind::Hsp => "hspTasks",
+        };
+        let script = fs::read_to_string(module.root.join("hvigorfile.ts")).unwrap();
+        assert!(script.contains(&format!("system: {system}")));
+        let test = read(module.root.join("src/ohosTest/module.json5"));
+        assert_eq!(test["module"]["name"], format!("{name}_test"));
+        assert_eq!(test["module"]["deviceTypes"], json!(cfg.device_types));
+        assert!(
+            module
+                .root
+                .join("src/ohosTest/ets/test/List.test.ets")
+                .is_file()
+        );
+        assert!(module.root.join(".gitignore").is_file());
         assert_eq!(module.targets[0].name, "lite");
         assert!(module.targets[0].applies_to("phone"));
         assert!(!module.targets[0].applies_to("tablet"));
@@ -134,6 +152,13 @@ fn creates_all_module_templates_and_keeps_lossless_root_registrations() {
         assert!(manager.add_module(root, &cfg).is_err());
     }
     assert!(
+        fs::read_to_string(root.join("hvigorfile.ts"))
+            .unwrap()
+            .contains("system: appTasks")
+    );
+    assert!(root.join("hvigor/hvigor-config.json5").is_file());
+    assert!(root.join(".gitignore").is_file());
+    assert!(
         fs::read_to_string(root.join("build-profile.json5"))
             .unwrap()
             .contains("// keep products\r\n")
@@ -143,6 +168,39 @@ fn creates_all_module_templates_and_keeps_lossless_root_registrations() {
             .unwrap()
             .contains("/* retain */")
     );
+}
+
+#[test]
+fn adding_a_module_preserves_existing_build_scripts_and_legacy_configuration() {
+    for legacy in [false, true] {
+        let tmp = fixture();
+        let root = tmp.path();
+        let script = if legacy {
+            "hvigorfile.js"
+        } else {
+            "hvigorfile.ts"
+        };
+        let settings = if legacy {
+            "hvigor-config.json5"
+        } else {
+            "hvigor/hvigor-config.json5"
+        };
+        fs::create_dir_all(root.join(settings).parent().unwrap()).unwrap();
+        let files = [
+            (script, "// custom plugin"),
+            (settings, "{modelVersion:'6.1.0'}"),
+            (".gitignore", "/custom/"),
+        ];
+        for (path, contents) in files {
+            fs::write(root.join(path), contents).unwrap();
+        }
+        add_module(root, &config("secondary", ModuleTemplate::FeatureAbility)).unwrap();
+        for (path, contents) in files {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), contents);
+        }
+        assert_eq!(root.join("hvigorfile.ts").exists(), !legacy);
+        assert_eq!(root.join("hvigor/hvigor-config.json5").exists(), !legacy);
+    }
 }
 
 #[test]
@@ -228,6 +286,9 @@ fn refuses_unsafe_paths_malformed_profiles_and_package_collisions_before_writing
     c.directory = "../outside".into();
     assert!(add_module(root, &c).is_err());
     c.directory = "modules".into();
+    c.target = "ohosTest".into();
+    assert!(add_module(root, &c).is_err());
+    c.target = "lite".into();
     c.products = vec!["unknown".into()];
     assert!(add_module(root, &c).is_err());
     assert!(!root.join("modules").exists());
