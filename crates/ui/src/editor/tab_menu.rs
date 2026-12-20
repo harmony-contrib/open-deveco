@@ -153,11 +153,13 @@ pub(super) fn tab_context_menu_items(idx: usize, split: bool) -> Vec<AnyElement>
             focus();
             store::split_tab(idx, SplitDirection::Right)
         })
+        .disabled(move || !store::can_split_tab(idx))
         .into_element(),
         command_menu_action(Some(Lucide::Rows2), "editor.split_down", move || {
             focus();
             store::split_tab(idx, SplitDirection::Down)
         })
+        .disabled(move || !store::can_split_tab(idx))
         .into_element(),
         menu_divider().into_element(),
         context_menu_action(

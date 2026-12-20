@@ -1,7 +1,10 @@
 //! Form controls use JSON pointers into the draft. Parsing, grant-mode
 //! discovery and validation stay behind ProjectService.
 use super::*;
-use crate::controls::{labeled_checkbox, menu_action, popup_menu, text_field};
+use crate::controls::{
+    labeled_checkbox, lucide_icon, menu_action, popup_menu, select_trigger, text_field,
+};
+use crate::icons::Lucide;
 use serde_json::json;
 
 fn group() -> View {
@@ -262,11 +265,38 @@ fn abilities(f: &Form, extensions: bool) -> View {
 
 fn picker(path: String, choices: Vec<String>) -> impl IntoElement {
     let read = path.clone();
+    let label_path = path.clone();
+    let test_id = format!("manifest-picker-{path}");
     popup_menu()
-        .trigger(secondary_button(
-            move || value_at(&read).as_str().unwrap_or("…").to_owned(),
-            || {},
-        ))
+        .trigger(
+            select_trigger()
+                .test_id(&test_id)
+                .h(px(27.))
+                .role(AccessibilityRole::Button)
+                .label(move || -> SharedString {
+                    value_at(&label_path)
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("…")
+                        .to_owned()
+                        .into()
+                })
+                .child(
+                    text(move || -> SharedString {
+                        value_at(&read)
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("…")
+                            .to_owned()
+                            .into()
+                    })
+                    .text_size(px(12.5))
+                    .text_color(|| theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 12.0, || {
+                    color(theme().muted_foreground)
+                })),
+        )
         .children(choices.into_iter().map(move |s| {
             let path = path.clone();
             menu_action(s.clone(), move || {
@@ -365,11 +395,13 @@ fn permissions(f: &Form) -> View {
                 ));
                 fields(group, &scene, &["abilities"])
             } else {
+                let add_id = format!("add{scene}");
                 group.child(view_row(
                     "usedScene",
                     secondary_button(tr("manifest.add"), move || {
                         change(&scene, json!({"when":"inuse"}), true)
-                    }),
+                    })
+                    .test_id(&add_id),
                 ))
             }
         },

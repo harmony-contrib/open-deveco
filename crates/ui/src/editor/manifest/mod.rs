@@ -290,6 +290,7 @@ mod tests {
         catalog
             .permissions
             .insert("ohos.permission.INTERNET".into(), "system_grant".into());
+        catalog.reasons = vec!["$string:camera_reason".into(), "$string:alt_reason".into()];
         state().set(State {
             form: Some(Form {
                 file: "module.json5".into(),
@@ -304,10 +305,30 @@ mod tests {
             error: String::new(),
         });
         let revision = computed(|| state().with(|s| s.form.as_ref().unwrap().revision));
-        view().size_full().flex_col().child(dynamic(move || {
-            revision.get();
-            fields::body(state().with_untracked(|s| s.form.clone().unwrap()))
-        }))
+        view()
+            .size_full()
+            .flex_col()
+            .child(
+                text(move || {
+                    state().with(|s| {
+                        let data = &s.form.as_ref().unwrap().data;
+                        format!(
+                            "draft reason={} when={}",
+                            data.pointer("/module/requestPermissions/0/reason")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(""),
+                            data.pointer("/module/requestPermissions/0/usedScene/when")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(""),
+                        )
+                    })
+                })
+                .test_id("manifest-draft-probe"),
+            )
+            .child(dynamic(move || {
+                revision.get();
+                fields::body(state().with_untracked(|s| s.form.clone().unwrap()))
+            }))
     }
 
     #[test]
@@ -337,5 +358,25 @@ mod tests {
         app.press("id:manifest-abilities")?;
         app.wait_for("id:manifest/module/abilities/0/skills/0/uris/0/scheme")?;
         Ok(())
+    }
+
+    #[test]
+    fn permission_reason_and_when_pickers_open_and_update_draft() -> Result<(), String> {
+        let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        config.viewport = nsh_engine::Size::new(px(980.), px(900.));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:manifest-search")?;
+        app.press("ohos.permission.CAMERA · user_grant")?;
+        app.wait_for("id:manifest-picker-/module/requestPermissions/0/reason")?;
+        app.press("id:manifest-picker-/module/requestPermissions/0/reason")?;
+        app.wait_for("$string:camera_reason")?;
+        app.press("$string:camera_reason")?;
+        app.wait_for("draft reason=$string:camera_reason when=")?;
+        app.press("id:add/module/requestPermissions/0/usedScene")?;
+        app.wait_for("id:manifest-picker-/module/requestPermissions/0/usedScene/when")?;
+        app.press("id:manifest-picker-/module/requestPermissions/0/usedScene/when")?;
+        app.wait_for("always")?;
+        app.press("always")?;
+        app.wait_for("draft reason=$string:camera_reason when=always")
     }
 }

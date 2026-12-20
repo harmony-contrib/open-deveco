@@ -1,6 +1,6 @@
 //! Navigation uses paths, not transient indices in the project tree. History
 //! and bookmarks are scoped to the current project and use one-based locations.
-use super::{IdeState, ProjectTreeNode, state};
+use super::{IdeState, state};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -309,16 +309,6 @@ pub(super) fn edited(nav: &mut Navigation, path: &Path, old: &str, new: &str) {
             (p, line)
         })
         .collect();
-}
-
-pub(crate) fn children(parent: Option<&str>) -> Vec<ProjectTreeNode> {
-    state().with_untracked(|s| {
-        s.tree_nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == parent && (n.is_dir || n.file_index.is_some()))
-            .cloned()
-            .collect()
-    })
 }
 
 #[cfg(test)]
