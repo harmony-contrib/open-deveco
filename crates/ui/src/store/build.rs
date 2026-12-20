@@ -13,7 +13,7 @@ pub(crate) fn run_action_label(key: &'static str) -> SharedString {
 }
 
 pub fn clear_output_logs() {
-    state().update(|s| s.output_logs.clear());
+    build_output::clear(build_output::selected());
 }
 
 pub fn device_summary() -> SharedString {
@@ -50,7 +50,7 @@ pub fn status_message() -> SharedString {
 }
 
 pub fn output_logs() -> Vec<SharedString> {
-    state().with(|s| s.output_logs.clone())
+    build_output::lines(build_output::Page::Build)
 }
 
 pub fn diagnostics() -> Vec<Diagnostic> {
@@ -91,8 +91,7 @@ pub fn trigger_sync() {
     }
     state().update(|s| {
         s.job = Some(execution::Job::new(Activity::Sync));
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        build_output::begin(s, Some(build_output::Rerun::Sync), true);
         s.status_message = StatusText::Key("status.syncing");
         push_log(
             s,
@@ -136,14 +135,19 @@ pub fn build_as(target: BuildTarget) {
 }
 
 fn start_task(task: BuildTask, output: Option<BuildTarget>) {
-    if build_busy() {
-        return;
-    }
-    let services = app_services();
     let mut req = state().with(|s| configurations::request(s, task));
     if let Some(target) = output {
         req.target = Some(target);
     }
+    start_request(std::sync::Arc::new(req));
+}
+
+pub(super) fn start_request(req: std::sync::Arc<BuildRequest>) {
+    if build_busy() || req.workspace_root != current_project_root() {
+        return;
+    }
+    let services = app_services();
+    let task = req.task;
     let target = req.target.unwrap_or_default();
     if target == BuildTarget::App
         && req.build_mode == open_deveco_core::BuildMode::Release
@@ -165,8 +169,7 @@ fn start_task(task: BuildTask, output: Option<BuildTarget>) {
         if task != BuildTask::HotReload {
             s.reload = None;
         }
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        build_output::begin(s, Some(build_output::Rerun::Task(req.clone())), true);
         s.status_message = match task {
             BuildTask::HotReload => StatusText::Key("run_config.hot_reload"),
             BuildTask::Clean => StatusText::Key("run_config.clean"),
@@ -225,8 +228,6 @@ pub fn poll_runtime_streams() {
     super::ai::poll();
     super::mcp::poll();
     let services = app_services();
-    let mut streamed = services.build.drain_output();
-    streamed.extend(services.device.drain_launch_messages());
     let hilogs = services.device.drain_hilog();
     let active_debug_sid = live_session_id();
     let live_debug_snap = active_debug_sid
@@ -255,6 +256,10 @@ pub fn poll_runtime_streams() {
         }
     };
 
+    // A completed job has already sent its last line. Drain after reading the
+    // outcome so it cannot turn up on a different tab in the next poll.
+    let mut streamed = services.build.drain_output();
+    streamed.extend(services.device.drain_launch_messages());
     let cancelled = cancelling();
     let mut completed = false;
     if let Some(outcome) = &finished {
@@ -340,7 +345,11 @@ pub fn poll_runtime_streams() {
             s.job = None;
             s.status_message = StatusText::Key("status.task_lost");
             notices::job(false, false, s.status_message.resolve());
+            s.output.stream(std::mem::take(&mut streamed));
             push_log(s, nsh_core::t!("status.task_lost"));
+            if lost != Some(Activity::Packages) {
+                s.output.finish(false, false, None);
+            }
         });
     }
     if let Some(op) = &ohpm_op_done {
@@ -362,9 +371,7 @@ pub fn poll_runtime_streams() {
     let mut jump_to_paused: Option<(PathBuf, u32, u32)> = None;
 
     state().update(|s| {
-        for line in streamed {
-            push_log(s, line);
-        }
+        s.output.stream(streamed);
         if !hilogs.is_empty() {
             s.hilog_entries.extend(hilogs);
             if s.hilog_entries.len() > 2000 {
@@ -501,10 +508,12 @@ pub fn poll_runtime_streams() {
                 s.status_message = StatusText::Key("status.task_stopped");
                 notices::job(false, true, s.status_message.resolve());
                 push_log(s, nsh_core::t!("status.task_stopped"));
+                s.output.finish(false, true, None);
                 return;
             }
             match outcome.report {
                 Ok(rep) => {
+                    s.output.finish(completed, false, Some(&rep));
                     if !matches!(outcome.kind, BuildJobKind::Sync) {
                         s.analysis.record(&rep);
                     }
@@ -520,12 +529,8 @@ pub fn poll_runtime_streams() {
                                     )
                                     .into(),
                                 );
-                                push_log(s, format!("[sync] Completed in {} ms", rep.elapsed_ms));
                             } else {
                                 s.status_message = StatusText::Key("status.sync_failed");
-                                if !s.diagnostics.is_empty() {
-                                    s.active_bottom_tab = BottomTab::Problems;
-                                }
                             }
                         }
                         BuildJobKind::Build => {
@@ -559,9 +564,6 @@ pub fn poll_runtime_streams() {
                                 }
                             } else {
                                 s.status_message = StatusText::Key("status.build_failed");
-                                if !s.diagnostics.is_empty() {
-                                    s.active_bottom_tab = BottomTab::Problems;
-                                }
                             }
                         }
                         BuildJobKind::Run {
@@ -701,6 +703,7 @@ pub fn poll_runtime_streams() {
                         .into(),
                     );
                     push_log(s, format!("[build] Error: {err}"));
+                    s.output.finish(false, false, None);
                 }
             }
             notices::job(completed, false, s.status_message.resolve());
@@ -999,8 +1002,7 @@ pub(crate) fn release_products(
     let cancel = job.token();
     state().update(|s| {
         s.job = Some(job);
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        build_output::begin(s, None, true);
         s.status_message = StatusText::Key("release.running");
         push_log(s, format!("[release] {}", products.join(", ")));
     });
@@ -1022,6 +1024,8 @@ pub(crate) fn release_products(
             .map_err(|e| e.to_string())
             .and_then(|v| v.map_err(|e| e.to_string()));
             state().update(|s| {
+                let cancelled = s.job.as_ref().is_some_and(execution::Job::cancelling);
+                s.output.finish(result.is_ok(), cancelled, None);
                 s.job = None;
                 s.status_message = match &result {
                     Ok(_) => StatusText::Key("release.success"),

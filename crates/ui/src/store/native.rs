@@ -140,15 +140,25 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
         state().update(|s| s.status_message = StatusText::Key("status.bindings_save"));
         return;
     }
-    launch(project, action, settings, move |job| {
-        if refresh {
-            tool.cpp_assistant()
-                .ok_or(open_deveco_core::CoreError::NotImplemented("CMake"))
-                .and_then(|cpp| cpp.refresh(job))
+    launch(
+        project,
+        action,
+        settings,
+        Some(if refresh {
+            build_output::Rerun::RefreshCpp(project.clone())
         } else {
-            tool.run(action, job)
-        }
-    });
+            build_output::Rerun::Native(project.clone(), action)
+        }),
+        move |job| {
+            if refresh {
+                tool.cpp_assistant()
+                    .ok_or(open_deveco_core::CoreError::NotImplemented("CMake"))
+                    .and_then(|cpp| cpp.refresh(job))
+            } else {
+                tool.run(action, job)
+            }
+        },
+    );
 }
 
 pub(crate) fn interface_file(index: usize) -> bool {
@@ -189,6 +199,7 @@ pub(crate) fn generate_interface(index: usize) {
         &target,
         LanguageBuildAction::GenerateBindings,
         settings,
+        None,
         move |job| lsp.generate_interfaces(&file, job),
     );
 }
@@ -197,6 +208,7 @@ fn launch(
     project: &NativeProject,
     action: LanguageBuildAction,
     settings: open_deveco_core::ToolchainSettings,
+    rerun: Option<build_output::Rerun>,
     run: impl FnOnce(&mut LanguageBuildRequest<'_>) -> CoreResult<LanguageBuildReport> + Send + 'static,
 ) {
     let cancel = Arc::new(AtomicBool::new(false));
@@ -210,8 +222,7 @@ fn launch(
             language: project.language,
         });
         s.native_diagnostics.clear();
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        build_output::begin(s, rerun, true);
         s.status_message = StatusText::Custom(
             format!("{}{}", nsh_core::t!("status.building"), project.label).into(),
         );
@@ -284,6 +295,11 @@ pub(super) fn poll() {
         let Some(result) = finished else { return };
         s.native_job = None;
         let success = result.as_ref().is_ok_and(|r| r.success);
+        s.output.finish_native(
+            success,
+            job.cancel.load(Ordering::Acquire),
+            result.as_ref().map_or(&[], |r| &r.diagnostics),
+        );
         s.status_message = StatusText::Key(if job.cancel.load(Ordering::Acquire) {
             "status.build_cancelled"
         } else if success {
@@ -309,9 +325,6 @@ pub(super) fn poll() {
                     );
                 }
                 s.native_diagnostics = report.diagnostics;
-                if !success && !s.native_diagnostics.is_empty() {
-                    s.active_bottom_tab = BottomTab::Problems;
-                }
             }
             Err(err) => push_log(s, format!("[build] {err}")),
         }
@@ -330,6 +343,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         state().update(|s| {
             s.screen = AppScreen::Workspace;
+            build_output::begin(s, None, true);
             s.native_job = Some(Job {
                 action: LanguageBuildAction::Build,
                 cancel: Default::default(),
@@ -366,7 +380,11 @@ mod tests {
                         .unwrap();
                         poll();
                         assert!(!build_busy());
-                        assert_eq!(active_bottom_tab(), BottomTab::Problems);
+                        assert_eq!(active_bottom_tab(), BottomTab::BuildOutput);
+                        assert_eq!(
+                            build_output::summary(build_output::Page::Build).diagnostics,
+                            diagnostics()
+                        );
                         state().update(|s| s.diagnostics.clear());
                     })
                     .child(text("Finish build")),

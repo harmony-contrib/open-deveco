@@ -2139,6 +2139,16 @@ attach:
   native: "Native"
   arkts: "ArkTS"
 
+build_view:
+  rerun: "重新运行"
+  options: "构建选项"
+  toggle: "切换树形视图和文本视图"
+  previous: "上一个问题"
+  next: "下一个问题"
+  warnings: "显示警告"
+  filter: "筛选构建输出"
+  copy: "复制可见输出"
+
 analysis:
   build: "构建分析器"
   package: "分析 HAP/APP…"
