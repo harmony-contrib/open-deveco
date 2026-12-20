@@ -49,6 +49,8 @@ fn every_bundled_parser_loads_without_a_language_server() {
         ("main.css", "body {color: red}"),
         ("main.sh", "echo 'hello'"),
         ("one.yaml", "name: foo"),
+        ("README.md", "# Title\n\nHello **world**.\n"),
+        ("cjpm.toml", "[package]\nname = \"demo\"\n"),
     ];
     let mut seen = vec![];
     let mut errors = vec![];
@@ -200,4 +202,58 @@ fn hml_highlights_bindings_and_event_handlers() {
             "{tokens:?}"
         );
     }
+}
+
+#[test]
+fn markdown_and_toml_highlight_inject_fold_and_outline() {
+    let syntax = SyntaxManager::default();
+    assert_eq!(
+        syntax.language_for_path(Path::new("README.md")),
+        Some("markdown")
+    );
+    assert_eq!(
+        syntax.language_for_path(Path::new("cjpm.toml")),
+        Some("toml")
+    );
+    assert_eq!(
+        syntax.language_for_path(Path::new("Cargo.lock")),
+        Some("toml")
+    );
+
+    let md = "# Title\n\nHello **world** and `code`.\n\n```rust\nfn main() {}\n```\n";
+    let md_tokens = syntax
+        .highlight("markdown", md)
+        .expect("markdown highlight");
+    assert!(!md_tokens.is_empty(), "expected markdown tokens");
+    assert!(
+        md_tokens
+            .iter()
+            .any(|t| t.scope.contains("keyword") || t.scope.contains("function")),
+        "expected injected rust block tokens in {md_tokens:?}"
+    );
+    let md_struct = syntax
+        .structure("markdown", Path::new("README.md"), md)
+        .expect("markdown structure");
+    assert!(!md_struct.folds.is_empty(), "expected markdown folds");
+    assert!(
+        md_struct.outline.iter().any(|s| s.name.contains("Title")),
+        "expected markdown heading outline: {:?}",
+        md_struct.outline
+    );
+
+    let toml = "[package]\nname = \"demo\"\nitems = [\n  1,\n  2,\n]\n";
+    let toml_tokens = syntax.highlight("toml", toml).expect("toml highlight");
+    assert!(!toml_tokens.is_empty(), "expected toml tokens");
+    let toml_struct = syntax
+        .structure("toml", Path::new("cjpm.toml"), toml)
+        .expect("toml structure");
+    assert!(!toml_struct.folds.is_empty(), "expected toml folds");
+    assert!(
+        toml_struct
+            .outline
+            .iter()
+            .any(|s| s.name.contains("package")),
+        "expected toml table outline: {:?}",
+        toml_struct.outline
+    );
 }

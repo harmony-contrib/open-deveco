@@ -178,10 +178,11 @@ pub enum BottomTab {
     Reports,
     ApiChange,
     Tests,
+    Todo,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Operation,
         Self::Requestor,
         Self::BuildOutput,
@@ -198,6 +199,7 @@ impl BottomTab {
         Self::Git,
         Self::Reports,
         Self::ApiChange,
+        Self::Todo,
     ];
 
     pub const DEFAULT_PINNED: [Self; 7] = [
@@ -228,6 +230,7 @@ impl BottomTab {
             Self::ApiChange => "migration.title",
             Self::Reports => "plugin_tools.results",
             Self::Tests => "testing.title",
+            Self::Todo => "todo.title",
         }
     }
 

@@ -98,6 +98,7 @@ pub fn workspace_shell() -> impl IntoElement {
             crate::panels::source::doc_popup,
         ))
         .child(local_history_modal())
+        .child(crate::editor::compare::compare_modal())
         .child(when(crate::plugins::vcs::workflows::visible, || {
             crate::modals::dismiss_on_escape(crate::plugins::vcs::workflows::close);
             dynamic(crate::plugins::vcs::workflows::dialog)
@@ -3066,6 +3067,7 @@ fn more_tools_button() -> impl IntoElement {
                                         BottomTab::Problems,
                                         BottomTab::Git,
                                         BottomTab::Tests,
+                                        BottomTab::Todo,
                                         BottomTab::Inspector,
                                         BottomTab::ScreenMirroring,
                                         BottomTab::References,
@@ -3153,6 +3155,7 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
                 BottomTab::ApiChange,
                 BottomTab::References,
                 BottomTab::Tests,
+                BottomTab::Todo,
                 BottomTab::Inspector,
                 BottomTab::Operation,
                 BottomTab::Requestor,
@@ -3229,6 +3232,9 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
                                 }
                                 BottomTab::References => {
                                     || store::select_bottom_stripe_tab(BottomTab::References)
+                                }
+                                BottomTab::Todo => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Todo)
                                 }
                                 BottomTab::Reports => {
                                     || store::select_bottom_stripe_tab(BottomTab::Reports)
@@ -3352,6 +3358,10 @@ fn bottom_dock() -> View {
         .child(when(
             move || store::active_bottom_tab() == BottomTab::Tests,
             crate::panels::testing::panel,
+        ))
+        .child(when(
+            move || store::active_bottom_tab() == BottomTab::Todo,
+            crate::panels::todo::todo_panel,
         ))
         // Keep each live Ghostty grid mounted when another tool takes the dock.
         .child(terminal_panel())

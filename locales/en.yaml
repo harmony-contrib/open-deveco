@@ -2897,3 +2897,45 @@ context:
   filter_domain: "Filter by Domain"
   toggle_tool: "Open / Hide Tool Window"
   reveal_project: "Open Project Folder"
+
+markdown:
+  preview: "Markdown Preview"
+  mode_editor: "Editor"
+  mode_split: "Split"
+  mode_preview: "Preview"
+
+compare:
+  title: "Compare"
+  select: "Select for Compare"
+  selected: "Selected for compare"
+  with_selected: "Compare with Selected"
+  with_file: "Compare with File…"
+  with_clipboard: "Compare with Clipboard"
+  clipboard: "Clipboard"
+  split: "Split"
+  unified: "Unified"
+
+todo:
+  title: "TODO"
+  filter: "Filter TODO items…"
+  pattern: "Add pattern…"
+  add: "Add"
+  empty: "No matching TODO markers found."
+
+copyright:
+  title: "Copyright Header"
+  enabled: "Insert copyright header for new files"
+  author: "Author"
+  template: "Template"
+  scope: "Scope globs"
+  save: "Save Copyright"
+  saved: "Copyright settings saved."
+  update_years: "Update Years"
+  updated: "Updated copyright headers"
+
+spell:
+  title: "Spell Check"
+  enabled: "Check spelling in comments and Markdown"
+  dictionary: "Custom dictionary"
+  save: "Save Dictionary"
+  saved: "Dictionary saved."

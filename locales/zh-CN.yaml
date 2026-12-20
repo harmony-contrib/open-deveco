@@ -2897,3 +2897,45 @@ context:
   filter_domain: "按 Domain 过滤"
   toggle_tool: "打开 / 隐藏工具窗口"
   reveal_project: "打开工程目录"
+
+markdown:
+  preview: "Markdown 预览"
+  mode_editor: "编辑"
+  mode_split: "分栏"
+  mode_preview: "预览"
+
+compare:
+  title: "对比"
+  select: "选为对比基准"
+  selected: "已选为对比基准"
+  with_selected: "与已选文件对比"
+  with_file: "与文件对比…"
+  with_clipboard: "与剪贴板对比"
+  clipboard: "剪贴板"
+  split: "并排"
+  unified: "统一"
+
+todo:
+  title: "TODO"
+  filter: "筛选 TODO 项…"
+  pattern: "新增模式…"
+  add: "添加"
+  empty: "未找到匹配的 TODO 标记。"
+
+copyright:
+  title: "版权头模板"
+  enabled: "新建文件时自动插入版权头"
+  author: "作者"
+  template: "模板"
+  scope: "作用域 Glob"
+  save: "保存版权配置"
+  saved: "版权配置已保存。"
+  update_years: "批量更新年份"
+  updated: "已更新版权头文件数"
+
+spell:
+  title: "拼写检查"
+  enabled: "检查注释与 Markdown 拼写"
+  dictionary: "自定义词典"
+  save: "保存词典"
+  saved: "自定义词典已保存。"
