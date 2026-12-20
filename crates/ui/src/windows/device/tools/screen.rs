@@ -2,9 +2,12 @@
 //! target switch also stops capture and completes any GIF recording.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_core::{PointerEvents, TouchEvent, TouchPhase, element::ImageSrc};
-use open_deveco_core::{DeviceInput, DeviceScreen};
-use std::sync::{Arc, Mutex};
+use nsh_core::{KeyEvent, PointerEvents, TouchEvent, TouchPhase, element::ImageSrc};
+use open_deveco_core::{DeviceInput, DeviceKey, DeviceScreen};
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Sender},
+};
 
 #[derive(Clone)]
 struct Frame {
@@ -23,6 +26,8 @@ type Slot = Arc<Mutex<Option<Frame>>>;
 #[derive(Clone, Default)]
 pub(super) struct Mirror {
     slot: Option<Slot>,
+    input_tx: Option<Sender<DeviceInput>>,
+    input_error: Option<Arc<Mutex<Option<String>>>>,
     recording: bool,
     current: Option<Frame>,
     version: u64,
@@ -39,18 +44,30 @@ fn recording() -> bool {
 fn stop() {
     Screen::state().update(|s| {
         s.page.slot = None;
+        s.page.input_tx = None;
+        s.page.input_error = None;
         s.page.recording = false;
     });
 }
 pub(super) fn poll() {
-    let frame = Screen::state().with_untracked(|s| {
-        s.page
+    let (frame, err) = Screen::state().with_untracked(|s| {
+        let frame = s
+            .page
             .slot
             .as_ref()
-            .and_then(|slot| slot.lock().unwrap().take())
+            .and_then(|slot| slot.lock().unwrap().take());
+        let err = s
+            .page
+            .input_error
+            .as_ref()
+            .and_then(|e| e.lock().unwrap_or_else(|p| p.into_inner()).take());
+        (frame, err)
     });
     if frame.is_some() {
         Screen::state().update(|s| s.page.current = frame);
+    }
+    if let Some(msg) = err {
+        Screen::message(msg);
     }
 }
 fn start(path: Option<PathBuf>) {
@@ -62,8 +79,27 @@ fn start(path: Option<PathBuf>) {
     let toolchain = store::current_toolchain();
     let slot = Slot::default();
     let weak = Arc::downgrade(&slot);
+    let (tx, rx) = mpsc::channel::<DeviceInput>();
+    let input_device = device.clone();
+    let input_service = service.clone();
+    let input_toolchain = toolchain.clone();
+    let errors = Arc::new(Mutex::new(None::<String>));
+    let errors_bg = errors.clone();
+    std::thread::Builder::new()
+        .name("device-mirror-input".into())
+        .spawn(move || {
+            input_service.configure_toolchain(&input_toolchain);
+            while let Ok(action) = rx.recv() {
+                if let Err(err) = input_service.send_device_input(&input_device, action) {
+                    *errors_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(err.to_string());
+                }
+            }
+        })
+        .ok();
     Screen::state().update(|s| {
         s.page.slot = Some(slot);
+        s.page.input_tx = Some(tx);
+        s.page.input_error = Some(errors);
         s.page.recording = path.is_some();
         s.page.version += 1;
         s.message.clear();
@@ -115,9 +151,64 @@ fn screenshot() {
         );
     });
 }
+/// Send input through the dedicated FIFO channel without toggling `busy`,
+/// so rapid taps and typing never flicker or disable the toolbar buttons.
 fn input(action: DeviceInput) {
-    if !Screen::unavailable() && live() && Screen::state().with_untracked(|s| s.device == id()) {
-        Screen::run(move |d, id| d.send_device_input(id, action), |_| {});
+    if !live() || Screen::state().with_untracked(|s| s.device != id()) {
+        return;
+    }
+    let tx = Screen::state().with_untracked(|s| s.page.input_tx.clone());
+    if let Some(tx) = tx {
+        let _ = tx.send(action);
+    }
+}
+
+fn paste_clipboard() {
+    if !live() || Screen::state().with_untracked(|s| s.device != id()) {
+        return;
+    }
+    spawn(async move {
+        let text = clipboard_text().await;
+        if !text.is_empty() {
+            input(DeviceInput::Text(text));
+        }
+    });
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MappedKey {
+    Input(DeviceInput),
+    Paste,
+    None,
+}
+
+fn map_key_event(key: &str, ctrl_or_cmd: bool) -> MappedKey {
+    if ctrl_or_cmd {
+        return if key.eq_ignore_ascii_case("v") {
+            MappedKey::Paste
+        } else {
+            MappedKey::None
+        };
+    }
+    let device_key = match key {
+        "Backspace" => Some(DeviceKey::Backspace),
+        "Delete" => Some(DeviceKey::Delete),
+        "Enter" | "Return" => Some(DeviceKey::Enter),
+        "Tab" => Some(DeviceKey::Tab),
+        "Escape" => Some(DeviceKey::Escape),
+        " " => Some(DeviceKey::Space),
+        "ArrowUp" => Some(DeviceKey::Up),
+        "ArrowDown" => Some(DeviceKey::Down),
+        "ArrowLeft" => Some(DeviceKey::Left),
+        "ArrowRight" => Some(DeviceKey::Right),
+        _ => None,
+    };
+    if let Some(k) = device_key {
+        MappedKey::Input(DeviceInput::Key(k))
+    } else if key.chars().count() == 1 {
+        MappedKey::Input(DeviceInput::Text(key.to_owned()))
+    } else {
+        MappedKey::None
     }
 }
 pub(super) fn toolbar() -> impl IntoElement {
@@ -169,7 +260,7 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || false,
                 || input(DeviceInput::Back),
             )
-            .disabled(|| !live() || Screen::unavailable()),
+            .disabled(|| !live()),
         )
         .child(
             icon_button(
@@ -178,7 +269,67 @@ pub(super) fn toolbar() -> impl IntoElement {
                 || false,
                 || input(DeviceInput::Home),
             )
-            .disabled(|| !live() || Screen::unavailable()),
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::Layers,
+                tr("device_tools.recent"),
+                || false,
+                || input(DeviceInput::Key(DeviceKey::Recent)),
+            )
+            .test_id("mirror.recent")
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::Power,
+                tr("device_tools.power"),
+                || false,
+                || input(DeviceInput::Key(DeviceKey::Power)),
+            )
+            .test_id("mirror.power")
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::Volume2,
+                tr("device_tools.volume_up"),
+                || false,
+                || input(DeviceInput::Key(DeviceKey::VolumeUp)),
+            )
+            .test_id("mirror.volume-up")
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::Volume1,
+                tr("device_tools.volume_down"),
+                || false,
+                || input(DeviceInput::Key(DeviceKey::VolumeDown)),
+            )
+            .test_id("mirror.volume-down")
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::RotateCw,
+                tr("device_tools.rotate"),
+                || false,
+                || input(DeviceInput::Key(DeviceKey::Rotate)),
+            )
+            .test_id("mirror.rotate")
+            .disabled(|| !live()),
+        )
+        .child(
+            icon_button(
+                Lucide::ClipboardPaste,
+                tr("device_tools.paste"),
+                || false,
+                paste_clipboard,
+            )
+            .test_id("mirror.paste")
+            .disabled(|| !live()),
         )
 }
 
@@ -195,6 +346,7 @@ fn pixel(point: (f32, f32), canvas: (f32, f32), frame: (u32, u32)) -> Option<(u3
 pub(super) fn canvas() -> impl IntoElement {
     let bounds = signal((0f32, 0f32));
     let pressed = signal(None::<(u32, u32)>);
+    let focus = element_ref();
     view()
         .w_full()
         .flex_1()
@@ -230,9 +382,24 @@ pub(super) fn canvas() -> impl IntoElement {
         ))
         .child(
             view()
+                .test_id("mirror.canvas")
                 .absolute()
                 .inset_0()
+                .focusable(true)
+                .element_ref(&focus)
+                .on_key_down(move |e: &KeyEvent| {
+                    let ctrl_or_cmd =
+                        (e.modifiers.ctrl || e.modifiers.cmd) && !e.modifiers.alt_graph;
+                    match map_key_event(&e.key, ctrl_or_cmd) {
+                        MappedKey::Input(action) => input(action),
+                        MappedKey::Paste => paste_clipboard(),
+                        MappedKey::None => {}
+                    }
+                })
                 .on_touch(move |event: &TouchEvent| {
+                    if event.phase == TouchPhase::Start {
+                        focus.focus();
+                    }
                     let Some(frame) =
                         Screen::state().with_untracked(|s| s.page.current.as_ref().map(|f| f.size))
                     else {
@@ -274,5 +441,23 @@ mod tests {
             Some((540, 1200))
         );
         assert_eq!(pixel((40., 250.), (500., 500.), (1080, 2400)), None);
+    }
+
+    #[test]
+    fn maps_host_keyboard_events_and_paste_shortcut() {
+        assert_eq!(
+            map_key_event("Backspace", false),
+            MappedKey::Input(DeviceInput::Key(DeviceKey::Backspace))
+        );
+        assert_eq!(
+            map_key_event("Enter", false),
+            MappedKey::Input(DeviceInput::Key(DeviceKey::Enter))
+        );
+        assert_eq!(
+            map_key_event("a", false),
+            MappedKey::Input(DeviceInput::Text("a".into()))
+        );
+        assert_eq!(map_key_event("v", true), MappedKey::Paste);
+        assert_eq!(map_key_event("c", true), MappedKey::None);
     }
 }

@@ -139,8 +139,14 @@ impl DeviceService for DeviceManager {
     fn pull_device_file(&self, device_id: &str, remote: &str, local: &Path) -> CoreResult<()> {
         files::pull(&self.current_toolchain(), device_id, remote, local)
     }
+    fn pull_device_directory(&self, device_id: &str, remote: &str, local: &Path) -> CoreResult<()> {
+        files::pull_dir(&self.current_toolchain(), device_id, remote, local)
+    }
     fn push_device_file(&self, device_id: &str, local: &Path, remote: &str) -> CoreResult<()> {
         files::push(&self.current_toolchain(), device_id, local, remote)
+    }
+    fn push_device_directory(&self, device_id: &str, local: &Path, remote: &str) -> CoreResult<()> {
+        files::push_dir(&self.current_toolchain(), device_id, local, remote)
     }
     fn create_device_directory(&self, device_id: &str, path: &str) -> CoreResult<()> {
         files::mkdir(&self.current_toolchain(), device_id, path)
@@ -190,6 +196,21 @@ impl DeviceService for DeviceManager {
         screen::mirror(&self.current_toolchain(), device_id, recording, present)
     }
     fn send_device_input(&self, device_id: &str, input: DeviceInput) -> CoreResult<()> {
+        if input == DeviceInput::Key(open_deveco_core::DeviceKey::Rotate) {
+            use open_deveco_core::{EmulatorControl, EmulatorService};
+            let inventory = self.emulators.inventory();
+            if let Some(guest) = inventory.instances.iter().find(|i| {
+                i.hdc_port
+                    .is_some_and(|port| device_id == format!("127.0.0.1:{port}"))
+            }) {
+                return self
+                    .emulators
+                    .control(&guest.id, EmulatorControl::Rotate { clockwise: true });
+            }
+            return Err(open_deveco_core::CoreError::NotImplemented(
+                "screen rotation on physical device",
+            ));
+        }
         screen::input(&self.current_toolchain(), device_id, input)
     }
     fn signing_udid(&self, device_id: &str) -> CoreResult<String> {

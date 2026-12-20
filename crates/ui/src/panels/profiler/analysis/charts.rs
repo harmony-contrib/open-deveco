@@ -1,14 +1,15 @@
 //! NSH plot primitives and transient view state. The backend supplies all
 //! sampling, timing, dominance and cost calculations.
 use crate::{
-    controls::{scope_chip, secondary_button, text_field},
+    controls::{context_menu_action, scope_chip, secondary_button, text_field, with_context_menu},
     i18n::{tr, tr_string},
     store,
 };
 use nsh_base::{button, theme, tooltip};
-use nsh_core::prelude::*;
+use nsh_core::{KeyEvent, MouseButton, MouseEvent, PressEvent, WheelEvent, prelude::*};
 use open_deveco_core::{
-    FlameNode, HeapSnapshotReport, ProfilePoint, ProfileReport, ProfileSampleKind as Kind,
+    FlameNode, HeapSnapshotReport, LaunchStage, ProfilePoint, ProfileReport,
+    ProfileSampleKind as Kind,
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -29,12 +30,88 @@ struct Options {
     mode: Mode,
     pages: usize,
     selected: Option<String>,
+    brush: Option<(f64, f64)>,
+    focus_node: Option<usize>,
+    active_node: Option<usize>,
 }
 fn options() -> Signal<Options> {
     crate::projects::local::<Options>()
 }
 pub(super) fn reset() {
     options().set(Options::default());
+}
+pub(super) fn active_window() -> Option<(f64, f64)> {
+    options().with(|s| s.brush)
+}
+fn clear_brush() {
+    options().update(|s| s.brush = None);
+}
+fn window_from_drag(start_x: f32, end_x: f32, width: f32, duration_ms: f64) -> Option<(f64, f64)> {
+    if width <= 0. || duration_ms <= 0. || (end_x - start_x).abs() < 4. {
+        return None;
+    }
+    let a = (start_x.min(end_x) / width).clamp(0., 1.) as f64 * duration_ms;
+    let b = (start_x.max(end_x) / width).clamp(0., 1.) as f64 * duration_ms;
+    (b > a).then_some((a, b))
+}
+fn overlaps_window(start_ms: f64, duration_ms: f64, window: Option<(f64, f64)>) -> bool {
+    let Some((t0, t1)) = window else {
+        return true;
+    };
+    let end_ms = start_ms + duration_ms.max(0.);
+    end_ms >= t0 && start_ms <= t1
+}
+fn point_in_window(time_ms: f64, window: Option<(f64, f64)>) -> bool {
+    match window {
+        None => true,
+        Some((t0, t1)) => time_ms >= t0 && time_ms <= t1,
+    }
+}
+fn next_flame_node(r: &ProfileReport, current: Option<usize>, key: &str) -> Option<usize> {
+    let cur = current.or_else(|| r.flame_roots.first().copied())?;
+    let node = r.flame_nodes.get(cur)?;
+    match key {
+        "ArrowUp" => node.parent,
+        "ArrowDown" => node.children.first().copied(),
+        "ArrowLeft" | "ArrowRight" => {
+            let siblings: &[usize] = match node.parent {
+                Some(p) => &r.flame_nodes.get(p)?.children,
+                None => &r.flame_roots,
+            };
+            let pos = siblings.iter().position(|&idx| idx == cur)?;
+            if key == "ArrowLeft" {
+                pos.checked_sub(1).map(|i| siblings[i])
+            } else {
+                siblings.get(pos + 1).copied()
+            }
+        }
+        _ => Some(cur),
+    }
+}
+fn zoom_subtree(index: usize, label: &str) {
+    options().update(|s| {
+        s.focus_node = Some(index);
+        s.active_node = Some(index);
+        s.selected = Some(label.into());
+    });
+}
+fn reset_focus() {
+    options().update(|s| {
+        s.focus_node = None;
+    });
+}
+fn focus_chain(r: &ProfileReport, focus: usize) -> Vec<(usize, String)> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(focus);
+    while let Some(idx) = cursor {
+        let Some(node) = r.flame_nodes.get(idx) else {
+            break;
+        };
+        chain.push((idx, node.symbol.clone()));
+        cursor = node.parent;
+    }
+    chain.reverse();
+    chain
 }
 fn select(label: &str) {
     options().update(|s| s.selected = Some(label.into()));
@@ -149,6 +226,33 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
         .on_layout(move |bounds: &Bounds<Points>| viewport.set(bounds.size.width.0))
         .child(controls)
         .child(when(
+            || options().with(|s| s.brush.is_some()),
+            || {
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        text(|| {
+                            options().with(|s| match s.brush {
+                                Some((t0, t1)) => format!(
+                                    "{}: {t0:.1}–{t1:.1} ms",
+                                    tr("panels.profiler_time_window")()
+                                ),
+                                None => String::new(),
+                            })
+                        })
+                        .text_size(px(11.))
+                        .text_color(|| theme().primary),
+                    )
+                    .child(
+                        secondary_button(tr("panels.profiler_clear_window"), clear_brush)
+                            .test_id("profiler.clear-window"),
+                    )
+            },
+        ))
+        .child(when(
             || options().with(|s| s.selected.is_some()),
             || {
                 text(|| options().with(|s| s.selected.clone().unwrap_or_default()))
@@ -176,15 +280,29 @@ pub(super) fn report(r: Arc<ProfileReport>, kind: Kind) -> impl IntoElement {
                 out = out.child(caption(format!("{} ms", r.duration_ms)));
                 if cpu {
                     match s.mode {
-                        Mode::Plot => out = out.child(flame(r.clone(), width, &s.query)),
+                        Mode::Plot => {
+                            out = out.child(flame(
+                                r.clone(),
+                                width,
+                                &s.query,
+                                s.focus_node,
+                                s.active_node,
+                            ))
+                        }
                         Mode::Tree => tree(&mut rows, r.clone()),
                         Mode::Callers => callers(&mut rows, r.clone()),
                     }
                 } else {
-                    if !r.timeline.is_empty() {
-                        out = out.child(timeline(&r, kind, width, s.high_rate));
+                    if !r.timeline.is_empty() || !r.launch.is_empty() {
+                        out = out.child(timeline_and_lanes(
+                            r.clone(),
+                            kind,
+                            width,
+                            s.high_rate,
+                            s.brush,
+                            &s.query,
+                        ));
                     }
-                    lanes(&mut rows, &r, width, s.high_rate);
                 }
             }
             out.child(rows.finish()).into_element()
@@ -239,14 +357,22 @@ struct Block {
     left: f32,
     width: f32,
 }
+#[cfg(test)]
 fn layout(r: &ProfileReport, width: f32) -> Vec<Block> {
-    let total = cost(r);
+    layout_from(r, None, width)
+}
+fn layout_from(r: &ProfileReport, focus: Option<usize>, width: f32) -> Vec<Block> {
+    let roots: Vec<usize> = match focus.filter(|&i| i < r.flame_nodes.len()) {
+        Some(idx) => vec![idx],
+        None => r.flame_roots.clone(),
+    };
+    let total: f64 = roots.iter().map(|&i| r.flame_nodes[i].total_ms).sum();
     if total <= 0. {
         return Vec::new();
     }
     let mut stack = vec![];
     let mut x = 0.;
-    for &root in &r.flame_roots {
+    for root in roots {
         stack.push((root, 0, x));
         x += r.flame_nodes[root].total_ms;
     }
@@ -271,10 +397,19 @@ fn layout(r: &ProfileReport, width: f32) -> Vec<Block> {
     }
     blocks
 }
-fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
-    let blocks = layout(&r, width);
+fn flame(
+    r: Arc<ProfileReport>,
+    width: f32,
+    query: &str,
+    focus: Option<usize>,
+    active: Option<usize>,
+) -> impl IntoElement {
+    let blocks = layout_from(&r, focus, width);
     let levels = 1 + blocks.iter().map(|n| n.depth).max().unwrap_or(0);
-    let total = cost(&r);
+    let total = focus
+        .and_then(|i| r.flame_nodes.get(i))
+        .map(|n| n.total_ms)
+        .unwrap_or_else(|| cost(&r));
     let mut canvas = view().test_id("profile-flame-canvas");
     let q = query.to_lowercase();
     for Block {
@@ -285,35 +420,146 @@ fn flame(r: Arc<ProfileReport>, width: f32, query: &str) -> impl IntoElement {
     } in blocks
     {
         let n = &r.flame_nodes[i];
-        let report = r.clone();
+        let report_click = r.clone();
+        let report_menu = r.clone();
         let label = describe(n, total);
+        let label_menu = label.clone();
         let matched = !q.is_empty() && n.symbol.to_lowercase().contains(&q);
+        let is_active = active == Some(i);
         let shade = (i + depth * 3) % 13;
-        canvas = canvas.child(
-            button()
-                .absolute()
-                .left(px(left))
-                .top(px((levels - depth - 1) as f32 * 20.))
-                .w(px((w - 0.6).max(1.)))
-                .h(px(19.))
-                .overflow_hidden()
-                .bg(move || crate::theme::flame(matched, shade))
-                .hover(|s| s.bg(|| color(crate::theme::role("chart-hover"))))
-                .tooltip(tooltip().child(text(label.clone())))
-                .on_press(move || source(&report.flame_nodes[i], &label))
-                .when(w > 18., |v| {
-                    v.child(
-                        text(n.symbol.clone())
-                            .truncate()
-                            .w_full()
-                            .px_1()
-                            .text_size(px(10.))
-                            .text_color(|| color(crate::theme::role("chart-ink"))),
-                    )
-                }),
-        );
+        let block_btn = view()
+            .role(AccessibilityRole::Button)
+            .absolute()
+            .left(px(left))
+            .top(px((levels - depth - 1) as f32 * 20.))
+            .w(px((w - 0.6).max(1.)))
+            .h(px(19.))
+            .overflow_hidden()
+            .bg(move || crate::theme::flame(matched, shade))
+            .when(is_active, |b| {
+                b.border_1().border_color(|| theme().foreground)
+            })
+            .hover(|s| s.bg(|| color(crate::theme::role("chart-hover"))))
+            .tooltip(tooltip().child(text(label.clone())))
+            .on_press(move |e: &PressEvent| {
+                if e.clicks >= 2 {
+                    source(&report_click.flame_nodes[i], &label);
+                } else {
+                    zoom_subtree(i, &label);
+                }
+            })
+            .when(w > 18., |v| {
+                v.child(
+                    text(n.symbol.clone())
+                        .truncate()
+                        .w_full()
+                        .px_1()
+                        .text_size(px(10.))
+                        .text_color(|| color(crate::theme::role("chart-ink"))),
+                )
+            });
+        let report_src = report_menu.clone();
+        let label_zoom = label_menu.clone();
+        canvas = canvas.child(with_context_menu(
+            block_btn,
+            [
+                context_menu_action(
+                    None,
+                    tr("panels.profiler_zoom_subtree"),
+                    None,
+                    || false,
+                    move || zoom_subtree(i, &label_zoom),
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("panels.inspector_locate_source"),
+                    None,
+                    || false,
+                    move || source(&report_src.flame_nodes[i], &label_menu),
+                )
+                .into_element(),
+                context_menu_action(
+                    None,
+                    tr("panels.profiler_reset_zoom"),
+                    None,
+                    move || focus.is_none(),
+                    reset_focus,
+                )
+                .into_element(),
+            ],
+        ));
     }
-    plot(width, levels as f32 * 20., canvas)
+    let key_report = r.clone();
+    let mut wrap = view().w_full().flex_col().gap_1();
+    if let Some(f) = focus {
+        let mut crumb = view()
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
+        crumb = crumb.child(
+            scope_chip(tr("panels.profiler_reset_zoom"), || false, reset_focus)
+                .test_id("profiler.reset-zoom"),
+        );
+        for (idx, sym) in focus_chain(&r, f) {
+            let label = describe(&r.flame_nodes[idx], cost(&r));
+            crumb = crumb
+                .child(
+                    text("›")
+                        .text_size(px(11.))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(scope_chip(
+                    SharedString::from(sym),
+                    move || idx == f,
+                    move || zoom_subtree(idx, &label),
+                ));
+        }
+        wrap = wrap.child(crumb);
+    }
+    let plotted = plot(width, levels as f32 * 20., canvas);
+    wrap.child(
+        view()
+            .w_full()
+            .focusable(true)
+            .on_key_down(move |e: &KeyEvent| {
+                let current = options().with_untracked(|s| s.active_node);
+                match e.key.as_str() {
+                    "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => {
+                        if let Some(next) = next_flame_node(&key_report, current, &e.key) {
+                            let label = describe(&key_report.flame_nodes[next], cost(&key_report));
+                            options().update(|s| {
+                                s.active_node = Some(next);
+                                s.selected = Some(label);
+                            });
+                        }
+                    }
+                    "Enter" => {
+                        if let Some(idx) =
+                            current.and_then(|i| key_report.flame_nodes.get(i).map(|_| i))
+                        {
+                            let label = describe(&key_report.flame_nodes[idx], cost(&key_report));
+                            source(&key_report.flame_nodes[idx], &label);
+                        }
+                    }
+                    "Escape" => reset_focus(),
+                    _ => {}
+                }
+            })
+            .on_wheel(move |e: &WheelEvent| {
+                if e.modifiers.ctrl || e.modifiers.cmd {
+                    let dy = e.delta.points(px(32.)).y.0;
+                    if dy < 0. {
+                        options().update(|o| o.zoom = (o.zoom + 1).min(6));
+                    } else if dy > 0. {
+                        options().update(|o| o.zoom = o.zoom.saturating_sub(1));
+                    }
+                }
+            })
+            .child(plotted),
+    )
 }
 
 struct Rows<'a> {
@@ -564,12 +810,44 @@ fn peaks(points: &[ProfilePoint], width: f32) -> Vec<(usize, ProfilePoint)> {
     }
     bins
 }
-fn timeline(r: &ProfileReport, kind: Kind, width: f32, high: bool) -> impl IntoElement {
+fn ruler(width: f32, duration_ms: f64) -> View {
+    let mut bar = view()
+        .relative()
+        .w(px(width))
+        .h(px(18.))
+        .border_b_1()
+        .border_color(|| theme().border);
+    let ticks = 5usize;
+    for i in 0..ticks {
+        let ratio = i as f32 / (ticks - 1) as f32;
+        let ms = duration_ms * f64::from(ratio);
+        let left = (width * ratio - if i == ticks - 1 { 42. } else { 0. }).max(0.);
+        bar = bar.child(
+            text(format!("{ms:.0} ms"))
+                .absolute()
+                .left(px(left))
+                .top(px(2.))
+                .text_size(px(10.))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+    bar
+}
+
+fn timeline_and_lanes(
+    r: Arc<ProfileReport>,
+    kind: Kind,
+    width: f32,
+    high: bool,
+    window: Option<(f64, f64)>,
+    query: &str,
+) -> impl IntoElement {
     let unit = match kind {
         Kind::Memory => "PSS · MiB",
         Kind::Network => "KiB/s",
         _ => "ms",
     };
+    let duration_ms = r.duration_ms.max(1) as f64;
     let limit = if r.frames.is_empty() {
         f64::INFINITY
     } else {
@@ -578,93 +856,198 @@ fn timeline(r: &ProfileReport, kind: Kind, width: f32, high: bool) -> impl IntoE
     let max = r.timeline.iter().map(|p| p.value).fold(0.0, f64::max);
     let mut label = format!("{}  {max:.2} {unit}", nsh_core::t!("panels.profiler_peak"));
     if limit.is_finite() {
-        label.push_str(&format!(
-            "   ·  > {limit} ms × {}",
-            r.frames.iter().filter(|f| f.duration_ms > limit).count()
-        ));
+        let slow_count = r
+            .frames
+            .iter()
+            .filter(|f| point_in_window(f.start_ms, window) && f.duration_ms > limit)
+            .count();
+        label.push_str(&format!("   ·  > {limit} ms × {slow_count}"));
     }
-    let mut bars = view();
-    let bins = peaks(&r.timeline, width);
-    let step = width / bins.len().max(1) as f32;
-    for (i, p) in bins {
-        let tip = format!("{:.2} ms · {:.2} {unit}", p.time_ms, p.value);
-        let height = 96. * (p.value / max.max(f64::EPSILON)) as f32;
-        bars = bars.child(
-            button()
+
+    let drag = signal(None::<(f32, f32)>);
+    let mut stack = view().w(px(width)).flex_shrink_0().flex_col().gap_1();
+
+    if !r.timeline.is_empty() {
+        let mut bars = view()
+            .test_id("profile-timeline-canvas")
+            .relative()
+            .w(px(width))
+            .h(px(100.))
+            .bg(|| theme().muted)
+            .overflow_hidden();
+        let bins = peaks(&r.timeline, width);
+        let step = width / bins.len().max(1) as f32;
+        for (i, p) in bins {
+            let tip = format!("{:.2} ms · {:.2} {unit}", p.time_ms, p.value);
+            let height = 96. * (p.value / max.max(f64::EPSILON)) as f32;
+            let in_window = point_in_window(p.time_ms, window);
+            bars = bars.child(
+                button()
+                    .absolute()
+                    .bottom(px(0.))
+                    .left(px(i as f32 * step))
+                    .w(px((step - 1.).clamp(1., 16.)))
+                    .h(px(height.max(1.)))
+                    .bg(move || {
+                        let base = if p.value > limit {
+                            theme().destructive
+                        } else {
+                            theme().ring
+                        };
+                        if in_window { base } else { base.opacity(0.28) }
+                    })
+                    .hover(|s| s.bg(|| theme().foreground))
+                    .tooltip(tooltip().child(text(tip.clone())))
+                    .on_press(move || select(&tip)),
+            );
+        }
+        // Render committed brush window or live drag preview.
+        let overlay = view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None)
+            .child(dynamic(move || {
+                let range = match drag.get() {
+                    Some((a, b)) => Some((a.min(b) / width, (b - a).abs() / width)),
+                    None => window.map(|(t0, t1)| {
+                        (
+                            (t0 / duration_ms).clamp(0., 1.) as f32,
+                            ((t1 - t0) / duration_ms).clamp(0., 1.) as f32,
+                        )
+                    }),
+                };
+                let Some((left, w)) = range else {
+                    return view().into_element();
+                };
+                view()
+                    .absolute()
+                    .top(px(0.))
+                    .bottom(px(0.))
+                    .left(relative(left))
+                    .w(relative(w))
+                    .bg(|| theme().primary.opacity(0.18))
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(|| theme().primary)
+                    .into_element()
+            }));
+        bars = bars.child(overlay).child(
+            view()
                 .absolute()
-                .bottom(px(0.))
-                .left(px(i as f32 * step))
-                .w(px((step - 1.).clamp(1., 16.)))
-                .h(px(height.max(1.)))
-                .bg(move || {
-                    if p.value > limit {
-                        theme().destructive
-                    } else {
-                        theme().ring
+                .inset_0()
+                .on_mouse_move(move |e: &MouseEvent| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        let x = e.position.x.0.clamp(0., width);
+                        drag.update(|d| match d {
+                            Some((_, end)) => *end = x,
+                            None => *d = Some((x, x)),
+                        });
                     }
                 })
-                .hover(|s| s.bg(|| theme().foreground))
-                .tooltip(tooltip().child(text(tip.clone())))
-                .on_press(move || select(&tip)),
+                .on_mouse_up(move |_: &MouseEvent| {
+                    if let Some((a, b)) = drag.get_untracked()
+                        && let Some(win) = window_from_drag(a, b, width, duration_ms)
+                    {
+                        options().update(|s| s.brush = Some(win));
+                    }
+                    drag.set(None);
+                })
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    if let Some((a, b)) = drag.get_untracked()
+                        && let Some(win) = window_from_drag(a, b, width, duration_ms)
+                    {
+                        options().update(|s| s.brush = Some(win));
+                    }
+                    drag.set(None);
+                }),
         );
+        stack = stack.child(bars);
     }
+
+    stack = stack.child(ruler(width, duration_ms));
+
+    let q = query.to_lowercase();
+    let filtered_stages: Vec<&LaunchStage> = r
+        .launch
+        .iter()
+        .filter(|stage| {
+            (q.is_empty() || stage.name.to_lowercase().contains(&q))
+                && overlaps_window(stage.start_ms, stage.duration_ms, window)
+        })
+        .collect();
+    if !filtered_stages.is_empty() {
+        let scale = width / duration_ms as f32;
+        let mut lane_rows = view()
+            .test_id("profile-launch-lanes")
+            .w(px(width))
+            .flex_col()
+            .gap_1();
+        for stage in filtered_stages {
+            let name = stage.name.clone();
+            let timing = format!("{:.2} ms  +{:.2} ms", stage.start_ms, stage.duration_ms);
+            let label = format!("{name} · {timing}");
+            let x = scale * stage.start_ms as f32;
+            let w = (scale * stage.duration_ms as f32).max(2.);
+            let slow = stage.duration_ms > budget(high);
+            lane_rows = lane_rows.child(
+                view()
+                    .w(px(width))
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        text(format!("{name} · {timing}"))
+                            .text_size(px(11.))
+                            .w_full()
+                            .truncate()
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(
+                        view()
+                            .relative()
+                            .w(px(width))
+                            .h(px(12.))
+                            .bg(|| theme().muted)
+                            .overflow_hidden()
+                            .child(
+                                button()
+                                    .absolute()
+                                    .left(px(x))
+                                    .w(px(w))
+                                    .h(px(12.))
+                                    .bg(move || {
+                                        if slow {
+                                            theme().destructive
+                                        } else {
+                                            theme().ring
+                                        }
+                                    })
+                                    .tooltip(tooltip().child(text(label.clone())))
+                                    .on_press(move || select(&label)),
+                            ),
+                    ),
+            );
+        }
+        stack = stack.child(lane_rows);
+    }
+
+    // All timeline bars, the shared time ruler, and every launch swimlane
+    // share this single horizontal scroll container so timestamps stay aligned.
     view()
         .w_full()
         .flex_col()
         .gap_1()
         .child(caption(label))
-        .child(plot(width, 100., bars))
-}
-
-fn lanes(rows: &mut Rows<'_>, r: &ProfileReport, width: f32, high: bool) {
-    for stage in &r.launch {
-        if !rows.matches(&stage.name) {
-            continue;
-        }
-        let name = stage.name.clone();
-        let timing = format!("{:.2} ms  +{:.2} ms", stage.start_ms, stage.duration_ms);
-        let label = format!("{name} · {timing}");
-        let scale = width / r.duration_ms.max(1) as f32;
-        let x = scale * stage.start_ms as f32;
-        let w = (scale * stage.duration_ms as f32).max(2.);
-        let slow = stage.duration_ms > budget(high);
-        rows.add(
-            view()
-                .w_full()
-                .flex_col()
-                .gap_1()
-                .child(
-                    text(format!("{name} · {timing}"))
-                        .text_size(px(11.))
-                        .w_full()
-                        .truncate()
-                        .text_color(|| theme().foreground),
-                )
-                .child(plot(
-                    width,
-                    12.,
-                    view().child(
-                        button()
-                            .absolute()
-                            .left(px(x))
-                            .w(px(w))
-                            .h(px(12.))
-                            .bg(move || {
-                                if slow {
-                                    theme().destructive
-                                } else {
-                                    theme().ring
-                                }
-                            })
-                            .tooltip(tooltip().child(text(label.clone())))
-                            .on_press(move || select(&label)),
-                    ),
-                )),
-        );
-        if rows.more() {
-            break;
-        }
-    }
+        .on_wheel(move |e: &WheelEvent| {
+            if e.modifiers.ctrl || e.modifiers.cmd {
+                let dy = e.delta.points(px(32.)).y.0;
+                if dy < 0. {
+                    options().update(|o| o.zoom = (o.zoom + 1).min(6));
+                } else if dy > 0. {
+                    options().update(|o| o.zoom = o.zoom.saturating_sub(1));
+                }
+            }
+        })
+        .child(scroll().horizontal().w_full().child(stack))
 }
 
 #[cfg(test)]
@@ -775,5 +1158,50 @@ mod tests {
         assert!(peaks(&points, 12.).iter().any(|(_, p)| p.value == 32.));
         assert_eq!(budget(true), 8.3);
         assert_eq!(budget(false), 16.6);
+    }
+
+    #[test]
+    fn brush_window_filters_ranges_and_supports_flame_navigation() {
+        assert_eq!(window_from_drag(50., 150., 200., 100.), Some((25., 75.)));
+        assert_eq!(window_from_drag(150., 50., 200., 100.), Some((25., 75.)));
+        assert_eq!(window_from_drag(10., 12., 200., 100.), None);
+        assert!(overlaps_window(10., 20., Some((25., 40.))));
+        assert!(!overlaps_window(0., 10., Some((25., 40.))));
+        assert!(point_in_window(30., Some((25., 40.))));
+        assert!(!point_in_window(50., Some((25., 40.))));
+
+        let r = ProfileReport {
+            flame_roots: vec![0],
+            flame_nodes: vec![
+                FlameNode {
+                    symbol: "root".into(),
+                    total_ms: 10.,
+                    parent: None,
+                    children: vec![1, 2],
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "left".into(),
+                    total_ms: 6.,
+                    parent: Some(0),
+                    ..Default::default()
+                },
+                FlameNode {
+                    symbol: "right".into(),
+                    total_ms: 4.,
+                    parent: Some(0),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(next_flame_node(&r, Some(0), "ArrowDown"), Some(1));
+        assert_eq!(next_flame_node(&r, Some(1), "ArrowRight"), Some(2));
+        assert_eq!(next_flame_node(&r, Some(2), "ArrowLeft"), Some(1));
+        assert_eq!(next_flame_node(&r, Some(1), "ArrowUp"), Some(0));
+        let zoomed = layout_from(&r, Some(1), 200.);
+        assert_eq!(zoomed.len(), 1);
+        assert_eq!(zoomed[0].index, 1);
+        assert_eq!(zoomed[0].width, 200.);
     }
 }

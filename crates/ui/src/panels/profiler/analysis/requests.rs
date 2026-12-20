@@ -34,15 +34,25 @@ impl Session {
         self.events.sort_by_key(|e| e.start_ms);
         self.events.drain(..self.events.len().saturating_sub(256));
     }
-    fn filtered(&self) -> Vec<Arc<Entry>> {
+    fn filtered(&self, window: Option<(f64, f64)>) -> Vec<Arc<Entry>> {
         let f = self.filter.trim().to_lowercase();
+        let origin = self.events.first().map_or(0, |e| e.start_ms);
         self.events
             .iter()
             .filter(|e| {
-                f.is_empty()
+                let text_ok = f.is_empty()
                     || e.url.to_lowercase().contains(&f)
                     || e.method.to_lowercase().contains(&f)
-                    || e.status.to_string().contains(&f)
+                    || e.status.to_string().contains(&f);
+                let time_ok = match window {
+                    None => true,
+                    Some((t0, t1)) => {
+                        let start = e.start_ms.saturating_sub(origin) as f64;
+                        let end = start + e.duration_ms as f64;
+                        end >= t0 && start <= t1
+                    }
+                };
+                text_ok && time_ok
             })
             .cloned()
             .collect()
@@ -175,7 +185,10 @@ fn toolbar() -> impl IntoElement {
 }
 
 fn timeline() -> impl IntoElement {
-    let visible = computed(|| session().with(Session::filtered));
+    let visible = computed(|| {
+        let window = super::charts::active_window();
+        session().with(|s| s.filtered(window))
+    });
     view()
         .w_full()
         .flex_col()
@@ -412,6 +425,6 @@ fn orders_bounded_requests_and_filters_without_changing_selection() {
     assert_eq!(s.events[0].start_ms, 4);
     s.selected = Some(s.events[0].clone());
     s.filter = "404".into();
-    assert_eq!(s.filtered()[0].start_ms, 12);
+    assert_eq!(s.filtered(None)[0].start_ms, 12);
     assert_eq!(s.selected.unwrap().start_ms, 4);
 }

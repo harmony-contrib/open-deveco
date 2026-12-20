@@ -4,7 +4,7 @@
 use crate::{debug::device, hdc, inspector::capture_image};
 use image::{Delay, DynamicImage, Frame, codecs::gif::GifEncoder};
 use open_deveco_core::{
-    CoreError, CoreResult, DeviceInput as Input, DeviceScreen as Screen,
+    CoreError, CoreResult, DeviceInput as Input, DeviceKey, DeviceScreen as Screen,
     ToolchainSettings as Settings,
 };
 use std::{
@@ -105,22 +105,110 @@ pub(super) fn mirror(
     Ok(())
 }
 
-pub(super) fn input(tc: &Settings, id: &str, input: Input) -> CoreResult<()> {
-    device(id)?;
-    let expr = match input {
-        Input::Tap(x, y) => format!("click {x} {y}"),
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn key_token(key: DeviceKey) -> Option<&'static str> {
+    Some(match key {
+        DeviceKey::Back => "Back",
+        DeviceKey::Home => "Home",
+        DeviceKey::Recent => "2210",
+        DeviceKey::Power => "Power",
+        DeviceKey::VolumeUp => "16",
+        DeviceKey::VolumeDown => "17",
+        DeviceKey::Rotate => return None,
+        DeviceKey::Enter => "2054",
+        DeviceKey::Backspace => "2055",
+        DeviceKey::Delete => "2071",
+        DeviceKey::Tab => "2049",
+        DeviceKey::Escape => "2070",
+        DeviceKey::Space => "2050",
+        DeviceKey::Up => "2012",
+        DeviceKey::Down => "2013",
+        DeviceKey::Left => "2014",
+        DeviceKey::Right => "2015",
+    })
+}
+
+fn input_commands(input: &Input) -> CoreResult<Vec<(String, bool)>> {
+    let mut cmds = Vec::new();
+    match input {
+        Input::Tap(x, y) => cmds.push((format!("click {x} {y}"), true)),
         Input::Swipe {
             from: (a, b),
             to: (x, y),
-        } => format!("swipe {a} {b} {x} {y}"),
-        Input::Back => "keyEvent Back".into(),
-        Input::Home => "keyEvent Home".into(),
-    };
-    hdc::exec_hdc_shell(
-        &hdc::resolve_hdc(tc)?,
-        id,
-        &["uitest", "uiInput", &expr],
-        true,
-    )?;
+        } => cmds.push((format!("swipe {a} {b} {x} {y}"), true)),
+        Input::Back => cmds.push(("keyEvent Back".into(), true)),
+        Input::Home => cmds.push(("keyEvent Home".into(), true)),
+        Input::Key(key) => {
+            let token = key_token(*key).ok_or_else(|| {
+                CoreError::InvalidInput("Rotate requires a local emulator control".into())
+            })?;
+            cmds.push((format!("keyEvent {token}"), true));
+        }
+        Input::Text(raw) => {
+            let normalized = raw
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .replace('\0', "");
+            if normalized.is_empty() {
+                return Ok(cmds);
+            }
+            let parts: Vec<&str> = normalized.split('\n').collect();
+            for (idx, part) in parts.iter().enumerate() {
+                if !part.is_empty() {
+                    cmds.push((format!("text {}", shell_quote(part)), false));
+                }
+                if idx + 1 < parts.len() {
+                    cmds.push(("keyEvent 2054".into(), true));
+                }
+            }
+        }
+    }
+    Ok(cmds)
+}
+
+pub(super) fn input(tc: &Settings, id: &str, input: Input) -> CoreResult<()> {
+    device(id)?;
+    let cmds = input_commands(&input)?;
+    if cmds.is_empty() {
+        return Ok(());
+    }
+    let hdc = hdc::resolve_hdc(tc)?;
+    for (expr, check_stdout) in cmds {
+        hdc::exec_hdc_shell(&hdc, id, &["uitest", "uiInput", &expr], check_stdout)?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_device_keys_and_escapes_text_safely() {
+        assert_eq!(
+            input_commands(&Input::Key(DeviceKey::Backspace)).unwrap(),
+            vec![("keyEvent 2055".into(), true)]
+        );
+        assert_eq!(
+            input_commands(&Input::Key(DeviceKey::Recent)).unwrap(),
+            vec![("keyEvent 2210".into(), true)]
+        );
+        assert_eq!(
+            input_commands(&Input::Text("a'b; $(id)\r\nnext".into())).unwrap(),
+            vec![
+                ("text 'a'\\''b; $(id)'".into(), false),
+                ("keyEvent 2054".into(), true),
+                ("text 'next'".into(), false),
+            ]
+        );
+        assert!(
+            input_commands(&Input::Text("\0".into()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(input_commands(&Input::Key(DeviceKey::Rotate)).is_err());
+    }
 }

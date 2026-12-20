@@ -1196,8 +1196,24 @@ pub trait DeviceService: Send + Sync {
     fn pull_device_file(&self, _device_id: &str, _remote: &str, _local: &Path) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("pull_device_file"))
     }
+    fn pull_device_directory(
+        &self,
+        _device_id: &str,
+        _remote: &str,
+        _local: &Path,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("pull_device_directory"))
+    }
     fn push_device_file(&self, _device_id: &str, _local: &Path, _remote: &str) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("push_device_file"))
+    }
+    fn push_device_directory(
+        &self,
+        _device_id: &str,
+        _local: &Path,
+        _remote: &str,
+    ) -> CoreResult<()> {
+        Err(crate::CoreError::NotImplemented("push_device_directory"))
     }
     fn create_device_directory(&self, _device_id: &str, _path: &str) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("create_device_directory"))

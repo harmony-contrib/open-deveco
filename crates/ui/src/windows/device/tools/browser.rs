@@ -2,7 +2,11 @@
 //! sandbox even on systems that disallow listing one of its ancestors.
 use super::*;
 use crate::controls::{context_menu_action, hint_tooltip, lucide_icon, with_context_menu};
-use nsh_core::{PressEvent, element::ImageSrc, file_dialog::OpenDialog};
+use nsh_core::{
+    PressEvent,
+    element::{FileDragEvent, FileDropEvent, ImageSrc},
+    file_dialog::OpenDialog,
+};
 use open_deveco_core::{DeviceFileEntry as Entry, DeviceFilePreview as Preview};
 use std::collections::BTreeMap;
 
@@ -10,9 +14,12 @@ use std::collections::BTreeMap;
 pub(super) struct Browser {
     root: String,
     address: String,
+    filter: String,
     expanded: BTreeMap<String, Vec<Entry>>,
     selected: Option<Entry>,
+    selection: BTreeMap<String, Entry>,
     preview: Option<(String, Preview)>,
+    drag_over: bool,
 }
 
 fn child(dir: &str, name: &str) -> String {
@@ -50,21 +57,38 @@ impl Browser {
         {
             self.selected = None;
         }
+        self.selection.retain(|k, _| !k.starts_with(&prefix));
     }
     fn rows(&self) -> Vec<(Entry, usize)> {
-        fn append(tree: &Browser, path: &str, depth: usize, output: &mut Vec<(Entry, usize)>) {
+        fn append(
+            tree: &Browser,
+            path: &str,
+            depth: usize,
+            query: &str,
+            output: &mut Vec<(Entry, usize)>,
+        ) {
             if let Some(rows) = tree.expanded.get(path) {
                 for row in rows {
-                    output.push((row.clone(), depth));
+                    if query.is_empty() || row.name.to_lowercase().contains(query) {
+                        output.push((row.clone(), depth));
+                    }
                     if row.is_dir {
-                        append(tree, &row.path, depth + 1, output);
+                        append(tree, &row.path, depth + 1, query, output);
                     }
                 }
             }
         }
+        let query = self.filter.trim().to_lowercase();
         let mut rows = Vec::new();
-        append(self, &self.root, 0, &mut rows);
+        append(self, &self.root, 0, &query, &mut rows);
         rows
+    }
+    fn selected_entries(&self) -> Vec<Entry> {
+        if !self.selection.is_empty() {
+            self.selection.values().cloned().collect()
+        } else {
+            self.selected.iter().cloned().collect()
+        }
     }
 }
 
@@ -74,8 +98,31 @@ fn current() -> String {
 fn selected() -> Option<Entry> {
     Files::state().with(|s| s.page.selected.clone())
 }
+fn selected_entries() -> Vec<Entry> {
+    Files::state().with(|s| s.page.selected_entries())
+}
 fn set(item: Entry) {
-    Files::state().update(|s| s.page.selected = Some(item));
+    Files::state().update(|s| {
+        s.page.selection.clear();
+        s.page.selection.insert(item.path.clone(), item.clone());
+        s.page.selected = Some(item);
+    });
+}
+fn toggle_select(item: Entry) {
+    Files::state().update(|s| {
+        if s.page.selection.remove(&item.path).is_some() {
+            if s.page
+                .selected
+                .as_ref()
+                .is_some_and(|e| e.path == item.path)
+            {
+                s.page.selected = s.page.selection.values().next_back().cloned();
+            }
+        } else {
+            s.page.selection.insert(item.path.clone(), item.clone());
+            s.page.selected = Some(item);
+        }
+    });
 }
 fn select_dir(item: Entry) {
     let path = item.path.clone();
@@ -127,32 +174,111 @@ fn sandbox() {
     }
 }
 
+fn decode_percent(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') {
+        return None;
+    }
+    let decoded = decode_percent(path_part)?;
+    #[cfg(windows)]
+    {
+        let trimmed = decoded.strip_prefix('/').unwrap_or(&decoded);
+        Some(PathBuf::from(trimmed))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(PathBuf::from(decoded))
+    }
+}
+
+fn validate_upload_targets(
+    paths: Vec<PathBuf>,
+    dir: &str,
+) -> Result<Vec<(PathBuf, String, bool)>, String> {
+    let mut targets = Vec::new();
+    for path in paths {
+        let Some(name) = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .filter(|s| valid_name(s))
+        else {
+            return Err(nsh_core::t!("device_tools.invalid"));
+        };
+        let is_dir = path.is_dir();
+        let dest = child(dir, name);
+        targets.push((path, dest, is_dir));
+    }
+    Ok(targets)
+}
+
+fn upload_paths(paths: Vec<PathBuf>) {
+    if paths.is_empty() || Files::unavailable() {
+        return;
+    }
+    let dir = current();
+    let targets = match validate_upload_targets(paths, &dir) {
+        Ok(list) => list,
+        Err(msg) => {
+            Files::message(msg);
+            return;
+        }
+    };
+    Files::run(
+        move |d, id| {
+            let mut uploaded = 0usize;
+            for (local, dest, is_dir) in targets {
+                if is_dir {
+                    d.push_device_directory(id, &local, &dest)?;
+                } else {
+                    d.push_device_file(id, &local, &dest)?;
+                }
+                uploaded += 1;
+            }
+            Ok(uploaded)
+        },
+        move |count| {
+            Files::message(format!(
+                "{} · {count}",
+                nsh_core::t!("device_tools.uploaded")
+            ));
+            load(dir);
+        },
+    );
+}
+
 fn upload() {
     let epoch = Files::state().with_untracked(|s| s.epoch);
     let target = id();
-    let dir = current();
     spawn(async move {
-        let dialog = OpenDialog::files().title(nsh_core::t!("device_tools.upload"));
+        let dialog = OpenDialog::files()
+            .multiple(true)
+            .title(nsh_core::t!("device_tools.upload"));
         match pick_paths(dialog).await {
             Ok(Some(paths))
                 if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
             {
-                let Some(file) = paths.into_iter().next() else {
-                    return;
-                };
-                let Some(name) = file
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .filter(|s| valid_name(s))
-                else {
-                    Files::message(nsh_core::t!("device_tools.invalid"));
-                    return;
-                };
-                let dest = child(&dir, name);
-                Files::run(
-                    move |d, id| d.push_device_file(id, &file, &dest),
-                    move |_| load(dir),
-                );
+                upload_paths(paths);
             }
             Err(e) => Files::message(e),
             _ => {}
@@ -160,14 +286,55 @@ fn upload() {
     });
 }
 fn download() {
-    if let Some(item) = selected().filter(|e| !e.is_dir) {
+    let entries = selected_entries();
+    if entries.is_empty() {
+        return;
+    }
+    if entries.len() == 1 && !entries[0].is_dir {
+        let item = entries[0].clone();
         Files::save_as(item.name, move |path| {
             Files::run(
                 move |d, id| d.pull_device_file(id, &item.path, &path).map(|_| path),
                 Files::saved,
             )
         });
+        return;
     }
+    let epoch = Files::state().with_untracked(|s| s.epoch);
+    let target = id();
+    spawn(async move {
+        let dialog = OpenDialog::folders().title(nsh_core::t!("device_tools.save"));
+        match pick_paths(dialog).await {
+            Ok(Some(paths))
+                if id() == target && Files::state().with_untracked(|s| s.epoch) == epoch =>
+            {
+                let Some(dest_root) = paths.into_iter().next() else {
+                    return;
+                };
+                Files::run(
+                    move |d, id| {
+                        for entry in entries {
+                            if !valid_name(&entry.name) {
+                                return Err(open_deveco_core::CoreError::InvalidInput(
+                                    "Invalid device entry name".into(),
+                                ));
+                            }
+                            let target_path = dest_root.join(&entry.name);
+                            if entry.is_dir {
+                                d.pull_device_directory(id, &entry.path, &target_path)?;
+                            } else {
+                                d.pull_device_file(id, &entry.path, &target_path)?;
+                            }
+                        }
+                        Ok(dest_root)
+                    },
+                    Files::saved,
+                );
+            }
+            Err(e) => Files::message(e),
+            _ => {}
+        }
+    });
 }
 
 pub(super) fn mkdir(dir: String, name: String) {
@@ -181,16 +348,25 @@ pub(super) fn mkdir(dir: String, name: String) {
         move |_| load(dir),
     );
 }
-pub(super) fn delete(path: String) {
-    let dir = parent(&path);
+pub(super) fn delete_many(paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    let refresh_dir = parent(&paths[0]);
     Files::run(
-        move |d, id| d.delete_device_file(id, &path),
-        move |_| load(dir),
+        move |d, id| {
+            for path in paths {
+                d.delete_device_file(id, &path)?;
+            }
+            Ok(())
+        },
+        move |_| load(refresh_dir),
     );
 }
 fn remove() {
-    if let Some(entry) = selected() {
-        Files::ask(Confirm::Delete(entry.path));
+    let paths: Vec<String> = selected_entries().into_iter().map(|e| e.path).collect();
+    if !paths.is_empty() {
+        Files::ask(Confirm::Delete(paths));
     }
 }
 fn open() {
@@ -236,8 +412,9 @@ pub(super) fn toolbar() -> impl IntoElement {
                     Files::unavailable()
                         || current().is_empty()
                         || match key {
-                            "device_tools.save" => selected().is_none_or(|e| e.is_dir),
-                            "device_tools.delete" => selected().is_none(),
+                            "device_tools.save" | "device_tools.delete" => {
+                                selected_entries().is_empty()
+                            }
                             _ => false,
                         }
                 }),
@@ -283,6 +460,16 @@ pub(super) fn toolbar() -> impl IntoElement {
                             Files::state().update(|m| m.page.address = s.to_owned())
                         })
                         .on_submit(|_: &str| go()),
+                )
+                .child(
+                    text_field()
+                        .w(px(120.))
+                        .test_id("files.filter")
+                        .placeholder(tr_string("device_tools.filter_files"))
+                        .value(|| Files::state().with(|s| s.page.filter.clone()))
+                        .on_change(|s: &str| {
+                            Files::state().update(|m| m.page.filter = s.to_owned())
+                        }),
                 ),
         )
         .child(tools)
@@ -306,8 +493,12 @@ fn details(name: impl IntoElement, permissions: String, date: String, size: Stri
 fn file_row(item: Entry, depth: usize) -> impl IntoElement {
     let dir = item.is_dir;
     let path = item.path.clone();
-    let selected =
-        move || Files::state().with(|s| s.page.selected.as_ref().is_some_and(|e| e.path == path));
+    let selected = move || {
+        Files::state().with(|s| {
+            s.page.selection.contains_key(&path)
+                || s.page.selected.as_ref().is_some_and(|e| e.path == path)
+        })
+    };
     let entry = item.clone();
     let addr = item.path.clone();
     let dir_label = move || {
@@ -346,6 +537,10 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
         .label(SharedString::from(item.name.clone()))
         .disabled(Files::unavailable)
         .on_press(move |event: &PressEvent| {
+            if event.modifiers.ctrl || event.modifiers.cmd {
+                toggle_select(entry.clone());
+                return;
+            }
             if dir {
                 select_dir(entry.clone());
             } else {
@@ -383,16 +578,12 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
         ]
         .map(|(key, action)| {
             let entry = item.clone();
-            context_menu_action(
-                None,
-                tr(key),
-                None,
-                move || Files::unavailable() || (key == "device_tools.save" && dir),
-                move || {
+            context_menu_action(None, tr(key), None, Files::unavailable, move || {
+                if !Files::state().with_untracked(|s| s.page.selection.contains_key(&entry.path)) {
                     set(entry.clone());
-                    action();
-                },
-            )
+                }
+                action();
+            })
             .into_element()
         }),
     )
@@ -498,6 +689,30 @@ pub(super) fn body() -> impl IntoElement {
         .flex_1()
         .min_h(px(0.))
         .flex_col()
+        .relative()
+        .style_when(
+            || Files::state().with(|s| s.page.drag_over),
+            |s| {
+                s.border_2()
+                    .border_dashed()
+                    .border_color(|| theme().primary)
+            },
+        )
+        .on_file_drag_enter(|_: &FileDragEvent| {
+            if !Files::unavailable() {
+                Files::state().update(|s| s.page.drag_over = true);
+            }
+        })
+        .on_file_drag_leave(|| {
+            Files::state().update(|s| s.page.drag_over = false);
+        })
+        .on_file_drop(|e: &FileDropEvent| {
+            Files::state().update(|s| s.page.drag_over = false);
+            let paths: Vec<PathBuf> = e.uris.iter().filter_map(|u| decode_file_uri(u)).collect();
+            if !paths.is_empty() {
+                upload_paths(paths);
+            }
+        })
         .child(
             scroll()
                 .horizontal()
@@ -507,7 +722,48 @@ pub(super) fn body() -> impl IntoElement {
                 .child(table),
         )
         .child(when(
+            || Files::state().with(|s| s.page.drag_over),
+            || {
+                view()
+                    .absolute()
+                    .inset_0()
+                    .bg(|| theme().primary.opacity(0.08))
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(nsh_core::PointerEvents::None)
+                    .child(
+                        text(tr("device_tools.drop_upload"))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(|| theme().primary),
+                    )
+            },
+        ))
+        .child(when(
             || Files::state().with(|s| s.page.preview.is_some()),
             preview,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_file_uris_and_validates_multiple_upload_targets() {
+        assert_eq!(
+            decode_file_uri("file:///tmp/my%20file.txt"),
+            Some(PathBuf::from("/tmp/my file.txt"))
+        );
+        assert_eq!(decode_file_uri("https://example.com/a"), None);
+
+        let targets = validate_upload_targets(
+            vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.txt")],
+            "/data/app",
+        )
+        .unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].1, "/data/app/a.txt");
+        assert_eq!(targets[1].1, "/data/app/b.txt");
+    }
 }

@@ -182,3 +182,5 @@ open-deveco/
 ## 开源协议
 
 本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 协议开源，完整条款请参见 [LICENSE](./LICENSE)。
+
+关于 AI 抓取与训练立场（欢迎 Gemini、DeepSeek 等，**明确拒绝 Anthropic / Claude**），详见 [AI_POLICY.md](./AI_POLICY.md)。

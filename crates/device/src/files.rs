@@ -174,6 +174,101 @@ pub(super) fn pull(tc: &Settings, id: &str, remote: &str, local: &Path) -> CoreR
     std::fs::rename(path, local).map_err(failed)
 }
 
+fn safe_entry_name(name: &str) -> bool {
+    !matches!(name.trim(), "" | "." | "..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(char::is_control)
+}
+
+fn is_symlink(entry: &Entry) -> bool {
+    entry.permissions.starts_with('l')
+}
+
+/// Recursively download a remote directory into `local` without following
+/// symbolic links or allowing path traversal.
+pub(super) fn pull_dir(tc: &Settings, id: &str, remote: &str, local: &Path) -> CoreResult<()> {
+    validate(remote, false)?;
+    pull_dir_with(remote, local, &mut |dir| list(tc, id, dir), &mut |r, l| {
+        pull(tc, id, r, l)
+    })
+}
+
+fn pull_dir_with(
+    remote: &str,
+    local: &Path,
+    list_fn: &mut dyn FnMut(&str) -> CoreResult<Vec<Entry>>,
+    pull_fn: &mut dyn FnMut(&str, &Path) -> CoreResult<()>,
+) -> CoreResult<()> {
+    std::fs::create_dir_all(local).map_err(failed)?;
+    let mut stack = vec![(remote.to_owned(), local.to_path_buf())];
+    while let Some((cur_remote, cur_local)) = stack.pop() {
+        let entries = list_fn(&cur_remote)?;
+        for entry in entries {
+            if is_symlink(&entry) {
+                continue;
+            }
+            if !safe_entry_name(&entry.name) {
+                return Err(invalid("Unsafe device entry name"));
+            }
+            let target = cur_local.join(&entry.name);
+            if entry.is_dir {
+                std::fs::create_dir_all(&target).map_err(failed)?;
+                stack.push((entry.path, target));
+            } else {
+                pull_fn(&entry.path, &target)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively upload a local directory into `remote` without following
+/// symbolic links or overwriting existing entries.
+pub(super) fn push_dir(tc: &Settings, id: &str, local: &Path, remote: &str) -> CoreResult<()> {
+    validate(remote, false)?;
+    if !local.symlink_metadata().map_err(failed)?.is_dir() {
+        return Err(invalid("Expected a local directory"));
+    }
+    push_dir_with(local, remote, &mut |dir| mkdir(tc, id, dir), &mut |l, r| {
+        push(tc, id, l, r)
+    })
+}
+
+fn push_dir_with(
+    local: &Path,
+    remote: &str,
+    mkdir_fn: &mut dyn FnMut(&str) -> CoreResult<()>,
+    push_fn: &mut dyn FnMut(&Path, &str) -> CoreResult<()>,
+) -> CoreResult<()> {
+    mkdir_fn(remote)?;
+    let mut stack = vec![(local.to_path_buf(), remote.to_owned())];
+    while let Some((cur_local, cur_remote)) = stack.pop() {
+        for item in std::fs::read_dir(&cur_local).map_err(failed)? {
+            let item = item.map_err(failed)?;
+            let meta = item.metadata().map_err(failed)?;
+            let file_type = item.file_type().map_err(failed)?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = item
+                .file_name()
+                .to_str()
+                .filter(|s| safe_entry_name(s))
+                .ok_or_else(|| invalid("Unsafe local entry name"))?
+                .to_owned();
+            let remote_child = format!("{}/{name}", cur_remote.trim_end_matches('/'));
+            if meta.is_dir() {
+                mkdir_fn(&remote_child)?;
+                stack.push((item.path(), remote_child));
+            } else if meta.is_file() {
+                push_fn(&item.path(), &remote_child)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn preview(tc: &Settings, id: &str, remote: &str) -> CoreResult<Preview> {
     validate(remote, false)?;
     let p = quote(remote);
@@ -248,5 +343,103 @@ mod tests {
             assert!(validate(s, false).is_err());
         }
         assert_eq!(quote("/a'b; $(echo 1)"), "'/a'\\''b; $(echo 1)'");
+    }
+
+    #[test]
+    fn pull_dir_recursively_skips_symlinks_and_rejects_traversal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("pulled");
+        let mut fetched = Vec::new();
+        pull_dir_with(
+            "/data/app",
+            &target,
+            &mut |dir| match dir {
+                "/data/app" => Ok(vec![
+                    Entry {
+                        name: "sub".into(),
+                        path: "/data/app/sub".into(),
+                        is_dir: true,
+                        size: 0,
+                        modified: String::new(),
+                        permissions: "drwxr-xr-x".into(),
+                    },
+                    Entry {
+                        name: "link".into(),
+                        path: "/data/app/link".into(),
+                        is_dir: false,
+                        size: 0,
+                        modified: String::new(),
+                        permissions: "lrwxrwxrwx".into(),
+                    },
+                ]),
+                "/data/app/sub" => Ok(vec![Entry {
+                    name: "a.txt".into(),
+                    path: "/data/app/sub/a.txt".into(),
+                    is_dir: false,
+                    size: 3,
+                    modified: String::new(),
+                    permissions: "-rw-r--r--".into(),
+                }]),
+                _ => Ok(Vec::new()),
+            },
+            &mut |r, l| {
+                fetched.push((r.to_owned(), l.to_path_buf()));
+                std::fs::write(l, b"ok").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].0, "/data/app/sub/a.txt");
+        assert!(target.join("sub/a.txt").is_file());
+        assert!(!target.join("link").exists());
+
+        let bad = pull_dir_with(
+            "/data/app",
+            &tmp.path().join("bad"),
+            &mut |_| {
+                Ok(vec![Entry {
+                    name: "../escape".into(),
+                    path: "/data/escape".into(),
+                    is_dir: false,
+                    size: 1,
+                    modified: String::new(),
+                    permissions: "-rw-r--r--".into(),
+                }])
+            },
+            &mut |_, _| Ok(()),
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn push_dir_recursively_creates_remote_dirs_and_uploads_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("up");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("root.txt"), b"1").unwrap();
+        std::fs::write(root.join("nested/child.txt"), b"2").unwrap();
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        push_dir_with(
+            &root,
+            "/data/upload",
+            &mut |d| {
+                dirs.push(d.to_owned());
+                Ok(())
+            },
+            &mut |_, r| {
+                files.push(r.to_owned());
+                Ok(())
+            },
+        )
+        .unwrap();
+        dirs.sort();
+        files.sort();
+        assert_eq!(dirs, vec!["/data/upload", "/data/upload/nested"]);
+        assert_eq!(
+            files,
+            vec!["/data/upload/nested/child.txt", "/data/upload/root.txt"]
+        );
     }
 }

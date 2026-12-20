@@ -50,6 +50,7 @@ struct Viewport {
     available: Signal<f32>,
     name: Signal<Option<String>>,
     radius: Signal<Option<u32>>,
+    hovered: Signal<Option<PreviewRegion>>,
 }
 impl Viewport {
     fn new() -> Self {
@@ -64,6 +65,7 @@ impl Viewport {
             available: signal(300.),
             name: signal(None),
             radius: signal(None),
+            hovered: signal(None),
         }
     }
 }
@@ -86,6 +88,7 @@ struct Panel {
     frame: Signal<Option<ImageSrc>>,
     screen: Signal<(u32, u32)>,
     regions: Signal<Vec<PreviewRegion>>,
+    hovered: Signal<Option<PreviewRegion>>,
     inspect: Signal<bool>,
     debugging: Signal<bool>,
     status: Signal<PreviewState>,
@@ -109,6 +112,7 @@ impl Panel {
             screen: v.screen,
             frame: v.frame,
             regions: v.regions,
+            hovered: v.hovered,
             status: v.status,
             error: v.error,
             fit: v.fit,
@@ -148,6 +152,7 @@ impl Panel {
     fn clear(self) {
         self.frame.set(None);
         self.regions.set(Vec::new());
+        self.hovered.set(None);
         self.error.set(SharedString::default());
     }
 
@@ -323,7 +328,10 @@ impl Panel {
         self.debugging.set(debug);
         if let Err(err) = result {
             self.stop();
-            self.main().error.set(err.to_string().into());
+            let message = err.to_string();
+            self.output.append(0, message.clone());
+            self.output.visible.set(true);
+            self.main().error.set(message.into());
         } else {
             self.main().status.set(service.state());
         }
@@ -358,8 +366,12 @@ impl Panel {
             self.regions.set(regions);
         }
         if let Some(error) = update.error {
+            let show_logs = !error.is_empty();
             if status == PreviewState::Stopped {
                 self.clear();
+            }
+            if show_logs {
+                self.output.visible.set(true);
             }
             self.error.set(error.into());
         }
@@ -385,6 +397,7 @@ pub fn previewer_body() -> impl IntoElement {
         frame: first.frame,
         screen: first.screen,
         regions: first.regions,
+        hovered: first.hovered,
         inspect: signal(false),
         status: first.status,
         error: first.error,
@@ -476,7 +489,59 @@ pub fn previewer_body() -> impl IntoElement {
                         })
                         .child(when(
                             move || !panel.error.get().is_empty(),
-                            move || error_banner(move || panel.error.get()),
+                            move || {
+                                view()
+                                    .w_full()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(error_banner(move || panel.error.get()))
+                                    .child(
+                                        view().px_2().flex_row().justify_end().child(
+                                            crate::controls::secondary_icon_button(
+                                                Lucide::Terminal,
+                                                tr("panels.preview_open_logs"),
+                                                move || panel.output.visible.set(true),
+                                            )
+                                            .test_id("preview.open-logs"),
+                                        ),
+                                    )
+                            },
+                        ))
+                        .child(when(
+                            move || structural() && !panel.paused.get(),
+                            move || {
+                                view()
+                                    .test_id("preview.sdk-banner")
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .gap_2()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .bg(|| theme().muted)
+                                    .border_b_1()
+                                    .border_color(|| theme().border)
+                                    .child(lucide_icon(
+                                        Lucide::TriangleExclamationPoint,
+                                        14.,
+                                        || color(crate::theme::warning()),
+                                    ))
+                                    .child(
+                                        text(tr("panels.preview_sdk_missing"))
+                                            .flex_1()
+                                            .min_w(px(140.))
+                                            .text_size(px(11.5))
+                                            .text_color(|| theme().foreground),
+                                    )
+                                    .child(
+                                        crate::controls::secondary_button(
+                                            tr("panels.preview_configure_sdk"),
+                                            store::open_sdk_settings,
+                                        )
+                                        .test_id("preview.configure-sdk"),
+                                    )
+                            },
                         ))
                         .child(when(
                             move || panel.snapshot.with(Option::is_none),
@@ -601,20 +666,6 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                     .into_element()
             }
         }))
-        .child(when(
-            move || !panel.lite(),
-            move || {
-                icon_button(
-                    Lucide::Type,
-                    tr("panels.preview_inspect"),
-                    move || panel.inspect.get(),
-                    move || {
-                        panel.tree.set(false);
-                        panel.inspect.update(|v| *v = !*v);
-                    },
-                )
-            },
-        ))
         .child(when(
             move || !panel.lite() && !panel.target.with(|t| t.card),
             move || {
@@ -885,9 +936,32 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                     .child(icon_button(
                         Lucide::Scan,
                         tr("panels.preview_fit"),
-                        || false,
+                        move || panel.zoom.get() == 0.,
                         move || panel.zoom.set(0.),
                     ))
+                    .child(
+                        button()
+                            .test_id("preview.zoom-percent")
+                            .accessibility_label(tr("panels.preview_fit"))
+                            .tooltip(nsh_base::tooltip().child(text(tr("panels.preview_fit"))))
+                            .h(px(26.))
+                            .px_1()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .on_press(move || panel.zoom.set(0.))
+                            .child(
+                                text(move || {
+                                    SharedString::from(format!(
+                                        "{}%",
+                                        effective_zoom_percent(panel.zoom.get(), panel.fit.get())
+                                    ))
+                                })
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                            ),
+                    )
                     .child(
                         button()
                             .accessibility_label(tr("panels.preview_actual"))
@@ -1214,6 +1288,9 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                 },
             ))
     };
+    let v_scroll = element_ref();
+    let h_scroll = element_ref();
+    let scroll_pos = signal((0f32, 0f32));
     let frame = view()
         .flex_shrink_0()
         .p(move || px(if panel.mask.get() { 4. } else { 0. }))
@@ -1232,29 +1309,41 @@ fn device_view(panel: Panel, height: Signal<f32>) -> impl IntoElement {
                 .rounded(move || px(radius()))
                 .overflow_hidden()
                 .bg(|| color(crate::theme::role("preview-surface")))
-                .child(canvas_view(panel, width)),
+                .child(canvas_view(panel, width, v_scroll, h_scroll, scroll_pos)),
         );
-    scroll().w_full().flex_1().min_h(px(0.)).child(
-        scroll()
-            .horizontal()
-            .w_full()
-            .h(move || {
-                let (w, h) = panel.screen.get();
-                px((width() * h as f32 / w as f32 + 94.).max(height.get()))
-            })
-            .child(
-                view()
-                    .w(move || px(content_width()))
-                    .h_full()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .pb_5()
-                    .child(controls())
-                    .child(frame),
-            ),
-    )
+    scroll()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.))
+        .element_ref(&v_scroll)
+        .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+            scroll_pos.update(|p| p.1 = e.offset.y.0);
+        })
+        .child(
+            scroll()
+                .horizontal()
+                .w_full()
+                .element_ref(&h_scroll)
+                .on_scroll(move |e: &nsh_core::element::ScrollEvent| {
+                    scroll_pos.update(|p| p.0 = e.offset.x.0);
+                })
+                .h(move || {
+                    let (w, h) = panel.screen.get();
+                    px((width() * h as f32 / w as f32 + 94.).max(height.get()))
+                })
+                .child(
+                    view()
+                        .w(move || px(content_width()))
+                        .h_full()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .pb_5()
+                        .child(controls())
+                        .child(frame),
+                ),
+        )
 }
 
 fn project_point(position: Point<Points>, size: (f32, f32), screen: (u32, u32)) -> (u32, u32) {
@@ -1265,6 +1354,41 @@ fn project_point(position: Point<Points>, size: (f32, f32), screen: (u32, u32)) 
         axis(position.x.0, size.0, screen.0),
         axis(position.y.0, size.1, screen.1),
     )
+}
+
+fn effective_zoom_percent(zoom: f32, fit: f32) -> u32 {
+    let scale = if zoom <= 0. { fit } else { zoom };
+    (scale.clamp(0.02, 2.) * 100.).round() as u32
+}
+
+fn zoom_scale_for_wheel(current: f32, fit: f32, delta_y: f32) -> f32 {
+    let base = if current <= 0. { fit } else { current };
+    let factor = if delta_y < 0. { 1.12 } else { 1. / 1.12 };
+    (base * factor).clamp(0.02, 2.)
+}
+
+/// Match a cursor line to the active component region.
+/// Falls back to the nearest enclosing/preceding component in the same file
+/// so placing the cursor on a chained modifier (e.g. `.fontSize(20)`) keeps
+/// its component highlighted on the preview canvas.
+fn find_region_for_cursor<'a>(
+    regions: &'a [PreviewRegion],
+    file: Option<&std::path::Path>,
+    line: u32,
+) -> Option<&'a PreviewRegion> {
+    let file = file?;
+    if let Some(exact) = regions
+        .iter()
+        .rev()
+        .find(|r| r.line == line && r.file == file)
+    {
+        return Some(exact);
+    }
+    regions
+        .iter()
+        .rev()
+        .filter(|r| r.file == file && r.line <= line)
+        .max_by_key(|r| r.line)
 }
 
 fn hit(regions: &[PreviewRegion], x: u32, y: u32) -> Option<&PreviewRegion> {
@@ -1300,16 +1424,24 @@ fn keyboard(index: usize, e: &KeyEvent, down: bool) {
     }
 }
 
-fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl IntoElement {
+fn canvas_view(
+    panel: Panel,
+    scaled: impl Fn() -> f32 + Copy + 'static,
+    v_scroll: ElementRef,
+    h_scroll: ElementRef,
+    scroll_pos: Signal<(f32, f32)>,
+) -> impl IntoElement {
     let size = signal((1., 1.));
     let focus = element_ref();
+    let space_down = signal(false);
+    let pan_anchor = signal(None::<((f32, f32), (f32, f32))>);
     effect(move || {
         let w = (size.get().0 * pixel_ratio()).round() as u32;
         if w > 1 && panel.status.get() == PreviewState::Running {
             send(panel.index, PreviewInputEvent::Viewport(w));
         }
     });
-    let point = move |pos| project_point(pos, size.get_untracked(), panel.screen.get_untracked());
+    let project = move |pos| project_point(pos, size.get_untracked(), panel.screen.get_untracked());
     view()
         .relative()
         .flex_shrink_0()
@@ -1330,25 +1462,70 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
             let (w, h) = panel.screen.get();
             let (line, _) = store::editor_cursor_pos();
             let file = store::active_file_snapshot().map(|(file, _)| file);
-            let bounds = panel.regions.with(|rs| {
-                rs.iter()
-                    .rev()
-                    .find(|r| r.line == line && file.as_ref() == Some(&r.file))
-                    .map(|r| r.bounds)
-            });
-            let Some([x, y, rw, rh]) = bounds else {
-                return view().into_element();
-            };
-            view()
+            let cursor_bounds = panel
+                .regions
+                .with(|rs| find_region_for_cursor(rs, file.as_deref(), line).map(|r| r.bounds));
+            let hovered = panel.hovered.get();
+            let mut layer = view()
                 .absolute()
-                .left(relative(x / w as f32))
-                .top(relative(y / h as f32))
-                .w(relative(rw / w as f32))
-                .h(relative(rh / h as f32))
-                .border_2()
-                .border_color(|| theme().primary)
-                .bg(|| theme().primary.opacity(0.12))
-                .into_element()
+                .inset_0()
+                .pointer_events(nsh_core::PointerEvents::None);
+            if let Some([x, y, rw, rh]) = cursor_bounds {
+                layer = layer.child(
+                    view()
+                        .absolute()
+                        .left(relative(x / w.max(1) as f32))
+                        .top(relative(y / h.max(1) as f32))
+                        .w(relative(rw / w.max(1) as f32))
+                        .h(relative(rh / h.max(1) as f32))
+                        .border_2()
+                        .border_color(|| theme().primary)
+                        .bg(|| theme().primary.opacity(0.12)),
+                );
+            }
+            if let Some(region) = hovered {
+                let [x, y, rw, rh] = region.bounds;
+                let badge_top = if y > 24. {
+                    relative((y - 22.) / h.max(1) as f32)
+                } else {
+                    relative((y + 2.) / h.max(1) as f32)
+                };
+                layer = layer
+                    .child(
+                        view()
+                            .absolute()
+                            .left(relative(x / w.max(1) as f32))
+                            .top(relative(y / h.max(1) as f32))
+                            .w(relative(rw / w.max(1) as f32))
+                            .h(relative(rh / h.max(1) as f32))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(crate::theme::warning)
+                            .bg(|| crate::theme::warning().opacity(0.12)),
+                    )
+                    .child(
+                        view()
+                            .absolute()
+                            .left(relative((x / w.max(1) as f32).clamp(0., 0.72)))
+                            .top(badge_top)
+                            .px_1()
+                            .rounded(px(3.))
+                            .bg(|| theme().popover)
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .child(
+                                text(format!(
+                                    "{}×{} · L{}",
+                                    rw.round() as u32,
+                                    rh.round() as u32,
+                                    region.line
+                                ))
+                                .text_size(px(10.))
+                                .text_color(|| theme().popover_foreground),
+                            ),
+                    );
+            }
+            layer.into_element()
         }))
         .child(
             view()
@@ -1356,11 +1533,54 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
                 .inset_0()
                 .focusable(true)
                 .element_ref(&focus)
+                .on_mouse_move(move |e: &nsh_core::MouseEvent| {
+                    if let Some(((start_x, start_y), (orig_h, orig_v))) = pan_anchor.get_untracked()
+                    {
+                        if e.pressed_button == Some(nsh_core::MouseButton::Middle)
+                            || (space_down.get_untracked()
+                                && e.pressed_button == Some(nsh_core::MouseButton::Left))
+                        {
+                            let next_h = (orig_h - (e.page_position.x.0 - start_x)).max(0.);
+                            let next_v = (orig_v - (e.page_position.y.0 - start_y)).max(0.);
+                            h_scroll.scroll_to(point(px(next_h), px(0.)), false);
+                            v_scroll.scroll_to(point(px(0.), px(next_v)), false);
+                            scroll_pos.set((next_h, next_v));
+                            return;
+                        }
+                        pan_anchor.set(None);
+                    } else if e.pressed_button == Some(nsh_core::MouseButton::Middle)
+                        || (space_down.get_untracked()
+                            && e.pressed_button == Some(nsh_core::MouseButton::Left))
+                    {
+                        pan_anchor.set(Some((
+                            (e.page_position.x.0, e.page_position.y.0),
+                            scroll_pos.get_untracked(),
+                        )));
+                        return;
+                    }
+                    if panel.inspect.get_untracked() {
+                        let (x, y) = project(e.position);
+                        let found = panel.regions.with_untracked(|rs| hit(rs, x, y).cloned());
+                        panel.hovered.set(found);
+                    }
+                })
+                .on_mouse_up(move |_: &nsh_core::MouseEvent| {
+                    pan_anchor.set(None);
+                })
+                .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
+                    pan_anchor.set(None);
+                    if panel.hovered.with_untracked(Option::is_some) {
+                        panel.hovered.set(None);
+                    }
+                })
                 .on_touch(move |e: &TouchEvent| {
+                    if space_down.get_untracked() {
+                        return;
+                    }
                     let Some(touch) = e.points.iter().find(|p| p.changed) else {
                         return;
                     };
-                    let (x, y) = point(touch.location);
+                    let (x, y) = project(touch.location);
                     if panel.inspect.get_untracked() {
                         if e.phase == TouchPhase::Start
                             && let Some(r) =
@@ -1385,8 +1605,20 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
                     );
                 })
                 .on_wheel(move |e: &WheelEvent| {
-                    let (x, y) = point(e.position);
-                    let delta = e.delta.points(px(32.)).y.0 * panel.screen.get_untracked().1 as f32
+                    let delta_y = e.delta.points(px(32.)).y.0;
+                    if e.modifiers.ctrl || e.modifiers.cmd {
+                        if delta_y != 0. {
+                            let next = zoom_scale_for_wheel(
+                                panel.zoom.get_untracked(),
+                                panel.fit.get_untracked(),
+                                delta_y,
+                            );
+                            panel.zoom.set(next);
+                        }
+                        return;
+                    }
+                    let (x, y) = project(e.position);
+                    let delta = delta_y * panel.screen.get_untracked().1 as f32
                         / size.get_untracked().1.max(1.);
                     if delta != 0. {
                         send(
@@ -1399,8 +1631,19 @@ fn canvas_view(panel: Panel, scaled: impl Fn() -> f32 + Copy + 'static) -> impl 
                         );
                     }
                 })
-                .on_key_down(move |e: &KeyEvent| keyboard(panel.index, e, true))
-                .on_key_up(move |e: &KeyEvent| keyboard(panel.index, e, false)),
+                .on_key_down(move |e: &KeyEvent| {
+                    if e.key == " " {
+                        space_down.set(true);
+                    }
+                    keyboard(panel.index, e, true);
+                })
+                .on_key_up(move |e: &KeyEvent| {
+                    if e.key == " " {
+                        space_down.set(false);
+                        pan_anchor.set(None);
+                    }
+                    keyboard(panel.index, e, false);
+                }),
         )
 }
 
@@ -2056,6 +2299,48 @@ mod tests {
         assert_eq!(hit(&nodes, 540, 1170).unwrap().line, 2);
         assert_eq!(hit(&nodes, 580, 1170).unwrap().line, 1);
         assert!(hit(&nodes, 1080, 150).is_none());
+    }
+
+    #[test]
+    fn cursor_region_lookup_matches_chained_modifier_lines_and_zoom_helpers() {
+        let region = |file: &str, line, bounds| PreviewRegion {
+            file: file.into(),
+            line,
+            column: 1,
+            bounds,
+        };
+        let regions = [
+            region("page.ets", 10, [0., 0., 1080., 2340.]),
+            region("page.ets", 14, [40., 200., 300., 60.]),
+            region("other.ets", 15, [0., 0., 100., 100.]),
+        ];
+        let page = std::path::Path::new("page.ets");
+        assert_eq!(
+            find_region_for_cursor(&regions, Some(page), 14)
+                .unwrap()
+                .line,
+            14
+        );
+        assert_eq!(
+            find_region_for_cursor(&regions, Some(page), 16)
+                .unwrap()
+                .line,
+            14
+        );
+        assert_eq!(
+            find_region_for_cursor(&regions, Some(page), 12)
+                .unwrap()
+                .line,
+            10
+        );
+        assert!(find_region_for_cursor(&regions, Some(page), 5).is_none());
+
+        assert_eq!(effective_zoom_percent(0., 0.5), 50);
+        assert_eq!(effective_zoom_percent(1.25, 0.5), 125);
+        assert!(zoom_scale_for_wheel(1., 0.5, -10.) > 1.);
+        assert!(zoom_scale_for_wheel(1., 0.5, 10.) < 1.);
+        assert_eq!(zoom_scale_for_wheel(2., 0.5, -10.), 2.);
+        assert_eq!(zoom_scale_for_wheel(0.02, 0.5, 10.), 0.02);
     }
 
     #[test]

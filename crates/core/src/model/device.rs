@@ -22,13 +22,37 @@ pub struct DeviceScreen {
     pub height: u32,
 }
 
-/// Coordinates refer to device pixels in the current orientation.
+/// Logical and hardware keys that can be sent to a mirrored device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKey {
+    Back,
+    Home,
+    Recent,
+    Power,
+    VolumeUp,
+    VolumeDown,
+    Rotate,
+    Enter,
+    Backspace,
+    Delete,
+    Tab,
+    Escape,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Coordinates refer to device pixels in the current orientation.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceInput {
     Tap(u32, u32),
     Swipe { from: (u32, u32), to: (u32, u32) },
     Back,
     Home,
+    Key(DeviceKey),
+    Text(String),
 }
 
 /// HiLog 日志等级（D/I/W/E/F）。

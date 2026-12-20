@@ -35,6 +35,7 @@ struct InspectorPanelState {
     filter: String,
     nodes: Vec<UiInspectorNode>,
     selected_idx: Option<usize>,
+    hovered_idx: Option<usize>,
     busy: bool,
     error: Option<SharedString>,
     device: Option<String>,
@@ -69,6 +70,7 @@ impl Default for InspectorPanelState {
             filter: String::new(),
             nodes: Vec::new(),
             selected_idx: None,
+            hovered_idx: None,
             busy: false,
             error: None,
             device: None,
@@ -712,155 +714,285 @@ fn inspector_canvas() -> impl IntoElement {
                 })
                 .child(
                     scroll().flex_1().w_full().min_h(px(0.0)).child(
-                        view()
-                            .w_full()
-                            .min_h(|| inspector_state().with(|s| px(s.viewport.1)))
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .p_2()
-                            .child(dynamic(move || {
-                                let data = inspector_state().with(|s| {
-                                    let snap = s.snapshot.as_ref()?;
-                                    let (screen_w, screen_h) = snapshot_screen_size(snap);
-                                    let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
-                                    let scale = scale.clamp(0.001, 4.0);
-                                    let mut boxes = Vec::new();
-                                    if let Some(rect) = s
-                                        .selected_idx
-                                        .and_then(|idx| s.nodes.get(idx))
-                                        .and_then(|node| node.rect)
-                                    {
-                                        boxes.push((rect, true));
-                                    }
-                                    for (idx, node) in s.nodes.iter().enumerate() {
-                                        if Some(idx) == s.selected_idx {
-                                            continue;
-                                        }
-                                        let highlighted = bound(s, node);
-                                        if node.visible
-                                            && (highlighted || boxes.len() < MAX_OVERLAY_RECTS)
-                                            && let Some(rect) = node.rect
+                        scroll().horizontal().w_full().child(
+                            view()
+                                .min_w(|| inspector_state().with(|s| px(s.viewport.0)))
+                                .min_h(|| inspector_state().with(|s| px(s.viewport.1)))
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .p_2()
+                                .child(dynamic(move || {
+                                    let data = inspector_state().with(|s| {
+                                        let snap = s.snapshot.as_ref()?;
+                                        let (screen_w, screen_h) = snapshot_screen_size(snap);
+                                        let scale = if s.zoom <= 0.0 { s.fit } else { s.zoom };
+                                        let scale = scale.clamp(0.001, 4.0);
+                                        let mut boxes = Vec::new();
+                                        if let Some(rect) = s
+                                            .selected_idx
+                                            .and_then(|idx| s.nodes.get(idx))
+                                            .and_then(|node| node.rect)
                                         {
-                                            boxes.push((rect, highlighted));
+                                            boxes.push((rect, true));
                                         }
-                                    }
-                                    Some((
-                                        screen_w,
-                                        screen_h,
-                                        scale,
-                                        boxes,
-                                        s.screenshot_uri.clone(),
-                                    ))
-                                });
-                                let Some((screen_w, screen_h, scale, boxes, screenshot_uri)) = data
-                                else {
-                                    return view()
-                                        .w_full()
-                                        .py_4()
-                                        .justify_center()
-                                        .items_center()
-                                        .child(
+                                        let hovered = s
+                                            .hovered_idx
+                                            .filter(|idx| Some(*idx) != s.selected_idx)
+                                            .and_then(|idx| s.nodes.get(idx))
+                                            .and_then(|node| {
+                                                node.rect.map(|r| (r, node.widget_type.clone()))
+                                            });
+                                        for (idx, node) in s.nodes.iter().enumerate() {
+                                            if Some(idx) == s.selected_idx {
+                                                continue;
+                                            }
+                                            let highlighted = bound(s, node);
+                                            if node.visible
+                                                && (highlighted || boxes.len() < MAX_OVERLAY_RECTS)
+                                                && let Some(rect) = node.rect
+                                            {
+                                                boxes.push((rect, highlighted));
+                                            }
+                                        }
+                                        Some((
+                                            screen_w,
+                                            screen_h,
+                                            scale,
+                                            boxes,
+                                            hovered,
+                                            s.screenshot_uri.clone(),
+                                        ))
+                                    });
+                                    let Some((screen_w, screen_h, scale, boxes, hovered, screenshot_uri)) = data
+                                    else {
+                                        let devices = store::devices();
+                                        let online_count = devices
+                                            .iter()
+                                            .filter(|d| d.state == open_deveco_core::DeviceState::Online)
+                                            .count();
+                                        let status_text = if online_count > 0 {
+                                            format!("{}: {online_count}", tr("panels.inspector_online_devices")())
+                                        } else {
+                                            tr("status.no_hdc_device")().to_string()
+                                        };
+                                        return view()
+                                            .w_full()
+                                            .py_4()
+                                            .justify_center()
+                                            .items_center()
+                                            .child(
+                                                view()
+                                                    .flex_col()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(lucide_icon(Lucide::ScanEye, 26.0, || {
+                                                        color(theme().muted_foreground)
+                                                    }))
+                                                    .child(
+                                                        text(tr("panels.inspector_canvas_empty"))
+                                                            .text_size(px(11.5))
+                                                            .line_height(LineHeight::Normal)
+                                                            .text_color(move || {
+                                                                theme().muted_foreground
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        text(status_text)
+                                                            .text_size(px(11.0))
+                                                            .text_color(move || {
+                                                                if online_count > 0 {
+                                                                    theme().primary
+                                                                } else {
+                                                                    theme().muted_foreground
+                                                                }
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        view()
+                                                            .flex_row()
+                                                            .flex_wrap()
+                                                            .justify_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                secondary_icon_button(
+                                                                    Lucide::Smartphone,
+                                                                    tr("panels.inspector_open_devices"),
+                                                                    store::open_device_window,
+                                                                )
+                                                                .test_id("inspector.open-devices"),
+                                                            )
+                                                            .child(
+                                                                secondary_icon_button(
+                                                                    Lucide::Upload,
+                                                                    tr("panels.inspector_import_snapshot"),
+                                                                    session::pick,
+                                                                )
+                                                                .test_id("inspector.import-snapshot"),
+                                                            ),
+                                                    ),
+                                            )
+                                            .into_element();
+                                    };
+
+                                    let mut canvas = view()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .w(px(screen_w as f32 * scale))
+                                        .h(px(screen_h as f32 * scale))
+                                        .bg(|| color(crate::theme::role("preview-surface")))
+                                        .rounded(px(4.0))
+                                        .overflow_hidden();
+
+                                    if let Some(uri) = screenshot_uri {
+                                        canvas = canvas.child(
+                                            image(ImageSrc::from(SharedString::from(uri)))
+                                                .absolute()
+                                                .inset_0()
+                                                .w_full()
+                                                .h_full()
+                                                .object_fit(ResizeMode::Contain)
+                                                .pointer_events(PointerEvents::None),
+                                        );
+                                    } else {
+                                        canvas = canvas.child(
                                             view()
-                                                .flex_col()
+                                                .absolute()
+                                                .inset_0()
                                                 .items_center()
-                                                .gap_1()
-                                                .child(lucide_icon(Lucide::ScanEye, 26.0, || {
-                                                    color(theme().muted_foreground)
-                                                }))
+                                                .justify_center()
                                                 .child(
-                                                    text(tr("panels.inspector_canvas_empty"))
-                                                        .text_size(px(11.5))
-                                                        .line_height(LineHeight::Normal)
-                                                        .text_color(move || {
-                                                            theme().muted_foreground
+                                                    text(tr("panels.inspector_no_screenshot"))
+                                                        .text_size(px(11.0))
+                                                        .text_color(|| {
+                                                            color(crate::theme::role("preview-content"))
                                                         }),
                                                 ),
-                                        )
-                                        .into_element();
-                                };
+                                        );
+                                    }
 
-                                let mut canvas = view()
-                                    .relative()
-                                    .w(px(screen_w as f32 * scale))
-                                    .h(px(screen_h as f32 * scale))
-                                    .bg(|| color(crate::theme::role("preview-surface")))
-                                    .rounded(px(4.0))
-                                    .overflow_hidden();
+                                    for (rect, is_selected) in boxes {
+                                        canvas = canvas.child(overlay_box(
+                                            rect,
+                                            screen_w,
+                                            screen_h,
+                                            is_selected,
+                                        ));
+                                    }
 
-                                if let Some(uri) = screenshot_uri {
-                                    canvas = canvas.child(
-                                        image(ImageSrc::from(SharedString::from(uri)))
-                                            .absolute()
-                                            .inset_0()
-                                            .w_full()
-                                            .h_full()
-                                            .object_fit(ResizeMode::Contain)
-                                            .pointer_events(PointerEvents::None),
-                                    );
-                                } else {
+                                    if let Some((rect, widget_type)) = hovered {
+                                        let width = screen_w.max(1) as f32;
+                                        let height = screen_h.max(1) as f32;
+                                        let left = (rect.left as f32 / width).clamp(0.0, 1.0);
+                                        let top = (rect.top as f32 / height).clamp(0.0, 1.0);
+                                        let right = (rect.right as f32 / width).clamp(0.0, 1.0);
+                                        let bottom = (rect.bottom as f32 / height).clamp(0.0, 1.0);
+                                        let badge_top = if rect.top > 24 {
+                                            relative(((rect.top - 22) as f32 / height).clamp(0.0, 0.95))
+                                        } else {
+                                            relative(((rect.top + 2) as f32 / height).clamp(0.0, 0.95))
+                                        };
+                                        canvas = canvas
+                                            .child(
+                                                view()
+                                                    .absolute()
+                                                    .left(relative(left))
+                                                    .top(relative(top))
+                                                    .w(relative((right - left).max(0.0)))
+                                                    .h(relative((bottom - top).max(0.0)))
+                                                    .border_1()
+                                                    .border_dashed()
+                                                    .border_color(crate::theme::warning)
+                                                    .bg(|| crate::theme::warning().opacity(0.12))
+                                                    .pointer_events(PointerEvents::None),
+                                            )
+                                            .child(
+                                                view()
+                                                    .absolute()
+                                                    .left(relative(left.clamp(0.0, 0.72)))
+                                                    .top(badge_top)
+                                                    .px_1()
+                                                    .rounded(px(3.0))
+                                                    .bg(|| theme().popover)
+                                                    .border_1()
+                                                    .border_color(|| theme().border)
+                                                    .pointer_events(PointerEvents::None)
+                                                    .child(
+                                                        text(format!(
+                                                            "{widget_type} · {}×{}",
+                                                            rect.width(),
+                                                            rect.height()
+                                                        ))
+                                                        .text_size(px(10.0))
+                                                        .text_color(|| theme().popover_foreground),
+                                                    ),
+                                            );
+                                    }
+
+                                    let drawn =
+                                        signal((screen_w as f32 * scale, screen_h as f32 * scale));
                                     canvas = canvas.child(
                                         view()
+                                            .test_id("inspector-canvas")
+                                            .on_layout(move |bounds: &Bounds<Points>| {
+                                                drawn.set((bounds.size.width.0, bounds.size.height.0))
+                                            })
                                             .absolute()
                                             .inset_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                text(tr("panels.inspector_no_screenshot"))
-                                                    .text_size(px(11.0))
-                                                    .text_color(|| {
-                                                        color(crate::theme::role("preview-content"))
-                                                    }),
-                                            ),
+                                            .on_mouse_move(move |e: &nsh_core::MouseEvent| {
+                                                let (width, height) = drawn.get_untracked();
+                                                let (x, y) = (e.position.x.0, e.position.y.0);
+                                                if !(0.0..width).contains(&x)
+                                                    || !(0.0..height).contains(&y)
+                                                {
+                                                    return;
+                                                }
+                                                let x = (x / width * screen_w as f32)
+                                                    .round()
+                                                    .min(screen_w as f32 - 1.)
+                                                    as i32;
+                                                let y = (y / height * screen_h as f32)
+                                                    .round()
+                                                    .min(screen_h as f32 - 1.)
+                                                    as i32;
+                                                let hit = hit_test_canvas(x, y);
+                                                inspector_state().update(|s| {
+                                                    if s.hovered_idx != hit {
+                                                        s.hovered_idx = hit;
+                                                    }
+                                                });
+                                            })
+                                            .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
+                                                inspector_state().update(|s| s.hovered_idx = None);
+                                            })
+                                            .on_press(move |e: &PressEvent| {
+                                                // NSH rounds the final layout to physical pixels.
+                                                // Invert those actual bounds, not the requested fit.
+                                                let (width, height) = drawn.get_untracked();
+                                                let (x, y) = (e.position.x.0, e.position.y.0);
+                                                if !(0.0..width).contains(&x)
+                                                    || !(0.0..height).contains(&y)
+                                                {
+                                                    return;
+                                                }
+                                                let x = (x / width * screen_w as f32)
+                                                    .round()
+                                                    .min(screen_w as f32 - 1.)
+                                                    as i32;
+                                                let y = (y / height * screen_h as f32)
+                                                    .round()
+                                                    .min(screen_h as f32 - 1.)
+                                                    as i32;
+                                                let Some(idx) = hit_test_canvas(x, y) else {
+                                                    return;
+                                                };
+                                                set_inspector_selected_idx(idx);
+                                            }),
                                     );
-                                }
 
-                                for (rect, is_selected) in boxes {
-                                    canvas = canvas.child(overlay_box(
-                                        rect,
-                                        screen_w,
-                                        screen_h,
-                                        is_selected,
-                                    ));
-                                }
-
-                                let drawn =
-                                    signal((screen_w as f32 * scale, screen_h as f32 * scale));
-                                canvas = canvas.child(
-                                    view()
-                                        .test_id("inspector-canvas")
-                                        .on_layout(move |bounds: &Bounds<Points>| {
-                                            drawn.set((bounds.size.width.0, bounds.size.height.0))
-                                        })
-                                        .absolute()
-                                        .inset_0()
-                                        .on_press(move |e: &PressEvent| {
-                                            // NSH rounds the final layout to physical pixels.
-                                            // Invert those actual bounds, not the requested fit.
-                                            let (width, height) = drawn.get_untracked();
-                                            let (x, y) = (e.position.x.0, e.position.y.0);
-                                            if !(0.0..width).contains(&x)
-                                                || !(0.0..height).contains(&y)
-                                            {
-                                                return;
-                                            }
-                                            let x = (x / width * screen_w as f32)
-                                                .round()
-                                                .min(screen_w as f32 - 1.)
-                                                as i32;
-                                            let y = (y / height * screen_h as f32)
-                                                .round()
-                                                .min(screen_h as f32 - 1.)
-                                                as i32;
-                                            let Some(idx) = hit_test_canvas(x, y) else {
-                                                return;
-                                            };
-                                            set_inspector_selected_idx(idx);
-                                        }),
-                                );
-
-                                canvas.into_element()
-                            })),
+                                    canvas.into_element()
+                                })),
+                        ),
                     ),
                 ),
         )
