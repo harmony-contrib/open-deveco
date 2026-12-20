@@ -97,6 +97,7 @@ struct Binding {
     name: Range<usize>,
     full: Range<usize>,
     ty: String,
+    init: Option<Range<usize>>,
 }
 fn primitive(value: &str) -> &str {
     let raw = value.trim();
@@ -104,8 +105,47 @@ fn primitive(value: &str) -> &str {
         "string"
     } else if matches!(raw, "true" | "false") {
         "boolean"
+    } else if raw.ends_with('n')
+        && raw[..raw.len() - 1]
+            .strip_prefix('-')
+            .unwrap_or(&raw[..raw.len() - 1])
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '_')
+        && raw.len() > 1
+    {
+        "bigint"
     } else if raw.parse::<f64>().is_ok() {
         "number"
+    } else if raw.starts_with("$r(") || raw.starts_with("$rawfile(") {
+        "Resource"
+    } else if raw.starts_with("String(") {
+        "string"
+    } else if raw.starts_with("Number(") {
+        "number"
+    } else if raw.starts_with("Boolean(") {
+        "boolean"
+    } else if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let items: Vec<&str> = inner
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if items.is_empty() {
+            ""
+        } else {
+            let first = primitive(items[0]);
+            if !first.is_empty() && items.iter().all(|it| primitive(it) == first) {
+                match first {
+                    "string" => "string[]",
+                    "number" => "number[]",
+                    "boolean" => "boolean[]",
+                    "Resource" => "Resource[]",
+                    _ => "",
+                }
+            } else {
+                ""
+            }
+        }
     } else if let Some(name) = raw.strip_prefix("new ") {
         name.split('(').next().unwrap_or_default().trim()
     } else {
@@ -127,6 +167,7 @@ fn binding(
         name: range(name),
         full: range(full),
         ty: ty.into(),
+        init: init.map(range),
     }
 }
 impl Model {

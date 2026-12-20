@@ -181,6 +181,9 @@ impl Checker<'_> {
                     };
                     let arg = modifier.arguments.first();
                     match m.property.name.as_str() {
+                        "javaScriptProxy" => {
+                            self.check_js_proxy_args(m.property.span, &modifier.arguments);
+                        }
                         "fileAccess" => {
                             files = matches!(arg,Some(Argument::BooleanLiteral(v)) if v.value)
                                 .then_some(m.property.span)

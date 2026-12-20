@@ -1,7 +1,10 @@
 //! Resolve an explicit lib*.so import through its declaration and registration.
 //! Prefer unsaved buffers. Do not cross libraries on a coincidental method name.
 use crate::{LspManager, json5_validator::locate::range_of};
-use open_deveco_core::{LanguageId, LocationLink, TextPosition, TextRange};
+use open_deveco_core::{
+    CodeAction, Diagnostic, DiagnosticSeverity, FileEdit, LanguageId, LocationLink, TextEdit,
+    TextPosition, TextRange, WorkspaceEdit,
+};
 use open_deveco_interop as symbols;
 use regex::Regex;
 use std::{
@@ -329,5 +332,362 @@ impl LspManager {
             .map(|(_, v)| v)
             .filter(|v| seen.insert((v.file.clone(), v.range.start.line, v.range.start.column)))
             .collect()
+    }
+
+    fn read_buffer_or_disk(
+        &self,
+        file: &Path,
+        active_path: &Path,
+        active_text: &str,
+    ) -> Option<String> {
+        if file == active_path {
+            return Some(active_text.to_owned());
+        }
+        self.docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(file)
+            .map(|d| d.content.clone())
+            .or_else(|| fs::read_to_string(file).ok())
+    }
+
+    /// Compare `types/lib<mod>/index.d.ts` declarations against C++ `napi_get_cb_info`,
+    /// Rust `#[napi]`, and Cangjie `@Interop[ArkTS]` implementations, emitting mismatch
+    /// diagnostics and Quick Fixes to sync `.d.ts`.
+    pub(super) fn interop_diagnostics(
+        &self,
+        path: &Path,
+        text: &str,
+        fix_range: Option<TextRange>,
+    ) -> (Vec<Diagnostic>, Vec<CodeAction>) {
+        let Some(root) = self
+            .workspace_root_snapshot()
+            .filter(|r| path.starts_with(r))
+        else {
+            return (vec![], vec![]);
+        };
+        let is_dts = types_module(path);
+        let native_lang = LanguageId::builtin(path)
+            .filter(|l| matches!(l, LanguageId::Cpp | LanguageId::Rust | LanguageId::Cangjie));
+        if is_dts.is_none() && native_lang.is_none() {
+            return (vec![], vec![]);
+        }
+
+        let target_module = if let Some(m) = is_dts.clone() {
+            m
+        } else if let Some(lang) = native_lang {
+            let Some(m) = source_module(&root, path, text, lang) else {
+                return (vec![], vec![]);
+            };
+            m
+        } else {
+            return (vec![], vec![]);
+        };
+
+        let mut files = open_deveco_toolchain::discover(&root, false, |name| {
+            let p = Path::new(name);
+            matches!(
+                LanguageId::builtin(p),
+                Some(LanguageId::Cpp | LanguageId::Rust | LanguageId::Cangjie)
+            ) || name == "index.d.ts"
+        })
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        files.extend(
+            self.docs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .filter(|p| p.starts_with(&root))
+                .cloned(),
+        );
+
+        let mut dts_files: Vec<(std::path::PathBuf, String, Vec<symbols::Signature>)> = Vec::new();
+        let mut native_map: HashMap<String, (std::path::PathBuf, symbols::NativeSignature)> =
+            HashMap::new();
+        let mut has_native_for_module = false;
+
+        for file in files {
+            if let Some(m) = types_module(&file) {
+                if m == target_module
+                    && let Some(content) = self.read_buffer_or_disk(&file, path, text)
+                {
+                    let sigs = symbols::declaration_signatures(&content);
+                    dts_files.push((file, content, sigs));
+                }
+                continue;
+            }
+            let Some(lang) = LanguageId::builtin(&file) else {
+                continue;
+            };
+            if !matches!(
+                lang,
+                LanguageId::Cpp | LanguageId::Rust | LanguageId::Cangjie
+            ) {
+                continue;
+            }
+            let Some(content) = self.read_buffer_or_disk(&file, path, text) else {
+                continue;
+            };
+            let matches_marker = match lang {
+                LanguageId::Cpp => content.contains("napi_") || content.contains("DECLARE_NAPI"),
+                LanguageId::Rust => content.contains("napi") || content.contains("ohos_ability"),
+                LanguageId::Cangjie => content.contains("@Interop"),
+                _ => false,
+            };
+            if !matches_marker {
+                continue;
+            }
+            if source_module(&root, &file, &content, lang).as_deref()
+                != Some(target_module.as_str())
+            {
+                continue;
+            }
+            let sigs = match lang {
+                LanguageId::Cpp => symbols::cpp_signatures(&content),
+                LanguageId::Rust => symbols::rust_signatures(&content),
+                LanguageId::Cangjie => symbols::cangjie_signatures(&content),
+                _ => vec![],
+            };
+            if !sigs.is_empty() {
+                has_native_for_module = true;
+            }
+            for sig in sigs {
+                native_map
+                    .entry(sig.name.clone())
+                    .or_insert((file.clone(), sig));
+            }
+        }
+
+        if dts_files.is_empty() || !has_native_for_module {
+            return (vec![], vec![]);
+        }
+
+        let mut diagnostics = Vec::new();
+        let mut actions = Vec::new();
+        let overlaps = |span: TextRange| {
+            fix_range.is_none_or(|req| {
+                span.start.line <= req.end.line && span.end.line >= req.start.line
+            })
+        };
+
+        for (dts_path, dts_text, decls) in &dts_files {
+            for decl in decls {
+                let decl_range = range_of(dts_text, &decl.span);
+                let Some((native_path, native)) = native_map.get(&decl.name) else {
+                    if is_dts.is_some() && dts_path == path {
+                        diagnostics.push(Diagnostic {
+                            file: dts_path.clone(),
+                            line: decl_range.start.line + 1,
+                            column: decl_range.start.column + 1,
+                            severity: DiagnosticSeverity::Warning,
+                            code: Some("@interop/unregistered-export".into()),
+                            message: format!(
+                                "Export '{}' in lib{target_module}.so has no matching native registration.",
+                                decl.name
+                            ),
+                            range: Some(decl_range),
+                        });
+                    }
+                    continue;
+                };
+
+                let mut reasons = Vec::new();
+                if let Some(native_argc) = native.argc {
+                    let count_ok = match decl.max_args {
+                        Some(max) => (decl.min_args..=max).contains(&native_argc),
+                        None => native_argc >= decl.min_args,
+                    };
+                    let min_ok = native
+                        .min_args
+                        .is_none_or(|n_min| decl.min_args >= n_min || decl.min_args == native_argc);
+                    if !count_ok {
+                        let expected = match decl.max_args {
+                            Some(max) if max == decl.min_args => format!("{max}"),
+                            Some(max) => format!("{}..={max}", decl.min_args),
+                            None => format!("{}+", decl.min_args),
+                        };
+                        reasons.push(format!(
+                            "parameter count mismatch (.d.ts expects {expected}, native reads {native_argc})"
+                        ));
+                    } else if !min_ok
+                        && let Some(n_min) = native.min_args
+                        && n_min != decl.min_args
+                    {
+                        reasons.push(format!(
+                            "required parameter count mismatch (.d.ts requires {}, native requires {n_min})",
+                            decl.min_args
+                        ));
+                    }
+                }
+                if !native.params.is_empty() && native.params.len() == decl.params.len() {
+                    for (dp, np) in decl.params.iter().zip(native.params.iter()) {
+                        // Only flag nullability when native type information explicitly tracks it (Rust/Cangjie).
+                        if native.return_nullable.is_some() && dp.nullable != np.nullable {
+                            reasons.push(format!(
+                                "parameter '{}' nullability mismatch (.d.ts nullable={}, native nullable={})",
+                                dp.name, dp.nullable, np.nullable
+                            ));
+                        }
+                    }
+                }
+                if let Some(native_promise) = native.returns_promise
+                    && decl.returns_promise != native_promise
+                {
+                    reasons.push(format!(
+                        "Promise return mismatch (.d.ts returns_promise={}, native returns_promise={native_promise})",
+                        decl.returns_promise
+                    ));
+                }
+                if let Some(native_ret_null) = native.return_nullable
+                    && decl.return_nullable != native_ret_null
+                {
+                    reasons.push(format!(
+                        "return nullability mismatch (.d.ts nullable={}, native nullable={native_ret_null})",
+                        decl.return_nullable
+                    ));
+                }
+
+                if reasons.is_empty() {
+                    continue;
+                }
+                let message = format!(
+                    "Cross-language signature mismatch for '{}': {}.",
+                    decl.name,
+                    reasons.join("; ")
+                );
+                let target_range = if is_dts.is_some() && dts_path == path {
+                    Some(decl_range)
+                } else if native_path == path {
+                    Some(range_of(text, &native.span))
+                } else {
+                    None
+                };
+                let Some(diag_range) = target_range else {
+                    continue;
+                };
+                diagnostics.push(Diagnostic {
+                    file: path.to_path_buf(),
+                    line: diag_range.start.line + 1,
+                    column: diag_range.start.column + 1,
+                    severity: DiagnosticSeverity::Warning,
+                    code: Some("@interop/signature-mismatch".into()),
+                    message,
+                    range: Some(diag_range),
+                });
+
+                if overlaps(diag_range)
+                    && let Some(ref ts_params) = native.ts_params
+                {
+                    let original_decl = &dts_text[decl.decl_span.clone()];
+                    let sep = if original_decl.contains("=>") {
+                        " => "
+                    } else {
+                        ": "
+                    };
+                    let ret = native.ts_return.as_deref().unwrap_or_else(|| {
+                        if let Some((_, existing)) = original_decl.split_once(sep.trim()) {
+                            existing.trim()
+                        } else {
+                            "Object"
+                        }
+                    });
+                    let new_text = format!("({ts_params}){sep}{ret}");
+                    let edit_range = range_of(dts_text, &decl.decl_span);
+                    actions.push(CodeAction {
+                        title: format!("Sync '{}' signature in index.d.ts", decl.name),
+                        kind: Some("quickfix".into()),
+                        edit: Some(WorkspaceEdit {
+                            snapshot: None,
+                            file_edits: vec![FileEdit {
+                                file: dts_path.clone(),
+                                edits: vec![TextEdit {
+                                    range: edit_range,
+                                    new_text,
+                                }],
+                            }],
+                        }),
+                        is_preferred: true,
+                    });
+                }
+            }
+        }
+        (diagnostics, actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open_deveco_core::LspService;
+
+    #[test]
+    fn reports_signature_mismatches_unregistered_exports_and_offers_dts_sync_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cpp_dir = root.join("entry/src/main/cpp");
+        let dts_dir = cpp_dir.join("types/libentry");
+        fs::create_dir_all(&dts_dir).unwrap();
+
+        let dts_path = dts_dir.join("index.d.ts");
+        let cpp_path = cpp_dir.join("napi_init.cpp");
+        let dts = r#"export const add: (a: number, b: number, c: number) => number;
+export function missingExport(x: string): void;
+"#;
+        let cpp = r#"
+static napi_value Add(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    return nullptr;
+}
+static napi_value Init(napi_env env, napi_value exports) {
+    napi_property_descriptor desc[] = {
+        { "add", nullptr, Add, nullptr, nullptr, nullptr, napi_default, nullptr }
+    };
+    return exports;
+}
+static napi_module demoModule = { .nm_modname = "entry", .nm_register_func = Init };
+"#;
+        fs::write(&dts_path, dts).unwrap();
+        fs::write(&cpp_path, cpp).unwrap();
+
+        let lsp = LspManager::in_process();
+        lsp.configure_workspace(root, &Default::default());
+        let diags = lsp.lint_document(&dts_path, dts).unwrap();
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code.as_deref() == Some("@interop/signature-mismatch")
+                    && d.message.contains("add")
+                    && d.message.contains("native reads 2")),
+            "{diags:?}"
+        );
+        assert!(
+            diags.iter().any(
+                |d| d.code.as_deref() == Some("@interop/unregistered-export")
+                    && d.message.contains("missingExport")
+            ),
+            "{diags:?}"
+        );
+        let actions = lsp
+            .code_actions(
+                &dts_path,
+                dts,
+                TextRange {
+                    start: TextPosition { line: 0, column: 0 },
+                    end: TextPosition {
+                        line: 0,
+                        column: 10,
+                    },
+                },
+            )
+            .unwrap();
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.title.contains("Sync 'add' signature")),
+            "{actions:?}"
+        );
     }
 }

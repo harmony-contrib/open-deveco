@@ -13,6 +13,7 @@ use super::policy::{Policy, Rule};
 
 mod arkui;
 mod native;
+mod security;
 
 pub(crate) struct Fix {
     pub title: &'static str,
@@ -234,11 +235,13 @@ impl Checker<'_> {
         } else {
             arkui::Components::default()
         };
+        let compliance = security::ComplianceFlags::scan(self.text);
         for node in sem.nodes().iter() {
             if self.ark {
                 self.check_ui(sem, node.kind(), &components);
             }
             match node.kind() {
+                AstKind::ImportDeclaration(it) => self.check_compliance_import(it),
                 AstKind::VariableDeclaration(decl) => self.declaration(sem, decl),
                 AstKind::TSAnyKeyword(it) if self.ark || self.policy.configured => self.emit(
                     Rule::Any,
@@ -340,7 +343,10 @@ impl Checker<'_> {
                         );
                     }
                 }
-                AstKind::CallExpression(it) => self.call(sem, it),
+                AstKind::CallExpression(it) => {
+                    self.call(sem, it);
+                    self.check_compliance_call(sem, it, &compliance);
+                }
                 AstKind::ArkUIComponentExpression(it)
                     if it.callee.is_specific_id("ForEach") && in_build(sem, node.id()) =>
                 {

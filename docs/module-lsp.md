@@ -30,7 +30,8 @@
 | [../crates/lsp/src/oxc_engine/symbols.rs](../crates/lsp/src/oxc_engine/symbols.rs) | 工作区声明符号索引（`struct` / `class` / `interface` / `function` / `const` 与 `@State` 等装饰器属性）与 `workspace_symbols_local` |
 | [../crates/lsp/src/oxc_engine/constants.rs](../crates/lsp/src/oxc_engine/constants.rs) | 装饰器、ArkUI 组件、链式方法、关键字与 `@kit.*` / `@ohos.*` 模块常量表及查询 |
 | [../crates/lsp/src/oxc_engine/resources.rs](../crates/lsp/src/oxc_engine/resources.rs) | 注入 `ResourceEntry` 驱动的 `$r('app.string.xxx')` / `$rawfile('...')` 补全（按已输入前缀过滤）、多限定符 Hover 预览与 F12 资源定义跳转 |
-| [../crates/lsp/src/oxc_engine/references.rs](../crates/lsp/src/oxc_engine/references.rs) | 本地查找引用（`references_local`）与跨文档符号重命名（`rename_local`，返回 `WorkspaceEdit`） |
+| [../crates/lsp/src/oxc_engine/references.rs](../crates/lsp/src/oxc_engine/references.rs) | 本地查找引用与重命名（`references_local` / `rename_local`），以及基于工作区索引的跨未打开文件与重导出链（`Index.ets` / `export * from`）引用与重命名（`references_in_workspace` / `rename_in_workspace`） |
+| [../crates/lsp/src/oxc_engine/index.rs](../crates/lsp/src/oxc_engine/index.rs) | 增量感知磁盘变化的 ArkTS/TS 离线符号与模块图索引：缓存导出、重导出（`export { ... } from`、`export * from`）、导入与 `extends`/`implements` 继承边 |
 | [../crates/lsp/src/oxc_engine/actions.rs](../crates/lsp/src/oxc_engine/actions.rs) | 本地 Code Actions 快速修复与 Auto-Import、函数参数签名帮助（`signature_help_local`）、字面量类型推断 Inlay Hints（`inlay_hints_local`） |
 | [../crates/lsp/src/oxc_engine/folding.rs](../crates/lsp/src/oxc_engine/folding.rs) | ArkTS / ArkUI 折叠范围：基于 `tree-sitter-arkts` AST 计算 struct / class / function / block / comment 范围，失败时回退括号与注释扫描 |
 | [../crates/lsp/src/oxc_engine/snippets.rs](../crates/lsp/src/oxc_engine/snippets.rs) | ArkUI 常用 Live Templates（LSP snippet 语法，由 NSH Editor 原生展开占位符） |
@@ -114,7 +115,7 @@
 ```
 
 - `files` 和 `ignore` 使用相对工程根目录的 glob 路径，分隔符为 `/`。省略 `files` 或设置空数组会包含所有支持的脚本、C/C++ 源码、`module.json5` 和 `resources/*/element/*.{json,json5}`。`ignore` 可排除目录或文件。扫描跳过符号链接、`oh_modules`、`node_modules`、`build`、`target`、`.git` 等目录。编辑器保留被排除文件的语法和类型诊断。
-- 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。其他规则组使用 `plugin:@组名/预设名`，如 `plugin:@correctness/recommended`。`compatibility`、`previewer` 和 `private` 可与外部工具共用配置，目前没有对应的本地检查。工程中完全没有配置文件时，默认使用推荐组和下表新增的 ArkUI、Web、权限及 NAPI 检查。
+- 省略 `ruleSet` 时使用 `recommended`。`strict` 包含 `recommended`，其余规则集可叠加。空数组只启用 `rules` 显式指定的规则。`plugin:@arkts/recommended` 与 `plugin:@typescript-eslint/recommended` 映射到推荐组，两者的 `strict` 或 `all` 映射到严格组。其他规则组使用 `plugin:@组名/预设名`，如 `plugin:@correctness/recommended`、`plugin:@previewer/recommended` 与 `plugin:@compatibility/recommended`。`private` 预设属于厂商私有检查，开源分析器跳过该项。工程中完全没有配置文件时，默认使用推荐组和下表新增的 ArkUI、Web、权限、合规、预览器、兼容性及 NAPI 检查。
 - `rules` 按规则名或别名覆盖预设。`off`、`warn`、`error` 也可写为 `0`、`1`、`2`，数组只读取首项。`eqeqeq` 对应 `arkts-no-loose-eq`。显式指定 `arkts-no-any-unknown` 会同时覆盖 `any` 和 `unknown`，更具体的单项设置优先。使用别名覆盖后，报告显示配置中的名称。未知规则名会跳过，不支持的预设、无效级别、非法 glob 或格式化参数会返回配置错误。
 - `formatter` 是 Open-DevEco 的可选配置。设置后由本地 OHOS OXC 处理 ArkUI 尾随闭包、注释和修饰符链。`quoteStyle` 支持 `single`、`double`，`trailingComma` 支持 `all`、`es5`、`none`。省略该节时沿用原有格式化服务选择。
 - `LspService::load_lint_rules` 与 `LspService::save_lint_rules` 向设置中心的「编辑器 › 代码检查」提供按分组整理的规则元数据（含默认状态与严重级别），并将与默认值不同的覆写项回写到 `code-linter.json5` 的 `rules` 字段。
@@ -128,7 +129,9 @@
 | `recommended` | `arkts-no-var`、`arkts-no-any-unknown`、`arkts-no-loose-eq`、`arkts-no-ts-ignore`、`arkui-entry-build`、`no-debugger` |
 | `strict` | `@arkts/no-unknown`、`@typescript-eslint/no-non-null-assertion`、`@typescript-eslint/no-unused-vars`、`prefer-const`、`@arkts/no-delete`、`@arkts/no-with`、`@arkts/no-for-in`、`@arkts/no-intersection-types`、`@arkts/no-mapped-types`、`@arkts/no-obj-literals-as-types`、`@arkts/no-symbol` |
 | `performance` | `@performance/no-sync-in-build`、`@performance/no-new-in-build`、`@performance/prefer-lazy-foreach`、`@arkui/foreach-key`、`@performance/reuse-list-item`、`@performance/avoid-deep-layout` |
-| `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval`、`@security/restrict-web-file-access`、`@security/no-insecure-random`、`@security/check-exported-ability` |
+| `security` | `@security/no-hardcoded-credentials`、`@security/no-weak-crypto`、`@security/no-new-func`、`@security/no-implied-eval`、`@security/no-eval`、`@security/restrict-web-file-access`、`@security/no-insecure-random`、`@security/check-exported-ability`、`@security/no-unsafe-js-proxy`、`@security/validate-want-parameters`、`@security/check-privacy-permission` |
+| `previewer` | `@previewer/no-top-level-side-effect`、`@previewer/no-unsupported-native-import` |
+| `compatibility` | `@compatibility/no-deprecated-api`、`@compatibility/check-device-api` |
 | `correctness` | `@correctness/no-state-write-in-build`、`@correctness/observe-nested-state`、`@correctness/reusable-lifecycle` |
 | `cross-device-app-dev` | `@cross-device-app-dev/no-fixed-screen-size` |
 | `hw-stylistic` | `@hw-stylistic/component-name` |

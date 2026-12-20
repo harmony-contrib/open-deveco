@@ -102,6 +102,8 @@ pub(super) enum Group {
     Stylistic,
     Native,
     I18n,
+    Previewer,
+    Compatibility,
 }
 
 impl Group {
@@ -116,6 +118,8 @@ impl Group {
             Self::Stylistic => "Stylistic",
             Self::Native => "C/C++ Native",
             Self::I18n => "I18N",
+            Self::Previewer => "Previewer",
+            Self::Compatibility => "Compatibility",
         }
     }
 }
@@ -199,6 +203,13 @@ rules! {
     Environment, Native, Warning, "@cppaudit/no-shared-env";
     Status, Native, Warning, "@cppaudit/check-napi-status";
     Eval, Security, Error, "@security/no-eval" | "no-eval";
+    WebJsProxy, Security, Error, "@security/no-unsafe-js-proxy";
+    WantDeserialization, Security, Warning, "@security/validate-want-parameters";
+    PrivacyApi, Security, Warning, "@security/check-privacy-permission";
+    PreviewerTopLevelSideEffect, Previewer, Warning, "@previewer/no-top-level-side-effect";
+    PreviewerUnsupportedApi, Previewer, Warning, "@previewer/no-unsupported-native-import";
+    CompatDeprecatedApi, Compatibility, Warning, "@compatibility/no-deprecated-api";
+    CompatApiGuard, Compatibility, Warning, "@compatibility/check-device-api";
 }
 
 pub(crate) struct Setting {
@@ -261,11 +272,19 @@ impl Default for Policy {
             ]
             .into_iter()
             .flat_map(Rule::preset)
-            .chain(
-                Rule::preset(Group::Security).filter(|(rule, _)| {
-                    matches!(rule, Rule::WebFiles | Rule::Random | Rule::Ability)
-                }),
-            )
+            .chain(Rule::preset(Group::Security).filter(|(rule, _)| {
+                matches!(
+                    rule,
+                    Rule::WebFiles
+                        | Rule::Random
+                        | Rule::Ability
+                        | Rule::WebJsProxy
+                        | Rule::WantDeserialization
+                        | Rule::PrivacyApi
+                )
+            }))
+            .chain(Rule::preset(Group::Previewer))
+            .chain(Rule::preset(Group::Compatibility))
             .chain(
                 Rule::preset(Group::Performance)
                     .filter(|(rule, _)| matches!(rule, Rule::ReuseItem | Rule::LayoutDepth)),
@@ -314,8 +333,10 @@ impl Policy {
                 ("cross-device-app-dev", _) => Group::CrossDevice,
                 ("hw-stylistic", _) => Group::Stylistic,
                 ("cppaudit", _) => Group::Native,
-                // Other analyzers consume these presets. Do not run an unrelated fallback.
-                ("compatibility" | "previewer" | "private", Some(_)) => continue,
+                ("previewer", _) => Group::Previewer,
+                ("compatibility", _) => Group::Compatibility,
+                // Private vendor presets are not shipped in the open-source analyzer.
+                ("private", Some(_)) => continue,
                 _ => return Err(invalid(format!("unsupported ruleSet {name}"))),
             };
             settings.extend(Rule::preset(group));

@@ -283,6 +283,56 @@ fn export(file: &Path, text: &str, at: usize, model: &Model) -> CoreResult<Sourc
     })
 }
 
+fn infer_binding_type<'a>(
+    text: &'a str,
+    model: &'a Model,
+    owner: &Type,
+    method: &super::Method,
+    binding: &'a Binding,
+) -> Option<&'a str> {
+    if !binding.ty.is_empty() {
+        return Some(binding.ty.as_str());
+    }
+    let init = text[binding.init.clone()?].trim();
+    if let Some(field_name) = init.strip_prefix("this.") {
+        let field_name = field_name.trim();
+        return model
+            .fields
+            .iter()
+            .find(|f| {
+                contains(&owner.body, f.name.start)
+                    && &text[f.name.clone()] == field_name
+                    && !f.ty.is_empty()
+            })
+            .map(|f| f.ty.as_str());
+    }
+    // Check direct alias of another typed local variable in the same method.
+    if identifier(init) {
+        return model
+            .locals
+            .iter()
+            .find(|other| {
+                contains(&method.full, other.name.start)
+                    && other.name.start < binding.name.start
+                    && &text[other.name.clone()] == init
+                    && !other.ty.is_empty()
+            })
+            .map(|other| other.ty.as_str());
+    }
+    // Basic comparison/logical expressions yield boolean.
+    if init.contains("===")
+        || init.contains("!==")
+        || init.contains("==")
+        || init.contains("!=")
+        || init.contains("&&")
+        || init.contains("||")
+        || init.starts_with('!')
+    {
+        return Some("boolean");
+    }
+    None
+}
+
 fn subtree(
     text: &str,
     model: &Model,
@@ -319,10 +369,9 @@ fn subtree(
             continue;
         }
         if let Some(binding) = model.locals.iter().find(|v| v.name.start == decl.start) {
-            if binding.ty.is_empty() {
-                return Err(invalid("Add an explicit type to the captured variable"));
-            }
-            captured.insert(&text[usage.clone()], binding.ty.as_str());
+            let inferred = infer_binding_type(text, model, owner, method, binding)
+                .ok_or_else(|| invalid("Add an explicit type to the captured variable"))?;
+            captured.insert(&text[usage.clone()], inferred);
             refs.push(usage.clone());
         }
     }
@@ -664,5 +713,18 @@ mod tests {
         let code = gen_action(Accessors);
         assert!(code.contains("getTitle(): string"));
         assert!(code.contains("setTitle(value: string)"));
+    }
+
+    #[test]
+    fn extract_component_infers_unannotated_locals() {
+        let file = Path::new("Infer.ets");
+        let text = "@Entry\n@Component\nstruct Infer {\n  @State title: string = 'Hi'\n  build() {\n    const label = this.title\n    const tags = ['a', 'b']\n    Column() {\n      Text(label)\n    }\n  }\n}\n";
+        let out = LspManager::new()
+            .ark_refactor(file, text, sel(text, "Text(label)"), Component, "Badge")
+            .unwrap()
+            .changes
+            .remove(0)
+            .after;
+        assert!(out.contains("@Prop label: string"), "{out}");
     }
 }
