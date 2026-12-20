@@ -208,21 +208,33 @@ fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
     menu
 }
 fn row(label: &'static str, settings: bool, indent: bool) -> View {
-    let label = text(tr(label)).text_size(px(13.5));
-    let row = view().w_full().flex_row().items_center().gap_2();
-    if settings {
-        row.pl(px(if indent { 20. } else { 0. }))
-            .child(label.flex_shrink_0())
-    } else {
-        row.flex_wrap().child(label.w(px(140.)))
-    }
+    let offset = if settings && indent { 20. } else { 0. };
+    view()
+        .w_full()
+        .min_w(px(0.))
+        .flex_row()
+        .flex_wrap()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .pl(px(offset))
+        .child(
+            text(tr(label))
+                .w(px(140. - offset))
+                .max_w(relative(1.))
+                .text_size(px(13.5)),
+        )
+}
+pub(crate) fn preference(label: &'static str, control: impl IntoElement) -> View {
+    row(label, false, false).child(view().flex_none().min_h(px(27.)).child(control))
 }
 pub(crate) fn selector(settings: bool) -> impl IntoElement {
     let sync = move || current(settings).mode == ThemeMode::System;
     view()
         .w_full()
         .flex_col()
-        .gap_1p5()
+        .flex_shrink_0()
+        .gap_2()
         .child(
             row("appearance.theme", settings, false)
                 .child(themes(settings))
@@ -262,23 +274,29 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                 )),
         )
         .child(
-            row("appearance.scheme", settings, true)
-                .child(scheme(settings, false))
-                .child(
-                    icon_menu(Lucide::Settings, "appearance.actions", 26.)
-                        .child(icon_menu_action(
-                            Some(Lucide::FileDown),
-                            tr("appearance.export"),
-                            None,
-                            prefs::export,
-                        ))
-                        .child(icon_menu_action(
-                            Some(Lucide::FolderOpen),
-                            tr("appearance.import"),
-                            None,
-                            move || prefs::import(settings),
-                        )),
-                ),
+            row("appearance.scheme", settings, true).child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .flex_shrink_0()
+                    .child(scheme(settings, false))
+                    .child(
+                        icon_menu(Lucide::Settings, "appearance.actions", 26.)
+                            .child(icon_menu_action(
+                                Some(Lucide::FileDown),
+                                tr("appearance.export"),
+                                None,
+                                prefs::export,
+                            ))
+                            .child(icon_menu_action(
+                                Some(Lucide::FolderOpen),
+                                tr("appearance.import"),
+                                None,
+                                move || prefs::import(settings),
+                            )),
+                    ),
+            ),
         )
         .child(when(
             move || settings,

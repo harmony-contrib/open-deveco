@@ -13,16 +13,7 @@ pub(super) fn heading(key: &'static str) -> impl IntoElement {
         .text_color(|| theme().foreground)
 }
 
-pub(super) fn row(key: &'static str, value: impl IntoElement) -> View {
-    view()
-        .w_full()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(text(tr(key)).w(px(140.)).text_size(px(13.5)))
-        .child(value)
-}
+pub(super) use crate::theme::preference as row;
 
 pub(super) fn link(key: &'static str, run: impl Fn() + 'static) -> impl IntoElement {
     button()

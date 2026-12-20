@@ -317,8 +317,7 @@ fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
 }
 
 fn appearance() -> impl IntoElement {
-    use crate::modals::dialogs::form_row;
-    use crate::theme::interface::Form;
+    use crate::theme::{interface::Form, preference};
     let interface = Form::Settings;
     view()
         .w_full()
@@ -326,9 +325,9 @@ fn appearance() -> impl IntoElement {
         .gap_5()
         .flex_shrink_0()
         .child(crate::theme::selector(true))
-        .child(form_row("customize.zoom", interface.zoom()))
-        .child(form_row("customize.font_family", interface.font_family()))
-        .child(form_row("customize.font_size", interface.font_size()))
+        .child(preference("customize.zoom", interface.zoom()))
+        .child(preference("customize.font_family", interface.font_family()))
+        .child(preference("customize.font_size", interface.font_size()))
         .child(interface.red_green())
         .child(group("welcome.language_title", language_choices()))
         .child(view().w_full().h(px(1.0)).bg(|| theme().border))
@@ -1229,6 +1228,45 @@ mod tests {
             app.press_window_close("open-deveco-preferences")?;
             assert_eq!(app.window_ids()?, ["main"]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_appearance_preserves_control_spacing_and_scheme_actions() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.ui_scale = 1.5;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.set_viewport(Size::new(px(940.), px(708.)))?;
+        let screen = app.screen();
+        let bounds = |id: &str| {
+            screen
+                .layout(id)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing {id}"))
+                .bounds
+        };
+        for (control, label) in [
+            ("id:appearance.zoom", "界面字体"),
+            ("id:appearance.font_family", "界面字号"),
+            ("id:appearance.font_size", "为红绿色觉障碍调整颜色"),
+        ] {
+            let field = bounds(control);
+            let next = bounds(label);
+            assert!(
+                field.size.height >= px(39.) && field.bottom() + px(4.) <= next.top(),
+                "{control} {field:?}, {label} {next:?}"
+            );
+        }
+        let gear = bounds("配色方案操作");
+        let scheme = bounds("id:appearance.scheme");
+        assert!(
+            scheme.right() <= gear.left() && gear.right() <= px(940.) && gear.size.width >= px(37.),
+            "{scheme:?} {gear:?}"
+        );
         Ok(())
     }
 
