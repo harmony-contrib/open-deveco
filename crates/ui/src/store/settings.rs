@@ -221,6 +221,7 @@ pub fn settings_page_modified(page: SettingsPage) -> bool {
                 || s.toolchain_draft.build_jobs != s.toolchain.build_jobs
                 || s.toolchain_draft.disable_build_cache != s.toolchain.disable_build_cache
         }),
+        ArkUiX => state().with(|s| s.toolchain_draft.arkui_x != s.toolchain.arkui_x),
         Toolchains => state().with(|s| {
             s.toolchain_draft.sdk_path != s.toolchain.sdk_path
                 || s.toolchain_draft.arkdown_path != s.toolchain.arkdown_path
