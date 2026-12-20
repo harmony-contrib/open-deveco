@@ -487,7 +487,7 @@ fn condition_popover(slot: Signal<Option<ConditionDraft>>) -> impl IntoElement {
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
-                            nsh_base::button()
+                            crate::controls::button()
                                 .accessibility_label(tr("debugger.cancel"))
                                 .on_press(move || slot.set(None))
                                 .w(px(20.))

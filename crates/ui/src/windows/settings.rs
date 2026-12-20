@@ -294,6 +294,7 @@ fn page(body: impl IntoElement) -> impl IntoElement {
                 .w_full()
                 .min_w(px(0.0))
                 .flex_col()
+                .flex_shrink_0()
                 .px_5()
                 .pb_4()
                 .child(body),
@@ -323,6 +324,7 @@ fn appearance() -> impl IntoElement {
         .w_full()
         .flex_col()
         .gap_5()
+        .flex_shrink_0()
         .child(crate::theme::selector(true))
         .child(form_row("customize.zoom", interface.zoom()))
         .child(form_row("customize.font_family", interface.font_family()))

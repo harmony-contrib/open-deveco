@@ -91,6 +91,7 @@ pub(crate) fn combo(
             .min_w(px(96.))
             .flex_shrink(1.)
             .h(px(27.))
+            .min_h(px(27.))
             .px_2()
             .flex_row()
             .items_center()
