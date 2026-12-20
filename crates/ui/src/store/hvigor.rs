@@ -97,14 +97,13 @@ pub(crate) fn change_product(product: &str) {
     configurations::persist(profiles);
 }
 
-fn start() -> (BuildRequest, execution::Cancellation) {
+fn start(rerun: build_output::Rerun) -> (BuildRequest, execution::Cancellation) {
     let request = state().with_untracked(|s| configurations::request(s, BuildTask::Build));
     let job = execution::Job::new(Activity::Build(BuildTask::Build));
     let token = job.token();
     state().update(|s| {
         s.job = Some(job);
-        s.show_bottom_panel = true;
-        s.active_bottom_tab = BottomTab::BuildOutput;
+        build_output::begin(s, Some(rerun), true);
         s.status_message = StatusText::Key("status.build_progress");
     });
     crate::plugins::build_started("hvigor");
@@ -115,7 +114,7 @@ pub(crate) fn refresh() {
     if build_busy() {
         return;
     }
-    let (mut request, _) = start();
+    let (mut request, _) = start(build_output::Rerun::Refresh);
     let scopes = state().with_untracked(modules);
     // These flags belong to the instrumentation settings of Arkdown,
     // not the wrapper's introspection command.
@@ -137,6 +136,7 @@ pub(crate) fn refresh() {
             crate::plugins::build_finished(result.is_ok() && !cancelled, false);
             state().update(|s| {
                 s.job = None;
+                s.output.finish(result.is_ok(), cancelled, None);
                 if cancelled || s.project.root != root {
                     s.status_message = StatusText::Key("status.build_cancelled");
                     return;
@@ -164,7 +164,7 @@ pub(crate) fn run(task: HvigorTask) {
     if build_busy() {
         return;
     }
-    let (mut request, cancel) = start();
+    let (mut request, cancel) = start(build_output::Rerun::Hvigor(task.clone()));
     if let Some((name, target)) = &task.module {
         request.module_name = name.clone();
         request.target_name = target.clone();

@@ -2139,6 +2139,16 @@ attach:
   native: "Native"
   arkts: "ArkTS"
 
+build_view:
+  rerun: "Rerun"
+  options: "Build Options"
+  toggle: "Toggle Tree / Text View"
+  previous: "Previous Problem"
+  next: "Next Problem"
+  warnings: "Show Warnings"
+  filter: "Filter Build Output"
+  copy: "Copy Visible Output"
+
 analysis:
   build: "Build Analyzer"
   package: "Analyze HAP/APP…"

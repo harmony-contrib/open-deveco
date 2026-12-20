@@ -409,6 +409,7 @@ pub(crate) fn open_here(paths: Vec<PathBuf>) {
         if s.screen == AppScreen::Welcome || s.project.root != project.root {
             super::cpp::reset(s);
             s.analysis = Default::default();
+            s.output = Default::default();
             s.reload = None;
             s.hvigor = None;
             s.watches = watches;

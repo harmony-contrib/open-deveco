@@ -11,6 +11,10 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn select_output(&mut self) {
+        self.selected = false;
+    }
+
     pub(super) fn record(&mut self, report: &BuildReport) {
         let artifact = report.artifact.as_ref().map(|a| a.output_path.clone());
         let name = artifact
