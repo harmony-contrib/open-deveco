@@ -690,7 +690,10 @@ mod tests {
         app.press("构建模式")?;
         app.wait_for("staging")?;
         app.press("签名配置")?;
-        app.wait_for("切换签名配置页前，请先应用当前修改。")?;
+        app.wait_for("点击 + 添加签名配置。")?;
+        app.wait_for("生成密钥和 CSR")?;
+        app.press("构建模式")?;
+        app.wait_for("staging")?;
         app.press("取消")?;
         app.press("项目结构")?;
         app.press("模块")?;
