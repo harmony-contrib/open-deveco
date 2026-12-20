@@ -724,7 +724,7 @@ fn diagnose_panel() -> impl IntoElement {
         )
 }
 
-fn diagnostic_services(tools: &open_deveco_core::ToolchainSettings) -> impl IntoElement {
+fn diagnostic_services(tools: &open_deveco_core::ToolchainSettings) -> View {
     use store::SettingsPage;
     let services = app_services();
     let core = store::backend_diagnostics();
