@@ -497,17 +497,26 @@ pub(crate) fn toolbar() -> AnyElement {
                 .child(tool(Lucide::ArrowDownToLine, "vcs.pull", Operation::Pull))
                 .child(tool(Lucide::ArrowUpFromLine, "vcs.push", Operation::Push));
         }
-        bar.child(crate::controls::command_button(
-            Lucide::RefreshCw,
-            "explorer.refresh",
-            || false,
-            || {
-                store::git::rescan();
-                if crate::projects::local::<Window>().with_untracked(current) {
-                    run(Operation::Status);
-                }
-            },
-        ))
+        bar.child(
+            crate::controls::command_button(
+                Lucide::RefreshCw,
+                "explorer.refresh",
+                || false,
+                || {
+                    // Native status is already delivered by the rescan's GitStatus
+                    // request. A second submit marks the window busy and prevents
+                    // live_status from publishing that snapshot (including errors).
+                    if crate::projects::local::<Window>().with_untracked(|w| {
+                        current(w) && w.provider.as_ref().is_some_and(|p| !p.id.is_empty())
+                    }) {
+                        run(Operation::Status);
+                    } else {
+                        store::git::rescan();
+                    }
+                },
+            )
+            .test_id("vcs-reload"),
+        )
         .into_element()
     })
     .into_element()
