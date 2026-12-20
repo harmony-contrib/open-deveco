@@ -25,13 +25,7 @@ fn state() -> Signal<Find> {
 }
 
 pub(crate) fn open(replace: bool) {
-    let target = if crate::projects::local::<EditorTarget>().get() == EditorTarget::Split
-        && store::split_mode().is_some()
-    {
-        EditorTarget::Split
-    } else {
-        EditorTarget::Primary
-    };
+    let target = super::editing::target();
     if target == EditorTarget::Primary
         && (!plugins::source_open() || store::active_file_index().is_none())
     {
@@ -54,12 +48,20 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
     let focused = signal(false);
     let scripts = computed(store::source::available);
     effect(move || {
-        if !focused.get() {
+        if !focused.get() || crate::projects::local::<EditorTarget>().get() != target {
             return;
         }
-        for (action, key, _) in crate::workbench::bindings() {
-            let source_binding = target == EditorTarget::Primary
-                && nsh_core::element::apple_keys()
+        let options = nsh_core::element::KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            over_focused: nsh_core::keymap::OverFocused::Always,
+            ..Default::default()
+        };
+        let bindings = crate::workbench::bindings();
+        for key in crate::workbench::released_editor_keys(&bindings) {
+            nsh_core::element::on_key_with(key, options, |_| {});
+        }
+        for (action, key, _) in bindings {
+            let source_binding = nsh_core::element::apple_keys()
                 && match (action.id, key.as_str()) {
                     ("source.this", "ctrl+t") => scripts.get(),
                     ("source.show_api", "alt+a") | ("source.types", "ctrl+h") => true,
@@ -67,16 +69,28 @@ pub(super) fn source_focus(target: EditorTarget) -> Signal<bool> {
                 };
             if !(source_binding
                 || action.id.starts_with("navigation.")
-                || matches!(action.id, "lookup.find" | "lookup.replace"))
+                || action.id.starts_with("editing.")
+                || action.id == "menu.toggle_bottom_panel"
+                || matches!(action.id, "lookup.find" | "lookup.replace" | "source.super"))
             {
                 continue;
             }
             nsh_core::element::on_key_with(
                 &key,
                 nsh_core::element::KeyOptions {
-                    when: nsh_core::keymap::When::Always,
-                    over_focused: nsh_core::keymap::OverFocused::Always,
-                    ..Default::default()
+                    repeat: matches!(
+                        action.id,
+                        "editing.duplicate"
+                            | "editing.duplicate_up"
+                            | "editing.move_up"
+                            | "editing.move_down"
+                            | "editing.delete"
+                            | "editing.join"
+                            | "editing.expand"
+                            | "editing.shrink"
+                            | "navigation.next_match"
+                    ),
+                    ..options
                 },
                 move |_| {
                     if !crate::modals::is_open() && (action.enabled)() {

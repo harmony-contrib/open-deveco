@@ -15,6 +15,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Query {
     Analysis,
+    CompanionAnalysis,
     Annotations,
     GitRoots,
     GitStatus,
@@ -22,6 +23,8 @@ pub(super) enum Query {
     VisionSplit,
     LensesPrimary,
     LensesSplit,
+    LightbulbPrimary,
+    LightbulbSplit,
     InlayPrimary,
     InlaySplit,
     GitPrimary,
@@ -56,7 +59,8 @@ impl Query {
         let ms = match self {
             Self::VisionPrimary | Self::VisionSplit => 120,
             Self::LensesPrimary | Self::LensesSplit => 250,
-            Self::Analysis | Self::Annotations => 90,
+            Self::LightbulbPrimary | Self::LightbulbSplit => 180,
+            Self::Analysis | Self::CompanionAnalysis | Self::Annotations => 90,
             Self::Workspace | Self::Api => 70,
             Self::Inspection | Self::SearchText => 150,
             Self::InlayPrimary | Self::InlaySplit | Self::GitPrimary | Self::GitSplit => 180,

@@ -367,6 +367,8 @@ tree_menu:
   delete: "Удалить…"
 
 navigation:
+  next_error: "Следующая выделенная ошибка"
+  previous_error: "Предыдущая выделенная ошибка"
   lf: 'LF - Unix (\n)'
   crlf: 'CRLF - Windows (\r\n)'
   cr: 'CR - Классическая Mac OS (\r)'
@@ -389,7 +391,25 @@ navigation:
   lock: "Запретить редактирование"
   unlock: "Разрешить редактирование"
 
+editing:
+  expand: "Расширить выделение"
+  shrink: "Сузить выделение"
+  duplicate: "Дублировать строку"
+  duplicate_up: "Дублировать строку выше"
+  delete: "Удалить строку"
+  join: "Объединить строки"
+  complete: "Базовое автодополнение"
+  line_comment: "Строчный комментарий"
+  block_comment: "Блочный комментарий"
+  move_down: "Переместить строку вниз"
+  move_up: "Переместить строку вверх"
+
 editor:
+  soft_wrap: "Перенос строк в текущем редакторе"
+  increase_font_size: "Увеличить размер шрифта"
+  decrease_font_size: "Уменьшить размер шрифта"
+  reset_font_size: "Сбросить размер шрифта"
+  reopen_tab: "Открыть закрытую вкладку"
   close_tab: "Закрыть вкладку"
   unsaved: "Несохранённые изменения"
   split_right: "Разделить вправо"
@@ -401,6 +421,9 @@ editor:
   split_code_editor: "Разделённый редактор кода"
 
 tab_menu:
+  close_left: "Закрыть вкладки слева"
+  close_right: "Закрыть вкладки справа"
+  copy_path_line: "Путь с номером строки"
   close: "Закрыть"
   close_others: "Закрыть остальные вкладки"
   close_all: "Закрыть все вкладки"

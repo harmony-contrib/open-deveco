@@ -33,6 +33,11 @@ pub(crate) use configurations::{
 mod debug;
 mod device;
 mod editor;
+mod groups;
+mod presentation;
+pub(crate) use presentation::*;
+pub(crate) mod gutter;
+pub(crate) use groups::*;
 pub(crate) mod emulator;
 mod execution;
 pub(crate) mod format;
@@ -321,6 +326,12 @@ pub struct HoverTooltip {
     pub text: SharedString,
     pub x: f32,
     pub y: f32,
+    pub has_diagnostics: bool,
+    pub symbol: Option<SharedString>,
+    position: open_deveco_core::TextPosition,
+    split: bool,
+    file: usize,
+    source: SharedString,
 }
 
 /// 本地历史快照（供重命名 / Code Action 等批量编辑回退追溯）。
@@ -370,6 +381,7 @@ pub(super) struct IdeState {
     collapsed_dirs: HashSet<SharedString>,
     files: Vec<FileEntry>,
     open_tabs: Vec<usize>,
+    groups: groups::Groups,
     active_file_index: Option<usize>,
     sizes: session::Sizes,
     split_mode: Option<SplitDirection>,
@@ -663,6 +675,7 @@ impl Default for IdeState {
             collapsed_dirs: HashSet::new(),
             files: Vec::new(),
             open_tabs: Vec::new(),
+            groups: Default::default(),
             active_file_index: None,
             sizes: session::Sizes::default(),
             split_mode: None,

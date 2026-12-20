@@ -561,8 +561,11 @@ pub fn all_breakpoints() -> Vec<SourceBreakpoint> {
 }
 
 pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
+    pane_points(super::split_focused())
+}
+pub(crate) fn pane_points(split: bool) -> Vec<SourceBreakpoint> {
     state().with(|s| {
-        let Some(idx) = s.active_file_index else {
+        let Some(idx) = s.pane_index(split) else {
             return Vec::new();
         };
         let Some(file) = s.files.get(idx) else {
@@ -576,13 +579,13 @@ pub(crate) fn active_points() -> Vec<SourceBreakpoint> {
     })
 }
 
-pub fn active_debug_paused_line() -> Option<u32> {
+pub(crate) fn pane_debug_paused_line(split: bool) -> Option<u32> {
     state().with(|s| {
         let snap = s.debug_snapshot.as_ref()?;
         if !matches!(snap.status, DebugSessionStatus::Paused { .. }) {
             return None;
         }
-        let idx = s.active_file_index?;
+        let idx = s.pane_index(split)?;
         let file = s.files.get(idx)?;
         let selected = snap
             .selected_frame_id

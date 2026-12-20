@@ -55,6 +55,7 @@ pub fn workspace_shell() -> impl IntoElement {
         .on_key_down(move |e: &nsh_core::KeyEvent| {
             if e.key.as_ref() == "Escape" && !e.is_composing {
                 store::ai::dismiss_inline();
+                store::clear_hover_tooltip();
             }
             crate::workbench::key(shift, e)
         })
@@ -113,8 +114,20 @@ pub fn workspace_shell() -> impl IntoElement {
         .child(floating_context_menu_layer())
 }
 
-fn hover_tooltip_popup() -> impl IntoElement {
-    // NSH flips or shifts against the current safe, keyboard-free overlay area.
+pub(crate) fn hover_tooltip_popup() -> impl IntoElement {
+    use nsh_base::text_view::{Image, Parser, TextView, TextViewImageContext};
+
+    fn action(key: &'static str, on_press: fn()) -> impl IntoElement {
+        nsh_base::button()
+            .on_press(on_press)
+            .h(px(24.))
+            .px_1p5()
+            .rounded(px(3.))
+            .hover(|s| s.bg(|| theme().accent))
+            .child(text(tr(key)).text_size(px(12.)).text_color(|| theme().ring))
+    }
+
+    let body = component_ref::<TextView>();
     overlay()
         .anchor_point(|| {
             store::hover_tooltip()
@@ -123,27 +136,95 @@ fn hover_tooltip_popup() -> impl IntoElement {
         })
         .placement(Placement::Top)
         .align(Align::Start)
-        .offset(px(12.))
+        .offset(px(10.))
         .margin(px(5.))
+        .on_press_outside(|_: &Point<Points>| store::clear_hover_tooltip())
+        .on_cancel(store::clear_hover_tooltip)
         .child(
             view()
                 .test_id("editor-hover")
-                .overflow_hidden()
-                .max_w(px(460.0))
-                .p_2p5()
+                .w(px(460.))
+                .max_w(relative(1.))
+                .flex_col()
                 .rounded(move || theme().radius)
                 .bg(move || theme().popover)
                 .border_1()
                 .border_color(move || theme().border)
                 .shadow_lg()
-                .pointer_events(PointerEvents::None)
+                .on_mouse_enter(|_: &MouseEvent| store::enter_hover_tooltip())
+                .on_mouse_leave(|_: &MouseEvent| store::exit_hover_tooltip())
                 .child(
-                    text(move || store::hover_tooltip().map(|t| t.text).unwrap_or_default())
-                        .text_size(px(11.5))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().popover_foreground),
+                    scroll().w_full().max_h(px(270.)).min_h(px(0.)).child(
+                        view().w_full().p_2p5().child(
+                            nsh_base::text_view()
+                                .component_ref(&body)
+                                .markdown(|| store::hover_tooltip().map(|t| t.text))
+                                .selectable(true)
+                                // Reading language-server docs must not fetch external images.
+                                .render_image(
+                                    |ctx: &nsh_core::element::InContext<
+                                        Image,
+                                        TextViewImageContext,
+                                    >| {
+                                        text(ctx.0.alt.clone())
+                                    },
+                                ),
+                        ),
+                    ),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .px_1p5()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.has_diagnostics),
+                                    || action("modals.code_actions_title", store::hover_fix),
+                                ))
+                                .child(when(
+                                    || store::hover_tooltip().is_some_and(|t| t.symbol.is_some()),
+                                    || action("source.show_api", store::hover_reference),
+                                )),
+                        )
+                        .child(icon_button(
+                            Lucide::Copy,
+                            tr("context.copy"),
+                            || false,
+                            move || {
+                                let Some(tip) = store::hover_tooltip() else {
+                                    return;
+                                };
+                                let selected = body
+                                    .api::<nsh_base::text_view::TextViewApi>()
+                                    .map(|t| t.selected_text(None))
+                                    .unwrap_or_default();
+                                let value = if selected.is_empty() {
+                                    Parser::new().markdown(&tip.text).plain_text()
+                                } else {
+                                    selected
+                                };
+                                drop(set_clipboard_text(value));
+                            },
+                        )),
                 ),
         )
+}
+
+fn editor_command(id: &'static str) -> AnyElement {
+    let action = crate::workbench::action(id);
+    command_menu_action(None, id, action.run)
+        .disabled(move || !(action.enabled)())
+        .into_element()
 }
 
 /// The two presentations share all commands, including plugin contributions.
@@ -209,6 +290,7 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
                     store::save_active_file,
                 )
                 .into_element(),
+                editor_command("editor.reopen_tab"),
                 menu_divider().into_element(),
                 command_menu_action(
                     Some(Lucide::CloudDownload),
@@ -241,12 +323,15 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
             Lucide::Pencil,
             "menu.edit",
             vec![
-                command_menu_action(
-                    Some(Lucide::ArrowDown),
-                    "navigation.next_match",
-                    crate::editor::navigation::select_next,
-                )
-                .into_element(),
+                editor_command("editing.expand"),
+                editor_command("editing.shrink"),
+                editor_command("navigation.next_match"),
+                menu_divider().into_element(),
+                editor_command("editing.join"),
+                editor_command("editing.duplicate"),
+                editor_command("editing.duplicate_up"),
+                editor_command("editing.delete"),
+                menu_divider().into_element(),
                 command_menu_action(Some(Lucide::Search), "lookup.find", || {
                     crate::editor::find::open(false)
                 })
@@ -288,6 +373,20 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
                     store::toggle_bottom_panel,
                 )
                 .into_element(),
+                menu_divider().into_element(),
+                {
+                    let wrap = crate::workbench::action("editor.soft_wrap");
+                    icon_menu_check_action(
+                        || store::presentation_controls().wrapped,
+                        tr(wrap.id),
+                        wrap.run,
+                    )
+                    .disabled(move || !(wrap.enabled)())
+                    .into_element()
+                },
+                editor_command("editor.increase_font_size"),
+                editor_command("editor.decrease_font_size"),
+                editor_command("editor.reset_font_size"),
                 crate::plugins::main_menu("menu.view"),
             ],
         ),
@@ -315,6 +414,9 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
                     crate::editor::navigation::open,
                 )
                 .into_element(),
+                editor_command("navigation.next_error"),
+                editor_command("navigation.previous_error"),
+                editor_command("explorer.locate_file"),
                 command_menu_action(Some(Lucide::FileCode), "cpp.switch", store::cpp::switch)
                     .disabled(|| !store::cpp::is_cpp())
                     .into_element(),
@@ -340,6 +442,12 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
             Lucide::CodeXml,
             "menu.code",
             vec![
+                editor_command("editing.complete"),
+                editor_command("editing.line_comment"),
+                editor_command("editing.block_comment"),
+                editor_command("editing.move_down"),
+                editor_command("editing.move_up"),
+                menu_divider().into_element(),
                 crate::controls::context_submenu(
                     Some(Lucide::ShieldCheck),
                     tr("inspection.linter"),
@@ -3945,6 +4053,45 @@ mod tests {
             .child(menu_bar_row())
             .child(view().flex_1())
             .child(status_bar())
+    }
+
+    #[component]
+    fn PresentationHarness() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        store::seed_plugin_editor();
+        view()
+            .w_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(text(|| {
+                let size = store::pane_font_size(false);
+                let wrap = store::pane_wrap(false);
+                SharedString::from(format!("size={size}, wrap={wrap}"))
+            }))
+    }
+
+    #[test]
+    fn view_menu_resets_font_size_without_losing_soft_wrap() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<PresentationHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1060.), px(720.));
+        let mut app = Headless::start(config).expect("editor presentation menu");
+        app.wait_for("size=14, wrap=false")?;
+        for (command, expected) in [
+            ("当前编辑器自动换行", "size=14, wrap=true"),
+            ("增大字号", "size=15, wrap=true"),
+            ("重置字号", "size=14, wrap=true"),
+            ("减小字号", "size=13, wrap=true"),
+            ("当前编辑器自动换行", "size=13, wrap=false"),
+        ] {
+            app.press("主菜单")?;
+            app.press("视图")?;
+            app.press(command)?;
+            app.wait_for(expected)?;
+        }
+        Ok(())
     }
 
     #[component]

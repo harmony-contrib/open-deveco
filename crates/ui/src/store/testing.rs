@@ -450,11 +450,7 @@ pub(super) fn poll() {
 
 pub(crate) fn decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
     let buffer = computed(move || {
-        let idx = if split {
-            super::split_file_index()
-        } else {
-            super::active_file_index()
-        }?;
+        let idx = super::pane_file_index(split)?;
         let f = super::plugin_file(idx)?;
         (!f.dirty).then_some((f.path, f.content?))
     });

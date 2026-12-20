@@ -385,6 +385,11 @@ fn tree_empty_context_menu() -> Vec<FloatingMenuItem> {
     ]
 }
 
+fn open_in_editor(index: usize) {
+    store::keep_tab(store::split_focused(), index);
+    crate::editor::activate_file(index);
+}
+
 fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
     scroll()
@@ -454,25 +459,47 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             .unwrap_or_else(|| snapshot.id.as_str().into());
                         let toggle = snapshot.id.clone();
                         let row_focus = element_ref();
-                        let row_btn = rows
-                            .node(
-                                move || rank.get(),
-                                snapshot.depth,
-                                row_focus,
-                                move || expanded.map(|open| open.get()),
-                                move || store::toggle_dir(toggle.clone()),
-                            )
+                        let expansion = move || expanded.map(|open| open.get());
+                        rows.bind(
+                            move || rank.get(),
+                            snapshot.depth,
+                            row_focus,
+                            expansion,
+                            move || store::toggle_dir(toggle.clone()),
+                        );
+                        if let Some(idx) = file_idx {
+                            // Arrow keys and single clicks both move the tree's
+                            // focus. Neither should transfer it to the editor.
+                            row_focus.on_focus_in(move || {
+                                if store::active_file_index() != Some(idx) {
+                                    store::preview_file(idx);
+                                }
+                            });
+                        }
+                        let row_btn = view()
+                            .role(AccessibilityRole::TreeItem)
+                            .focusable(true)
+                            .element_ref(&row_focus)
+                            .accessibility_state(move || AccessibilityState {
+                                selected: selected(),
+                                expanded: expansion(),
+                                ..Default::default()
+                            })
                             .tooltip(crate::controls::hint_tooltip(SharedString::from(
                                 path.display().to_string(),
                             )))
                             .test_id(&format!("project-node:{}", snapshot.id))
-                            .selected(selected)
-                            .on_press(move || {
+                            .on_press(move |event: &PressEvent| {
                                 if is_dir {
                                     row_focus.focus();
                                     store::toggle_dir(node_id.clone());
                                 } else if let Some(idx) = file_idx {
-                                    crate::editor::activate_file(idx);
+                                    if event.clicks == 1 {
+                                        row_focus.focus();
+                                    } else {
+                                        // Keyboard/assistive activation has no click count.
+                                        open_in_editor(idx);
+                                    }
                                 }
                             })
                             .w_full()
@@ -601,7 +628,7 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                     tr("context.open"),
                                     None,
                                     || false,
-                                    move || crate::editor::activate_file(idx),
+                                    move || open_in_editor(idx),
                                 )
                                 .into_element(),
                                 context_menu_action(

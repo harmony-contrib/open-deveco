@@ -15,240 +15,41 @@ use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
-use crate::controls::{hint_tooltip, lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
-use crate::plugins::{self, EditorTarget, Target};
+use crate::plugins::{self, EditorTarget};
 use crate::store::{self, SplitDirection};
-
-use super::tab_menu::tab_context_menu_items;
-
-fn unsaved_indicator() -> impl IntoElement {
-    view()
-        .test_id("tab-unsaved")
-        .accessible(true)
-        .label(tr("editor.unsaved"))
-        .tooltip(hint_tooltip(tr("editor.unsaved")))
-        .child(
-            view()
-                .w(px(7.))
-                .h(px(7.))
-                .rounded_full()
-                .bg(|| theme().ring),
-        )
-}
 
 pub fn editor_pane() -> impl IntoElement {
     // Switching buffers can reuse the editor without firing its hover-end event.
     let active = computed(store::active_file_index);
+    store::watch_companion();
+    let split_mode = computed(store::split_mode);
+    let was_split = std::cell::Cell::new(false);
+    effect(move || {
+        let split = split_mode.get().is_some();
+        if was_split.replace(split) && !split {
+            untracked(|| {
+                store::focus_group(false);
+                nsh_core::element::after_render(|| EditorTarget::Primary.focus_source());
+            });
+        }
+    });
     let package = computed(store::analysis::active_package);
     effect(move || {
         let _ = active.get();
         store::clear_hover_tooltip();
     });
-    let tab_bar = scroll().horizontal().flex_1().min_w(px(0.0)).child(
-        view().flex_row().items_center().child(each(
-            store::open_tabs,
-            |idx| *idx,
-            |item, _| {
-                let idx = item.get_untracked();
-                let active = computed(move || store::active_file_index() == Some(idx));
-                let selected = move || active.get();
-                let hovered = signal(false);
-                let anchor = element_ref();
-                effect(move || {
-                    if selected() {
-                        anchor.reveal(Default::default());
-                    }
-                });
-                let file_icon = plugins::file_icon(
-                    move || store::tab_label(idx),
-                    store::tab_language(idx),
-                    None,
-                );
-                let tab_item = view()
-                    .element_ref(&anchor)
-                    .on_mouse_enter(move |_: &nsh_core::MouseEvent| hovered.set(true))
-                    .on_mouse_leave(move |_: &nsh_core::MouseEvent| hovered.set(false))
-                    .on_mouse_up(move |e: &nsh_core::MouseEvent| {
-                        if e.button == Some(nsh_core::MouseButton::Middle) {
-                            store::close_tab(idx);
-                        }
-                    })
-                    .relative()
-                    .h(px(40.0))
-                    .flex_row()
-                    .items_center()
-                    .pr_1p5()
-                    .bg(move || {
-                        if selected() {
-                            theme().background
-                        } else {
-                            theme().sidebar
-                        }
-                    })
-                    .hover(|s| {
-                        s.bg(move || {
-                            if selected() {
-                                theme().background
-                            } else {
-                                theme().accent
-                            }
-                        })
-                    })
-                    .child(
-                        nsh_base::button()
-                            .test_id(&format!("editor-tab-{idx}"))
-                            .selected(selected)
-                            .tooltip(hint_tooltip(move || store::tab_path(idx)))
-                            .on_press(move || super::activate_file(idx))
-                            .h_full()
-                            .flex_row()
-                            .gap_1p5()
-                            .pl_2p5()
-                            .pr_1p5()
-                            .child(when(
-                                move || store::is_tab_pinned(idx),
-                                || lucide_icon(Lucide::Pin, 11.0, move || color(theme().ring)),
-                            ))
-                            .child(file_icon)
-                            .focus_visible(|s| {
-                                s.outline(px(2.0)).outline_color(move || theme().ring)
-                            })
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                text(move || store::tab_label(idx))
-                                    .max_w(px(200.))
-                                    .truncate()
-                                    .text_size(px(13.5))
-                                    .line_height(LineHeight::Normal)
-                                    .text_color(move || {
-                                        if selected() {
-                                            theme().foreground
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    }),
-                            ),
-                    )
-                    .child(when(move || store::is_tab_dirty(idx), unsaved_indicator))
-                    .child(
-                        nsh_base::button()
-                            .test_id(&format!("close-tab-{idx}"))
-                            .accessibility_label(tr("editor.close_tab"))
-                            .tooltip(crate::controls::hint_tooltip_with_shortcut(
-                                "editor.close_tab",
-                            ))
-                            .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
-                            .on_press(move || store::close_tab(idx))
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .focus_visible(|s| {
-                                s.opacity(1.)
-                                    .outline(px(2.0))
-                                    .outline_color(move || theme().ring)
-                            })
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.0))
-                            .hover(|s| s.bg(move || theme().secondary))
-                            .child(lucide_icon(Lucide::X, 12.0, move || {
-                                color(theme().muted_foreground)
-                            })),
-                    )
-                    .child(when(selected, || {
-                        view()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(px(3.0))
-                            .bg(move || theme().ring)
-                    }));
-
-                let mut items = tab_context_menu_items(idx);
-                items.push(plugins::menu_items("editorTab.context", Target::Tab(idx)));
-                with_context_menu(tab_item, items)
-            },
-        )),
-    );
-
     view()
         .flex_1()
         .w_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
-        .child(
-            view()
-                .h(px(40.0))
-                .w_full()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(move || theme().sidebar)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(tab_bar)
-                .child(when(
-                    || store::open_tabs().len() > 1,
-                    || {
-                        crate::controls::icon_menu(
-                            Lucide::ChevronDown,
-                            "interaction.open_tabs",
-                            24.,
-                        )
-                        .child(dynamic(|| {
-                            store::navigation::recent_tabs()
-                                .into_iter()
-                                .map(|idx| {
-                                    crate::controls::context_menu_action(
-                                        (Some(idx) == store::active_file_index())
-                                            .then_some(Lucide::Check),
-                                        store::tab_label(idx),
-                                        None,
-                                        || false,
-                                        move || super::activate_file(idx),
-                                    )
-                                    .into_element()
-                                })
-                                .collect::<Vec<_>>()
-                        }))
-                    },
-                ))
-                .child(when(
-                    move || store::active_file_index().is_some(),
-                    || {
-                        view()
-                            .px_1p5()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(crate::controls::command_button(
-                                Lucide::Columns2,
-                                "editor.split_right",
-                                || store::split_mode() == Some(SplitDirection::Right),
-                                || {
-                                    if let Some(idx) = store::active_file_index() {
-                                        store::split_tab(idx, SplitDirection::Right);
-                                    }
-                                },
-                            ))
-                            .child(crate::controls::command_button(
-                                Lucide::Rows2,
-                                "editor.split_down",
-                                || store::split_mode() == Some(SplitDirection::Down),
-                                || {
-                                    if let Some(idx) = store::active_file_index() {
-                                        store::split_tab(idx, SplitDirection::Down);
-                                    }
-                                },
-                            ))
-                    },
-                )),
-        )
+        .child(when(
+            move || package.get().is_some(),
+            || super::group_tabs::tab_bar(store::split_focused()),
+        ))
         .child(when(
             move || package.get().is_some(),
             move || {
@@ -303,118 +104,7 @@ pub fn editor_pane() -> impl IntoElement {
                                         (total > 0.).then(|| px((total - 1.) * ratio))
                                     })
                                     .min_size(px(140.0))
-                                    .child(
-                                        when(
-                                            || {
-                                                store::active_file_path().is_some_and(|p| {
-                                                    MediaKind::from_path(&p).is_some()
-                                                })
-                                            },
-                                            || {
-                                                dynamic(move || {
-                                                    let Some(path) = store::active_file_path()
-                                                    else {
-                                                        return view().into_element();
-                                                    };
-                                                    if MediaKind::from_path(&path).is_none() {
-                                                        return view().into_element();
-                                                    }
-                                                    super::media::media_preview_view(&path)
-                                                        .into_element()
-                                                })
-                                            },
-                                        )
-                                        .otherwise(|| {
-                                            let md_mode = signal(super::markdown::PreviewMode::Split);
-                                            let md_scroll = signal(0f32);
-                                            view()
-                                                .flex_1()
-                                                .w_full()
-                                                .min_h(px(0.))
-                                                .flex_col()
-                                                .child(when(
-                                                    || {
-                                                        store::active_file_path().is_some_and(|p| {
-                                                            super::markdown::is_markdown_path(&p)
-                                                        })
-                                                    },
-                                                    move || super::markdown::preview_toolbar(md_mode),
-                                                ))
-                                                .child(
-                                                    view()
-                                                        .flex_1()
-                                                        .w_full()
-                                                        .min_h(px(0.))
-                                                        .flex_row()
-                                                        .child(when(
-                                                            move || {
-                                                                !store::active_file_path()
-                                                                    .is_some_and(|p| {
-                                                                        super::markdown::is_markdown_path(
-                                                                            &p,
-                                                                        )
-                                                                    })
-                                                                    || md_mode.get()
-                                                                        != super::markdown::PreviewMode::Preview
-                                                            },
-                                                            || {
-                                                                view()
-                                                                    .flex_1()
-                                                                    .min_w(px(0.))
-                                                                    .h_full()
-                                                                    .flex_col()
-                                                                    .child(plugins::editor_workspace(
-                                                                        super::manifest::workspace(
-                                                                            each(
-                                                                                store::primary_document,
-                                                                                Clone::clone,
-                                                                                |_, _| {
-                                                                                    primary_editor_view()
-                                                                                },
-                                                                            ),
-                                                                        ),
-                                                                    ))
-                                                            },
-                                                        ))
-                                                        .child(when(
-                                                            move || {
-                                                                store::active_file_path()
-                                                                    .is_some_and(|p| {
-                                                                        super::markdown::is_markdown_path(
-                                                                            &p,
-                                                                        )
-                                                                    })
-                                                                    && md_mode.get()
-                                                                        != super::markdown::PreviewMode::Editor
-                                                            },
-                                                            move || {
-                                                                view()
-                                                                    .flex_1()
-                                                                    .min_w(px(0.))
-                                                                    .h_full()
-                                                                    .border_l_1()
-                                                                    .border_color(|| theme().border)
-                                                                    .child(dynamic(move || {
-                                                                        let Some((path, content)) =
-                                                                            store::active_file_snapshot()
-                                                                        else {
-                                                                            return view()
-                                                                                .into_element();
-                                                                        };
-                                                                        super::markdown::markdown_preview_view(
-                                                                            path,
-                                                                            std::sync::Arc::from(
-                                                                                content.as_str(),
-                                                                            ),
-                                                                            md_scroll,
-                                                                        )
-                                                                        .into_element()
-                                                                    }))
-                                                            },
-                                                        )),
-                                                )
-                                        }),
-                                    ),
+                                    .child(group_editor(false)),
                             )
                             .child(
                                 resizable_panel()
@@ -450,6 +140,112 @@ pub fn editor_pane() -> impl IntoElement {
         ))
 }
 
+pub(super) fn split_editor_view() -> impl IntoElement {
+    group_editor(true)
+}
+
+fn group_editor(split: bool) -> impl IntoElement {
+    let markdown =
+        move || store::pane_path(split).is_some_and(|p| super::markdown::is_markdown_path(&p));
+    let mode = signal(super::markdown::PreviewMode::Split);
+    let scroll = signal(0f32);
+    view()
+        .size_full()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .flex_col()
+        .child(super::group_tabs::tab_bar(split))
+        .child(
+            when(
+                move || {
+                    store::pane_path(split)
+                        .is_some_and(|path| MediaKind::from_path(&path).is_some())
+                },
+                move || {
+                    dynamic(move || {
+                        let Some(path) = store::pane_path(split) else {
+                            return view().into_element();
+                        };
+                        if split {
+                            super::media::preview::<true>(&path).into_element()
+                        } else {
+                            super::media::media_preview_view(&path).into_element()
+                        }
+                    })
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .flex_col()
+                    .child(when(markdown, move || {
+                        super::markdown::preview_toolbar(mode)
+                    }))
+                    .child(
+                        view()
+                            .flex_1()
+                            .w_full()
+                            .min_h(px(0.))
+                            .flex_row()
+                            .child(when(
+                                move || {
+                                    !markdown()
+                                        || mode.get() != super::markdown::PreviewMode::Preview
+                                },
+                                move || {
+                                    let source = each(
+                                        move || store::pane_document(split),
+                                        Clone::clone,
+                                        move |_, _| code_editor_pane(split),
+                                    );
+                                    let content = if split {
+                                        source.into_element()
+                                    } else {
+                                        plugins::editor_workspace(super::manifest::workspace(
+                                            source,
+                                        ))
+                                        .into_element()
+                                    };
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .h_full()
+                                        .flex_col()
+                                        .child(content)
+                                },
+                            ))
+                            .child(when(
+                                move || {
+                                    markdown() && mode.get() != super::markdown::PreviewMode::Editor
+                                },
+                                move || {
+                                    view()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .h_full()
+                                        .border_l_1()
+                                        .border_color(|| theme().border)
+                                        .child(dynamic(move || {
+                                            let Some(path) = store::pane_path(split) else {
+                                                return view().into_element();
+                                            };
+                                            super::markdown::markdown_preview_view(
+                                                path,
+                                                std::sync::Arc::from(
+                                                    store::pane_content(split).as_str(),
+                                                ),
+                                                scroll,
+                                            )
+                                            .into_element()
+                                        }))
+                                },
+                            )),
+                    )
+            }),
+        )
+}
 fn to_editor_diagnostics(diags: Vec<open_deveco_core::Diagnostic>) -> Vec<EditorDiagnostic> {
     diags
         .into_iter()
@@ -560,11 +356,18 @@ pub(crate) fn font_features(on: bool) -> nsh_core::FontFeatureSettings {
         .expect("valid OpenType features")
 }
 
-fn primary_editor_view() -> impl IntoElement {
-    let editor_ref = EditorTarget::Primary.mount();
-    let source = computed(store::active_content);
-    let focused = super::find::source_focus(EditorTarget::Primary);
-    reveal_on_keyboard(EditorTarget::Primary, focused);
+fn code_editor_pane(split: bool) -> impl IntoElement {
+    let target = if split {
+        EditorTarget::Split
+    } else {
+        EditorTarget::Primary
+    };
+    let active = move || store::split_focused() == split;
+    let companion = move || !active();
+    let editor_ref = target.mount();
+    let source = computed(move || store::pane_content(split));
+    let focused = super::find::source_focus(target);
+    reveal_on_keyboard(target, focused);
     effect(move || {
         if !focused.get() {
             return;
@@ -591,13 +394,20 @@ fn primary_editor_view() -> impl IntoElement {
             }
         }
     });
-    let syntax = EditorTarget::Primary.syntax();
-    let coverage = store::coverage_decorations(false);
-    let hypium = store::testing::decorations(false);
-    let debug_marks = computed(|| (store::active_points(), store::active_debug_paused_line()));
+    let syntax = target.syntax();
+    let coverage = store::coverage_decorations(split);
+    let hypium = store::testing::decorations(split);
+    let debug_marks = computed(move || {
+        (
+            store::pane_points(split),
+            store::pane_debug_paused_line(split),
+        )
+    });
     let jump_ref = editor_ref;
     let _jump_poll = set_interval(Duration::from_millis(60), move || {
-        if let Some((line, col)) = store::take_pending_jump() {
+        if active()
+            && let Some((line, col)) = store::take_pending_jump()
+        {
             // A source location must never transfer focus to a hidden buffer.
             plugins::show_source();
             store::set_editor_cursor(line, col);
@@ -616,6 +426,7 @@ fn primary_editor_view() -> impl IntoElement {
         // NSH sends text-area context menus to the editor and gutter
         // menus to the containing view. Respect folding and both scroll axes.
         .on_context_menu(move |ev: &ContextMenuEvent| {
+            target.focused();
             let Some(api) = editor_ref.api::<EditorApi>() else {
                 return;
             };
@@ -664,10 +475,10 @@ fn primary_editor_view() -> impl IntoElement {
             }
             if !handled_gutter {
                 let pos = api.selections().last().map(|s| s.head).unwrap_or_default();
-                plugins::editor_menu_at(EditorTarget::Primary, pos, ev.page_position);
+                plugins::editor_menu_at(target, pos, ev.page_position);
             }
         })
-        .on_mouse_leave(|_: &MouseEvent| store::clear_hover_tooltip())
+        .on_mouse_leave(|_: &MouseEvent| store::leave_hover_tooltip())
         .relative()
         .flex_1()
         .w_full()
@@ -675,215 +486,271 @@ fn primary_editor_view() -> impl IntoElement {
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
-        .child(super::find::bar(EditorTarget::Primary))
+        .child(super::find::bar(target))
         .font_feature_settings(font_features(false))
         .style_when(
             || store::editor_pref(|p| p.ligatures),
             |s| s.font_feature_settings(font_features(true)),
         )
         .child(
-            editor()
-                .auto_focus(store::focus_binding())
-                .test_id("workspace-editor")
-                .classes(crate::theme::editor_classes())
-                .bg(|| crate::theme::role("editor-background"))
-                .text_color(|| crate::theme::role("editor-foreground"))
-                .font_family(|| {
-                    store::editor_pref(|p| {
-                        (!p.editor_font.is_empty())
-                            .then(|| SharedString::from(p.editor_font.clone()))
-                    })
-                })
-                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
-                .line_height(|| {
-                    store::editor_pref(|p| {
-                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
-                    })
-                })
-                .tab_size(|| Some(store::format::indent(false).0))
-                .hard_tabs(|| Some(!store::format::indent(false).1))
-                .read_only(|| store::format::locked(false))
-                .soft_wrap(|| store::editor_pref(|p| p.wrap))
-                .component_ref(&editor_ref)
-                .search(|| super::find::query(EditorTarget::Primary))
-                .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
-                    super::find::result(EditorTarget::Primary, r)
-                })
+            view()
+                .relative()
                 .flex_1()
+                .min_h(px(0.))
                 .w_full()
-                .h_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .value(move || Some(store::format::display(source.get())))
-                .language(move || Some(store::active_editor_language()))
-                .diagnostics(move || to_editor_diagnostics(store::active_file_diagnostics()))
-                .decorations(move || {
-                    let (breakpoints, paused_line) = debug_marks.get();
-                    let mut decorations = coverage.get();
-                    decorations.extend(hypium.get());
-                    decorations.extend(to_editor_decorations(breakpoints, paused_line));
-                    decorations.extend(syntax.get());
-                    decorations.extend(plugins::annotations::decorations());
-                    decorations.extend(super::navigation::marks(false));
-                    decorations.extend(store::rename_ranges().into_iter().map(|r| {
-                        let pos = |p: TextPosition| EditorPosition::new(p.line, p.column);
-                        let mut mark = EditorDecoration::default();
-                        mark.range = EditorRange::new(pos(r.start), pos(r.end));
-                        mark.class = Some("bg-blue-500/20 underline".into());
-                        mark
-                    }));
-                    decorations.extend(store::git::decorations(false));
-                    decorations.extend(hint_labels(false));
-                    decorations.extend(store::vision::decorations(false));
-                    decorations
-                })
-                .blocks(|| {
-                    let mut blocks = plugins::annotations::blocks();
-                    blocks.extend(store::vision::blocks(false));
-                    blocks.extend(crate::panels::testing::lenses(false));
-                    blocks
-                })
-                .render_block(|block| {
-                    if block.id.starts_with("vision:") {
-                        store::vision::render(false, block)
-                    } else if block.id.starts_with("hypium:") {
-                        crate::panels::testing::render_lens(block)
-                    } else {
-                        plugins::annotations::render(block)
+                .pl(px(super::gutter::WIDTH))
+                .on_wheel(move |event: &nsh_core::WheelEvent| {
+                    let delta = event.delta.points(px(32.)).y.0;
+                    if (event.modifiers.ctrl || event.modifiers.cmd) && delta != 0. {
+                        store::zoom_pane(split, if delta < 0. { 1 } else { -1 });
                     }
                 })
-                .fold_ranges(move || {
-                    Some(
-                        store::active_folding_ranges()
-                            .into_iter()
-                            .map(|range| EditorFoldRange::new(range.start_line, range.end_line))
-                            .collect(),
-                    )
-                })
-                .completion(true)
-                .inline_completion_delay(750.)
-                .on_inline_completion_request(store::ai::inline)
-                .completion_trigger_characters(vec![
-                    ".".into(),
-                    "@".into(),
-                    "$".into(),
-                    "\"".into(),
-                    ":".into(),
-                    "'".into(),
-                    "(".into(),
-                    "/".into(),
-                    "-".into(),
-                ])
-                .accessibility_label(tr("editor.code_editor"))
-                .on_focus(move || {
-                    focused.set(true);
-                    EditorTarget::Primary.focused()
-                })
-                .on_blur(move || focused.set(false))
-                .on_context_menu(|event: &EditorContextMenuEvent| {
-                    plugins::editor_menu(EditorTarget::Primary, event);
-                })
-                .on_change(move |next: &SharedString| {
-                    EditorTarget::Primary.changed(None);
-                    store::update_active_content(store::vision::edit(false, next));
-                })
-                .on_selection_change(move |selections: &Vec<EditorSelection>| {
-                    EditorTarget::Primary.changed(Some(selections));
-                    if let Some(primary) = selections.last() {
-                        store::vision::moved(false, primary.head);
-                        store::set_editor_cursor(primary.head.line, primary.head.column);
-                        store::set_editor_cursor_pos(
-                            primary.head.line.saturating_add(1),
-                            primary.head.column.saturating_add(1),
-                        );
-                        store::refresh_signature_help();
-                    }
-                })
-                .on_code_action_request(move |req: &EditorCodeActionRequest| {
-                    store::request_code_actions(TextRange {
-                        start: TextPosition {
-                            line: req.range.start.line,
-                            column: req.range.start.column,
-                        },
-                        end: TextPosition {
-                            line: req.range.end.line,
-                            column: req.range.end.column,
-                        },
-                    });
-                })
-                .on_completion_request(move |req: &EditorCompletionRequest| {
-                    let id = req.id;
-                    store::request_completions_async(
-                        req.position.line,
-                        req.position.column,
-                        move |results| {
-                            let items = results
-                                .into_iter()
-                                .map(|item| {
-                                    let mut ed_item = EditorCompletionItem::new(item.label);
-                                    ed_item.kind = Some(to_editor_completion_kind(item.kind));
-                                    ed_item.detail = item.detail.map(Into::into);
-                                    ed_item.documentation = item.documentation.map(Into::into);
-                                    ed_item.insert_text = item.insert_text.map(Into::into);
-                                    ed_item.filter_text = item.filter_text.map(Into::into);
-                                    ed_item.sort_text = item.sort_text.map(Into::into);
-                                    ed_item.range = item.range.map(|range| {
-                                        EditorRange::new(
-                                            EditorPosition::new(
-                                                range.start.line,
-                                                range.start.column,
-                                            ),
-                                            EditorPosition::new(range.end.line, range.end.column),
-                                        )
-                                    });
-                                    ed_item
-                                })
-                                .collect();
-                            if let Some(api) = comp_ref.api::<EditorApi>() {
-                                api.present_completions(id, items, Some(false));
+                .child(
+                    editor()
+                        .auto_focus(active() && store::focus_binding())
+                        .test_id(if split {
+                            "split-editor"
+                        } else {
+                            "workspace-editor"
+                        })
+                        .classes(crate::theme::editor_classes())
+                        .bg(|| crate::theme::role("editor-background"))
+                        .text_color(|| crate::theme::role("editor-foreground"))
+                        .font_family(|| {
+                            store::editor_pref(|p| {
+                                (!p.editor_font.is_empty())
+                                    .then(|| SharedString::from(p.editor_font.clone()))
+                            })
+                        })
+                        .font_size(move || px(store::pane_font_size(split)))
+                        .line_height(move || {
+                            px(store::pane_font_size(split)
+                                * store::editor_pref(|p| f32::from(p.line_height_percent))
+                                / 100.)
+                        })
+                        .tab_size(move || Some(store::format::indent(companion()).0))
+                        .hard_tabs(move || Some(!store::format::indent(companion()).1))
+                        .read_only(move || store::format::locked(companion()))
+                        .soft_wrap(move || store::pane_wrap(split))
+                        .component_ref(&editor_ref)
+                        .search(move || super::find::query(target))
+                        .on_search_change(move |r: &nsh_base::editor::EditorSearchResult| {
+                            super::find::result(target, r)
+                        })
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .value(move || Some(store::format::display(source.get())))
+                        .language(move || Some(store::pane_language(split)))
+                        .diagnostics(move || to_editor_diagnostics(store::pane_diagnostics(split)))
+                        .decorations(move || {
+                            let (breakpoints, paused_line) = debug_marks.get();
+                            let mut decorations = coverage.get();
+                            decorations.extend(hypium.get());
+                            decorations.extend(to_editor_decorations(breakpoints, paused_line));
+                            decorations.extend(syntax.get());
+                            if active() {
+                                decorations.extend(plugins::annotations::decorations());
                             }
-                        },
-                    );
-                })
-                .on_definition_request(move |req: &EditorDefinitionRequest| {
-                    let hover = req.trigger == EditorDefinitionTrigger::Hover;
-                    let (id, range) = (req.id, req.range);
-                    store::lookup_definition_async(
-                        req.position.line,
-                        req.position.column,
-                        !hover,
-                        move |result| {
-                            if hover
-                                && result.is_some()
-                                && let Some(api) = def_ref.api::<EditorApi>()
+                            decorations.extend(super::navigation::marks(split));
+                            if active() {
+                                decorations.extend(store::rename_ranges().into_iter().map(|r| {
+                                    let pos =
+                                        |p: TextPosition| EditorPosition::new(p.line, p.column);
+                                    let mut mark = EditorDecoration::default();
+                                    mark.range = EditorRange::new(pos(r.start), pos(r.end));
+                                    mark.class = Some("bg-blue-500/20 underline".into());
+                                    mark
+                                }));
+                            }
+                            decorations.extend(store::git::decorations(split));
+                            decorations.extend(hint_labels(split));
+                            decorations.extend(store::vision::decorations(split));
+                            decorations
+                        })
+                        .blocks(move || {
+                            let mut blocks = if active() {
+                                plugins::annotations::blocks()
+                            } else {
+                                Vec::new()
+                            };
+                            blocks.extend(store::vision::blocks(split));
+                            blocks.extend(crate::panels::testing::lenses(split));
+                            blocks
+                        })
+                        .render_block(move |block| {
+                            if block.id.starts_with("vision:") {
+                                store::vision::render(split, block)
+                            } else if block.id.starts_with("hypium:") {
+                                crate::panels::testing::render_lens(block)
+                            } else {
+                                plugins::annotations::render(block)
+                            }
+                        })
+                        .fold_ranges(move || {
+                            Some(
+                                store::pane_folds(split)
+                                    .into_iter()
+                                    .map(|range| {
+                                        EditorFoldRange::new(range.start_line, range.end_line)
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .completion(true)
+                        .inline_completion_delay(750.)
+                        .on_inline_completion_request(store::ai::inline)
+                        .completion_trigger_characters(vec![
+                            ".".into(),
+                            "@".into(),
+                            "$".into(),
+                            "\"".into(),
+                            ":".into(),
+                            "'".into(),
+                            "(".into(),
+                            "/".into(),
+                            "-".into(),
+                        ])
+                        .accessibility_label(tr("editor.code_editor"))
+                        .on_focus(move || {
+                            focused.set(true);
+                            target.focused();
+                            if let Some(pos) = editor_ref
+                                .api::<EditorApi>()
+                                .and_then(|api| api.selections().last().map(|s| s.head))
                             {
-                                api.present_definition_link(id, range);
+                                store::set_editor_cursor(pos.line, pos.column);
+                                store::set_editor_cursor_pos(pos.line + 1, pos.column + 1);
                             }
-                        },
-                    );
-                })
-                .on_hover(move |ev: &EditorHoverEvent| {
-                    let diagnostics: Vec<String> = ev
-                        .diagnostics
-                        .iter()
-                        .map(|d| d.message.to_string())
-                        .collect();
-                    store::request_hover(
-                        ev.position.line,
-                        ev.position.column,
-                        &diagnostics,
-                        ev.page_position.x.0,
-                        ev.page_position.y.0,
-                    );
-                })
-                .on_hover_end(store::clear_hover_tooltip)
-                .on_line_number_press(move |line0: &u32| {
-                    store::toggle_breakpoint_at_line(*line0);
-                }),
+                        })
+                        .on_blur(move || focused.set(false))
+                        .on_context_menu(move |event: &EditorContextMenuEvent| {
+                            plugins::editor_menu(target, event);
+                        })
+                        .on_change(move |next: &SharedString| {
+                            if !active() {
+                                return;
+                            }
+                            target.changed(None);
+                            store::update_active_content(store::vision::edit(split, next));
+                        })
+                        .on_selection_change(move |selections: &Vec<EditorSelection>| {
+                            target.changed(Some(selections));
+                            if !active() {
+                                return;
+                            }
+                            if let Some(primary) = selections.last() {
+                                store::vision::moved(split, primary.head);
+                                store::set_editor_cursor(primary.head.line, primary.head.column);
+                                store::set_editor_cursor_pos(
+                                    primary.head.line.saturating_add(1),
+                                    primary.head.column.saturating_add(1),
+                                );
+                                store::refresh_signature_help();
+                            }
+                        })
+                        .on_code_action_request(move |req: &EditorCodeActionRequest| {
+                            target.focused();
+                            store::request_code_actions(TextRange {
+                                start: TextPosition {
+                                    line: req.range.start.line,
+                                    column: req.range.start.column,
+                                },
+                                end: TextPosition {
+                                    line: req.range.end.line,
+                                    column: req.range.end.column,
+                                },
+                            });
+                        })
+                        .on_completion_request(move |req: &EditorCompletionRequest| {
+                            let id = req.id;
+                            store::request_completions_async(
+                                req.position.line,
+                                req.position.column,
+                                move |results| {
+                                    let items = results
+                                        .into_iter()
+                                        .map(|item| {
+                                            let mut ed_item = EditorCompletionItem::new(item.label);
+                                            ed_item.kind =
+                                                Some(to_editor_completion_kind(item.kind));
+                                            ed_item.detail = item.detail.map(Into::into);
+                                            ed_item.documentation =
+                                                item.documentation.map(Into::into);
+                                            ed_item.insert_text = item.insert_text.map(Into::into);
+                                            ed_item.filter_text = item.filter_text.map(Into::into);
+                                            ed_item.sort_text = item.sort_text.map(Into::into);
+                                            ed_item.range = item.range.map(|range| {
+                                                EditorRange::new(
+                                                    EditorPosition::new(
+                                                        range.start.line,
+                                                        range.start.column,
+                                                    ),
+                                                    EditorPosition::new(
+                                                        range.end.line,
+                                                        range.end.column,
+                                                    ),
+                                                )
+                                            });
+                                            ed_item
+                                        })
+                                        .collect();
+                                    if let Some(api) = comp_ref.api::<EditorApi>() {
+                                        api.present_completions(id, items, Some(false));
+                                    }
+                                },
+                            );
+                        })
+                        .on_definition_request(move |req: &EditorDefinitionRequest| {
+                            let hover = req.trigger == EditorDefinitionTrigger::Hover;
+                            let (id, range) = (req.id, req.range);
+                            if !hover {
+                                target.focused();
+                            }
+                            store::pane_definition(
+                                split,
+                                req.position.line,
+                                req.position.column,
+                                !hover,
+                                move |result| {
+                                    if hover
+                                        && result.is_some()
+                                        && let Some(api) = def_ref.api::<EditorApi>()
+                                    {
+                                        api.present_definition_link(id, range);
+                                    }
+                                },
+                            );
+                        })
+                        .on_hover(move |ev: &EditorHoverEvent| {
+                            let diagnostics: Vec<String> = ev
+                                .diagnostics
+                                .iter()
+                                .map(|d| d.message.to_string())
+                                .collect();
+                            store::request_pane_hover(
+                                split,
+                                ev.position.line,
+                                ev.position.column,
+                                &diagnostics,
+                                ev.page_position.x.0,
+                                ev.page_position.y.0,
+                            );
+                        })
+                        .on_hover_end(store::leave_hover_tooltip)
+                        .on_line_number_press(move |line0: &u32| {
+                            target.focused();
+                            store::toggle_breakpoint_at_line(*line0);
+                        }),
+                )
+                .child(super::gutter::overlay(split, editor_ref)),
         )
         .child(when(
             move || {
-                store::signature_help().is_some()
+                active()
+                    && store::signature_help().is_some()
                     && !store::editing_symbol()
                     && !store::showing_actions()
             },
@@ -904,177 +771,4 @@ fn reveal_on_keyboard(target: EditorTarget, focused: Signal<bool>) {
             });
         }
     });
-}
-
-pub(super) fn split_editor_view() -> impl IntoElement {
-    view()
-        .flex_1()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .flex_col()
-        .style_when(
-            move || store::split_mode() == Some(SplitDirection::Right),
-            |s| s.border_l_1().border_color(move || theme().border),
-        )
-        .style_when(
-            move || store::split_mode() == Some(SplitDirection::Down),
-            |s| s.border_t_1().border_color(move || theme().border),
-        )
-        .child(
-            view()
-                .h(px(28.0))
-                .w_full()
-                .min_w(px(0.0))
-                .px_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .bg(move || theme().card)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    text(store::split_file_title)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_size(px(12.0))
-                        .line_height(LineHeight::Normal)
-                        .text_color(move || theme().foreground),
-                )
-                .child(when(store::is_split_file_dirty, unsaved_indicator))
-                .child(
-                    nsh_base::button()
-                        .accessibility_label(tr("editor.close_split"))
-                        .on_press(store::close_split)
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(move || theme().accent))
-                        .child(lucide_icon(Lucide::X, 11.0, move || {
-                            color(theme().muted_foreground)
-                        })),
-                ),
-        )
-        .child(
-            when(
-                || store::split_media_path().is_some(),
-                || {
-                    dynamic(|| {
-                        let Some(path) = store::split_media_path() else {
-                            return view().into_element();
-                        };
-                        super::media::preview::<true>(&path).into_element()
-                    })
-                },
-            )
-            .otherwise(split_text_view),
-        )
-}
-
-fn split_text_view() -> impl IntoElement {
-    let editor_ref = EditorTarget::Split.mount();
-    let source = computed(store::split_content);
-    let focused = super::find::source_focus(EditorTarget::Split);
-    reveal_on_keyboard(EditorTarget::Split, focused);
-    let syntax = EditorTarget::Split.syntax();
-    let coverage = store::coverage_decorations(true);
-    let hypium = store::testing::decorations(true);
-    view()
-        .w_full()
-        .flex_1()
-        .min_h(px(0.))
-        .min_w(px(0.))
-        .flex_col()
-        .on_context_menu(move |ev: &ContextMenuEvent| {
-            let pos = editor_ref
-                .api::<EditorApi>()
-                .and_then(|api| api.selections().last().map(|s| s.head))
-                .unwrap_or_default();
-            plugins::editor_menu_at(EditorTarget::Split, pos, ev.page_position);
-        })
-        .child(super::find::bar(EditorTarget::Split))
-        .font_feature_settings(font_features(false))
-        .style_when(
-            || store::editor_pref(|p| p.ligatures),
-            |s| s.font_feature_settings(font_features(true)),
-        )
-        .child(
-            editor()
-                .classes(crate::theme::editor_classes())
-                .bg(|| crate::theme::role("editor-background"))
-                .text_color(|| crate::theme::role("editor-foreground"))
-                .font_family(|| {
-                    store::editor_pref(|p| {
-                        (!p.editor_font.is_empty())
-                            .then(|| SharedString::from(p.editor_font.clone()))
-                    })
-                })
-                .font_size(|| store::editor_pref(|p| px(f32::from(p.font_size))))
-                .line_height(|| {
-                    store::editor_pref(|p| {
-                        px(f32::from(p.font_size) * f32::from(p.line_height_percent) / 100.)
-                    })
-                })
-                .tab_size(|| Some(store::format::indent(true).0))
-                .hard_tabs(|| Some(!store::format::indent(true).1))
-                .read_only(|| store::format::locked(true))
-                .soft_wrap(|| store::editor_pref(|p| p.wrap))
-                .component_ref(&editor_ref)
-                .search(|| super::find::query(EditorTarget::Split))
-                .on_search_change(|r: &nsh_base::editor::EditorSearchResult| {
-                    super::find::result(EditorTarget::Split, r)
-                })
-                .decorations(move || {
-                    let mut decorations = coverage.get();
-                    decorations.extend(hypium.get());
-                    decorations.extend(super::navigation::marks(true));
-                    decorations.extend(store::git::decorations(true));
-                    decorations.extend(hint_labels(true));
-                    decorations.extend(store::vision::decorations(true));
-                    decorations.extend(syntax.get());
-                    decorations
-                })
-                .blocks(|| {
-                    let mut blocks = store::vision::blocks(true);
-                    blocks.extend(crate::panels::testing::lenses(true));
-                    blocks
-                })
-                .render_block(|block| {
-                    if block.id.starts_with("vision:") {
-                        store::vision::render(true, block)
-                    } else {
-                        crate::panels::testing::render_lens(block)
-                    }
-                })
-                .on_focus(move || {
-                    focused.set(true);
-                    EditorTarget::Split.focused()
-                })
-                .on_blur(move || focused.set(false))
-                .on_context_menu(|event: &EditorContextMenuEvent| {
-                    plugins::editor_menu(EditorTarget::Split, event);
-                })
-                .on_selection_change(|selections: &Vec<EditorSelection>| {
-                    EditorTarget::Split.changed(Some(selections));
-                    if let Some(primary) = selections.last() {
-                        store::vision::moved(true, primary.head);
-                    }
-                })
-                .flex_1()
-                .w_full()
-                .h_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .value(move || Some(store::format::display(source.get())))
-                .language(move || Some(store::split_editor_language()))
-                .accessibility_label(tr("editor.split_code_editor"))
-                .on_change(move |next: &SharedString| {
-                    EditorTarget::Split.changed(None);
-                    store::update_split_content(store::vision::edit(true, next));
-                }),
-        )
 }

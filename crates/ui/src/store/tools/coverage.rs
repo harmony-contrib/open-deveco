@@ -132,11 +132,7 @@ pub(in crate::store) fn marks(file: &CoverageFile, line_count: usize) -> Vec<Edi
 pub(crate) fn coverage_decorations(split: bool) -> Memo<Vec<EditorDecoration>> {
     // Cursor moves change the store too. Index the source only for a changed buffer.
     let buffer = computed(move || {
-        let idx = if split {
-            store::split_file_index()
-        } else {
-            store::active_file_index()
-        }?;
+        let idx = store::pane_file_index(split)?;
         let file = store::plugin_file(idx)?;
         (!file.dirty).then_some((file.path, file.content?))
     });

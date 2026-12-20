@@ -312,14 +312,10 @@ fn watch_editor(split: bool) {
         Query::GitPrimary
     };
     let doc = computed(move || {
-        let index = if split {
-            split_file_index()
-        } else {
-            active_file_index()
-        }?;
+        let index = pane_file_index(split)?;
         let file = plugin_file(index)?;
         let text = file.content.filter(|text| text.len() <= 1024 * 1024)?;
-        let annotate = !split && crate::projects::local::<Overlay>().with(|o| o.annotated);
+        let annotate = annotated();
         let revision = crate::projects::local::<Refresh>().with(|r| r.0);
         let (root, path) = locate(&file.full_path)?;
         Some((root, path, text, annotate, revision))
@@ -369,7 +365,12 @@ pub(crate) fn toggle_annotation() {
 pub(crate) fn annotation() -> String {
     let (line, _) = cursor_position();
     crate::projects::local::<Overlay>().with(|o| {
-        let Some(row) = o.primary.annotations.get(line as usize) else {
+        let pane = if split_focused() {
+            &o.split
+        } else {
+            &o.primary
+        };
+        let Some(row) = pane.annotations.get(line as usize) else {
             return String::new();
         };
         if row.commit.bytes().all(|c| c == b'0') {
