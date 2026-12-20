@@ -308,6 +308,9 @@ pub fn cancel_sdk_task() {
         return;
     }
     sdk_cancel().store(true, Ordering::Release);
+    if let Err(err) = app_services().sdk.cancel_sdk_task() {
+        log::warn!("SDK cancel request failed: {err}");
+    }
     state().update(|s| {
         s.status_message = StatusText::Key("modals.sdk_cancelling");
     });

@@ -47,6 +47,7 @@ pub struct ProjectManager {
     git_options: std::sync::RwLock<Option<(usize, git::Options)>>,
     project_directory: Option<PathBuf>,
     watcher: WorkspaceWatcher,
+    sdk_cancels: std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl Default for ProjectManager {
@@ -66,6 +67,7 @@ impl ProjectManager {
             git_options: Default::default(),
             project_directory: None,
             watcher: WorkspaceWatcher::new(),
+            sdk_cancels: Default::default(),
         }
     }
 
@@ -1173,8 +1175,32 @@ impl open_deveco_core::SdkService for ProjectManager {
         progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
         cancelled: &(dyn Fn() -> bool + Send + Sync),
     ) -> CoreResult<Vec<SdkInstalledVersion>> {
+        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            self.sdk_cancels
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(token.clone());
+        }
+        struct Reset<'a> {
+            tokens: &'a std::sync::Mutex<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+            token: &'a std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.tokens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|t| !std::sync::Arc::ptr_eq(t, self.token));
+            }
+        }
+        let _guard = Reset {
+            tokens: &self.sdk_cancels,
+            token: &token,
+        };
+        let combined = || cancelled() || token.load(Ordering::Acquire);
         sdk_manager::install_packages(
-            sdk_root, packages, mirror_url, proxy_url, progress, cancelled,
+            sdk_root, packages, mirror_url, proxy_url, progress, &combined,
         )
     }
 
@@ -1216,6 +1242,14 @@ impl open_deveco_core::SdkService for ProjectManager {
     }
 
     fn cancel_sdk_task(&self) -> CoreResult<()> {
+        for token in self
+            .sdk_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            token.store(true, Ordering::Release);
+        }
         Ok(())
     }
 }
@@ -1604,6 +1638,55 @@ mod tests {
             .unwrap();
         assert!(!api.join("ets").exists());
         assert!(api.join("toolchains").exists());
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn sdk_manager_cancel_task_interrupts_active_install() {
+        let temp_root = temp_test_dir("sdk_cancel");
+        let pm = ProjectManager::with_db_path(temp_root.join("db/sdk.db"));
+        let sdk_root = temp_root.join("sdk");
+        let pkg = open_deveco_core::SdkPackageInfo {
+            api_version: "API14".into(),
+            component: open_deveco_core::SdkComponentKind::Ets,
+            name: "ets-linux-x64.zip".into(),
+            version: "5.0.2".into(),
+            platform: "linux".into(),
+            size_bytes: 100,
+            sha256: "0".repeat(64),
+            url: "http://127.0.0.1:1/ets.zip".into(),
+            installed: false,
+            installed_path: None,
+            disk_size_bytes: 0,
+        };
+        let err = open_deveco_core::SdkService::install_sdk_packages(
+            &pm,
+            &sdk_root,
+            &[pkg],
+            None,
+            None,
+            &|_| {
+                open_deveco_core::SdkService::cancel_sdk_task(&pm).unwrap();
+            },
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CoreError::ProcessFailed(ref msg) if msg.contains("cancelled")),
+            "unexpected error: {err:?}"
+        );
+        // After the cancelled task finishes, its token is cleared cleanly.
+        let after = open_deveco_core::SdkService::install_sdk_packages(
+            &pm,
+            &sdk_root,
+            &[],
+            None,
+            None,
+            &|_| {},
+            &|| false,
+        )
+        .unwrap();
+        assert!(after.is_empty());
         let _ = fs::remove_dir_all(&temp_root);
     }
 
