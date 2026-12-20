@@ -1,3 +1,5 @@
+mod formatting;
+
 use super::Query;
 use super::{AppScreen, active_file_snapshot, query_document, state};
 use nsh_base::button;

@@ -147,9 +147,12 @@ fn document(
         Method::Highlights(pos) => encode(lsp.document_highlight(path, text, pos, &cancel)?),
         Method::LinkedEditing(pos) => encode(lsp.linked_editing_ranges(path, text, pos, &cancel)?),
         Method::Lenses => encode(lsp.code_lenses(path, text)?),
-        Method::Format(None) => encode(lsp.format_document(path, text)?),
-        Method::Format(Some(options)) => {
-            encode(lsp.format_document_with_options(path, text, &options)?)
+        Method::Format(options) => {
+            let result = match options {
+                Some(options) => lsp.format_document_with_options(path, text, &options),
+                None => lsp.format_document(path, text),
+            };
+            encode(protocol::FormatReply::from_result(result)?)
         }
         Method::OrganizeImports => encode(lsp.organize_imports(path, text)?),
         Method::Lint => located(root, lsp.lint_document(path, text)?),

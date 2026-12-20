@@ -6,7 +6,9 @@ use std::io::{stdin, stdout};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use open_deveco_core::{CoreResult, LanguageId, LspService, TextPosition, ToolchainSettings};
+use open_deveco_core::{
+    CoreError, CoreResult, LanguageId, LspService, TextPosition, ToolchainSettings,
+};
 use open_deveco_lsp::{
     LspManager,
     jsonrpc::{read_lsp_frame, write_lsp_frame},
@@ -60,6 +62,9 @@ impl open_deveco_core::LanguageToolchainService for Native {
         unreachable!()
     }
     fn format_file(&self, _: &Path, content: &str, _: &ToolchainSettings) -> CoreResult<String> {
+        if self.0 == LanguageId::Rust {
+            return Err(CoreError::MissingFormatter("rustfmt"));
+        }
         Ok(content.to_uppercase())
     }
 }
@@ -153,7 +158,16 @@ fn main() -> CoreResult<()> {
             manager.lint_document(&path, "edited")?[0].message,
             "current"
         );
-        assert_eq!(manager.format_document(&path, "edited")?, "EDITED");
+        if id == LanguageId::Rust {
+            // An enabled server may take over if the standalone executable is absent.
+            assert_eq!(manager.format_document(&path, "edited")?, "server: edited");
+            assert_eq!(
+                manager.format_snapshot(&path, "unsynchronized"),
+                Err(CoreError::MissingFormatter("rustfmt"))
+            );
+        } else {
+            assert_eq!(manager.format_document(&path, "edited")?, "EDITED");
+        }
         manager.close_document(&path)?;
     }
     let ets = root.join("entry #测试.ets");
@@ -333,6 +347,7 @@ fn server(arkts: bool) -> CoreResult<()> {
                 if arkts {
                     capabilities["diagnosticProvider"] = json!({});
                 }
+                capabilities["documentFormattingProvider"] = json!(true);
                 vision::advertise(params, &mut capabilities, arkts);
                 json!({"capabilities":capabilities})
             }
@@ -375,6 +390,10 @@ fn server(arkts: bool) -> CoreResult<()> {
                 docs.remove(uri);
                 continue;
             }
+            "textDocument/formatting" => json!([{
+                "range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},
+                "newText":"server: "
+            }]),
             "textDocument/completion" => json!([{"label":"native_symbol"}]),
             "textDocument/definition" => {
                 json!({"uri":uri,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}})

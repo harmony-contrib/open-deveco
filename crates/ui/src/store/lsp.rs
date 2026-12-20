@@ -200,6 +200,47 @@ pub fn trigger_lint() {
     );
 }
 
+fn format_problem(path: &Path, error: &CoreError) -> String {
+    use super::notices::{Action, Level, post};
+
+    let (message, action) = match error {
+        CoreError::MissingFormatter(tool) => {
+            let remote = app_services()
+                .build
+                .companion()
+                .and_then(|peer| peer.connected_root())
+                .is_some_and(|root| path.starts_with(root));
+            if remote {
+                (
+                    format!("{tool} · {}", nsh_core::t!("format_tool.remote")),
+                    None,
+                )
+            } else {
+                (
+                    format!("{tool} · {}", nsh_core::t!("format_tool.missing")),
+                    Some(Action::LanguageToolchain),
+                )
+            }
+        }
+        CoreError::UnsupportedFormatting(_) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            (
+                format!("{name} · {}", nsh_core::t!("format_tool.unsupported")),
+                None,
+            )
+        }
+        _ => {
+            return format!(
+                "{}: {}",
+                nsh_core::t!("status.format_failed"),
+                format_err_detail(error)
+            );
+        }
+    };
+    post(Level::Warning, message.clone(), action);
+    message
+}
+
 /// 使用 LSP / oxc_formatter 格式化当前打开的源码文件。
 pub fn format_active_file() {
     if super::format::locked(false) {
@@ -217,13 +258,15 @@ pub fn format_active_file() {
     } else {
         app_services().project.editorconfig_for_file(&root, &path)
     };
+    let source = path.clone();
     query_document(
         Query::Format,
         &path,
         &text,
         move |lsp, path, content| lsp.format_document_with_options(path, content, &ec),
         move |result| {
-            // Formatting is best effort. The query guard discards stale replies.
+            // Publish only after the query guard has checked the revision.
+            let result = result.map_err(|error| format_problem(&source, &error));
             state().update(|s| {
                 let Some(idx) = s.active_file_index else {
                     return;
@@ -255,32 +298,31 @@ pub fn format_active_file() {
                                 .lsp
                                 .change_document(&full_path, language, &formatted);
                             refresh_active_lsp_analysis(&services, s);
-                        }
-                        s.status_message = StatusText::Custom(
-                            format!("{}{}", nsh_core::t!("status.formatted_file"), display_name)
+                            s.status_message = StatusText::Custom(
+                                format!(
+                                    "{}{}",
+                                    nsh_core::t!("status.formatted_file"),
+                                    display_name
+                                )
                                 .into(),
-                        );
-                        push_log(
-                            s,
-                            format!("[lsp] {}{rel_path}", nsh_core::t!("status.formatted_file")),
-                        );
+                            );
+                            push_log(
+                                s,
+                                format!(
+                                    "[lsp] {}{rel_path}",
+                                    nsh_core::t!("status.formatted_file")
+                                ),
+                            );
+                        } else {
+                            let message = nsh_core::t!("format_tool.unchanged");
+                            s.status_message =
+                                StatusText::Custom(format!("{display_name} · {message}").into());
+                            push_log(s, format!("[lsp] {rel_path} · {message}"));
+                        }
                     }
-                    Err(err) => {
-                        s.status_message = StatusText::Custom(
-                            format!(
-                                "{}: {}",
-                                nsh_core::t!("status.format_failed"),
-                                format_err_detail(&err)
-                            )
-                            .into(),
-                        );
-                        push_log(
-                            s,
-                            format!(
-                                "[lsp] {} ({rel_path}): {err}",
-                                nsh_core::t!("status.format_failed")
-                            ),
-                        );
+                    Err(message) => {
+                        push_log(s, format!("[lsp] {rel_path} · {message}"));
+                        s.status_message = StatusText::Custom(message.into());
                     }
                 }
             });

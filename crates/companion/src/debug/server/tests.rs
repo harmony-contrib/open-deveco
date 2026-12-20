@@ -38,6 +38,12 @@ impl DapService for Mock {
             *self.snapshot.lock().unwrap() = Some(DebugSessionSnapshot {
                 session_id: BACKEND.into(),
                 revision: 9,
+                capabilities: open_deveco_core::DebugCapabilities {
+                    supports_step_in_targets: true,
+                    supported_exception_filters: vec!["uncaught".into()],
+                    ..Default::default()
+                },
+                exception_mode: open_deveco_core::ExceptionBreakpoints::Uncaught,
                 frames: vec![frame(source), frame(PathBuf::from("../runtime"))],
                 status: DebugSessionStatus::Paused {
                     thread_id: 3,
@@ -140,6 +146,18 @@ fn debugger_roundtrip_maps_both_roots_and_refreshes_without_changing_the_revisio
     let Opened { id, frame } = serde_json::from_value(response).unwrap();
     let frame = frame.local(local.path(), "tablet").unwrap();
     assert_eq!(frame.snapshot.session_id, "tablet");
+    assert!(frame.snapshot.capabilities.supports_step_in_targets);
+    assert!(!frame.snapshot.capabilities.supports_data_breakpoints);
+    assert_eq!(
+        frame.snapshot.exception_mode,
+        open_deveco_core::ExceptionBreakpoints::Uncaught
+    );
+    assert!(
+        frame
+            .snapshot
+            .capabilities
+            .supports_exceptions(frame.snapshot.exception_mode)
+    );
     assert_eq!(
         frame.snapshot.frames[0].file.as_deref(),
         Some(local.path().join(FILE).as_path())

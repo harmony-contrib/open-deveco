@@ -2,6 +2,8 @@
 //!
 //! 兼容 `ohosvscode/arkts-dap`（ArkTS 调试）与 LLVM `lldb-dap` / `lldb-vscode`（Native C++/Rust 调试）。
 
+mod capabilities;
+
 use std::collections::HashMap;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,11 +16,11 @@ use std::thread;
 use std::time::Duration;
 
 use crate::inspection::{Inspector, clear};
+use open_deveco_core::DebugThread;
 use open_deveco_core::{
     CoreError, CoreResult, DebugScope, DebugSessionSnapshot, DebugSessionStatus, DebugStackFrame,
     DebugVariable, SourceBreakpoint, ToolchainSettings,
 };
-use open_deveco_core::{DebugThread, ExceptionBreakpoints};
 use serde_json::{Value, json};
 
 pub fn write_dap_frame<W: Write>(writer: &mut W, payload: &Value) -> CoreResult<()> {
@@ -158,7 +160,7 @@ pub struct DapClient {
     pub(super) cursor: crate::controls::Cursor,
     pub(super) capabilities: Mutex<open_deveco_core::DebugCapabilities>,
     pub(super) maps: Mutex<crate::source_map::Maps>,
-    exception_filters: Mutex<Vec<String>>,
+    pub(super) step_targets: Mutex<Option<crate::commands::StepTargets>>,
     writer: mpsc::SyncSender<Value>,
     terminate_debuggee: bool,
     next_seq: AtomicI64,
@@ -238,7 +240,7 @@ impl DapClient {
             maps: Mutex::default(),
             cursor: Mutex::default(),
             capabilities: Mutex::default(),
-            exception_filters: Mutex::default(),
+            step_targets: Mutex::default(),
             writer: outgoing,
             terminate_debuggee,
             next_seq: AtomicI64::new(1),
@@ -348,10 +350,7 @@ impl DapClient {
     }
 
     pub fn request(&self, command: &str, arguments: Value) -> CoreResult<Value> {
-        self.begin(command, arguments)?
-            .response
-            .recv_timeout(Duration::from_secs(8))
-            .map_err(|_| CoreError::ProcessFailed(format!("DAP request '{command}' timed out")))?
+        self.begin(command, arguments)?.wait(command)
     }
 
     pub(super) fn initialize_args(adapter_id: &str) -> Value {
@@ -369,21 +368,8 @@ impl DapClient {
             self.native_caps
                 .get_or_init(|| crate::native_inspection::Capabilities::from_dap(&caps));
         }
-        self.remember_filters(&caps);
+        self.update_capabilities(&caps);
         Ok(caps)
-    }
-
-    pub(super) fn remember_filters(&self, caps: &Value) {
-        *self.capabilities.lock().unwrap() = open_deveco_core::DebugCapabilities {
-            restart_frame: caps["supportsRestartFrame"] == true,
-            goto_targets: caps["supportsGotoTargetsRequest"] == true,
-        };
-        *self.exception_filters.lock().unwrap() = caps["exceptionBreakpointFilters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f["filter"].as_str().map(str::to_owned))
-            .collect();
     }
 
     pub fn attach(&self, args: Value) -> CoreResult<Value> {
@@ -449,31 +435,6 @@ impl DapClient {
             }
         }
         Ok(result)
-    }
-
-    pub(super) fn exceptions(&self, mode: ExceptionBreakpoints) -> CoreResult<()> {
-        self.request("setExceptionBreakpoints", self.exception_args(mode)?)?;
-        Ok(())
-    }
-
-    pub(super) fn exception_args(&self, mode: ExceptionBreakpoints) -> CoreResult<Value> {
-        let available = self.exception_filters.lock().unwrap();
-        let has = |key: &str| available.iter().any(|f| f == key);
-        let filters = match mode {
-            ExceptionBreakpoints::All if !has("all") && has("caught") && has("uncaught") => {
-                json!(["caught", "uncaught"])
-            }
-            ExceptionBreakpoints::All if !available.is_empty() && !has("all") => {
-                return Err(CoreError::NotImplemented("all exceptions"));
-            }
-            ExceptionBreakpoints::Uncaught if !available.is_empty() && !has("uncaught") => {
-                return Err(CoreError::NotImplemented("uncaught exceptions"));
-            }
-            ExceptionBreakpoints::None => json!([]),
-            ExceptionBreakpoints::All => json!(["all"]),
-            ExceptionBreakpoints::Uncaught => json!(["uncaught"]),
-        };
-        Ok(json!({"filters":filters}))
     }
 
     pub fn continue_thread(&self, thread_id: i64) -> CoreResult<()> {
@@ -725,6 +686,14 @@ pub(super) struct Pending<'a> {
     pub(super) response: mpsc::Receiver<CoreResult<Value>>,
 }
 
+impl Pending<'_> {
+    pub(super) fn wait(self, command: &str) -> CoreResult<Value> {
+        self.response
+            .recv_timeout(Duration::from_secs(8))
+            .map_err(|_| CoreError::ProcessFailed(format!("DAP request '{command}' timed out")))?
+    }
+}
+
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         self.client
@@ -744,6 +713,17 @@ pub fn apply_dap_event(
     let ev_name = event.get("event").and_then(Value::as_str).unwrap_or("");
     let body = event.get("body").cloned().unwrap_or(Value::Null);
     match ev_name {
+        "capabilities" => {
+            let mut snap = snapshot.lock().unwrap();
+            let caps = client.update_capabilities(&body["capabilities"]);
+            if !snap.offline && snap.capabilities != caps {
+                if !caps.supports_exceptions(snap.exception_mode) {
+                    snap.exception_mode = Default::default();
+                }
+                snap.capabilities = caps;
+                snap.revision += 1;
+            }
+        }
         "stopped" => {
             if let Err(e) =
                 crate::controls::restore(&client.cursor, &|file, pts| client.set_points(file, pts))

@@ -79,15 +79,22 @@ CDP 设置断点时反查生成脚本和列。DAP 保留适配器的源码断点
 3. `attachCommands` 通过 `gdb-remote` 连接转发端口。远端 PID 仅交给设备服务。附加到运行中的 ArkTS 应用时，调试服务请求 `aa attach` 并转发对应的 Ark 运行时端点，停止时释放该请求。
 4. Dual 共用一个会话句柄。ArkTS 和 JS 断点交给脚本引擎，原生源码断点交给 LLDB。任一引擎新暂停时切到该引擎，也可在调试面板手动切换。两个引擎保留各自的变量引用、单步状态和 Watch 结果。停止会话或启动中途失败时释放已创建的适配器、端口转发和端侧服务。
 
+## 调试能力与异常断点
+
+每个 `DebugSessionSnapshot` 都带有当前引擎的 `DebugCapabilities` 和实际应用的 `exception_mode`。DAP 从 `initialize` 的响应读取能力，收到 `capabilities` 事件后仅更新变动项。未声明的能力默认关闭。切换 Dual 引擎后，按新引擎的能力重新判断可用操作。离线转储和仅供查看的采样调用帧不能设置数据断点或智能步入。
+
+- `supported_exception_filters` 保存适配器返回的过滤器标识。「未捕获」需要 `uncaught`，「全部」需要 `all` 或同时具备 `caught` 和 `uncaught`。只提供其他过滤器的适配器不启用这两项。若启动时不支持保存的选择，本次会话跳过该设置并保留本地偏好。
+- ArkJS CDP 使用 `Debugger.setPauseOnExceptions` 控制异常暂停，支持全部和未捕获两种模式。它没有 DAP 数据断点接口。
+
 ## 调用栈与步入目标
 
 - 两个引擎报告同一线程暂停时，调用栈按 Native、ArkTS 顺序显示。若只有 LLDB 报告暂停，优先使用它返回的混合栈，否则按暂停线程号向 ArkTS DAP 查询上层调用帧。该适配器须支持读取外部暂停线程的栈，无法读取时只显示已确认的帧。CDP 的主上下文对应进程主线程。无法确认对应关系的 Worker 保持独立。选择带来源标记的帧时，调试器切换到相应引擎并读取该帧的作用域。
 - CDP 为主线程和各 Worker 请求异步调用栈。运行时在暂停事件中提供的异步发起方按因果顺序显示，点击可查看源码。历史异步帧没有可编辑的活动变量。
-- 暂停时使用「运行 → 调试操作 → 智能步入」或 `Shift+F7` 选择调用点。DAP 使用 `stepInTargets` 和带 `targetId` 的 `stepIn`。CDP 使用运行时提供的同行调用位置，先到达所选位置，再发起步入。目标列表取决于适配器或运行时提供的调用点信息。
+- 暂停时使用「运行 → 调试操作 → 智能步入」或 `Shift+F7` 选择调用点。DAP 需声明 `supportsStepInTargetsRequest`，先调用 `stepInTargets` 取得当前帧的目标，再用选定的 `targetId` 执行 `stepIn`。切换帧或恢复运行后不能再用旧目标。CDP 要求当前帧有可定位的脚本，使用 `Debugger.getPossibleBreakpoints` 返回的同行调用位置，先到达所选位置，再发起步入。没有调用点时返回空的 `DebugResponse::StepTargets`，保留当前暂停位置。
 
 ## Native 检查与离线转储
 
-[帧检查命令](../crates/dap/src/commands.rs) 绑定当前会话和暂停版本。Native 暂停后，可在变量上右键选择监视读取、写入或读写，通过「数据断点」页移除。LLDB 通过 `dataBreakpointInfo` 提供地址标识和可用访问方式，`setDataBreakpoints` 一次更新整个集合。支持的访问方式和断点数量受硬件与适配器限制。
+[帧检查命令](../crates/dap/src/commands.rs) 绑定当前会话和暂停版本。当 LLDB 或其他 DAP 适配器声明 `supportsDataBreakpoints` 时，暂停后可在变量上右键选择监视读取、写入或读写，通过「数据断点」页移除。适配器通过 `dataBreakpointInfo` 提供地址标识和可用访问方式，`setDataBreakpoints` 一次更新整个集合。支持的访问方式和断点数量受硬件与适配器限制。
 
 「内存」页按十六进制和字符显示字节，标注不可读范围。「反汇编」页按地址展示指令。两者默认使用当前帧的指令指针，可输入其他地址并前后翻页。「寄存器」页展开 LLDB 返回的寄存器作用域。部分 SDK 的 `lldb-vscode` 未提供 DAP 内存或反汇编请求，此时使用 LLDB 的对应读取命令，只接受数值地址。AArch64 可双向翻页，变长指令集向前查阅时需输入起始地址。
 

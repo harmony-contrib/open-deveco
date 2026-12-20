@@ -1,7 +1,7 @@
 use std::sync::{Mutex, RwLock};
 
 use open_deveco_core::{
-    LspService, TextPosition,
+    CoreError, LspService, TextPosition,
     plugin::{PluginService, Request, Response},
 };
 use serde_json::{Value, json};
@@ -118,7 +118,26 @@ fn builtin_overlays_merge_in_priority_order_and_exclusive_stops_only_on_answer()
             .unwrap()
             .is_empty()
     );
-    assert_eq!(manager.format_document(path, "let a=1").unwrap(), "let a=1");
+    assert_eq!(
+        manager.format_document(path, "let a=1"),
+        Err(CoreError::UnsupportedFormatting(LanguageId::ArkTs))
+    );
+}
+
+#[test]
+fn registering_a_language_does_not_imply_formatting_support() {
+    let host = Arc::new(Host::default());
+    let manager = LspManager::with_plugins(host.clone());
+    let mut primary = guest("demo", "", 0, false);
+    primary.targets.clear();
+    primary.extensions.push("demo".into());
+    primary.providers.clear();
+    host.set(vec![primary]);
+    assert_eq!(
+        manager.format_document(Path::new("sample.demo"), "hello"),
+        Err(CoreError::UnsupportedFormatting(LanguageId::Plugin))
+    );
+    assert!(host.calls.lock().unwrap().is_empty());
 }
 
 #[test]

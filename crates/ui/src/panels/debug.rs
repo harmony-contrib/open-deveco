@@ -187,12 +187,23 @@ fn toolbar(console: Signal<bool>) -> impl IntoElement {
             paused,
             store::debug_step_into,
         ))
-        .child(command(
-            Lucide::ArrowDown,
-            "debugger.smart",
-            paused,
-            store::smart_step,
-        ))
+        .child(
+            command_button(
+                Lucide::ArrowDown,
+                "debugger.smart",
+                || false,
+                store::smart_step,
+            )
+            .test_id("debugger.smart")
+            .disabled(|| !store::can_smart_step())
+            .tooltip(crate::controls::hint_tooltip_dynamic_key(|| {
+                if paused() && !store::can_smart_step() {
+                    "debug_capabilities.no_targets"
+                } else {
+                    "debugger.smart"
+                }
+            })),
+        )
         .child(command(
             Lucide::ArrowUpFromLine,
             "panels.debug_step_out",
@@ -993,7 +1004,7 @@ pub fn debug_panel() -> impl IntoElement {
         .child(toolbar(console))
         .child(inspect::choices())
         .child(when(
-            move || !console.get() && inspect::native(),
+            move || !console.get() && inspect::has_tools(),
             || {
                 view().flex_1().w_full().min_h(px(0.)).child(
                     h_resizable()
@@ -1004,7 +1015,7 @@ pub fn debug_panel() -> impl IntoElement {
             },
         ))
         .child(when(
-            move || !console.get() && !inspect::native(),
+            move || !console.get() && !inspect::has_tools(),
             || {
                 view().flex_1().w_full().min_h(px(0.)).child(
                     h_resizable()

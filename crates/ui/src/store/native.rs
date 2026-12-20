@@ -22,16 +22,14 @@ impl NativeProject {
         use LanguageBuildAction::{Build, Clean, GenerateBindings, Test};
         [Build, Test, GenerateBindings, Clean]
             .into_iter()
-            .filter(|action| {
-                *action != Test || matches!(self.language, LanguageId::Cangjie | LanguageId::Cpp)
-            })
-            .map(|action| (action, action_label(action)))
+            .map(move |action| (action, action_label(self.language, action)))
     }
 }
 
-fn action_label(action: LanguageBuildAction) -> &'static str {
+fn action_label(language: LanguageId, action: LanguageBuildAction) -> &'static str {
     match action {
         LanguageBuildAction::Build => "menu.native_build",
+        LanguageBuildAction::Test if language == LanguageId::Rust => "rust_tests.run",
         LanguageBuildAction::Test => "menu.native_test",
         LanguageBuildAction::GenerateBindings => "menu.generate_bindings",
         LanguageBuildAction::Clean => "menu.native_clean",
@@ -129,6 +127,18 @@ fn run(project: &NativeProject, action: LanguageBuildAction, refresh: bool) {
     }) else {
         return;
     };
+    if project.language == LanguageId::Rust
+        && action == LanguageBuildAction::Test
+        && has_dirty_path(|path| {
+            path.starts_with(&project.root)
+                && (path.extension().is_some_and(|e| e == "rs")
+                    || path.ends_with("Cargo.toml")
+                    || path.ends_with("Cargo.lock"))
+        })
+    {
+        set_status_custom(nsh_core::t!("testing.save"));
+        return;
+    }
     if action == LanguageBuildAction::GenerateBindings
         && state().with_untracked(|s| {
             s.files.iter().any(|f| {
@@ -235,7 +245,7 @@ fn launch(
             s,
             format!(
                 "[{}] {}",
-                nsh_core::t!(action_label(action)),
+                nsh_core::t!(action_label(project.language, action)),
                 root.display()
             ),
         );
@@ -307,23 +317,22 @@ pub(super) fn poll() {
         let Some(result) = finished else { return };
         s.native_job = None;
         let success = result.as_ref().is_ok_and(|r| r.success);
+        let cancelled = job.cancel.load(Ordering::Acquire);
         s.output.finish_native(
             success,
-            job.cancel.load(Ordering::Acquire),
+            cancelled,
             result.as_ref().map_or(&[], |r| &r.diagnostics),
         );
-        s.status_message = StatusText::Key(if job.cancel.load(Ordering::Acquire) {
-            "status.build_cancelled"
-        } else if success {
-            "status.build_finished"
-        } else {
-            "status.build_failed"
+        let testing = job.action == LanguageBuildAction::Test;
+        s.status_message = StatusText::Key(match (testing, cancelled, success) {
+            (true, true, _) => "testing.cancelled",
+            (true, false, true) => "testing.done",
+            (true, false, false) => "testing.failed",
+            (false, true, _) => "status.build_cancelled",
+            (false, false, true) => "status.build_finished",
+            (false, false, false) => "status.build_failed",
         });
-        super::notices::job(
-            success,
-            job.cancel.load(Ordering::Acquire),
-            s.status_message.resolve(),
-        );
+        super::notices::job(success, cancelled, s.status_message.resolve());
         match result {
             Ok(report) => {
                 for file in report.artifacts {
@@ -342,6 +351,9 @@ pub(super) fn poll() {
         }
     });
 }
+
+#[cfg(test)]
+mod rust_tests;
 
 #[cfg(test)]
 mod tests {

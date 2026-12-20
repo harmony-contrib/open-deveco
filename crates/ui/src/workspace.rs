@@ -1248,7 +1248,15 @@ fn module_config_menu() -> impl IntoElement {
             Lucide::AppWindow
         }
     };
+    // Project actions grow with each native manifest. Use the actual space
+    // on the side chosen by the popover, including after a window resize.
+    let room = signal(None::<Points>);
     popup(Placement::Bottom)
+        .on_position(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::Position(_, _, available) = event {
+                room.set(Some(available.height));
+            }
+        })
         .align(Align::Start)
         .open(move || Some(shown.get()))
         .on_open_change(move |event: &nsh_base::PopoverEvent| {
@@ -1274,8 +1282,9 @@ fn module_config_menu() -> impl IntoElement {
         .child(when(
             move || shown.get(),
             move || {
-                view()
-                    .w(px(304.))
+                let content = view()
+                    .w_full()
+                    .flex_shrink_0()
                     .p_1()
                     .flex_col()
                     .gap_0p5()
@@ -1503,7 +1512,17 @@ fn module_config_menu() -> impl IntoElement {
                             }
                         }
                         extra
-                    }))
+                    }));
+                scroll()
+                    .test_id("toolbar.run_config.actions")
+                    .w(px(304.))
+                    .max_h(move || {
+                        let height = room
+                            .get()
+                            .unwrap_or_else(|| nsh_core::element::window().height);
+                        Length::from((height - px(2.)).max(px(0.)))
+                    })
+                    .child(content)
             },
         ))
 }

@@ -74,13 +74,23 @@ impl Startup<'_> {
         params: Value,
         done_supported: bool,
         config: &DebugSessionConfig,
-    ) -> CoreResult<(Vec<Value>, Vec<SourceBreakpoint>)> {
+    ) -> CoreResult<(
+        Vec<Value>,
+        Vec<SourceBreakpoint>,
+        open_deveco_core::ExceptionBreakpoints,
+    )> {
         self.interval(method)?;
         let request = client.begin(method, params)?;
         let mut replied = false;
         let mut buffered = Vec::new();
         let initial = &config.initial_breakpoints;
-        if done_supported || !initial.is_empty() || config.exceptions != Default::default() {
+        let exceptions = if config.core_dump.is_some() {
+            Default::default()
+        } else {
+            config.exceptions
+        };
+        if done_supported || !initial.is_empty() || client.initial_exceptions(exceptions).is_some()
+        {
             loop {
                 if !replied {
                     match request.response.try_recv() {
@@ -99,6 +109,9 @@ impl Startup<'_> {
                 match events.recv_timeout(self.interval("initialized")?) {
                     Ok(event) => match event["event"].as_str() {
                         Some("initialized") => break,
+                        Some("capabilities") => {
+                            client.update_capabilities(&event["body"]["capabilities"]);
+                        }
                         Some("terminated" | "exited") => {
                             return Err(CoreError::ProcessFailed(
                                 "DAP adapter terminated during startup".into(),
@@ -159,13 +172,12 @@ impl Startup<'_> {
                 });
             }
         }
-        if config.exceptions != Default::default() {
-            self.request(
-                client,
-                "setExceptionBreakpoints",
-                client.exception_args(config.exceptions)?,
-            )?;
-        }
+        let applied_mode = if let Some(args) = client.initial_exceptions(exceptions) {
+            self.request(client, "setExceptionBreakpoints", args)?;
+            exceptions
+        } else {
+            Default::default()
+        };
         if done_supported {
             self.request(client, "configurationDone", json!({}))?;
         }
@@ -173,7 +185,7 @@ impl Startup<'_> {
             self.response(method, request)?;
         }
         self.interval(method)?;
-        Ok((buffered, applied))
+        Ok((buffered, applied, applied_mode))
     }
 }
 
@@ -221,11 +233,11 @@ impl DapManager {
             "initialize",
             DapClient::initialize_args(adapter_id),
         )?;
-        client.remember_filters(&capabilities);
+        client.update_capabilities(&capabilities);
         let done_supported = capabilities["supportsConfigurationDoneRequest"]
             .as_bool()
             .unwrap_or(false);
-        let (buffered, breakpoints) =
+        let (buffered, breakpoints, exception_mode) =
             startup.configure(&client, &events, method, params, done_supported, &config)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         self.publish_dap(
@@ -238,6 +250,7 @@ impl DapManager {
                 watches: crate::inspection::pending(&config.watches),
                 status: DebugSessionStatus::Running,
                 breakpoints,
+                exception_mode,
                 console_lines: vec![format!("[dap] {method} via {adapter_id}")],
                 ..Default::default()
             },

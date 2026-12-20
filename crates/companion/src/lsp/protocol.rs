@@ -1,6 +1,47 @@
 //! Typed, command-free document requests. No process arguments, local URIs,
 //! plugin grants or document keys are part of the companion protocol.
 use super::*;
+use open_deveco_core::CoreError;
+
+// Keep successful replies compatible with nodes returning plain text.
+// Encode known availability errors separately from connection failures.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum FormatReply {
+    Text(String),
+    Unsupported { unsupported: LanguageId },
+    Missing { missing_formatter: String },
+}
+
+impl FormatReply {
+    #[cfg(feature = "server")]
+    pub(super) fn from_result(result: CoreResult<String>) -> CoreResult<Self> {
+        match result {
+            Ok(text) => Ok(Self::Text(text)),
+            Err(CoreError::UnsupportedFormatting(unsupported)) => {
+                Ok(Self::Unsupported { unsupported })
+            }
+            Err(CoreError::MissingFormatter(tool)) => Ok(Self::Missing {
+                missing_formatter: tool.into(),
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn result(self) -> CoreResult<String> {
+        match self {
+            Self::Text(text) => Ok(text),
+            Self::Unsupported { unsupported } => Err(CoreError::UnsupportedFormatting(unsupported)),
+            Self::Missing { missing_formatter } => {
+                let tool = ["rustfmt", "cjfmt", "clang-format"]
+                    .into_iter()
+                    .find(|&name| name == missing_formatter)
+                    .ok_or_else(|| invalid("Unknown companion formatter"))?;
+                Err(CoreError::MissingFormatter(tool))
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -245,7 +245,7 @@ impl LanguageToolchainService for CangjieManager {
     ) -> CoreResult<String> {
         let home = Self::cangjie_home(settings);
         let bin = Self::resolve_tool(home.as_deref(), &["cjfmt", "cjfmt.exe"])
-            .ok_or(CoreError::NotImplemented("cjfmt"))?;
+            .ok_or(CoreError::MissingFormatter("cjfmt"))?;
         let tmp = tempfile::tempdir().map_err(tools::failure)?;
         let input = tmp.path().join("input.cj");
         let output = tmp.path().join("output.cj");
