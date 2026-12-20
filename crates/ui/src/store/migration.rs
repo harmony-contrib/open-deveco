@@ -507,6 +507,7 @@ mod tests {
         ui.press("id:migration.modules")?;
         ui.press("id:migration.module.2")?;
         ui.press_key("escape")?;
+        ui.wait_for_gone("id:migration.module.2", Duration::from_secs(1))?;
         ui.press("id:migration.start")?;
         let result = "Scan 18 to 26 in 1 modules with 3072 MB";
         ui.wait_for(result)?;
