@@ -861,6 +861,66 @@ pub fn close_split() {
     });
 }
 
+pub fn copy_text_to_clipboard(label: &str, value: String) {
+    state().update(|s| {
+        drop(set_clipboard_text(value.clone()));
+        s.status_message = StatusText::Custom(
+            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
+        );
+        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+    });
+}
+
+pub fn copy_path(path: &std::path::Path, kind: CopyPathKind) {
+    state().update(|s| {
+        let rel = open_deveco_core::path::to_posix_rel_path(&s.project.root, path)
+            .unwrap_or_else(|| path.display().to_string());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string());
+        let (value, label) = match kind {
+            CopyPathKind::Absolute => (path.display().to_string(), nsh_core::t!("status.copy_abs")),
+            CopyPathKind::Relative => (rel, nsh_core::t!("status.copy_rel")),
+            CopyPathKind::FileName => (name, nsh_core::t!("status.copy_name")),
+        };
+        drop(set_clipboard_text(value.clone()));
+        s.status_message = StatusText::Custom(
+            format!("{}{label}: {value}", nsh_core::t!("status.copied_prefix")).into(),
+        );
+        push_log(s, format!("[clipboard] Copied {label}: {value}"));
+    });
+}
+
+pub fn open_path_in_file_manager(path: &std::path::Path) {
+    let target = path.to_path_buf();
+    let display = open_deveco_core::path::display_path(&target);
+    state().update(|s| {
+        drop(nsh_core::element::reveal_path(&target));
+        s.status_message = StatusText::Custom(
+            format!("{}{display}", nsh_core::t!("status.revealed_in_fm")).into(),
+        );
+        push_log(s, format!("[os] Reveal path: {}", target.display()));
+    });
+}
+
+pub fn open_path_in_terminal(path: &std::path::Path) {
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| state().with(|s| s.project.root.clone()))
+    };
+    #[cfg(feature = "terminal")]
+    terminal::open(dir);
+    state().update(|s| {
+        s.show_bottom_panel = true;
+        s.active_bottom_tab = BottomTab::Terminal;
+    });
+}
+
 pub fn open_in_file_manager(index: usize) {
     state().update(|s| {
         let Some(file) = s.files.get(index) else {

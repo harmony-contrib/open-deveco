@@ -323,6 +323,10 @@ pub(super) fn saved(shelf: bool, items: &[SavedChange]) -> AnyElement {
                     nsh_base::button()
                         .w_full()
                         .h(px(26.))
+                        .px_1()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .on_press(move || {
                             run(Operation::Query(Query::SavedDiff {
                                 shelf,

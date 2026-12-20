@@ -254,10 +254,7 @@ pub(super) fn deploy(debug: bool) {
     state().update(|s| {
         s.job = Some(job);
         s.reload = None;
-        if config.activate_output {
-            s.show_bottom_panel = true;
-            s.active_bottom_tab = BottomTab::BuildOutput;
-        }
+        build_output::begin(s, None, config.activate_output);
         if debug {
             s.debug_snapshot = None;
             s.last_paused_location = None;

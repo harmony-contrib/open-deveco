@@ -2,7 +2,7 @@ use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use super::{Draft, advance, change, draft};
-use crate::controls::{field_frame, icon_button, inline_input, lucide_icon};
+use crate::controls::{field_frame, icon_button, inline_input, lucide_icon, select_trigger};
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
 
@@ -327,6 +327,11 @@ fn language(js: bool) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1()
+        .h(px(26.))
+        .px_1p5()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .selected(active)
         .on_press(move || change(|d| d.widget.javascript = js))
         .child(lucide_icon(
@@ -409,7 +414,7 @@ pub(super) fn form() -> impl IntoElement {
                 dynamic(move || {
                     popup_menu()
                         .trigger(
-                            field_frame()
+                            select_trigger()
                                 .h(px(28.))
                                 .w_full()
                                 .test_id("widget-default")

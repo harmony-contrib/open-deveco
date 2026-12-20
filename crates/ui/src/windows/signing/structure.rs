@@ -266,7 +266,7 @@ fn basic() -> View {
                     options.insert(0, current());
                 }
                 let mut popup = popup_menu().trigger(
-                    field_frame()
+                    select_trigger()
                         .w_full()
                         .h(px(32.))
                         .child(text(current).flex_1().text_size(px(13.)))
@@ -631,6 +631,8 @@ fn packages() -> View {
                 .px_3()
                 .h(px(33.))
                 .justify_center()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || edit(|s| s.scope = i))
                 .border_b(px(2.))
                 .border_color(move || {
@@ -920,6 +922,8 @@ fn tabs(pages: &[Tab]) -> View {
                 .px_2()
                 .justify_center()
                 .selected(selected)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .accessibility_label(tr(t.label()))
                 .on_press(move || select(t))
                 .border_b(px(2.))

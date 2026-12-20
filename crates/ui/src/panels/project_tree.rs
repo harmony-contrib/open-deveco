@@ -5,11 +5,12 @@ use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    context_menu_action, icon_button, item_background, lucide_icon, menu_divider, with_context_menu,
+    FloatingMenuItem, context_menu_action, context_submenu, icon_button, item_background,
+    lucide_icon, menu_divider, show_floating_context_menu, with_context_menu,
 };
 use crate::i18n::tr;
 use crate::icons::Lucide;
-use crate::store::{self, LeftToolTab};
+use crate::store::{self, CopyPathKind, LeftToolTab, SplitDirection};
 
 use super::resource_index::resource_index_body;
 use super::search::search_panel_body;
@@ -202,13 +203,199 @@ fn tree_actions(roomy: Signal<bool>, locate: Signal<u64>) -> impl IntoElement {
         .child(options)
 }
 
+fn tree_copy_path_submenu(path: &std::path::Path) -> AnyElement {
+    let abs = path.to_path_buf();
+    let rel = path.to_path_buf();
+    let name = path.to_path_buf();
+    context_submenu(
+        Some(Lucide::Copy),
+        tr("tab_menu.copy_path"),
+        [
+            context_menu_action(
+                None,
+                tr("tab_menu.copy_abs"),
+                None,
+                || false,
+                move || store::copy_path(&abs, CopyPathKind::Absolute),
+            )
+            .into_element(),
+            context_menu_action(
+                None,
+                tr("tab_menu.copy_rel"),
+                None,
+                || false,
+                move || store::copy_path(&rel, CopyPathKind::Relative),
+            )
+            .into_element(),
+            context_menu_action(
+                None,
+                tr("tab_menu.copy_name"),
+                None,
+                || false,
+                move || store::copy_path(&name, CopyPathKind::FileName),
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+
+fn tree_open_in_submenu(path: &std::path::Path, file_idx: Option<usize>) -> AnyElement {
+    let fm_path = path.to_path_buf();
+    let term_path = path.to_path_buf();
+    let mut items = vec![
+        context_menu_action(
+            Some(Lucide::FolderOpen),
+            tr("tab_menu.open_file_manager"),
+            None,
+            || false,
+            move || store::open_path_in_file_manager(&fm_path),
+        )
+        .into_element(),
+    ];
+    if let Some(idx) = file_idx {
+        items.push(
+            context_menu_action(
+                Some(Lucide::FileText),
+                tr("tab_menu.open_system_app"),
+                None,
+                || false,
+                move || store::open_in_system_app(idx),
+            )
+            .into_element(),
+        );
+    }
+    items.push(
+        context_menu_action(
+            Some(Lucide::SquareTerminal),
+            tr("tab_menu.open_terminal"),
+            None,
+            || false,
+            move || store::open_path_in_terminal(&term_path),
+        )
+        .into_element(),
+    );
+    context_submenu(Some(Lucide::FolderOpen), tr("tab_menu.open_in"), items).into_element()
+}
+
+fn tree_local_history_submenu(idx: usize) -> AnyElement {
+    context_submenu(
+        Some(Lucide::RotateCcwClock),
+        tr("tab_menu.local_history"),
+        [
+            context_menu_action(
+                Some(Lucide::RotateCcwClock),
+                tr("tab_menu.show_local_history"),
+                None,
+                || false,
+                move || store::open_local_history_stub(idx, "show_history"),
+            )
+            .into_element(),
+            context_menu_action(
+                None,
+                tr("tab_menu.put_label"),
+                None,
+                || false,
+                move || store::open_local_history_stub(idx, "put_label"),
+            )
+            .into_element(),
+        ],
+    )
+    .into_element()
+}
+
+fn tree_empty_context_menu() -> Vec<FloatingMenuItem> {
+    let root_for_fm = store::current_project_root();
+    let root_for_term = root_for_fm.clone();
+    vec![
+        FloatingMenuItem::action(
+            Some(Lucide::FilePlus),
+            nsh_core::t!("tree_menu.new_file"),
+            None,
+            false,
+            || store::begin_new_entry(String::new(), false),
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::FolderPlus),
+            nsh_core::t!("tree_menu.new_folder"),
+            None,
+            false,
+            || store::begin_new_entry(String::new(), true),
+        ),
+        FloatingMenuItem::divider(),
+        FloatingMenuItem::action(
+            Some(Lucide::FolderSearch),
+            nsh_core::t!("menu.find_in_files"),
+            {
+                let key = crate::controls::command_shortcut_label("menu.find_in_files");
+                (!key.is_empty()).then_some(key)
+            },
+            false,
+            crate::workspace::find_in_files,
+        ),
+        FloatingMenuItem::submenu(
+            Some(Lucide::FolderOpen),
+            nsh_core::t!("tab_menu.open_in"),
+            vec![
+                FloatingMenuItem::action(
+                    Some(Lucide::FolderOpen),
+                    nsh_core::t!("tab_menu.open_file_manager"),
+                    None,
+                    false,
+                    move || store::open_path_in_file_manager(&root_for_fm),
+                ),
+                FloatingMenuItem::action(
+                    Some(Lucide::SquareTerminal),
+                    nsh_core::t!("tab_menu.open_terminal"),
+                    None,
+                    false,
+                    move || store::open_path_in_terminal(&root_for_term),
+                ),
+            ],
+        ),
+        FloatingMenuItem::divider(),
+        FloatingMenuItem::action(
+            Some(Lucide::RefreshCw),
+            nsh_core::t!("explorer.refresh"),
+            None,
+            false,
+            store::refresh_workspace_tree,
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::ChevronsUpDown),
+            nsh_core::t!("explorer.expand_all"),
+            None,
+            false,
+            store::expand_all_dirs,
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::ChevronsDownUp),
+            nsh_core::t!("explorer.collapse_all"),
+            None,
+            false,
+            store::collapse_all_dirs,
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::FolderPlus),
+            nsh_core::t!("vcs.attach"),
+            None,
+            false,
+            store::attach_folders,
+        ),
+    ]
+}
+
 fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
     let rows = crate::controls::rows::Rows::new();
     scroll()
+        .test_id("project-tree-scroll")
         .flex_1()
         .w_full()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .on_context_menu(|ev: &ContextMenuEvent| {
+            show_floating_context_menu(ev.page_position, tree_empty_context_menu());
+        })
         .child(
             view()
                 .w_full()
@@ -275,7 +462,9 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 move || expanded.map(|open| open.get()),
                                 move || store::toggle_dir(toggle.clone()),
                             )
-                            .tooltip(nsh_base::tooltip().child(text(path.display().to_string())))
+                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                path.display().to_string(),
+                            )))
                             .test_id(&format!("project-node:{}", snapshot.id))
                             .selected(selected)
                             .on_press(move || {
@@ -369,7 +558,7 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                     .min_w(px(0.))
                                     .ml_2()
                                     .truncate()
-                                    .tooltip(nsh_base::tooltip().child(text(path)))
+                                    .tooltip(crate::controls::hint_tooltip(path))
                                     .text_size(px(13.))
                                     .text_color(|| theme().muted_foreground),
                             )
@@ -404,14 +593,52 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                             )
                             .into_element(),
                         ]);
-                        let mut menu_items = vec![
-                            crate::controls::context_submenu(
-                                Some(Lucide::Plus),
-                                tr("menu.new"),
-                                new_items,
+                        let mut menu_items = Vec::new();
+                        if let Some(idx) = file_idx {
+                            menu_items.extend([
+                                context_menu_action(
+                                    Some(Lucide::FileCode),
+                                    tr("context.open"),
+                                    None,
+                                    || false,
+                                    move || crate::editor::activate_file(idx),
+                                )
+                                .into_element(),
+                                context_menu_action(
+                                    Some(Lucide::Columns2),
+                                    tr("tab_menu.split_right"),
+                                    None,
+                                    || false,
+                                    move || store::split_tab(idx, SplitDirection::Right),
+                                )
+                                .into_element(),
+                                context_menu_action(
+                                    Some(Lucide::Rows2),
+                                    tr("tab_menu.split_down"),
+                                    None,
+                                    || false,
+                                    move || store::split_tab(idx, SplitDirection::Down),
+                                )
+                                .into_element(),
+                                menu_divider().into_element(),
+                            ]);
+                        }
+                        menu_items.push(
+                            context_submenu(Some(Lucide::Plus), tr("menu.new"), new_items)
+                                .into_element(),
+                        );
+                        menu_items.extend([
+                            tree_copy_path_submenu(&path),
+                            tree_open_in_submenu(&path, file_idx),
+                            context_menu_action(
+                                Some(Lucide::FolderSearch),
+                                tr("menu.find_in_files"),
+                                None,
+                                || false,
+                                crate::workspace::find_in_files,
                             )
                             .into_element(),
-                        ];
+                        ]);
                         if is_dir {
                             menu_items.extend(
                                 store::transfer::directory_actions(&snapshot.id)
@@ -423,6 +650,16 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                             Some(snapshot.id.to_string()),
                                         )
                                     }),
+                            );
+                            menu_items.push(
+                                context_menu_action(
+                                    Some(Lucide::RefreshCw),
+                                    tr("explorer.refresh"),
+                                    None,
+                                    || false,
+                                    store::refresh_workspace_tree,
+                                )
+                                .into_element(),
                             );
                         }
                         if let Some(idx) = file_idx {
@@ -439,6 +676,7 @@ fn project_tree_body(locate: Signal<u64>) -> impl IntoElement {
                                 );
                             }
                             menu_items.push(menu_divider().into_element());
+                            menu_items.push(tree_local_history_submenu(idx));
                             menu_items.push(crate::plugins::vcs::file_menu(idx));
                             menu_items.push(
                                 context_menu_action(

@@ -23,10 +23,15 @@ fn fold(key: &'static str, initially: bool, body: impl Fn() -> View + 'static) -
             button()
                 .on_press(move || open.set(!open.get()))
                 .w_full()
+                .h(px(26.))
+                .px_1()
+                .rounded(px(4.))
                 .justify_start()
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .child(lucide_icon(
                     move || {
                         if open.get() {
@@ -506,6 +511,11 @@ pub(super) fn multi() -> impl IntoElement {
                                         .items_center()
                                         .justify_start()
                                         .gap_2()
+                                        .rounded(px(4.))
+                                        .hover(|s| s.bg(|| theme().accent))
+                                        .focus_visible(|s| {
+                                            s.outline(px(2.)).outline_color(|| theme().ring)
+                                        })
                                         .disabled(main)
                                         .selected(checked)
                                         .style_when(main, |s| s.opacity(0.65))

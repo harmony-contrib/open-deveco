@@ -312,6 +312,59 @@ fn build_menu(busy: bool) -> Item {
     menu("menu.build", items)
 }
 
+fn source_floating_item(
+    enabled: bool,
+    key: &'static str,
+    run: impl Fn() + 'static,
+) -> crate::controls::FloatingMenuItem {
+    let label: SharedString = tr_string(key)().into();
+    let shortcut = crate::controls::command_shortcut_label(key);
+    crate::controls::FloatingMenuItem::action(
+        None,
+        label,
+        (!shortcut.is_empty()).then_some(shortcut),
+        !enabled,
+        run,
+    )
+}
+
+pub(crate) fn source_floating_actions(
+    generate: bool,
+    available: bool,
+) -> Vec<crate::controls::FloatingMenuItem> {
+    use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
+    let commands = if generate { GENERATE } else { REFACTOR };
+    let mut items: Vec<_> = commands
+        .iter()
+        .map(|&(action, key, _)| source_floating_item(available, key, move || start(action)))
+        .collect();
+    if !generate {
+        items.insert(
+            0,
+            source_floating_item(available, "source.this", || picker(false)),
+        );
+        items.push(source_floating_item(available, "source.move", move_active));
+        items.push(source_floating_item(can_undo(), "source.undo", undo));
+    }
+    items
+}
+
+pub(crate) fn navigation_floating_actions(
+    document: bool,
+) -> Vec<crate::controls::FloatingMenuItem> {
+    use store::source::navigation::*;
+    let mut items: Vec<_> = NAVIGATION
+        .iter()
+        .map(|&(key, op)| source_floating_item(document, key, move || go(op)))
+        .collect();
+    items.push(source_floating_item(
+        document,
+        "source.show_api",
+        store::source::reference::open,
+    ));
+    items
+}
+
 pub(crate) fn source_actions(generate: bool, available: bool) -> Vec<Item> {
     use store::source::{GENERATE, REFACTOR, can_undo, move_active, picker, start, undo};
     let commands = if generate { GENERATE } else { REFACTOR };

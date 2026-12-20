@@ -225,7 +225,7 @@ fn file_row(provider: &Provider, c: &VcsChange, depth: usize, w: &Window) -> Any
             .flex_row()
             .items_center()
             .gap_1p5()
-            .tooltip(nsh_base::tooltip().child(crate::plugins::vcs::panel::hint(hint)))
+            .tooltip(crate::controls::hint_tooltip(hint))
             .disabled(!provider.supports(op.name()))
             .on_press(move || run(op.clone()))
             .child(crate::plugins::file_icon(
@@ -367,9 +367,14 @@ pub(super) fn changes(w: &Window, provider: &Provider) -> AnyElement {
         if amend {
             options = options.child(
                 nsh_base::button()
+                    .h(px(24.))
+                    .px_1p5()
+                    .rounded(px(4.))
                     .flex_row()
                     .gap_1p5()
                     .items_center()
+                    .hover(|s| s.bg(|| theme().sidebar_accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || draft.update(|d| d.amend = !d.amend))
                     .child(lucide_icon(
                         move || {

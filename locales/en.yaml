@@ -163,9 +163,19 @@ menu:
 toolbar:
   sync: "Sync"
   build: "Build"
+  build_menu: "Build Actions"
+  build_module: "Build Module"
   run: "Run"
   debug: "Debug"
   lint: "Lint"
+
+stripe:
+  more_tools: "More Tool Windows"
+  left_tools: "Left Sidebar Tools"
+  bottom_tools: "Bottom Panel Tools"
+  pin: "Pin to Toolbar"
+  unpin: "Unpin from Toolbar"
+  reset: "Reset Default"
 
 tabs:
   project: "Project"
@@ -204,6 +214,8 @@ hvigor:
 
 run_config:
   auto_apply: "Apply Hot Reload on save"
+  quick_actions: "Run & Debug Actions"
+  manage: "Manage Configurations"
   title: "Run/Debug Configurations"
   edit: "Edit Configurations…"
   new: "Add Configuration"
@@ -871,6 +883,9 @@ inspection:
   no_fixes: "No automatic fixes available for this file"
 
 device_tools:
+  actions: "Device Actions"
+  connect_wireless: "Connect Wireless / Remote Device…"
+  troubleshoot: "Troubleshoot Device Connections…"
   address: "IP:port (e.g. 192.168.1.2:5555)"
   apps: "Applications"
   back: "Back"
@@ -1495,6 +1510,9 @@ coverage:
   next: "Next"
 
 vcs:
+  toolbar_label: "Version Control"
+  enable_hint: "Enable Git or manage workspace repositories"
+  refresh_roots: "Rescan Repositories"
   abort_op: "Abort"
   add_remote: "Add"
   analyze: "Analyze code"
@@ -2157,6 +2175,16 @@ attach:
   paused: "Paused"
   native: "Native"
   arkts: "ArkTS"
+
+build_view:
+  rerun: "Rerun"
+  options: "Build Options"
+  toggle: "Toggle Tree / Text View"
+  previous: "Previous Problem"
+  next: "Next Problem"
+  warnings: "Show Warnings"
+  filter: "Filter Build Output"
+  copy: "Copy Visible Output"
 
 analysis:
   build: "Build Analyzer"
@@ -2851,3 +2879,21 @@ appearance:
   actions: "Show scheme actions"
   import: "Import JSON Theme…"
   export: "Export JSON Theme…"
+
+context:
+  undo: "Undo"
+  redo: "Redo"
+  cut: "Cut"
+  copy: "Copy"
+  paste: "Paste"
+  select_all: "Select All"
+  toggle_comment: "Toggle Line Comment"
+  open: "Open"
+  copy_line: "Copy Line"
+  copy_message: "Copy Message"
+  copy_message_location: "Copy Message and Location"
+  copy_symbol: "Copy Symbol Name"
+  filter_tag: "Filter by Tag"
+  filter_domain: "Filter by Domain"
+  toggle_tool: "Open / Hide Tool Window"
+  reveal_project: "Open Project Folder"

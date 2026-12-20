@@ -1,6 +1,8 @@
 //! Build History, Overview and Tasks share the Build tool window.
 use crate::{
-    controls::{icon_button, lucide_icon, menu_action, popup_menu, scope_chip, text_field},
+    controls::{
+        icon_button, icon_menu_check_action, lucide_icon, popup_menu, scope_chip, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
@@ -36,32 +38,10 @@ fn empty() -> View {
     )
 }
 
-pub(super) fn tabs() -> impl IntoElement {
+pub(super) fn actions() -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .gap_1()
-        .child(when(analysis::opened, || {
-            view()
-                .flex_row()
-                .items_center()
-                .child(super::tool_tab(
-                    "analysis.output",
-                    || !analysis::visible(),
-                    || analysis::hide(false),
-                ))
-                .child(super::tool_tab(
-                    "analysis.build",
-                    analysis::visible,
-                    analysis::show,
-                ))
-                .child(icon_button(
-                    Lucide::X,
-                    tr("tab_menu.close"),
-                    || false,
-                    || analysis::hide(true),
-                ))
-        }))
         .child(when(
             || !analysis::opened(),
             || {
@@ -290,7 +270,28 @@ pub(super) fn panel() -> impl IntoElement {
                 return if model.busy.get() {
                     label(tr("analysis.loading")).into_element()
                 } else {
-                    empty().into_element()
+                    column()
+                        .flex_1()
+                        .child(
+                            row()
+                                .h(px(36.))
+                                .px_3()
+                                .border_b_1()
+                                .border_color(|| theme().border)
+                                .child(
+                                    view()
+                                        .w(px(166.))
+                                        .h(px(25.))
+                                        .px_2()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(|| theme().border)
+                                        .rounded(px(3.))
+                                        .child(label(tr("analysis.overview"))),
+                                ),
+                        )
+                        .child(empty())
+                        .into_element()
                 };
             };
             detail(report, history).into_element()
@@ -318,6 +319,8 @@ pub(super) fn panel() -> impl IntoElement {
 fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl IntoElement {
     let mut menu = popup_menu().trigger(
         view()
+            .accessible(true)
+            .focusable(true)
             .flex_row()
             .items_center()
             .gap_2()
@@ -326,13 +329,22 @@ fn choices(options: &'static [&'static str], selected: Signal<usize>) -> impl In
             .border_1()
             .border_color(|| theme().border)
             .rounded(px(3.))
+            .hover(|s| {
+                s.bg(|| theme().accent)
+                    .border_color(|| theme().ring.opacity(0.65))
+            })
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .child(label(move || tr(options[selected.get()])()))
             .child(lucide_icon(Lucide::ChevronDown, 14., || {
                 color(theme().muted_foreground)
             })),
     );
     for (i, &key) in options.iter().enumerate() {
-        menu = menu.child(menu_action(tr(key), move || selected.set(i)));
+        menu = menu.child(icon_menu_check_action(
+            move || selected.get() == i,
+            tr(key),
+            move || selected.set(i),
+        ));
     }
     menu
 }
@@ -458,13 +470,24 @@ fn overview(report: Arc<BuildAnalysis>, mode: Signal<usize>) -> impl IntoElement
                     )
                     .child(
                         button()
+                            .h(px(24.))
+                            .px_1p5()
+                            .flex_row()
+                            .items_center()
                             .justify_start()
+                            .gap_1()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .on_press(move || mode.set(1))
                             .child(
                                 text(tr("analysis.tasks"))
                                     .text_color(|| theme().ring)
                                     .text_size(px(12.)),
-                            ),
+                            )
+                            .child(lucide_icon(Lucide::ChevronRight, 12., || {
+                                color(theme().ring)
+                            })),
                     ),
             )
             .child(meta.flex_1()),
@@ -514,7 +537,7 @@ fn bar(name: String, ms: u64, ratio: f64) -> View {
         )
 }
 
-fn task_name(t: &BuildTaskTiming) -> String {
+pub(super) fn task_name(t: &BuildTaskTiming) -> String {
     if t.module.is_empty() {
         t.task.clone()
     } else {
@@ -623,12 +646,15 @@ fn tasks(
                                             theme().ring.opacity(0.24)
                                         }
                                     })
+                                    .hover(|s| s.opacity(0.82))
                                     .on_press(move || {
                                         chosen.update(|current| {
                                             *current = (*current != Some(i)).then_some(i)
                                         })
                                     })
-                                    .tooltip(nsh_base::tooltip().child(text(hint)))
+                                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                        hint,
+                                    )))
                                     .child(
                                         text(name)
                                             .text_size(px(11.))
@@ -643,9 +669,16 @@ fn tasks(
                                     .child(
                                         button()
                                             .w(px(115.))
+                                            .h(px(24.))
+                                            .px_1()
+                                            .rounded(px(4.))
                                             .flex_row()
                                             .gap_1()
                                             .items_center()
+                                            .hover(|s| s.bg(|| theme().accent))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(move || expanded.update(|v| *v = !*v))
                                             .child(dynamic(move || {
                                                 lucide_icon(
@@ -675,9 +708,15 @@ fn tasks(
                                         list = list.child(
                                             button()
                                                 .w_full()
+                                                .h(px(22.))
+                                                .px_1()
+                                                .rounded(px(4.))
                                                 .flex_row()
                                                 .items_center()
                                                 .gap_2()
+                                                .focus_visible(|s| {
+                                                    s.outline(px(2.)).outline_color(|| theme().ring)
+                                                })
                                                 .on_press(move || {
                                                     chosen.update(|v| {
                                                         *v = (*v != Some(i)).then_some(i)
@@ -760,7 +799,9 @@ fn tasks(
                                     }
                                 })
                                 .hover(|s| s.bg(|| theme().accent))
-                                .tooltip(nsh_base::tooltip().child(text(name.clone())))
+                                .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                    name.clone(),
+                                )))
                                 .child(bar(name, t.elapsed_ms, t.elapsed_ms as f64 / total)),
                         );
                     }

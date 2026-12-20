@@ -295,7 +295,9 @@ pub(super) fn tools() -> impl IntoElement {
                 .h(px(23.))
                 .justify_center()
                 .rounded(px(4.))
+                .hover(|v| v.bg(|| theme().sidebar_accent))
                 .style_when(move || current.get() == tab, |v| v.bg(|| theme().accent))
+                .focus_visible(|v| v.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || {
                     if store::inspection().pending {
                         return;

@@ -88,7 +88,7 @@ pub(crate) fn profiler_panel() -> impl IntoElement {
                         || false,
                         store::toggle_bottom_maximize,
                     )
-                    .tooltip(nsh_base::tooltip().child(text(tr(label))))
+                    .tooltip(crate::controls::hint_tooltip(tr(label)))
                     .into_element()
                 }))
                 .child(hide_tool()),
@@ -111,7 +111,7 @@ pub(crate) fn hide_tool() -> impl IntoElement {
         || false,
         crate::store::toggle_bottom_panel,
     )
-    .tooltip(nsh_base::tooltip().child(text(tr("explorer.hide_tool"))))
+    .tooltip(crate::controls::hint_tooltip(tr("explorer.hide_tool")))
 }
 
 pub(crate) fn panel_title(tab: crate::store::BottomTab) -> View {

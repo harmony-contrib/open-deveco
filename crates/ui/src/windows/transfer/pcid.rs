@@ -20,7 +20,7 @@ fn selector() -> impl IntoElement {
     let checked = move || draft().with(|d| count > 0 && d.modules.len() == count);
     popup_menu()
         .trigger(
-            field_frame()
+            select_trigger()
                 .w_full()
                 .test_id("transfer-pcid-modules")
                 .child(
@@ -145,12 +145,17 @@ fn list() -> impl IntoElement {
                                     .h(px(32.))
                                     .px_2()
                                     .w_full()
+                                    .rounded(px(4.))
+                                    .hover(move |s| s.bg(move || item_background(selected(), true)))
                                     .style_when(selected, |s| s.bg(|| theme().accent))
                                     .child(
                                         button()
                                             .flex_row()
                                             .flex_1()
                                             .min_w(px(0.))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(move || draft().update(|d| d.selected = i))
                                             .child(
                                                 text(

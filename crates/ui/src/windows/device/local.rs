@@ -96,7 +96,7 @@ fn problem() -> impl IntoElement {
                 .truncate()
                 .text_color(|| theme().destructive)
                 .text_size(px(12.))
-                .tooltip(nsh_base::tooltip().child(text(msg).max_w(px(500.))))
+                .tooltip(crate::controls::hint_tooltip_with_max_width(msg, 500.))
         },
     )
 }
@@ -314,9 +314,9 @@ pub(super) fn list() -> impl IntoElement {
                                                 .text_size(px(12.))
                                                 .truncate(),
                                         )
-                                        .tooltip(
-                                            nsh_base::tooltip().child(text(detail).max_w(px(360.))),
-                                        ),
+                                        .tooltip(crate::controls::hint_tooltip_with_max_width(
+                                            detail, 360.,
+                                        )),
                                 )
                                 .child(
                                     row()
@@ -404,7 +404,7 @@ pub(super) fn list() -> impl IntoElement {
                             text(directory)
                                 .text_size(px(12.))
                                 .truncate()
-                                .tooltip(nsh_base::tooltip().child(text(directory))),
+                                .tooltip(crate::controls::hint_tooltip(directory)),
                         ),
                 )
                 .child(
@@ -758,6 +758,7 @@ fn images() -> impl IntoElement {
                                 .border_color(|| theme().border)
                                 .rounded(px(4.))
                                 .bg(move || item_background(selected(), false))
+                                .hover(move |s| s.bg(move || item_background(selected(), true)))
                                 .child(
                                     button()
                                         .flex_1()
@@ -766,6 +767,9 @@ fn images() -> impl IntoElement {
                                         .gap_3()
                                         .items_center()
                                         .selected(selected)
+                                        .focus_visible(|s| {
+                                            s.outline(px(2.)).outline_color(|| theme().ring)
+                                        })
                                         .disabled(move || !installed())
                                         .on_press(select)
                                         .child(lucide_icon(

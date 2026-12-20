@@ -483,8 +483,19 @@ fn details_for(t: &testing::Tree) -> View {
             )
             .child(
                 button()
+                    .h(px(22.))
+                    .px_1()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(3.))
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                     .on_press(move || source(path.clone(), row, col))
                     .test_id("hypium.source")
+                    .child(lucide_icon(Lucide::FileCode, 12., || {
+                        color(theme().primary)
+                    }))
                     .child(
                         text(SharedString::from(link))
                             .text_color(|| theme().primary)
@@ -538,7 +549,12 @@ pub(crate) fn panel() -> impl IntoElement {
                         .px_2()
                         .rounded(px(4.))
                         .h(px(24.))
+                        .flex_row()
+                        .items_center()
                         .justify_center()
+                        .gap_1()
+                        .hover(|s| s.bg(|| theme().sidebar_accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .style_when(
                             || tree().with(|s| !s.show_coverage),
                             |s| s.bg(|| theme().accent),
@@ -549,6 +565,9 @@ pub(crate) fn panel() -> impl IntoElement {
                                 t.show_coverage = false;
                             })
                         })
+                        .child(lucide_icon(Lucide::Terminal, 12., || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(text(tr("debugger.console")).text_size(px(12.))),
                 )
                 .child(
@@ -556,7 +575,12 @@ pub(crate) fn panel() -> impl IntoElement {
                         .px_2()
                         .rounded(px(4.))
                         .h(px(24.))
+                        .flex_row()
+                        .items_center()
                         .justify_center()
+                        .gap_1()
+                        .hover(|s| s.bg(|| theme().sidebar_accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .style_when(
                             || tree().with(|s| s.show_coverage),
                             |s| s.bg(|| theme().accent),
@@ -564,6 +588,9 @@ pub(crate) fn panel() -> impl IntoElement {
                         .test_id("hypium.coverage")
                         .disabled(|| tree().with(|s| s.coverage.is_empty()))
                         .on_press(|| tree().update(|t| t.show_coverage = true))
+                        .child(lucide_icon(Lucide::ChartNoAxesColumn, 12., || {
+                            color(theme().muted_foreground)
+                        }))
                         .child(text(tr("testing.coverage")).text_size(px(12.))),
                 )
                 .child(when(
@@ -652,9 +679,13 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
     let mut lens = row().size_full().pl_2().child(
         button()
             .h(px(21.))
+            .px_1()
+            .rounded(px(3.))
             .flex_row()
             .gap_1()
             .items_center()
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .disabled(disabled)
             .on_press(move || testing::run(id.clone()))
             .child(lucide_icon(Lucide::Play, 12., || {
@@ -673,9 +704,13 @@ pub(crate) fn render_lens(block: &EditorBlock) -> AnyElement {
         lens = lens.child(
             button()
                 .h(px(21.))
+                .px_1()
+                .rounded(px(3.))
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .disabled(disabled)
                 .on_press(move || testing::debug(debug_id.clone()))
                 .child(lucide_icon(Lucide::Bug, 12., || {

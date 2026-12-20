@@ -9,13 +9,17 @@ use nsh_core::desktop::WindowKind;
 use nsh_core::prelude::*;
 use open_deveco_core::DeviceState;
 
-use crate::controls::{item_background, lucide_icon, secondary_icon_button};
+use crate::controls::{hint_tooltip, item_background, lucide_icon, secondary_icon_button};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::store;
 
 use super::{tool_window, window_title_bar};
 
+pub(crate) fn open_online_manager() {
+    tools::select(tools::Tab::Online);
+    store::open_device_window();
+}
 pub(crate) fn open_files() {
     store::select_right_stripe_tab(store::RightPanelTab::DeviceFiles);
 }
@@ -98,7 +102,7 @@ fn online() -> impl IntoElement {
                 .child(
                     text(store::device_summary)
                         .min_w(px(0.))
-                        .tooltip(nsh_base::tooltip().child(text(store::device_summary)))
+                        .tooltip(hint_tooltip(store::device_summary))
                         .flex_1()
                         .truncate()
                         .text_size(px(12.5))
@@ -237,7 +241,7 @@ fn online() -> impl IntoElement {
                                         .truncate()
                                         .text_size(px(13.))
                                         .text_color(|| theme().foreground)
-                                        .tooltip(nsh_base::tooltip().child(text(label))),
+                                        .tooltip(hint_tooltip(label)),
                                 )
                                 .child(
                                     view()

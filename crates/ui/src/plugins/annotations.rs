@@ -7,7 +7,12 @@ use std::{
     sync::Arc,
 };
 
-use crate::{services::app_services, store};
+use crate::{
+    controls::{FloatingMenuItem, lucide_icon},
+    icons::Lucide,
+    services::app_services,
+    store,
+};
 use nsh_base::{
     button,
     editor::{
@@ -16,10 +21,7 @@ use nsh_base::{
     },
     theme,
 };
-use nsh_core::{
-    element::{StyleRefinement, desktop::MenuItem},
-    prelude::*,
-};
+use nsh_core::{element::StyleRefinement, prelude::*};
 use open_deveco_core::{
     SyntaxService, SyntaxStructure,
     plugin::{Annotation, Catalog, Extension, PluginService, Request},
@@ -469,6 +471,11 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
                 button()
                     .h(px(22.0))
                     .px_1()
+                    .rounded(px(3.0))
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .hover(|s| s.bg(|| theme().accent))
                     .disabled(move || {
                         crate::projects::local::<Enabled>()
                             .with(|allowed| !allowed.0.contains(&command))
@@ -486,6 +493,11 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
                             );
                         }
                     })
+                    .when(lens.runnable, |btn| {
+                        btn.child(lucide_icon(Lucide::Play, 11.0, || {
+                            color(crate::theme::success())
+                        }))
+                    })
                     .child(
                         text(label)
                             .truncate()
@@ -498,8 +510,8 @@ pub(crate) fn render(block: &EditorBlock) -> AnyElement {
     row.into_element()
 }
 
-fn selection_item(serial: u64, title: String, range: EditorRange) -> MenuItem {
-    MenuItem::new(title).on_select(move || {
+fn selection_item(serial: u64, title: String, range: EditorRange) -> FloatingMenuItem {
+    FloatingMenuItem::action(Some(Lucide::ArrowUpRight), title, None, false, move || {
         if current(serial)
             && let Some((_, api)) = EditorTarget::Primary.api()
             && api.value() == store::active_content().as_str()
@@ -510,7 +522,7 @@ fn selection_item(serial: u64, title: String, range: EditorRange) -> MenuItem {
     })
 }
 
-pub(super) fn menu(position: EditorPosition) -> Vec<MenuItem> {
+pub(super) fn menu(position: EditorPosition) -> Vec<FloatingMenuItem> {
     let s = crate::projects::local::<State>().get_untracked();
     let mut items = Vec::new();
     let contains = |r: &EditorRange| r.start <= position && position < r.end;

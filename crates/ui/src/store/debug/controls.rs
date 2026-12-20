@@ -1,5 +1,5 @@
 use super::*;
-use nsh_core::element::desktop::MenuItem;
+use crate::{controls::FloatingMenuItem, icons::Lucide};
 
 pub(crate) fn can_restart() -> bool {
     read_debug(|s| {
@@ -49,20 +49,34 @@ pub(crate) fn jump_to_cursor() {
     run_at(editor_cursor_pos().0.saturating_sub(1), None)
 }
 
-pub(crate) fn cursor_menu(line0: u32) -> Vec<MenuItem> {
+pub(crate) fn cursor_floating_menu(line0: u32) -> Vec<FloatingMenuItem> {
     if !can_resume() {
         return vec![];
     }
     let mut items = vec![
-        MenuItem::new(nsh_core::t!("debugger.cursor"))
-            .on_select(move || run_at(line0, Some(false))),
-        MenuItem::new(nsh_core::t!("debugger.force_cursor"))
-            .on_select(move || run_at(line0, Some(true))),
+        FloatingMenuItem::action(
+            Some(Lucide::LocateFixed),
+            nsh_core::t!("debugger.cursor"),
+            None,
+            false,
+            move || run_at(line0, Some(false)),
+        ),
+        FloatingMenuItem::action(
+            Some(Lucide::Zap),
+            nsh_core::t!("debugger.force_cursor"),
+            None,
+            false,
+            move || run_at(line0, Some(true)),
+        ),
     ];
     if can_jump() {
-        items.push(
-            MenuItem::new(nsh_core::t!("debugger.goto")).on_select(move || run_at(line0, None)),
-        );
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::ArrowUpRight),
+            nsh_core::t!("debugger.goto"),
+            None,
+            false,
+            move || run_at(line0, None),
+        ));
     }
     items
 }

@@ -7,8 +7,8 @@ mod tests;
 
 use crate::{
     controls::{
-        config_menu, icon_button, menu_action, modal_backdrop, modal_shell, primary_button,
-        secondary_button, text_field,
+        config_menu, hint_tooltip, icon_button, menu_action, modal_backdrop, modal_shell,
+        primary_button, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -346,7 +346,7 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
                     .py_1()
                     .text_size(px(12.))
                     .bg(|| theme().sidebar)
-                    .tooltip(nsh_base::tooltip().child(text(label)))
+                    .tooltip(hint_tooltip(label))
             },
         )
     }
@@ -647,7 +647,7 @@ fn app_list() -> impl IntoElement {
                             .truncate()
                             .min_w(px(0.))
                             .flex_1()
-                            .tooltip(nsh_base::tooltip().child(text(move || item.get()))),
+                            .tooltip(hint_tooltip(move || item.get())),
                     );
                     for action in [Action::Stop, Action::Cache, Action::Data, Action::Uninstall] {
                         line = line.child(

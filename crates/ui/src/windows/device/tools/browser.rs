@@ -1,7 +1,7 @@
 //! Lazy, per-device tree and preview. The address bar can jump into a
 //! sandbox even on systems that disallow listing one of its ancestors.
 use super::*;
-use crate::controls::{context_menu_action, lucide_icon, with_context_menu};
+use crate::controls::{context_menu_action, hint_tooltip, lucide_icon, with_context_menu};
 use nsh_core::{
     PressEvent,
     element::{FileDragEvent, FileDropEvent, ImageSrc},
@@ -407,7 +407,7 @@ pub(super) fn toolbar() -> impl IntoElement {
         tools = tools.child(
             icon_button(icon, tr(key), || false, action)
                 .test_id(key)
-                .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                .tooltip(hint_tooltip(tr(key)))
                 .disabled(move || {
                     Files::unavailable()
                         || current().is_empty()
@@ -529,7 +529,7 @@ fn file_row(item: Entry, depth: usize) -> impl IntoElement {
                 .flex_1()
                 .truncate()
                 .text_size(px(13.))
-                .tooltip(nsh_base::tooltip().child(text(item.path.clone()))),
+                .tooltip(hint_tooltip(SharedString::from(item.path.clone()))),
         );
     let button = view()
         .role(AccessibilityRole::Button)

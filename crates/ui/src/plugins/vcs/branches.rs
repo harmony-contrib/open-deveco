@@ -2,23 +2,100 @@
 //! Writes stay on the same reviewed operation path as the Git tool window.
 use super::*;
 use crate::{
-    controls::{lucide_icon, popup, popup_selection, popup_tabs, text_field},
+    controls::{
+        command_menu_action, field_frame, hint_tooltip, icon_menu_action, inline_input,
+        item_background, lucide_icon, menu_divider, popup, popup_menu, popup_selection, popup_tabs,
+    },
     i18n::tr_string,
-    icons::Lucide,
+    icons::{Lucide, Tone},
 };
 use nsh_base::{PopoverEvent, theme};
 use vcs::{GitRef, RefKind};
 
 pub(crate) fn branch_menu(room: Memo<f32>) -> AnyElement {
-    chooser(Some(room))
+    let active_repo =
+        computed(|| store::git::selected().is_some() || store::git_branch().is_some());
+    when(move || active_repo.get(), move || chooser(Some(room)))
+        .otherwise(move || vcs_setup_menu(room))
+        .into_element()
 }
 pub(crate) fn status_menu() -> AnyElement {
     chooser(None)
 }
 
+fn vcs_setup_menu(room: Memo<f32>) -> AnyElement {
+    popup_menu()
+        .trigger(
+            view()
+                .test_id("toolbar.vcs")
+                .accessible(true)
+                .focusable(true)
+                .cursor_pointer()
+                .label(tr("vcs.toolbar_label"))
+                .min_w(px(0.))
+                .overflow_hidden()
+                .max_w(move || px(((room.get() - 640.) * 0.45).clamp(64., 168.)))
+                .h(px(30.))
+                .px_2()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .rounded(|| theme().radius)
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("vcs.enable_hint")))
+                .child(lucide_icon(Lucide::GitBranch, 15., || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    text(tr("vcs.toolbar_label"))
+                        .min_w(px(0.))
+                        .flex_shrink(1.)
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().foreground),
+                )
+                .child(lucide_icon(Lucide::ChevronDown, 11., || {
+                    color(theme().muted_foreground)
+                })),
+        )
+        .child(icon_menu_action(
+            Some(Lucide::FolderGit2),
+            tr("vcs.init"),
+            None,
+            || crate::plugins::vcs::graph::open(None),
+        ))
+        .child(command_menu_action(
+            Some(Lucide::GitGraph),
+            "vcs.open",
+            || crate::plugins::vcs::graph::open(None),
+        ))
+        .child(icon_menu_action(
+            Some(Lucide::FolderPlus),
+            tr("vcs.attach"),
+            None,
+            store::attach_folders,
+        ))
+        .child(icon_menu_action(
+            Some(Lucide::RefreshCw),
+            tr("vcs.refresh_roots"),
+            None,
+            store::git::rescan,
+        ))
+        .child(menu_divider())
+        .child(command_menu_action(
+            Some(Lucide::Settings),
+            "menu.settings",
+            store::open_preferences,
+        ))
+        .into_element()
+}
+
 fn chooser(room: Option<Memo<f32>>) -> AnyElement {
     let shown = signal(false);
     let top = room.is_some();
+    let label = move || store::git_branch().unwrap_or_else(|| "HEAD".into());
     popup(if top {
         Placement::Bottom
     } else {
@@ -41,23 +118,51 @@ fn chooser(room: Option<Memo<f32>>) -> AnyElement {
             } else {
                 "status-branch"
             })
+            .accessible(true)
+            .focusable(true)
+            .cursor_pointer()
             .flex_row()
             .items_center()
-            .gap_1()
-            .px_1p5()
-            .h(px(if top { 28. } else { 20. }))
-            .rounded(px(4.))
+            .gap_1p5()
+            .px(px(if top { 8. } else { 6. }))
+            .h(px(if top { 30. } else { 20. }))
+            .rounded(move || if top { theme().radius } else { px(4.) })
             .hover(|s| s.bg(|| theme().accent))
-            .child(lucide_icon(Lucide::GitBranch, 15., || {
-                color(theme().muted_foreground)
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+            .tooltip(hint_tooltip(move || {
+                let branch = label();
+                if let Some(root) = store::git::selected() {
+                    SharedString::from(format!(
+                        "{branch}  ·  {}",
+                        open_deveco_core::path::display_path(&root)
+                    ))
+                } else {
+                    SharedString::from(branch)
+                }
             }))
+            .child(lucide_icon(
+                Lucide::GitBranch,
+                if top { 15. } else { 13.5 },
+                || {
+                    color(if store::git::merging() {
+                        crate::theme::warning()
+                    } else {
+                        theme().muted_foreground
+                    })
+                },
+            ))
             .child(
-                text(|| store::git_branch().unwrap_or_default())
+                text(label)
                     .max_w(move || {
-                        px(room.map_or(86., |m| ((m.get() - 640.) * 0.45).clamp(44., 112.)))
+                        px(room.map_or(86., |m| ((m.get() - 640.) * 0.45).clamp(64., 160.)))
                     })
                     .truncate()
                     .text_size(px(if top { 13.5 } else { 12. }))
+                    .font_weight(if top {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(|| theme().foreground),
             )
             .child(lucide_icon(
@@ -87,6 +192,24 @@ enum Choice {
     Action(&'static str),
 }
 impl Choice {
+    fn icon(&self) -> (Lucide, Tone) {
+        match self {
+            Self::Branch(r) if r.kind == RefKind::Remote => (Lucide::Globe, Tone::Neutral),
+            Self::Branch(_) => (Lucide::GitBranch, Tone::Accent),
+            Self::Action("vcs.conflict_list") => (Lucide::GitMerge, Tone::Warning),
+            Self::Action("vcs.abort") => (Lucide::OctagonX, Tone::Error),
+            Self::Action("vcs.pull") => (Lucide::ArrowDownToLine, Tone::Neutral),
+            Self::Action("vcs.fetch") => (Lucide::Download, Tone::Neutral),
+            Self::Action("vcs.push") => (Lucide::ArrowUpFromLine, Tone::Neutral),
+            Self::Action("vcs.create") => (Lucide::Plus, Tone::Accent),
+            Self::Action("vcs.update") => (Lucide::RefreshCw, Tone::Neutral),
+            Self::Action("vcs.manage_remotes") => (Lucide::Globe, Tone::Neutral),
+            Self::Action("vcs.operations") => (Lucide::SlidersHorizontal, Tone::Neutral),
+            Self::Action("vcs.annotate" | "vcs.hide_annotations") => (Lucide::Eye, Tone::Neutral),
+            Self::Action("vcs.status") => (Lucide::GitCommitHorizontal, Tone::Neutral),
+            Self::Action(_) => (Lucide::GitGraph, Tone::Neutral),
+        }
+    }
     fn title(&self) -> SharedString {
         match self {
             Self::Action(k) => tr(k)(),
@@ -225,39 +348,93 @@ fn list(
         }
     };
     view()
-        .w(px(308.))
+        .w(px(316.))
         .flex_col()
-        .p_1()
+        .p_1p5()
         .gap_1()
+        .child(when(
+            || store::git_branch().is_some(),
+            || {
+                let repo_name = store::git::selected()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                let has_repo = !repo_name.is_empty();
+                view()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(4.))
+                    .bg(|| theme().card)
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .child(lucide_icon(Lucide::GitBranch, 13.5, || color(theme().ring)))
+                            .child(
+                                text(|| store::git_branch().unwrap_or_default())
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
+                            ),
+                    )
+                    .child(when(
+                        move || has_repo,
+                        move || {
+                            text(SharedString::from(repo_name.clone()))
+                                .max_w(px(110.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground)
+                        },
+                    ))
+            },
+        ))
         .child(
-            text_field()
-                .element_ref(&field)
-                .test_id("branch-search")
+            field_frame()
                 .h(px(28.))
-                .auto_focus(true)
-                .placeholder(move || {
-                    tr_string(if creating.get() {
-                        "vcs.branch_name"
-                    } else {
-                        "inline.branches"
-                    })()
-                })
-                .on_change(move |s: &str| {
-                    query.set(s.to_owned());
-                    selected.set(0)
-                })
-                .on_submit(move |value: &str| {
-                    if creating.get_untracked() {
-                        if !value.trim().is_empty() {
-                            shown.set(false);
-                            dispatch(Operation::CreateBranch {
-                                name: value.trim().to_owned(),
-                            })
-                        }
-                    } else {
-                        choose(selected.get_untracked())
-                    }
-                }),
+                .child(lucide_icon(Lucide::Search, 13.5, || {
+                    color(theme().muted_foreground)
+                }))
+                .child(
+                    inline_input()
+                        .element_ref(&field)
+                        .test_id("branch-search")
+                        .flex_1()
+                        .h_full()
+                        .auto_focus(true)
+                        .placeholder(move || {
+                            tr_string(if creating.get() {
+                                "vcs.branch_name"
+                            } else {
+                                "inline.branches"
+                            })()
+                        })
+                        .on_change(move |s: &str| {
+                            query.set(s.to_owned());
+                            selected.set(0)
+                        })
+                        .on_submit(move |value: &str| {
+                            if creating.get_untracked() {
+                                if !value.trim().is_empty() {
+                                    shown.set(false);
+                                    dispatch(Operation::CreateBranch {
+                                        name: value.trim().to_owned(),
+                                    })
+                                }
+                            } else {
+                                choose(selected.get_untracked())
+                            }
+                        }),
+                ),
         )
         .child(when(
             move || !creating.get(),
@@ -268,13 +445,27 @@ fn list(
                         .w_full()
                         .child(when(
                             move || rows.with(Vec::is_empty),
-                            || text(tr("inline.empty")).p_2().text_size(px(12.)),
+                            || {
+                                text(tr("inline.empty"))
+                                    .p_2()
+                                    .text_size(px(12.))
+                                    .text_color(|| theme().muted_foreground)
+                            },
                         ))
                         .child(dynamic(move || {
                             let mut prev = None;
                             let mut result = vec![];
                             for (i, row) in rows.get().into_iter().enumerate() {
                                 if row.section() != prev {
+                                    if i > 0 {
+                                        result.push(
+                                            view()
+                                                .h(px(1.))
+                                                .my_1()
+                                                .bg(|| theme().border)
+                                                .into_element(),
+                                        );
+                                    }
                                     prev = row.section();
                                     if let Some(key) = prev {
                                         result.push(
@@ -282,11 +473,13 @@ fn list(
                                                 .px_2()
                                                 .py_1()
                                                 .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(|| theme().muted_foreground)
                                                 .into_element(),
                                         )
                                     }
                                 }
+                                let (icon, tone) = row.icon();
                                 let anchor = element_ref();
                                 effect(move || {
                                     if selected.get() == i {
@@ -297,18 +490,29 @@ fn list(
                                     nsh_base::button()
                                         .element_ref(&anchor)
                                         .test_id(&format!("branch-item-{i}"))
-                                        .h(px(25.))
+                                        .h(px(27.))
                                         .w_full()
                                         .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
                                         .rounded(px(4.))
+                                        .cursor_pointer()
                                         .justify_start()
-                                        .style_when(
-                                            move || selected.get() == i,
-                                            |s| s.bg(|| theme().accent),
-                                        )
-                                        .hover(|s| s.bg(|| theme().accent))
+                                        .bg(move || item_background(selected.get() == i, false))
+                                        .hover(move |s| {
+                                            s.bg(move || item_background(selected.get() == i, true))
+                                        })
                                         .on_press(move || choose(i))
-                                        .child(text(row.title()).truncate().text_size(px(13.)))
+                                        .child(lucide_icon(icon, 13.5, move || color(tone.color())))
+                                        .child(
+                                            text(row.title())
+                                                .min_w(px(0.))
+                                                .flex_1()
+                                                .truncate()
+                                                .text_size(px(12.5))
+                                                .text_color(|| theme().popover_foreground),
+                                        )
                                         .into_element(),
                                 );
                             }
@@ -318,20 +522,34 @@ fn list(
             },
         ))
         .child(
-            nsh_base::button()
-                .h(px(26.))
+            view()
                 .w_full()
-                .justify_start()
-                .px_2()
-                .hover(|s| s.bg(|| theme().accent))
-                .on_press(move || {
-                    shown.set(false);
-                    open()
-                })
+                .pt_1()
+                .border_t_1()
+                .border_color(|| theme().border)
                 .child(
-                    text(tr("inline.open_git"))
-                        .text_size(px(12.5))
-                        .text_color(|| theme().ring),
+                    nsh_base::button()
+                        .h(px(27.))
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .justify_start()
+                        .gap_2()
+                        .px_2()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(|| theme().accent))
+                        .on_press(move || {
+                            shown.set(false);
+                            open()
+                        })
+                        .child(lucide_icon(Lucide::GitGraph, 13.5, || color(theme().ring)))
+                        .child(
+                            text(tr("inline.open_git"))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(|| theme().ring),
+                        ),
                 ),
         )
 }

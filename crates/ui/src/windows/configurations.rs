@@ -6,8 +6,8 @@ use nsh_core::{desktop::WindowKind, prelude::*};
 use open_deveco_core::{BuildTarget, Deployment};
 
 use crate::controls::{
-    field_frame, icon_button, lucide_icon, menu_action, option_checkbox, popup_menu,
-    primary_button, secondary_button, secondary_icon_button, text_field,
+    field_frame, icon_button, icon_menu_action, lucide_icon, menu_action, option_checkbox,
+    popup_menu, primary_button, secondary_button, secondary_icon_button, text_field,
 };
 use crate::i18n::{tr, tr_string};
 use crate::icons::Lucide;
@@ -238,6 +238,9 @@ fn sidebar() -> impl IntoElement {
                 .gap_1()
                 .px_2()
                 .h(px(26.))
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .child(
                     when(
                         move || expanded.get(),
@@ -318,6 +321,9 @@ fn sidebar() -> impl IntoElement {
                             .items_center()
                             .justify_start()
                             .gap_1()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .child(lucide_icon(
                                 move || {
                                     if hot.get() {
@@ -349,13 +355,18 @@ fn sidebar() -> impl IntoElement {
                                 .h(px(26.))
                                 .w_full()
                                 .pl(px(36.))
+                                .pr_2()
                                 .flex_row()
                                 .items_center()
                                 .justify_start()
                                 .gap_1()
+                                .rounded(px(4.))
+                                .hover(|s| s.bg(|| theme().accent))
+                                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                                 .disabled(unavailable)
                                 .style_when(unavailable, |s| s.opacity(0.5))
-                                .tooltip(nsh_base::tooltip().child(text(tr("run_config.hot_tip"))))
+                                .cursor_pointer()
+                                .tooltip(crate::controls::hint_tooltip(tr("run_config.hot_tip")))
                                 .on_press(|| {
                                     if profiles::apply(true) {
                                         store::hot_reload()
@@ -498,20 +509,37 @@ fn footer() -> impl IntoElement {
                         popup_menu()
                             .trigger(
                                 view()
+                                    .accessible(true)
+                                    .focusable(true)
                                     .h(px(28.))
-                                    .px_1()
+                                    .w(px(26.))
                                     .items_center()
                                     .justify_center()
+                                    .rounded(move || theme().radius)
+                                    .bg(|| theme().secondary)
+                                    .border_1()
+                                    .border_color(|| theme().border)
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .tooltip(crate::controls::hint_tooltip(tr("toolbar.debug")))
+                                    .cursor_pointer()
                                     .child(lucide_icon(Lucide::ChevronDown, 14., || {
                                         color(theme().foreground)
                                     })),
                             )
                             .child(
-                                menu_action(tr("toolbar.debug"), || {
-                                    if profiles::apply(true) {
-                                        store::trigger_debug()
-                                    }
-                                })
+                                icon_menu_action(
+                                    Some(Lucide::Bug),
+                                    tr("toolbar.debug"),
+                                    None,
+                                    || {
+                                        if profiles::apply(true) {
+                                            store::trigger_debug()
+                                        }
+                                    },
+                                )
                                 .disabled(|| store::build_busy() || store::debug_active()),
                             ),
                     )
