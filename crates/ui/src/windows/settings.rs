@@ -543,7 +543,7 @@ fn sdk_source_group() -> impl IntoElement {
         .border_color(move || theme().border)
         .child(section_header(
             tr("settings.sdk_source_title"),
-            Some(version_badge(store::sdk_root().display().to_string()).into_element()),
+            Some(version_badge(move || store::sdk_root().display().to_string()).into_element()),
         ))
         .child(field_row(
             Lucide::Folder,
@@ -633,15 +633,8 @@ fn sdk_progress_banner() -> impl IntoElement {
     when(
         move || store::sdk_busy() || store::sdk_progress().is_some(),
         || {
-            let progress = store::sdk_progress();
-            let downloaded = progress.as_ref().map(|p| p.downloaded_bytes).unwrap_or(0);
-            let total = progress.as_ref().map(|p| p.total_bytes).unwrap_or(0);
-            let ratio = if total > 0 {
-                (downloaded as f32 / total as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
             view()
+                .test_id("sdk-progress-banner")
                 .w_full()
                 .min_w(px(0.0))
                 .p_3()
@@ -696,8 +689,18 @@ fn sdk_progress_banner() -> impl IntoElement {
                         .bg(move || theme().muted)
                         .child(
                             view()
+                                .test_id("sdk-progress-fill")
                                 .h_full()
-                                .w(move || relative(ratio))
+                                .w(move || {
+                                    let ratio = store::sdk_progress()
+                                        .filter(|p| p.total_bytes > 0)
+                                        .map(|p| {
+                                            (p.downloaded_bytes as f32 / p.total_bytes as f32)
+                                                .clamp(0.0, 1.0)
+                                        })
+                                        .unwrap_or(0.0);
+                                    relative(ratio)
+                                })
                                 .rounded_full()
                                 .bg(move || theme().primary),
                         ),
@@ -724,98 +727,110 @@ fn sdk_installed_group() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(view().w_full().flex_col().gap_1p5().children(
-            store::sdk_installed().into_iter().map(|version| {
+        .child(dynamic(|| {
+            let mut list = view()
+                .test_id("sdk-installed-list")
+                .w_full()
+                .flex_col()
+                .gap_1p5();
+            for version in store::sdk_installed() {
                 let api = version.api_version.clone();
                 let components: Vec<String> = version
                     .components
                     .iter()
                     .map(|c| c.label().to_owned())
                     .collect();
-                view()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .p_2p5()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().card)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                text(SharedString::from(api.clone()))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || theme().foreground),
-                            )
-                            .child(
-                                text(SharedString::from(format!(
-                                    "{} · {} B",
-                                    components.join(", "),
-                                    version.disk_size_bytes
-                                )))
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(move || theme().muted_foreground),
-                            ),
-                    )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .child(when(
-                                {
-                                    let api = api.clone();
-                                    move || {
-                                        store::sdk_active_version()
-                                            .is_some_and(|active| active.eq_ignore_ascii_case(&api))
-                                    }
-                                },
-                                || {
-                                    text(tr("settings.sdk_active"))
-                                        .text_size(px(11.5))
-                                        .text_color(crate::theme::success)
-                                },
-                            ))
-                            .child(when(
-                                {
-                                    let api = api.clone();
-                                    move || {
-                                        !store::sdk_active_version()
-                                            .is_some_and(|active| active.eq_ignore_ascii_case(&api))
-                                    }
-                                },
-                                {
-                                    let api = api.clone();
-                                    move || {
-                                        secondary_icon_button(
-                                            Lucide::Check,
-                                            tr("settings.sdk_set_active"),
-                                            {
-                                                let api = api.clone();
-                                                move || store::set_active_sdk_version(api.clone())
-                                            },
-                                        )
-                                    }
-                                },
-                            ))
-                            .child(secondary_icon_button(
-                                Lucide::Trash,
-                                tr("settings.sdk_uninstall"),
-                                move || store::uninstall_sdk_version(api.clone()),
-                            )),
-                    )
-            }),
-        ))
+                list = list.child(
+                    view()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .p_2p5()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .rounded(move || theme().radius)
+                        .bg(move || theme().card)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    text(SharedString::from(api.clone()))
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .child(
+                                    text(SharedString::from(format!(
+                                        "{} · {} B",
+                                        components.join(", "),
+                                        version.disk_size_bytes
+                                    )))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(move || theme().muted_foreground),
+                                ),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(when(
+                                    {
+                                        let api = api.clone();
+                                        move || {
+                                            store::sdk_active_version().is_some_and(|active| {
+                                                active.eq_ignore_ascii_case(&api)
+                                            })
+                                        }
+                                    },
+                                    || {
+                                        text(tr("settings.sdk_active"))
+                                            .text_size(px(11.5))
+                                            .text_color(crate::theme::success)
+                                    },
+                                ))
+                                .child(when(
+                                    {
+                                        let api = api.clone();
+                                        move || {
+                                            !store::sdk_active_version().is_some_and(|active| {
+                                                active.eq_ignore_ascii_case(&api)
+                                            })
+                                        }
+                                    },
+                                    {
+                                        let api = api.clone();
+                                        move || {
+                                            secondary_icon_button(
+                                                Lucide::Check,
+                                                tr("settings.sdk_set_active"),
+                                                {
+                                                    let api = api.clone();
+                                                    move || {
+                                                        store::set_active_sdk_version(api.clone())
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    },
+                                ))
+                                .child(secondary_icon_button(
+                                    Lucide::Trash,
+                                    tr("settings.sdk_uninstall"),
+                                    move || store::uninstall_sdk_version(api.clone()),
+                                )),
+                        ),
+                );
+            }
+            list
+        }))
 }
 
 fn sdk_packages_group() -> impl IntoElement {
@@ -866,26 +881,26 @@ fn sdk_packages_group() -> impl IntoElement {
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(
-            view()
+        .child(dynamic(|| {
+            let mut groups = view()
+                .test_id("sdk-packages-list")
                 .w_full()
                 .flex_col()
-                .gap_2p5()
-                .children(sdk_package_groups().into_iter().map(|(api, packages)| {
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            text(SharedString::from(api))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .children(packages.into_iter().map(sdk_package_row))
-                })),
-        )
+                .gap_2p5();
+            for (api, packages) in sdk_package_groups() {
+                let mut section = view().w_full().min_w(px(0.0)).flex_col().gap_1p5().child(
+                    text(SharedString::from(api))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().muted_foreground),
+                );
+                for pkg in packages {
+                    section = section.child(sdk_package_row(pkg));
+                }
+                groups = groups.child(section);
+            }
+            groups
+        }))
 }
 
 fn sdk_package_groups() -> Vec<(String, Vec<open_deveco_core::SdkPackageInfo>)> {
@@ -901,7 +916,8 @@ fn sdk_package_groups() -> Vec<(String, Vec<open_deveco_core::SdkPackageInfo>)> 
 
 fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
     let name = pkg.name.clone();
-    let selected = store::sdk_is_selected(&name);
+    let check_name = name.clone();
+    let selected = computed(move || store::sdk_is_selected(&check_name));
     let component_label = if pkg.component == open_deveco_core::SdkComponentKind::Bundle {
         open_deveco_core::SdkComponentKind::ALL
             .iter()
@@ -921,7 +937,8 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
         nsh_core::t!("settings.sdk_not_installed").to_owned()
     };
     nsh_base::button()
-        .selected(selected)
+        .test_id(&format!("sdk-pkg:{}", pkg.name))
+        .selected(move || selected.get())
         .on_press(move || store::toggle_sdk_selected(name.clone()))
         .w_full()
         .min_w(px(0.0))
@@ -933,14 +950,20 @@ fn sdk_package_row(pkg: open_deveco_core::SdkPackageInfo) -> impl IntoElement {
         .gap_2()
         .rounded(move || theme().radius)
         .bg(move || {
-            if selected {
+            if selected.get() {
                 theme().accent
             } else {
                 theme().card
             }
         })
         .border_1()
-        .border_color(move || theme().border)
+        .border_color(move || {
+            if selected.get() {
+                theme().ring
+            } else {
+                theme().border
+            }
+        })
         .hover(|s| {
             s.bg(move || theme().accent)
                 .border_color(move || theme().ring.opacity(0.6))
@@ -1454,6 +1477,181 @@ mod tests {
         app.wait_for("已安装的 API 版本")?;
         app.wait_for("在线组件包")?;
         app.press("取消")?;
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_manager_updates_packages_selection_progress_and_installed_reactively()
+    -> Result<(), String> {
+        use open_deveco_core::{
+            AppServices, CoreResult, SdkComponentKind, SdkDownloadProgress, SdkDownloadStage,
+            SdkInstalledVersion, SdkPackageInfo, SdkService,
+        };
+        use std::path::{Path, PathBuf};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct MockSdk {
+            installed: Mutex<Vec<SdkInstalledVersion>>,
+            packages: Vec<SdkPackageInfo>,
+            cancel_called: AtomicBool,
+            release_install: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        }
+        impl SdkService for MockSdk {
+            fn name(&self) -> &'static str {
+                "mock-sdk"
+            }
+            fn scan_installed_versions(
+                &self,
+                _sdk_root: &Path,
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                Ok(self.installed.lock().unwrap().clone())
+            }
+            fn list_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+            ) -> CoreResult<Vec<SdkPackageInfo>> {
+                Ok(self.packages.clone())
+            }
+            fn install_sdk_packages(
+                &self,
+                _sdk_root: &Path,
+                packages: &[SdkPackageInfo],
+                _mirror_url: Option<&str>,
+                _proxy_url: Option<&str>,
+                progress: &(dyn Fn(SdkDownloadProgress) + Send + Sync),
+                _cancelled: &(dyn Fn() -> bool + Send + Sync),
+            ) -> CoreResult<Vec<SdkInstalledVersion>> {
+                progress(SdkDownloadProgress {
+                    package_name: packages[0].name.clone(),
+                    downloaded_bytes: 50,
+                    total_bytes: 100,
+                    stage: SdkDownloadStage::Downloading,
+                    message: None,
+                });
+                let (lock, cv) = &*self.release_install;
+                let mut ready = lock.lock().unwrap();
+                while !*ready {
+                    ready = cv.wait(ready).unwrap();
+                }
+                let mut installed = self.installed.lock().unwrap();
+                installed.push(SdkInstalledVersion {
+                    api_version: "API14".into(),
+                    root: PathBuf::from("/tmp/mock-sdk/API14"),
+                    components: vec![SdkComponentKind::Ets],
+                    disk_size_bytes: 100,
+                });
+                Ok(installed.clone())
+            }
+            fn uninstall_sdk_package(
+                &self,
+                _sdk_root: &Path,
+                api_version: &str,
+                _component: Option<&str>,
+            ) -> CoreResult<()> {
+                self.installed
+                    .lock()
+                    .unwrap()
+                    .retain(|v| v.api_version != api_version);
+                Ok(())
+            }
+            fn cancel_sdk_task(&self) -> CoreResult<()> {
+                self.cancel_called.store(true, Ordering::Release);
+                Ok(())
+            }
+        }
+        struct RestoreServices(AppServices);
+        impl Drop for RestoreServices {
+            fn drop(&mut self) {
+                crate::services::set_app_services(self.0.clone());
+            }
+        }
+
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let mock = Arc::new(MockSdk {
+            installed: Mutex::new(Vec::new()),
+            packages: vec![SdkPackageInfo {
+                api_version: "API14".into(),
+                component: SdkComponentKind::Ets,
+                name: "ets-linux-x64-14.zip".into(),
+                version: "5.0.2".into(),
+                platform: "linux".into(),
+                size_bytes: 100,
+                sha256: "0".repeat(64),
+                url: "https://example.invalid/ets.zip".into(),
+                installed: false,
+                installed_path: None,
+                disk_size_bytes: 0,
+            }],
+            cancel_called: AtomicBool::new(false),
+            release_install: release.clone(),
+        });
+        let original = crate::services::app_services();
+        let _restore = RestoreServices(original.clone());
+        crate::services::set_app_services(AppServices {
+            sdk: mock.clone(),
+            ..original
+        });
+
+        #[component]
+        fn SdkHarness() -> impl IntoElement {
+            crate::theme::apply_ide_theme();
+            crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+            let _poll = set_interval(std::time::Duration::from_millis(20), store::poll_sdk_events);
+            scroll()
+                .size_full()
+                .child(view().w_full().p_4().child(sdk_manager()))
+        }
+
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<SdkHarness>());
+        config.viewport = Size::new(Points(900.0), Points(700.0));
+        let mut app = Headless::start(config).expect("sdk harness should start");
+
+        // 1. Fetch Manifest populates package list immediately without leaving the page.
+        app.wait_for("Fetch Manifest")?;
+        app.press("Fetch Manifest")?;
+        app.wait_for("ets-linux-x64-14.zip")?;
+        app.wait_for("API14")?;
+
+        // 2. Clicking a package row toggles selection reactively.
+        assert!(!app.screen().selected("id:sdk-pkg:ets-linux-x64-14.zip")?);
+        app.press("id:sdk-pkg:ets-linux-x64-14.zip")?;
+        app.wait_for("id:sdk-pkg:ets-linux-x64-14.zip")?;
+        assert!(app.screen().selected("id:sdk-pkg:ets-linux-x64-14.zip")?);
+
+        // 3. Install updates progress bar width > 0 and calls backend cancel.
+        app.press("Install Selected / Missing")?;
+        app.wait_for("ets-linux-x64-14.zip · 50 · downloading")?;
+        let fill_w = app
+            .screen()
+            .layout("id:sdk-progress-fill")?
+            .unwrap()
+            .bounds
+            .size
+            .width
+            .0;
+        assert!(
+            fill_w > 0.0,
+            "expected progress bar fill width > 0, got {fill_w}"
+        );
+        app.press("Cancel Task")?;
+        assert!(mock.cancel_called.load(Ordering::Acquire));
+
+        // 4. Finish install -> installed list refreshes in place.
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        app.wait_for("Uninstall Version")?;
+
+        // 5. Uninstall refreshes installed list back to empty state in place.
+        app.press("Uninstall Version")?;
+        app.wait_for("No installed OpenHarmony API versions found. Click Refresh Installed to scan the SDK root again.")?;
         Ok(())
     }
 }
