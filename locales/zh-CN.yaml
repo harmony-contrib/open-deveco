@@ -3236,6 +3236,7 @@ cross_wizard:
   creating: "正在创建 ArkUI-X 项目…"
 
 cross:
+  build_settings: "ArkUI-X 构建"
   setup: "SDK 组件设置"
   review: "确认 SDK"
   title: "ArkUI-X"

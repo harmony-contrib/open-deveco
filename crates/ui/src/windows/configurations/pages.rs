@@ -79,7 +79,10 @@ pub(super) fn general() -> impl IntoElement {
                 }))
                 .child(indented(check!("activate", activate_output)))
         }))
-        .child(section("run_config.build_settings"))
+        .child(
+            when(native_build, || section("run_config.build_settings"))
+                .otherwise(|| section("cross.build_settings")),
+        )
         .child(when(native_build, || {
             form().child(row(
                 "hvigor.backend",
