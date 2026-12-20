@@ -166,7 +166,12 @@ fn row(value: SharedString, wrap: bool, tint: impl Fn() -> AdaptiveColor + 'stat
     if wrap {
         label.w_full().into_element()
     } else {
-        label.flex_shrink_0().whitespace_nowrap().into_element()
+        scroll()
+            .horizontal()
+            .w_full()
+            .min_w(px(0.))
+            .child(label.flex_shrink_0().whitespace_nowrap())
+            .into_element()
     }
 }
 
@@ -390,9 +395,11 @@ mod tests {
                     )),
             )
             .child(output(lines, c))
+            .child(crate::controls::floating_context_menu_layer())
     }
     fn start() -> Headless {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<Stream>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
         config.viewport = Size::new(px(520.), px(270.));
         Headless::start(config).unwrap()
     }
@@ -418,8 +425,8 @@ mod tests {
         app.press_key("mod+f")?;
         app.wait_for("id:test-filter-field")?;
         app.type_text("id:test-filter-field", "line-0117")?;
-        app.wait_for("line-0117")?;
-        app.right_click("line-0117")?;
+        app.wait_for("id:test-output-list >> line-0117")?;
+        app.right_click("id:test-output-list >> line-0117")?;
         app.wait_for("Copy Line")?;
         app.press("Copy Line")?;
         assert_eq!(app.screen().clipboard(), Some("line-0117"));

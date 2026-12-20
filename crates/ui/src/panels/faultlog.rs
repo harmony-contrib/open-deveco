@@ -917,6 +917,7 @@ mod tests {
         services.profiler = Arc::new(Stub);
         set_app_services(services);
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<FaultHarness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(1024.), px(400.));
         let mut ui = nsh_testing::Headless::start(cfg).unwrap();
         ui.wait_for("id:fault.paste")?;

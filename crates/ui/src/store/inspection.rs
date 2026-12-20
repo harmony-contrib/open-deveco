@@ -581,6 +581,12 @@ mod tests {
         Ok(())
     }
 
+    fn start_report() -> Headless {
+        let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Screen>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
+        Headless::start(cfg).unwrap()
+    }
+
     #[test]
     fn project_report_filters_navigates_and_undoes_batch() -> Result<(), String> {
         let original = app_services();
@@ -589,10 +595,7 @@ mod tests {
             lsp: Arc::new(Inspector),
             ..original
         });
-        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
-            Screen,
-        >()))
-        .unwrap();
+        let mut ui = start_report();
         ui.wait_for("Buffers abc abc")?;
         ui.press("id:inspection.run")?;
         ui.wait_for("Avoid var")?;
@@ -744,10 +747,7 @@ mod tests {
             lsp: Arc::new(Inspector),
             ..original
         });
-        let mut ui = Headless::start(nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<
-            Screen,
-        >()))
-        .unwrap();
+        let mut ui = start_report();
         ui.wait_for("Buffers abc abc")?;
         ui.press("id:inspection.linter")?;
         ui.wait_for("Defect Description")?;

@@ -598,6 +598,7 @@ mod tests {
             ..original
         });
         let mut cfg = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Harness>());
+        cfg.environment.os = nsh_core::platform::Os::MacOs;
         cfg.viewport = nsh_engine::Size::new(px(1150.), px(580.));
         let mut ui = Headless::start(cfg).unwrap();
         ui.wait_for("adds")?;
