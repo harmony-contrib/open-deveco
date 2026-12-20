@@ -775,6 +775,9 @@ pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> im
 }
 
 fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
+    // The popup is a separate surface. Dismissing it must not move the
+    // action into the surface globals or a different project window.
+    let owner = Owner::current();
     let devices = computed(store::devices);
     let shown = signal(false);
     let has_online = computed(move || {
@@ -1122,7 +1125,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::device::open_mirror,
+                        move || owner.run(crate::windows::device::open_mirror),
                     ))
                     .child(popup_row_action(
                         Lucide::FolderOpen,
@@ -1131,7 +1134,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::device::open_files,
+                        move || owner.run(crate::windows::device::open_files),
                     ))
                     .child(popup_row_action(
                         Lucide::RefreshCw,
@@ -1140,7 +1143,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         store::devices_refreshing,
                         shown,
-                        store::refresh_devices,
+                        move || owner.run(store::refresh_devices),
                     ))
                     .child(menu_divider())
                     .child(popup_command_action(
@@ -1148,7 +1151,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         "menu.open_device_manager",
                         || false,
                         shown,
-                        store::open_device_window,
+                        move || owner.run(store::open_device_window),
                     ))
                     .child(popup_row_action(
                         Lucide::MonitorSmartphone,
@@ -1157,7 +1160,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::debug_targets::devices,
+                        move || owner.run(crate::windows::debug_targets::devices),
                     ))
                     .child(popup_row_action(
                         Lucide::Wifi,
@@ -1166,7 +1169,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::wireless::open,
+                        move || owner.run(crate::windows::wireless::open),
                     ))
                     .child(menu_divider())
                     .child(popup_row_action(
@@ -1176,7 +1179,7 @@ fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl Into
                         None,
                         || false,
                         shown,
-                        crate::windows::troubleshoot::open,
+                        move || owner.run(crate::windows::troubleshoot::open),
                     ))
             },
         ))
@@ -2067,6 +2070,41 @@ mod tests {
         Ok(())
     }
 
+    #[component]
+    fn ConnectionToolbar() -> impl IntoElement {
+        crate::projects::test_scope();
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::En);
+        crate::store::seed_plugin_editor();
+        view()
+            .size_full()
+            .flex_col()
+            .child(menu_bar_row())
+            .child(crate::windows::wireless::dialog())
+            .child(crate::windows::troubleshoot::dialog())
+    }
+    #[test]
+    fn device_menu_opens_connection_dialogs_in_its_own_project() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ConnectionToolbar>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.), px(720.));
+        let mut app = Headless::start(config).unwrap();
+        for (entry, close) in [
+            ("IP Connection", "id:wireless.close"),
+            ("Troubleshoot Device Connections", "id:hdc-ok"),
+            ("IP Connection", "id:wireless.close"),
+        ] {
+            app.wait_for("id:toolbar.device")?;
+            app.press("id:toolbar.device")?;
+            app.wait_for(entry)?;
+            app.press(entry)?;
+            app.wait_for(close)?;
+            app.press(close)?;
+            app.wait_for_gone(close, std::time::Duration::from_secs(1))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn top_toolbar_exposes_vcs_build_run_config_and_device_menus() -> Result<(), String> {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarHarness>());
@@ -2104,8 +2142,8 @@ mod tests {
         app.wait_for("id:toolbar.device")?;
         app.press("id:toolbar.device")?;
         app.wait_for("选择多个设备…")?;
-        app.wait_for("无线 / 远程连接设备…")?;
-        app.wait_for("排查设备连接问题…")?;
+        app.wait_for("IP 连接")?;
+        app.wait_for("排查设备连接问题")?;
         app.wait_for("设备管理器...")?;
         Ok(())
     }

@@ -170,7 +170,8 @@ fn advice(status: HealthStatus, index: usize) -> &'static str {
         HealthStatus::Incomplete => "connection.authorize",
         _ if index == 0 => "connection.path",
         _ if index == 1 => "connection.restart_tip",
-        _ => "connection.cable",
+        HealthStatus::Missing => "connection.none",
+        _ => "connection.failed",
     }
 }
 fn hint(key: &'static str) -> impl IntoElement {
@@ -267,7 +268,7 @@ fn list(s: &Assistant) -> View {
 }
 
 fn details(s: &Assistant) -> View {
-    let mut rows = view().w_full().flex_col().gap_2().p_2();
+    let mut rows = view().w_full().flex_col().gap_1().p_2();
     for (i, (_, key)) in STEPS.into_iter().enumerate() {
         rows = rows.child(
             text(tr(key))
@@ -294,8 +295,7 @@ fn details(s: &Assistant) -> View {
             rows = rows.child(text(check.detail.clone()).w_full().text_size(px(12.)));
         }
     }
-    rows.child(hint("connection.cable"))
-        .child(hint("connection.wifi"))
+    rows.child(hint("connection.wifi"))
 }
 
 fn panel() -> impl IntoElement {
@@ -521,6 +521,11 @@ mod tests {
         app.press("id:hdc-help")?;
         app.wait_for("1. hdc executable")?;
         app.wait_for("Check authorization on the device. Reconnect offline targets.")?;
+        let cable = concat!(
+            "Check the USB cable and port, enable developer mode and confirm ",
+            "the debugging prompt on the unlocked device."
+        );
+        assert_eq!(app.screen().count(cable)?, 1);
         app.press("id:hdc-help")?;
         app.wait_for("Phone")?;
         app.press("id:hdc-ok")?;
@@ -532,6 +537,8 @@ mod tests {
     fn connection_advice_distinguishes_service_and_path_failures() {
         assert_eq!(advice(HealthStatus::InUse, 1), "connection.port");
         assert_eq!(advice(HealthStatus::Missing, 0), "connection.path");
+        assert_eq!(advice(HealthStatus::Missing, 2), "connection.none");
+        assert_eq!(advice(HealthStatus::Failed, 2), "connection.failed");
         assert_eq!(
             advice(HealthStatus::Unavailable, 0),
             "connection.permission"
