@@ -598,6 +598,18 @@ fn menu_items(snapshot: Node) -> Vec<AnyElement> {
         );
     }
     if is_dir {
+        if let Some(name) = store::arkui_x::eligible(&path) {
+            menu_items.push(
+                context_menu_action(
+                    Some(Lucide::Smartphone),
+                    tr("cross.convert"),
+                    None,
+                    store::arkui_x::converting,
+                    move || store::arkui_x::convert(name.clone()),
+                )
+                .into_element(),
+            );
+        }
         menu_items.push(crate::plugins::vcs::directory_menu(&path));
         menu_items.extend(
             store::transfer::directory_actions(&snapshot.id)

@@ -67,6 +67,7 @@ pub enum SettingsPage {
     Mcp,
     Exposed,
     Assistant,
+    ArkUiX,
     Appearance,
     Keymap,
     Plugins,
@@ -394,6 +395,7 @@ fn persist_toolchain(close: bool) {
     let prefs = draft_pref(Clone::clone);
     let changes = pending().get_untracked();
     let tools_changed = toolchain_changed();
+    let cross_changed = state().with_untracked(|s| s.toolchain.arkui_x != draft.arkui_x);
     let sdk_changed = state().with_untracked(|s| s.toolchain.sdk_path != draft.sdk_path);
     let persist = || -> open_deveco_core::CoreResult<()> {
         if prefs != preferences() {
@@ -449,6 +451,9 @@ fn persist_toolchain(close: bool) {
                 push_log(s, format!("[settings] {}", s.status_message.resolve()));
             });
             sync_settings();
+            if cross_changed {
+                super::arkui_x::probe();
+            }
             if sdk_changed {
                 super::migration::inputs_changed();
             }

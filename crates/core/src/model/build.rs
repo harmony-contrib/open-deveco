@@ -42,9 +42,11 @@ pub enum BuildTarget {
     Hsp,
     Har,
     App,
+    ArkUiX(crate::arkui_x::ArkUiXTarget),
 }
 
 impl BuildTarget {
+    /// Standard HarmonyOS targets. Cross-platform bridges expose their own targets.
     pub const ALL: [Self; 4] = [Self::Hap, Self::Hsp, Self::Har, Self::App];
 
     pub fn as_str(self) -> &'static str {
@@ -53,6 +55,7 @@ impl BuildTarget {
             Self::Hsp => "hsp",
             Self::Har => "har",
             Self::App => "app",
+            Self::ArkUiX(target) => target.as_str(),
         }
     }
 }

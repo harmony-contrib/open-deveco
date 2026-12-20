@@ -693,6 +693,77 @@ fn device_form_icon(name: &str, id: &str, kind_hint: Option<&str>) -> Lucide {
 }
 
 pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
+    use store::arkui_x as cross;
+    let selected = computed(|| {
+        cross::active().map(|t| {
+            (
+                t,
+                store::current_project_root(),
+                store::current_toolchain().arkui_x,
+            )
+        })
+    });
+    dynamic(move || {
+        let Some((target, _, _)) = selected.get() else {
+            return vec![harmony_devices(max_width).into_element()];
+        };
+        untracked(|| cross::refresh(target));
+        vec![
+            dynamic(move || {
+                let mut items: Vec<AnyElement> = cross::choices()
+                    .into_iter()
+                    .map(|device| {
+                        let id = device.id.clone();
+                        icon_menu_check_action(
+                            move || cross::selected().as_ref() == Some(&id),
+                            format!("{} · {}", device.name, device.id),
+                            move || cross::select(&device.id),
+                        )
+                        .into_element()
+                    })
+                    .collect();
+                let error = cross::device_error();
+                if !error.is_empty() {
+                    items.push(
+                        crate::controls::menu_action(error, || {})
+                            .disabled(true)
+                            .into_element(),
+                    );
+                }
+                if target.can_run() {
+                    items.push(
+                        command_menu_action(
+                            Some(Lucide::RefreshCw),
+                            "explorer.refresh",
+                            move || cross::refresh(target),
+                        )
+                        .into_element(),
+                    );
+                }
+                items.push(
+                    command_menu_action(
+                        Some(Lucide::Settings),
+                        "cross.title",
+                        cross::open_settings,
+                    )
+                    .into_element(),
+                );
+                vec![
+                    crate::controls::config_menu(
+                        Lucide::Smartphone,
+                        cross::device_label,
+                        max_width,
+                        items,
+                    )
+                    .into_element(),
+                ]
+            })
+            .into_element(),
+        ]
+    })
+}
+
+fn harmony_devices(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let devices = computed(store::devices);
     let shown = signal(false);
     let has_online = computed(move || {

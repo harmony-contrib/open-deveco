@@ -1,6 +1,6 @@
 //! Incremental Stage-model scaffolding for existing workspaces.
 pub(crate) mod hvigor;
-mod plan;
+pub(crate) mod plan;
 mod stage;
 mod templates;
 mod widget;

@@ -139,9 +139,13 @@
 
 [清单服务](../crates/project/src/manifest.rs)以编辑器提供的文本为准。它解析 JSON5 清单或严格 JSON 配置，检查名称、规格、路由字段和系统能力冲突，调用增量编辑器后重新解析并核对结果。权限名称、授权模式和设备能力来自 SDK 中的 `PermissionDefinitions.json`、`sysCapSchema.json` 和 `ets/api/device-define`。用途说明资源读取模块的 `resources/base/element/string.json`。缺少 SDK 时仍可手动编辑字段。
 
-### ArkUI-X 识别
+### ArkUI-X 工程与工具链
 
-[工程扫描](../crates/project/src/scanner/detect.rs)检测根目录的 `.arkui-x/` 或 `arkui-x-config.json5`。配置文件优先从桥接目录读取路径。Android 和 iOS 目录分别记录，允许只存在一个平台。工程窗口标题使用 `[ArkUI-X]` 标识，运行配置仍按鸿蒙模块解析。
+[工程扫描](../crates/project/src/scanner/detect.rs)检测根目录的 `.arkui-x/` 或 `arkui-x-config.json5`。配置文件优先从桥接目录读取路径。Android 和 iOS 目录分别记录，允许只存在一个平台。工程窗口标题使用 `[ArkUI-X]` 标识，保留已有鸿蒙运行配置。
+
+在设置的 ArkUI-X 页指定 SDK 目录并检查组件，按需设置 ACE、Android SDK、adb、Xcode 和 xcrun。SDK 位置向导只检查已安装的本地组件。应用后可从环境诊断进入对应的工具链设置。
+
+新建项目时选择带有 [ArkUI-X] 标记的模板和至少一个目标平台。兼容版本从 API 10 起，且不能超过编译版本。也可以先保存工程，再从工程树的模块菜单转换。工程服务在独立临时目录中调用外部 ACE，校验桥接文件和目标路径后再写入，转换出错时回滚对原工程的修改。
 
 ## 工程变体和运行配置
 

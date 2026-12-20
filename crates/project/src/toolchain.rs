@@ -107,6 +107,7 @@ fn detect_toolchain_with_sdk(
             .map(|p| p.display().to_string())
     };
     ToolchainSettings {
+        arkui_x: crate::arkui_x::detect(&Default::default()),
         sdk_path,
         arkdown_path: tool("ARKDOWN_PATH", &["arkdown"]),
         ohpm_path: tool("OHPM_RS_PATH", &["ohpm-rs", "ohpmrs"]),
@@ -360,6 +361,12 @@ pub(crate) fn apply_version_paths(
 
 pub(crate) fn normalize(mut tools: ToolchainSettings) -> ToolchainSettings {
     let paths = [
+        &mut tools.arkui_x.sdk_path,
+        &mut tools.arkui_x.ace_path,
+        &mut tools.arkui_x.android_sdk_path,
+        &mut tools.arkui_x.adb_path,
+        &mut tools.arkui_x.xcode_path,
+        &mut tools.arkui_x.xcrun_path,
         &mut tools.sdk_path,
         &mut tools.arkdown_path,
         &mut tools.ohpm_path,

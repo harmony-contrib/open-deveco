@@ -4,6 +4,7 @@
 //! 设备安装与 Ability 拉起及跨平台 `portable-pty` 终端会话。
 
 mod acquisition;
+mod arkui_x;
 mod debug;
 mod emulator;
 mod files;
@@ -20,6 +21,7 @@ pub mod terminal;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+use open_deveco_core::arkui_x::{ArkUiXRun, ArkUiXTarget, ArkUiXToolchainSettings};
 use open_deveco_core::{
     CoreResult, DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceScreen,
     DeviceService, FaultLogSummary, HiLogEntry, LaunchConfig, ToolchainSettings, UiInspectorNode,
@@ -57,6 +59,24 @@ impl DeviceManager {
 }
 
 impl DeviceService for DeviceManager {
+    fn arkui_x_devices(
+        &self,
+        target: ArkUiXTarget,
+        tools: &ArkUiXToolchainSettings,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> CoreResult<Vec<DeviceInfo>> {
+        arkui_x::devices(target, tools, cancel)
+    }
+
+    fn run_arkui_x(
+        &self,
+        run: &ArkUiXRun,
+        cancel: &std::sync::atomic::AtomicBool,
+        output: &mut dyn FnMut(String),
+    ) -> CoreResult<()> {
+        arkui_x::run(run, cancel, output)
+    }
+
     fn inspect_app(
         &self,
         id: &str,

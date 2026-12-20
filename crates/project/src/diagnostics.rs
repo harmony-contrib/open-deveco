@@ -587,6 +587,28 @@ pub(super) fn check(
     } else {
         checks.extend(dirs.iter().map(|p| sdk_check(p)));
     }
+    // Standalone HarmonyOS installations do not require cross-platform tooling.
+    let cross = &settings.arkui_x;
+    if *cross != Default::default() {
+        let health = crate::arkui_x::health(cross, cancel)?;
+        for (name, ready, enabled) in [
+            ("ArkUI-X SDK", health.sdk, true),
+            ("ace", health.ace, true),
+            ("Android SDK", health.android_sdk, true),
+            ("adb", health.adb, true),
+            ("Xcode", health.xcode, cfg!(target_os = "macos")),
+            ("simctl", health.simctl, cfg!(target_os = "macos")),
+        ] {
+            if enabled {
+                let status = if ready {
+                    Status::Passed
+                } else {
+                    Status::Missing
+                };
+                checks.push(row(Group::Tools, name, status, "", Action::Toolchains));
+            }
+        }
+    }
     Ok(Report {
         checks,
         timestamp: SystemTime::now()

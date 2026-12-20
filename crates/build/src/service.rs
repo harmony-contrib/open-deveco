@@ -42,17 +42,7 @@ impl BuildRunner {
                 return Err(CoreError::ProcessFailed("build cancelled".into()));
             }
             let (mut extra_env, extra_path_dirs) = toolchain_env_and_paths(tools);
-            for (key, value) in environment {
-                if key.is_empty()
-                    || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    || value.contains('\0')
-                {
-                    return Err(CoreError::InvalidInput(
-                        "Invalid environment variable".into(),
-                    ));
-                }
-                extra_env.push((key.clone(), value.clone()));
-            }
+            crate::runner::extend_environment(&mut extra_env, environment)?;
             let watching = args.ends_with(&["--action".to_owned(), "hot-reload-build".to_owned()]);
             let initial_compile_only =
                 args.ends_with(&["--action".into(), "hot-reload-compile".into()]);
@@ -196,7 +186,10 @@ impl BuildService for BuildRunner {
         })?
         .artifact
         .ok_or_else(|| {
-            CoreError::ProcessFailed("Arkdown did not produce the requested artifact".into())
+            CoreError::ProcessFailed(format!(
+                "Build did not produce the requested {} artifact",
+                target.as_str()
+            ))
         })
     }
 
@@ -210,6 +203,9 @@ impl BuildService for BuildRunner {
 
     fn run_sync_for(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
+        if let Some(BuildTarget::ArkUiX(target)) = req.target {
+            return crate::arkui_x::sync(req, target);
+        }
         let (program, args) = if req.toolchain.build_backend == BuildBackend::Hvigor {
             (hvigor::wrapper(req)?, hvigor::args(req, None, "init")?)
         } else {
@@ -266,6 +262,9 @@ impl BuildService for BuildRunner {
 
     fn run_build(&self, req: &BuildRequest) -> CoreResult<BuildReport> {
         self.cancel_flag.store(false, Ordering::SeqCst);
+        if let Some(BuildTarget::ArkUiX(target)) = req.target {
+            return crate::arkui_x::run(self, req, target);
+        }
         let mut req = req.clone();
         for (name, fallback) in [
             (&mut req.module_name, "entry"),
@@ -354,6 +353,7 @@ impl BuildService for BuildRunner {
                             BuildTarget::App => "App",
                             BuildTarget::Hsp => "Hsp",
                             BuildTarget::Har => "Har",
+                            BuildTarget::ArkUiX(_) => unreachable!("ACE handles platform signing"),
                         }
                     ),
                     category: "Sign".into(),

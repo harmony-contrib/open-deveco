@@ -88,7 +88,16 @@ fn change<R>(write: impl FnOnce(&mut Run) -> R) -> R {
     result
 }
 
+pub(super) fn append_cross(lines: Vec<String>) {
+    change(|run| {
+        for line in lines {
+            run.append(&line);
+        }
+    });
+}
+
 pub(crate) fn reset() {
+    super::arkui_x::reset();
     change(|run| {
         *run = Run {
             generation: run.generation + 1,
@@ -178,14 +187,17 @@ pub(super) fn launch_only() -> bool {
 }
 
 pub(super) fn finish(message: Option<&str>) {
-    let stop = change(|run| {
+    let (stop, activate) = change(|run| {
         run.events = None;
-        run.activate = false;
+        let activate = std::mem::take(&mut run.activate) && message.is_some();
         if let Some(line) = message {
             run.append(line);
         }
-        std::mem::take(&mut run.stop_requested)
+        (std::mem::take(&mut run.stop_requested), activate)
     });
+    if activate {
+        state().update(|s| s.open_tool(BottomTab::Run));
+    }
     if stop {
         self::stop();
     }
@@ -208,6 +220,9 @@ pub(crate) fn stopping() -> bool {
 }
 
 pub(crate) fn can_stop() -> bool {
+    if super::arkui_x::running() {
+        return true;
+    }
     if activity() == Some(Activity::Run) {
         return !cancelling();
     }
@@ -215,6 +230,9 @@ pub(crate) fn can_stop() -> bool {
 }
 
 pub(crate) fn can_rerun() -> bool {
+    if super::arkui_x::running() {
+        return false;
+    }
     let name = profile();
     !build_busy()
         && !stopping()
@@ -261,6 +279,10 @@ fn stop_one(
 }
 
 pub(crate) fn stop() {
+    if super::arkui_x::running() {
+        super::arkui_x::stop();
+        return;
+    }
     if !can_stop() {
         return;
     }

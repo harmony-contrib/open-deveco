@@ -113,6 +113,7 @@ pub(super) fn assembly(req: &BuildRequest) -> CoreResult<Vec<String>> {
         BuildTarget::Hsp => "assembleHsp",
         BuildTarget::Har => "assembleHar",
         BuildTarget::App => "assembleApp",
+        BuildTarget::ArkUiX(_) => return Err(invalid("ArkUI-X targets require ACE")),
     };
     let module = (req.target != Some(BuildTarget::App))
         .then(|| (req.module_name.clone(), req.target_name.clone()));
@@ -233,6 +234,7 @@ pub(super) fn artifact(
     let target = req.target.unwrap_or_default();
     let packaging = match target {
         BuildTarget::App => "PackageApp".to_owned(),
+        BuildTarget::ArkUiX(_) => return Err(invalid("ArkUI-X targets require ACE")),
         BuildTarget::Hap | BuildTarget::Hsp | BuildTarget::Har => {
             let ext = match target {
                 BuildTarget::Hap => "Hap",

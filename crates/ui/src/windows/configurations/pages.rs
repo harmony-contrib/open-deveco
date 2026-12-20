@@ -54,6 +54,10 @@ fn hint(key: &'static str) -> impl IntoElement {
         .text_color(|| theme().muted_foreground)
 }
 
+fn native_build() -> bool {
+    !matches!(profiles::draft().config.target, BuildTarget::ArkUiX(_))
+}
+
 pub(super) fn general() -> impl IntoElement {
     form()
         .child(picker("run_config.module", Field::Module))
@@ -63,53 +67,75 @@ pub(super) fn general() -> impl IntoElement {
             || profiles::draft().config.target == BuildTarget::Hap,
             deploy_options,
         ))
-        .child(fold("run_config.environment", false, environment))
+        .child(when(native_build, || {
+            fold("run_config.environment", false, environment)
+        }))
         .child(fold("run_config.before", true, || {
             form()
-                .child(indented(check!("sync_first", sync_before_build)))
-                .child(indented(check!("clean_first", clean_before_build)))
+                .child(when(native_build, || {
+                    form()
+                        .child(indented(check!("sync_first", sync_before_build)))
+                        .child(indented(check!("clean_first", clean_before_build)))
+                }))
                 .child(indented(check!("activate", activate_output)))
         }))
         .child(section("run_config.build_settings"))
-        .child(row(
-            "hvigor.backend",
-            view().flex_row().flex_wrap().gap_1().children(
-                [
-                    (None, nsh_core::t!("hvigor.default")),
-                    (
-                        Some(open_deveco_core::BuildBackend::Arkdown),
-                        "Arkdown".into(),
-                    ),
-                    (
-                        Some(open_deveco_core::BuildBackend::Hvigor),
-                        "Hvigor".into(),
-                    ),
-                ]
-                .map(|(backend, label)| {
-                    crate::controls::scope_chip(
-                        label,
-                        move || profiles::draft().config.build_backend == backend,
-                        move || profiles::update(|d| d.config.build_backend = backend),
-                    )
-                    .into_element()
-                }),
-            ),
-        ))
+        .child(when(native_build, || {
+            form().child(row(
+                "hvigor.backend",
+                view().flex_row().flex_wrap().gap_1().children(
+                    [
+                        (None, nsh_core::t!("hvigor.default")),
+                        (
+                            Some(open_deveco_core::BuildBackend::Arkdown),
+                            "Arkdown".into(),
+                        ),
+                        (
+                            Some(open_deveco_core::BuildBackend::Hvigor),
+                            "Hvigor".into(),
+                        ),
+                    ]
+                    .map(|(backend, label)| {
+                        crate::controls::scope_chip(
+                            label,
+                            move || profiles::draft().config.build_backend == backend,
+                            move || profiles::update(|d| d.config.build_backend = backend),
+                        )
+                        .into_element()
+                    }),
+                ),
+            ))
+        }))
         .child(row("run_config.output", artifact_picker()))
         .child(picker("run_config.mode", Field::Mode))
-        .child(row(
-            "run_config.build_flags",
-            text_field()
-                .w_full()
-                .placeholder(tr_string("hvigor.flags_hint"))
-                .value(|| profiles::draft().build_flags)
-                .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
-        ))
         .child(when(
-            || profiles::draft().config.target != BuildTarget::Har,
+            || {
+                matches!(
+                    profiles::draft().config.target,
+                    BuildTarget::ArkUiX(
+                        open_deveco_core::arkui_x::ArkUiXTarget::IosDevice
+                            | open_deveco_core::arkui_x::ArkUiXTarget::IosFramework
+                    )
+                )
+            },
             || indented(check!("sign", sign)),
         ))
-        .child(hint("run_config.sign_hint"))
+        .child(when(native_build, || {
+            form()
+                .child(row(
+                    "run_config.build_flags",
+                    text_field()
+                        .w_full()
+                        .placeholder(tr_string("hvigor.flags_hint"))
+                        .value(|| profiles::draft().build_flags)
+                        .on_change(|v: &str| profiles::update(|d| d.build_flags = v.into())),
+                ))
+                .child(when(
+                    || profiles::draft().config.target != BuildTarget::Har,
+                    || indented(check!("sign", sign)),
+                ))
+                .child(hint("run_config.sign_hint"))
+        }))
         .child(when(
             || {
                 profiles::draft().config.target == BuildTarget::Hap

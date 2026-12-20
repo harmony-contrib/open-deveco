@@ -5,6 +5,7 @@
 
 mod analyzer;
 mod arkdown;
+mod arkui_x;
 mod build_runner;
 mod cloud;
 mod hot_reload;

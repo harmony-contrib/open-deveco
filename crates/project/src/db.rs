@@ -216,6 +216,12 @@ impl ProjectDb {
                 row.map_err(|err| CoreError::Internal(format!("sqlite setting decode: {err}")))?;
             let clean = (!value.trim().is_empty()).then_some(value);
             match key.as_str() {
+                "toolchain.arkui_x.sdk_path" => settings.arkui_x.sdk_path = clean,
+                "toolchain.arkui_x.ace_path" => settings.arkui_x.ace_path = clean,
+                "toolchain.arkui_x.android_sdk_path" => settings.arkui_x.android_sdk_path = clean,
+                "toolchain.arkui_x.adb_path" => settings.arkui_x.adb_path = clean,
+                "toolchain.arkui_x.xcode_path" => settings.arkui_x.xcode_path = clean,
+                "toolchain.arkui_x.xcrun_path" => settings.arkui_x.xcrun_path = clean,
                 "toolchain.sdk_path" => settings.sdk_path = clean,
                 "toolchain.arkdown_path" => settings.arkdown_path = clean,
                 "toolchain.ohpm_path" => settings.ohpm_path = clean,
@@ -247,7 +253,10 @@ impl ProjectDb {
     }
 
     pub fn save_toolchain_settings(&self, settings: &ToolchainSettings) -> CoreResult<()> {
-        let conn = self.open_conn()?;
+        let mut database = self.open_conn()?;
+        let conn = database
+            .transaction()
+            .map_err(|err| CoreError::Internal(err.to_string()))?;
         let jobs = settings.build_jobs.map(|n| n.to_string());
         let backend = (settings.build_backend == open_deveco_core::BuildBackend::Hvigor)
             .then(|| "hvigor".to_owned());
@@ -256,6 +265,15 @@ impl ProjectDb {
             ("toolchain.build_backend", &backend),
             ("toolchain.disable_build_cache", &disable_cache),
             ("toolchain.build_jobs", &jobs),
+            ("toolchain.arkui_x.sdk_path", &settings.arkui_x.sdk_path),
+            ("toolchain.arkui_x.ace_path", &settings.arkui_x.ace_path),
+            (
+                "toolchain.arkui_x.android_sdk_path",
+                &settings.arkui_x.android_sdk_path,
+            ),
+            ("toolchain.arkui_x.adb_path", &settings.arkui_x.adb_path),
+            ("toolchain.arkui_x.xcode_path", &settings.arkui_x.xcode_path),
+            ("toolchain.arkui_x.xcrun_path", &settings.arkui_x.xcrun_path),
             ("toolchain.sdk_path", &settings.sdk_path),
             ("toolchain.arkdown_path", &settings.arkdown_path),
             ("toolchain.ohpm_path", &settings.ohpm_path),
@@ -291,7 +309,8 @@ impl ProjectDb {
                 }
             }
         }
-        Ok(())
+        conn.commit()
+            .map_err(|err| CoreError::Internal(format!("failed to save toolchain settings: {err}")))
     }
 
     pub fn load_setting_pub(&self, key: &str) -> CoreResult<Option<String>> {

@@ -7,7 +7,7 @@ use SettingsPage::*;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-const PAGES: [SettingsPage; 20] = [
+const PAGES: [SettingsPage; 21] = [
     Appearance,
     System,
     Updates,
@@ -18,6 +18,7 @@ const PAGES: [SettingsPage; 20] = [
     Editor,
     Font,
     Plugins,
+    ArkUiX,
     Assistant,
     Git,
     Build,
@@ -45,6 +46,7 @@ fn label(page: SettingsPage) -> &'static str {
         Editor => "prefs.editor",
         Font => "prefs.font",
         Plugins => "plugins.title",
+        ArkUiX => "cross.title",
         Assistant => "ai.title",
         Git => "prefs.git",
         Build => "prefs.build",
@@ -90,6 +92,7 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         Editor => "editor tab spaces indent wrap format on save inlay hints inline debug values",
         Font => "editor font size line height ligatures",
         Plugins => "plugins wasm install permissions",
+        ArkUiX => "arkui-x ace cross platform android ios xcode adb simctl xcrun",
         Assistant => "ai assistant codegenie mcp openai ollama anthropic stdio",
         Git => "git version control pull merge rebase",
         Build => "build execution deployment jobs cache",
@@ -181,6 +184,7 @@ fn item(
         Keymap => Lucide::SlidersHorizontal,
         Editor => Lucide::FileCode,
         Plugins => Lucide::Puzzle,
+        ArkUiX => Lucide::Smartphone,
         Assistant => Lucide::Sparkles,
         Git => Lucide::GitBranch,
         Build => Lucide::Hammer,
