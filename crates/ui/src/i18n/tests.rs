@@ -53,7 +53,9 @@ fn visible_labels_and_action_errors_use_locale_keys() {
         for line in contents.lines() {
             let trimmed = line.trim_start();
             let indent = line.len() - trimmed.len();
-            if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[test]") {
+            if test_indent.is_none()
+                && (trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[test]"))
+            {
                 test_indent = Some(indent);
             }
             if let Some(n) = test_indent {
