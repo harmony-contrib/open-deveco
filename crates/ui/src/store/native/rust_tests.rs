@@ -149,3 +149,46 @@ fn a_discovered_cargo_test_streams_and_links_failures_and_reruns_cleanly() -> Re
     assert_eq!(rust.0.load(Ordering::Relaxed), 2);
     Ok(())
 }
+
+#[component]
+fn ShortWorkspace() -> impl IntoElement {
+    crate::projects::test_scope();
+    crate::theme::apply_ide_theme();
+    crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+    crate::plugins::initialize();
+    seed_plugin_editor();
+    state().update(|s| {
+        s.native_projects = vec![NativeProject {
+            language: LanguageId::Rust,
+            label: "native/Cargo.toml".into(),
+            root: "native".into(),
+        }];
+    });
+    crate::workspace::workspace_shell()
+}
+
+#[test]
+fn native_test_actions_scroll_into_view_in_a_short_window() -> Result<(), String> {
+    let mut config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ShortWorkspace>());
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.viewport = nsh_engine::Size::new(px(1160.), px(360.));
+    let mut ui = nsh_testing::Headless::start(config).unwrap();
+    ui.wait_for("id:toolbar.run_config")?;
+    ui.press("id:toolbar.run_config")?;
+    let menu = "id:toolbar.run_config.actions";
+    ui.wait_for(menu)?;
+    ui.scroll(menu, px(900.))?;
+    let viewport = ui.screen().layout(menu)?.unwrap().bounds;
+    let run = ui.screen().layout("Run Tests on Host")?.unwrap().bounds;
+    let last = ui.screen().layout("Clean Subproject")?.unwrap().bounds;
+    assert!(
+        viewport.top() >= px(0.) && viewport.bottom() <= px(360.),
+        "{viewport:?}"
+    );
+    assert!(
+        run.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
+        "{run:?}, {last:?} in {viewport:?}"
+    );
+    ui.press_key("escape")?;
+    ui.wait_for_gone(menu, Duration::from_secs(1))
+}
