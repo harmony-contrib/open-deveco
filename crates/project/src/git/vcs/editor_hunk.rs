@@ -82,7 +82,7 @@ pub(crate) fn editor_hunk(
 // Canonical zero-based line positions. Git uses the preceding line's
 // number for a zero-length range and 1-based positions otherwise.
 type Lines = (u32, u32);
-fn ranges(part: &str) -> Option<(Lines, Lines)> {
+pub(super) fn ranges(part: &str) -> Option<(Lines, Lines)> {
     fn parse(text: &str) -> Option<Lines> {
         let (line, count) = text.split_once(',').unwrap_or((text, "1"));
         let count = count.parse().ok()?;
@@ -101,7 +101,7 @@ fn ranges(part: &str) -> Option<(Lines, Lines)> {
 }
 
 impl Repository<'_> {
-    fn line_patch(&self, path: &str, staged: bool) -> CoreResult<String> {
+    pub(super) fn line_patch(&self, path: &str, staged: bool) -> CoreResult<String> {
         let mut args = vec![
             "diff",
             "--no-ext-diff",

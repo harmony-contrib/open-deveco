@@ -1,6 +1,6 @@
 //! Interactive rebase uses Git's own sequencer. Only a reviewed permutation
 //! of pick/drop/edit/fixup instructions can reach the native sequence editor.
-use super::super::super::run_git_configured;
+use super::super::super::{GitOverride, run_git_configured};
 use super::*;
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -89,7 +89,7 @@ impl Repository<'_> {
             Some(MAX_BYTES),
             None,
             None,
-            Some(&plan),
+            Some(GitOverride::Sequence(&plan)),
         )?;
         if result.success()
             || (result.exit_code == Some(1) && self.progress()? == Some(Progress::Rebasing))

@@ -1,6 +1,7 @@
 //! Repository-scoped Git execution. No shell, arbitrary argument lists or
 //! scripts are accepted from an extension. Writes require a fresh review.
 mod blame;
+pub(crate) mod change_lists;
 mod changes;
 mod history;
 mod merge;
@@ -10,6 +11,7 @@ mod editor_hunk;
 pub(crate) use editor_hunk::editor_hunk;
 mod review;
 mod stage;
+pub(crate) mod sync;
 mod workflows;
 pub use workflows::edit_rebase_sequence;
 #[cfg(test)]
@@ -153,7 +155,11 @@ impl Repository<'_> {
                     previous: previous
                         .filter(|_| matches!(status, ChangeKind::Renamed | ChangeKind::Copied))
                         .map(str::to_owned),
-                    message: String::new(),
+                    message: if status == ChangeKind::Conflicted {
+                        pair.to_owned()
+                    } else {
+                        String::new()
+                    },
                 })
             };
             match pair {
@@ -262,28 +268,15 @@ impl Repository<'_> {
     }
 
     fn conflict(&self, path: &str) -> CoreResult<Response> {
-        let stages = self.git(&["ls-files", "--unmerged", "-z", "--", path])?;
-        if stages.is_empty() {
-            return Err(invalid("File is not conflicted"));
-        }
         let mut content = [None, None, None];
-        for row in stages.split_terminator('\0') {
-            let metadata = row
-                .split_once('\t')
-                .ok_or_else(|| invalid("Malformed conflict"))?
-                .0;
-            let mut fields = metadata.split_whitespace();
-            let hash = fields
-                .nth(1)
-                .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(|| invalid("Invalid Git object ID"))?;
-            let stage = match fields.next() {
-                Some("1") => 0,
-                Some("2") => 1,
-                Some("3") => 2,
-                _ => return Err(invalid("Invalid Git stage")),
-            };
-            content[stage] = Some(self.git(&["cat-file", "blob", hash])?);
+        for (i, stage) in self.conflict_stages(path)?.into_iter().enumerate() {
+            if let Some((_, hash)) = stage {
+                let text = self.git(&["cat-file", "blob", &hash])?;
+                if text.contains('\0') {
+                    return Err(invalid("Use Resolve Conflicts for binary files"));
+                }
+                content[i] = Some(text);
+            }
         }
         let [base, ours, theirs] = content;
         Ok(Response::Conflict { base, ours, theirs })
@@ -320,12 +313,7 @@ pub(crate) fn execute(workspace: &Path, request: &Request) -> CoreResult<Respons
     if !request.operation.writes() && request.confirmation.is_some() {
         return Err(invalid("Unexpected VCS confirmation"));
     }
-    if !request.provider.is_empty()
-        && matches!(
-            request.operation,
-            Operation::Query(_) | Operation::Workflow(_) | Operation::StageGroup { .. }
-        )
-    {
+    if !request.provider.is_empty() && !request.operation.available_to_providers() {
         return Err(invalid("Native Git operation required"));
     }
     Ok(match &request.operation {

@@ -5,7 +5,7 @@ use open_deveco_core::plugin::vcs::Preview;
 use std::io::Read;
 use std::sync::Mutex;
 
-static WRITES: Mutex<()> = Mutex::new(());
+pub(super) static WRITES: Mutex<()> = Mutex::new(());
 
 impl Repository<'_> {
     pub(super) fn verify_branch(&self, name: &str) -> CoreResult<()> {
@@ -28,7 +28,7 @@ impl Repository<'_> {
             .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(|err| invalid(&err.to_string()))?;
         let text = std::str::from_utf8(&bytes)
-            .map_err(|_| invalid("Resolve binary files with an external merge tool"))?;
+            .map_err(|_| invalid("Open Resolve Conflicts to select a binary version"))?;
         if bytes.len() > MAX_BYTES
             || text.contains('\0')
             || text.lines().any(|line| {
@@ -132,7 +132,7 @@ impl Repository<'_> {
         ])
     }
 
-    fn preview(&self, request: &Request, head: &str) -> CoreResult<Preview> {
+    pub(super) fn preview(&self, request: &Request, head: &str) -> CoreResult<Preview> {
         let branch = self.branch()?;
         let mut revision = format!("{:?}\n{head}\n{branch}\n", self.0);
         let mut target_revision = None;
@@ -150,7 +150,7 @@ impl Repository<'_> {
                 path,
                 original,
                 result,
-            } => self.review_resolution(path, original, result.as_deref())?,
+            } => self.review_resolution(path, original, result)?,
             Operation::AbortMerge => {
                 let other = self
                     .merge_head()?
@@ -391,6 +391,11 @@ impl Repository<'_> {
         let _guard = WRITES
             .lock()
             .map_err(|_| invalid("Git transaction unavailable"))?;
+        self.write_checked(request)
+    }
+
+    /// Caller holds WRITES for a single action or the entire multi-root plan.
+    pub(super) fn write_checked(&self, request: &Request) -> CoreResult<Response> {
         let head = self.head()?;
         let current = self.preview(request, &head)?;
         let Some(expected) = &request.confirmation else {
@@ -428,9 +433,11 @@ impl Repository<'_> {
             Operation::Fetch | Operation::Pull | Operation::Push => {
                 self.synchronize(&current, &head)?
             }
-            Operation::SaveResolution { path, result, .. } => {
-                self.save_resolution(path, result.as_deref())?
-            }
+            Operation::SaveResolution {
+                path,
+                original,
+                result,
+            } => self.save_resolution(path, original, result)?,
             Operation::AbortMerge => self.git(&["merge", "--abort"])?,
             Operation::Merge { .. } => {
                 let target = current

@@ -8,7 +8,6 @@ use crate::{
     icons::Lucide,
 };
 pub(super) use commit::{CommitIntent, committing, review, submit_commit};
-pub(crate) use dialogs::dialog;
 use nsh_base::theme;
 use open_deveco_core::{
     PullStrategy,
@@ -110,10 +109,21 @@ struct Fields {
 }
 
 pub(crate) fn visible() -> bool {
-    crate::projects::local::<Route>().with(|r| r.root.is_some() && r.root == store::git::selected())
+    lists::visible()
+        || crate::projects::local::<Route>()
+            .with(|r| r.root.is_some() && r.root == store::git::selected())
+}
+
+pub(crate) fn dialog() -> AnyElement {
+    if lists::visible() {
+        lists::dialog()
+    } else {
+        dialogs::dialog()
+    }
 }
 
 pub(crate) fn close() {
+    lists::close();
     crate::projects::local::<Route>().set(Route::default());
     crate::projects::local::<Fields>().set(Fields::default());
 }
@@ -262,6 +272,7 @@ pub(super) fn tabs(w: &Window) -> AnyElement {
             || saved_list(false),
         ))
         .child(view().flex_1())
+        .child(when(move || !showing, lists::toolbar))
         .child(icon_button(
             Lucide::Ellipsis,
             tr("vcs.operations"),

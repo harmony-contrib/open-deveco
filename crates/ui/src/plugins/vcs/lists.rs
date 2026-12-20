@@ -1,0 +1,452 @@
+//! Named, repository-local views of changes. The index tree remains available
+//! alongside list mode for staging and for multi-repository operations.
+mod dialog;
+use super::*;
+use crate::{
+    controls::{context_menu_action, icon_button, primary_button, with_context_menu},
+    icons::Lucide,
+};
+pub(super) use dialog::{dialog, move_to, new_list};
+use open_deveco_core::change_lists::{Action, Item, List, Request as ListRequest, Snapshot};
+
+#[derive(Clone)]
+enum Page {
+    New,
+    Edit(u64),
+    Delete(u64),
+    Move(Item, u64),
+    Blocks(String),
+    Review,
+}
+
+#[derive(Clone, Default)]
+struct Model {
+    root: Option<PathBuf>,
+    changes: Option<Arc<Vec<VcsChange>>>,
+    data: Arc<Snapshot>,
+    serial: u64,
+    busy: bool,
+    page: Option<Page>,
+    mode: Option<bool>,
+    checked: Option<u64>,
+}
+fn model() -> Signal<Model> {
+    crate::projects::local::<Model>()
+}
+
+pub(super) fn reset() {
+    let serial = model().with_untracked(|m| m.serial + 1);
+    model().set(Model {
+        serial,
+        ..Default::default()
+    });
+}
+
+pub(super) fn visible() -> bool {
+    model().with(|m| m.page.is_some() && m.root.is_some() && m.root == store::git::selected())
+}
+pub(super) fn close() {
+    if model().with_untracked(|m| m.page.is_some()) {
+        model().update(|m| m.page = None);
+    }
+}
+pub(super) fn title(list: &List) -> String {
+    if list.name.is_empty() {
+        nsh_core::t!("vcs.changes")
+    } else {
+        list.name.clone()
+    }
+}
+
+pub(super) fn enabled() -> bool {
+    model().with(|m| !m.data.lists.is_empty() && m.mode.unwrap_or(m.data.lists.len() > 1))
+}
+
+pub(super) fn snapshot() -> Arc<Snapshot> {
+    model().with(|m| m.data.clone())
+}
+pub(super) fn checked() -> Option<u64> {
+    model().with(|m| m.checked)
+}
+pub(super) fn check(id: u64) {
+    model().update(|m| m.checked = (m.checked != Some(id)).then_some(id))
+}
+
+/// Coalesce status updates while a request or its review dialog is open.
+/// Refresh from the latest status on return without discarding the review.
+pub(super) fn observe() {
+    let w = crate::projects::local::<Window>().get();
+    let Some(root) = w.root.clone() else { return };
+    if w.busy
+        || w.directory.is_some()
+        || w.provider.as_ref().is_none_or(|p| !p.id.is_empty())
+        || index_busy()
+        || !matches!(w.sidebar.as_deref(), Some(Response::Status { .. }))
+    {
+        return;
+    }
+    let changes = w.changes.clone();
+    if model().with(|m| {
+        m.busy
+            || m.page.is_some()
+            || (m.root.as_ref() == Some(&root) && m.changes.as_ref() == Some(&changes))
+    }) {
+        return;
+    }
+    nsh_core::element::after_render(move || {
+        if store::git::selected().as_ref() == Some(&root)
+            && !model().with_untracked(|m| m.busy || m.page.is_some())
+        {
+            submit(ListRequest::Refresh)
+        }
+    });
+}
+
+fn show(page: Page) {
+    if !writing()
+        && !model()
+            .with_untracked(|m| m.busy && !(matches!(page, Page::New) && m.data.lists.is_empty()))
+        && let Some(root) = store::git::selected()
+    {
+        model().update(|m| {
+            m.root = Some(root.clone());
+            m.page = Some(page.clone());
+        })
+    }
+}
+
+fn error(message: String) {
+    store::notices::post(
+        store::notices::Level::Error,
+        message,
+        Some(store::notices::Action::Git),
+    );
+}
+
+fn submit(request: ListRequest) {
+    crate::plugins::app_owner().run(|| submit_in_project(request))
+}
+
+fn submit_in_project(request: ListRequest) {
+    let window = crate::projects::local::<Window>();
+    let w = window.get_untracked();
+    let Some(root) = w.root.clone() else { return };
+    if !current(&w)
+        || w.directory.is_some()
+        || w.provider.as_ref().is_none_or(|p| !p.id.is_empty())
+        || w.busy
+        || writing()
+        || model().with_untracked(|m| m.busy)
+    {
+        return;
+    }
+    let apply = matches!(request, ListRequest::Apply(_));
+    let refresh = matches!(request, ListRequest::Refresh);
+    let shelf =
+        matches!(&request,ListRequest::Apply(review) if matches!(review.action,Action::Shelve));
+    if let ListRequest::Preview { list, .. }
+    | ListRequest::Apply(open_deveco_core::change_lists::Review { list, .. }) = &request
+    {
+        let data = model().with_untracked(|m| m.data.clone());
+        if store::open_tabs().into_iter().any(|index| {
+            store::plugin_file(index).is_some_and(|file| {
+                file.dirty
+                    && data.files.iter().any(|(path, assignment)| {
+                        (assignment.list == *list
+                            || assignment.blocks.values().any(|id| id == list))
+                            && file.full_path == root.join(path)
+                    })
+            })
+        }) {
+            error(nsh_core::t!("vcs.save_first"));
+            return;
+        }
+    }
+    let state = model();
+    // The task can outlive a dialog or a transient menu. Capture the
+    // originating repository signals, not the focused project at completion.
+    let roots = crate::projects::local::<store::git::Roots>();
+    let original_page = state.with_untracked(|m| m.page.clone());
+    let serial = state.with_untracked(|m| m.serial + 1);
+    state.update(|m| {
+        if m.root.as_ref() != Some(&root) {
+            *m = Model {
+                root: Some(root.clone()),
+                ..Default::default()
+            };
+        }
+        m.busy = true;
+        m.page = None;
+        m.serial = serial;
+        m.changes = Some(w.changes.clone());
+    });
+    let project = app_services().project;
+    let work = root.clone();
+    let pending = crate::projects::local::<IndexWrite>();
+    if apply {
+        pending.set(IndexWrite(true));
+    }
+    let blocks = if let ListRequest::Blocks(path) = &request {
+        Some(path.clone())
+    } else {
+        None
+    };
+    let preview = matches!(request, ListRequest::Preview { .. });
+    let activate = matches!(
+        request,
+        ListRequest::Activate(_)
+            | ListRequest::Create { activate: true, .. }
+            | ListRequest::Edit { activate: true, .. }
+            | ListRequest::Move { activate: true, .. }
+    );
+    background_task(
+        move |_| {
+            project
+                .git_change_lists(&work, &request)
+                .map_err(|e| e.to_string())
+        },
+        move |result| {
+            if apply {
+                pending.set(IndexWrite(false));
+            }
+            if state.with_untracked(|m| m.serial != serial) {
+                return;
+            }
+            if !roots.with_untracked(|r| r.selected == root && r.repos.contains(&root))
+                || !window.with_untracked(|latest| {
+                    latest.root.as_ref() == Some(&root)
+                        && latest.generation == w.generation
+                        && latest.provider.as_ref().is_some_and(|p| p.id.is_empty())
+                })
+            {
+                state.set(Model {
+                    serial: serial + 1,
+                    ..Default::default()
+                });
+                return;
+            }
+            match result {
+                Err(detail) => {
+                    state.update(|m| {
+                        m.busy = false;
+                        if !apply && !refresh {
+                            m.page = original_page;
+                        }
+                    });
+                    if !refresh
+                        || state.with_untracked(|m| m.mode == Some(true) || m.data.lists.len() > 1)
+                    {
+                        error(detail);
+                    }
+                    if apply {
+                        store::git::refresh();
+                    }
+                }
+                Ok(result) => {
+                    let data = Arc::new(result);
+                    state.update(|m| {
+                        m.busy = false;
+                        if activate
+                            || m.data.lists.is_empty()
+                            || m.checked
+                                .is_some_and(|id| !data.lists.iter().any(|l| l.id == id))
+                        {
+                            m.checked = Some(data.active);
+                        }
+                        m.data = data.clone();
+                        if !refresh {
+                            m.mode = Some(true);
+                            m.page = if let Some(path) = &blocks {
+                                Some(Page::Blocks(path.clone()))
+                            } else if preview {
+                                Some(Page::Review)
+                            } else {
+                                None
+                            };
+                        }
+                    });
+                    if apply {
+                        if shelf {
+                            store::refresh_after_branch_switch()
+                        } else {
+                            crate::projects::local::<Draft>().update(|d| d.message.clear());
+                            store::git::refresh()
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+pub(super) fn toolbar() -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .child(
+            icon_button(Lucide::List, tr("change_lists.title"), enabled, || {
+                let next = !enabled();
+                model().update(|m| m.mode = Some(next));
+                if next {
+                    submit(ListRequest::Refresh)
+                }
+            })
+            .test_id("list-toggle"),
+        )
+        .child(
+            icon_button(Lucide::Plus, tr("change_lists.new"), || false, new_list)
+                .test_id("list-new"),
+        )
+        .into_element()
+}
+
+pub(super) fn menu(row: View, id: u64) -> AnyElement {
+    let items = vec![
+        context_menu_action(
+            Some(Lucide::Plus),
+            tr("change_lists.new"),
+            Some("⌘N"),
+            || false,
+            new_list,
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("change_lists.activate"),
+            None,
+            move || model().with(|m| m.data.active == id),
+            move || submit(ListRequest::Activate(id)),
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("change_lists.edit"),
+            None,
+            || false,
+            move || dialog::open(Page::Edit(id)),
+        )
+        .into_element(),
+        context_menu_action(
+            None,
+            tr("change_lists.shelve"),
+            None,
+            || false,
+            move || review(id, true),
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Trash),
+            tr("change_lists.delete"),
+            None,
+            || model().with(|m| m.data.lists.len() <= 1),
+            move || show(Page::Delete(id)),
+        )
+        .into_element(),
+    ];
+    let row = row
+        .can_drop(move |value: &DragValue| {
+            value.downcast_ref::<Drag>().is_some_and(|drag| {
+                drag.source != id && store::git::selected().as_ref() == Some(&drag.root)
+            })
+        })
+        .on_drop(move |event: &DragEvent| {
+            if let Some(drag) = event.value.downcast_ref::<Drag>()
+                && store::git::selected().as_ref() == Some(&drag.root)
+            {
+                submit(ListRequest::Move {
+                    item: Item {
+                        path: drag.path.clone(),
+                        block: None,
+                    },
+                    list: id,
+                    activate: false,
+                });
+            }
+        });
+    with_context_menu(row, items).into_element()
+}
+
+struct Drag {
+    root: PathBuf,
+    path: String,
+    source: u64,
+}
+pub(super) fn draggable(row: View, root: PathBuf, path: String, source: u64) -> View {
+    row.drag_value(DragValue::new(Drag { root, path, source }))
+}
+
+pub(super) fn file_actions(items: &mut Vec<AnyElement>, change: &VcsChange) {
+    let path = change.path.clone();
+    items.push(
+        context_menu_action(
+            None,
+            tr("change_lists.move"),
+            Some("⇧⌘M"),
+            || false,
+            move || move_to(path.clone()),
+        )
+        .into_element(),
+    );
+    if change.status == ChangeKind::Modified {
+        let path = change.path.clone();
+        items.push(
+            context_menu_action(
+                None,
+                tr("change_lists.blocks"),
+                None,
+                || false,
+                move || submit(ListRequest::Blocks(path.clone())),
+            )
+            .into_element(),
+        );
+    }
+}
+
+pub(super) fn review(id: u64, shelf: bool) {
+    let message = crate::projects::local::<Draft>().get_untracked().message;
+    let action = if shelf {
+        Action::Shelve
+    } else {
+        Action::Commit { message }
+    };
+    submit(ListRequest::Preview { list: id, action })
+}
+
+pub(super) fn disabled() -> bool {
+    model().with(|m| {
+        m.busy
+            || m.checked.is_none_or(|id| {
+                !m.data
+                    .files
+                    .values()
+                    .any(|a| a.list == id || a.blocks.values().any(|v| *v == id))
+            })
+    }) || index_busy()
+}
+
+pub(super) fn buttons(disabled: impl Fn() -> bool + Copy + 'static) -> AnyElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            primary_button(tr("change_lists.commit"), || {
+                if let Some(id) = checked() {
+                    review(id, false)
+                }
+            })
+            .disabled(disabled)
+            .test_id("list-commit"),
+        )
+        .child(
+            secondary_button(tr("change_lists.shelve"), || {
+                if let Some(id) = checked() {
+                    review(id, true)
+                }
+            })
+            .disabled(self::disabled)
+            .test_id("list-shelve"),
+        )
+        .into_element()
+}

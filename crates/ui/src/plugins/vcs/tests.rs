@@ -186,6 +186,7 @@ fn MergeHarness() -> impl IntoElement {
                     nsh_base::button()
                         .on_press(move || {
                             let doc = Arc::new(vcs::MergeDocument {
+                                binary: None,
                                 current: "main".into(),
                                 incoming: "feature/docs".into(),
                                 ours: Some("ours\n".into()),
@@ -193,6 +194,7 @@ fn MergeHarness() -> impl IntoElement {
                                 base: Some("base\n".into()),
                                 working: Some("conflict\n".into()),
                                 regions: vec![vcs::ConflictRegion {
+                                    edits: Default::default(),
                                     range: 0..9,
                                     ours: "ours\n".into(),
                                     theirs: "theirs\n".into(),

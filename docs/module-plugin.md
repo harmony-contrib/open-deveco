@@ -385,14 +385,15 @@ id = "example.review.repository"
 point = "vcs.provider"
 version = 1
 executable = true
-config = { title = "Review", git = true, operations = ["status", "diff", "history", "branches", "conflict", "blame", "stage", "unstage", "commit", "resolve", "createBranch", "switchBranch", "mergeBranch"] }
+config = { title = "Review", git = true, operations = ["status", "diff", "history", "branches", "conflict", "blame", "stage", "unstage", "commit", "resolve", "createBranch", "switchBranch", "mergeBranch", "merge"] }
 ```
 
 - `status` 必填。只读提供方可省略 `vcs.write` 并仅声明前六类读取操作。扩展需要安装、启用并取得当前工作区的相应授权。每个提供方只能响应已声明的操作。用户可以随时选回内置 Git。
 - 配置 `git = true` 并申请 `vcs.read` 后，桌面宿主只将当次用户所选读取操作的结果放入 `input.git`。插件可补充状态、筛选历史等。返回 `DelegateGit` 时沿用这份快照，避免重复读取。未配置时插件没有此快照。预览和确认写操作时，宿主不会向插件发送索引内容或确认信息。参见 [Demo Git 清单](../examples/plugins/demo-tools/extension.toml) 与 [Rust 回调](../examples/plugins/demo-tools/src/lib.rs)。
 - SDK 通过 `Extension::vcs(request: Request, input: vcs::Request) -> Result<vcs::Response, String>` 分派。输入包含扩展 ID、授权代次与强类型 `Operation`。宿主在 `Request.data` 传入 `{"point":"vcs.provider","input":...}`。插件可直接返回 `Status`、`Diff`、`History`、`Branches`、`Blame` 或 `Conflict`，也可返回 `DelegateGit` 将原用户操作委派给 Git。宿主校验结果与操作类型及相对路径。插件不能替换命令、根目录、操作参数或确认快照。`vcs.write` 只允许委派宿主已有的变更操作。
 - Git 使用无 shell 的参数列表及字面路径。单次输出限 1 MiB，最多显示 4,096 项变更和最近 100 条提交。展示暂存区与工作区差异，可单文件暂存和取消暂存。提交始终覆盖整个暂存区，执行前显示暂存差异与提交信息。创建本地分支不自动切换，切换要求干净的工作区及已保存的编辑缓冲区。操作遵循本地 Git 的作者、签名与钩子配置，仅应在受信任的仓库中确认操作。
-- `mergeBranch` 只执行本地快进合并。必须处于本地分支，工作区和索引干净，编辑器没有未保存内容，没有进行中的合并或变基。预览列出源分支与目标分支、提交区间、每条提交及完整差异。确认时重新校验两端提交与快照，使用已核对的提交 ID 执行 `git merge --ff-only --no-squash --no-edit --no-autostash --no-overwrite-ignore`。分支已分叉、没有新提交或预览过期时拒绝操作，不自动创建合并提交或保存工作区快照。
+- `mergeBranch` 仅允许本地快进合并。需要处理分叉时，在提供方清单中单独声明 `merge` 并取得当前工作区的 `vcs.write` 权限。插件只能委派用户所选的本地分支。两个操作都要求本地分支、干净的工作区与索引、已保存的编辑器和空闲的 Git 状态。
+- 合并预览包含源与目标提交、待合入的提交及从共同祖先计算的补丁。确认时宿主再次核对提供方、授权代次、仓库和两端提交，使用确认过的提交 ID 执行操作。可快进时直接前移当前分支。分叉时 `merge` 准备合并并在提交前停止。冲突解决、提交或中止由用户在宿主中另行确认。插件不能传入 Git 参数、确认快照或合并结果。
 - `blame` 逐行展示所选文件的提交、作者、摘要和文本，默认使用当前编辑文件在磁盘上的版本。最多 4,096 行，不转发邮件地址或原始 Git 元数据。
 - `conflict` 分别展示共同祖先、当前版本与合入版本，缺失的阶段会明确标识。先用编辑器手动合并并保存，再点击“标记为已解决”。宿主拒绝仍含冲突标记的文件，用户确认后暂存已保存的结果，不自动选择任一分支覆盖文件。
 - 所有变更均采用预览和确认两阶段。预览保留操作、授权代次、提供方、工作区、HEAD 和相关索引或文件版本，确认时重新计算。若内容或目标分支已改变，则拒绝旧预览。确认阶段不会再次调用插件。此机制防止使用过期的界面状态，无法阻止独立的 Git 进程在校验后并发修改仓库。

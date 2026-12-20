@@ -38,6 +38,15 @@ struct Node {
 }
 
 impl Node {
+    fn list(&self) -> Option<u64> {
+        self.id
+            .strip_prefix("list:")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
+    }
+
     fn selection(&self, changes: &[VcsChange]) -> Vec<VcsChange> {
         if let Some(index) = self.file {
             return vec![changes[index].clone()];
@@ -110,6 +119,65 @@ impl<'a> Folder<'a> {
             });
         }
     }
+}
+
+fn list_rows(
+    changes: &[VcsChange],
+    collapsed: &BTreeSet<String>,
+    data: &open_deveco_core::change_lists::Snapshot,
+) -> Vec<Node> {
+    let mut groups = BTreeMap::<u64, Vec<usize>>::new();
+    let mut seen = BTreeSet::new();
+    for (index, change) in changes.iter().enumerate() {
+        let Some(owner) = data.files.get(&change.path) else {
+            continue;
+        };
+        if seen.insert(&change.path) {
+            for id in std::iter::once(owner.list)
+                .chain(owner.blocks.values().copied())
+                .collect::<BTreeSet<_>>()
+            {
+                groups.entry(id).or_default().push(index);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for list in &data.lists {
+        let indices = groups.remove(&list.id).unwrap_or_default();
+        let id = format!("list:{}", list.id);
+        let mut title = lists::title(list);
+        if data.active == list.id {
+            title.push_str(&format!(" · {}", nsh_core::t!("change_lists.active")));
+        }
+        rows.push(Node {
+            id: id.clone(),
+            title,
+            depth: 0,
+            group: "change_lists.title",
+            file: None,
+            count: Some(indices.len()),
+        });
+        if collapsed.contains(&id) {
+            continue;
+        }
+        for index in indices {
+            let path = &changes[index].path;
+            let title = if data.files[path].blocks.is_empty() {
+                path.clone()
+            } else {
+                format!("{path} · {}", nsh_core::t!("change_lists.split"))
+            };
+            rows.push(Node {
+                id: format!("{id}/{path}"),
+                title,
+                depth: 1,
+                group: "change_lists.title",
+                file: Some(index),
+                count: None,
+            });
+        }
+    }
+    rows
 }
 
 fn visible(changes: &[VcsChange], collapsed: &BTreeSet<String>) -> Vec<Node> {
@@ -239,6 +307,10 @@ impl Tree {
     }
 
     fn check(self, row: &Node) {
+        if let Some(id) = row.list() {
+            lists::check(id);
+            return;
+        }
         let native = self.provider.with(|p| p.id.is_empty());
         if native && row.group != CONFLICTS {
             let changes = self.changes.with(|files| row.selection(files));
@@ -264,6 +336,14 @@ impl Tree {
             .collapsed
             .with_untracked(|ids| ids.contains(&node.id));
         match key {
+            "mod+n" => lists::new_list(),
+            "mod+shift+m" => {
+                if let Some(c) = self.file(&node)
+                    && c.status != ChangeKind::Conflicted
+                {
+                    lists::move_to(c.path)
+                }
+            }
             "space" => self.check(&node),
             "mod+d" if node.file.is_some() => self.open(&node, false),
             "enter" => self.open(&node, false),
@@ -298,7 +378,13 @@ fn keys(focus: Signal<Focus>, tree: Tree) {
         if focus.get() == Focus::Tree {
             for key in [
                 "up", "down", "left", "right", "home", "end", "space", "mod+d", "enter", "f4",
-            ] {
+            ]
+            .into_iter()
+            .chain(
+                ["mod+n", "mod+shift+m"]
+                    .into_iter()
+                    .filter(|_| tree.provider.with(|p| p.id.is_empty())),
+            ) {
                 on_key_with(
                     key,
                     KeyOptions {
@@ -344,6 +430,48 @@ fn commit_keys(
 }
 
 fn checkbox(tree: Tree, node: &Node, provider: &Provider) -> Option<AnyElement> {
+    if let Some(id) = node.list() {
+        if node.file.is_some() {
+            return None;
+        }
+        let row = node.clone();
+        let selected = move || lists::checked() == Some(id);
+        return Some(
+            view()
+                .role(AccessibilityRole::Checkbox)
+                .label(tr("change_lists.check"))
+                .focusable(false)
+                .test_id(&format!("commit-check:{}", node.id))
+                .accessibility_state(move || AccessibilityState {
+                    checked: Some(if selected() {
+                        nsh_core::Checked::True
+                    } else {
+                        nsh_core::Checked::False
+                    }),
+                    ..Default::default()
+                })
+                .on_press(move |_: &PressEvent| {
+                    tree.select(&row);
+                    tree.check(&row)
+                })
+                .w(px(20.))
+                .h(px(20.))
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(
+                    move || {
+                        if selected() {
+                            Lucide::SquareCheck
+                        } else {
+                            Lucide::Square
+                        }
+                    },
+                    15.,
+                    || color(theme().ring),
+                ))
+                .into_element(),
+        );
+    }
     let native = provider.id.is_empty();
     let group = node.file.is_none();
     let conflict = node.group == CONFLICTS;
@@ -539,10 +667,17 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
                     .text_color(|| theme().muted_foreground),
             );
         }
-        return row.child(name).into_element();
+        let row = row.child(name);
+        if let Some(id) = node.list() {
+            return lists::menu(row, id);
+        }
+        return row.into_element();
     };
     let kind = c.status;
     let path = c.path.clone();
+    if let Some(id) = node.list() {
+        row = lists::draggable(row, tree.root.with(|r| r.clone()), path.clone(), id);
+    }
     let label = match kind {
         ChangeKind::Modified => "plugin_tools.modified",
         ChangeKind::Added => "plugin_tools.added",
@@ -599,6 +734,12 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     }
     let native = provider.id.is_empty();
     let mut items = vec![];
+    if native
+        && kind != ChangeKind::Conflicted
+        && crate::projects::local::<Window>().with_untracked(|w| w.directory.is_none())
+    {
+        lists::file_actions(&mut items, &c);
+    }
     for (label, op) in [
         (
             "vcs.history",
@@ -638,8 +779,8 @@ fn row_view(tree: Tree, node: Node, rank: usize) -> AnyElement {
     }
 }
 
-fn tree_view(w: &Window, provider: &Provider, cursor: Cursor) -> AnyElement {
-    if w.changes.is_empty() {
+fn tree_view(w: &Window, provider: &Provider, cursor: Cursor, list_mode: bool) -> AnyElement {
+    if w.changes.is_empty() && !list_mode {
         return view()
             .w_full()
             .flex_1()
@@ -657,9 +798,15 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor) -> AnyElement {
     }
     let changes = stored(w.changes.clone());
     let rows = computed(move || {
-        cursor
-            .collapsed
-            .with(|ids| changes.with(|files| visible(files, ids)))
+        cursor.collapsed.with(|ids| {
+            changes.with(|files| {
+                if list_mode {
+                    list_rows(files, ids, &lists::snapshot())
+                } else {
+                    visible(files, ids)
+                }
+            })
+        })
     });
     let selected = computed(move || {
         cursor.selected.with(|id| {
@@ -719,7 +866,12 @@ fn tree_view(w: &Window, provider: &Provider, cursor: Cursor) -> AnyElement {
     .into_element()
 }
 
-pub(super) fn changes(w: &Window, provider: &Provider, cursor: Cursor) -> AnyElement {
+pub(super) fn changes(
+    w: &Window,
+    provider: &Provider,
+    cursor: Cursor,
+    list_mode: bool,
+) -> AnyElement {
     let changes = w.changes.as_ref();
     let mut area = view().flex_col().size_full().min_h(px(0.)).min_w(px(0.));
     if let Some(directory) = &w.directory {
@@ -746,13 +898,19 @@ pub(super) fn changes(w: &Window, provider: &Provider, cursor: Cursor) -> AnyEle
                 .child(icon_button(Lucide::X, tr("modals.cancel"), || false, open)),
         );
     }
-    area = area.child(tree_view(w, provider, cursor));
+    let list_mode = provider.id.is_empty()
+        && w.directory.is_none()
+        && w.only.is_none()
+        && !store::git::merging()
+        && !changes.iter().any(|c| c.status == ChangeKind::Conflicted)
+        && list_mode;
+    area = area.child(tree_view(w, provider, cursor, list_mode));
     // A repository-wide commit can include staged files outside this view.
     if provider.supports("commit") && w.directory.is_none() {
         let draft = crate::projects::local::<Draft>();
         let only = w.only.clone();
         let merging = provider.id.is_empty() && store::git::merging();
-        let amend = provider.supports("amend") && only.is_none() && !merging;
+        let amend = provider.supports("amend") && only.is_none() && !merging && !list_mode;
         let mut form = view()
             .flex_col()
             .p_2()
@@ -833,7 +991,19 @@ pub(super) fn changes(w: &Window, provider: &Provider, cursor: Cursor) -> AnyEle
                     )),
             );
         }
-        let staged = changes.iter().any(|c| c.staged);
+        if list_mode {
+            let disabled = move || lists::disabled() || draft.with(|d| d.message.trim().is_empty());
+            commit_keys(cursor, false, disabled, move |_| {
+                if let Some(id) = lists::checked() {
+                    lists::review(id, false)
+                }
+            });
+            return area
+                .child(form.child(lists::buttons(disabled)))
+                .into_element();
+        }
+        let staged = changes.iter().any(|c| c.staged)
+            || (provider.id.is_empty() && repositories::has_staged());
         let conflicts = changes.iter().any(|c| c.status == ChangeKind::Conflicted);
         let single = only.is_some();
         let busy = w.busy;
