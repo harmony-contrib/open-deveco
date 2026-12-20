@@ -529,3 +529,47 @@ pub(crate) fn quick_preference(change: impl Fn(&mut IdePreferences)) {
         Err(e) => super::welcome_error(e.to_string()),
     }
 }
+
+fn default_stripe_pins() -> std::collections::BTreeSet<String> {
+    LeftToolTab::DEFAULT_PINNED
+        .into_iter()
+        .map(|tab| tab.i18n_key().to_owned())
+        .chain(
+            BottomTab::DEFAULT_PINNED
+                .into_iter()
+                .map(|tab| tab.i18n_key().to_owned()),
+        )
+        .collect()
+}
+
+pub fn stripe_tool_pinned(key: &str) -> bool {
+    state().with(|s| match &s.preferences.pinned_stripe_tools {
+        Some(pinned) => pinned.contains(key),
+        None => {
+            LeftToolTab::DEFAULT_PINNED
+                .iter()
+                .any(|tab| tab.i18n_key() == key)
+                || BottomTab::DEFAULT_PINNED
+                    .iter()
+                    .any(|tab| tab.i18n_key() == key)
+        }
+    })
+}
+
+pub fn toggle_stripe_pin(key: &str) {
+    let key = key.to_owned();
+    quick_preference(|prefs| {
+        let pinned = prefs
+            .pinned_stripe_tools
+            .get_or_insert_with(default_stripe_pins);
+        if !pinned.remove(&key) {
+            pinned.insert(key.clone());
+        }
+    });
+}
+
+pub fn reset_stripe_pins() {
+    quick_preference(|prefs| {
+        prefs.pinned_stripe_tools = None;
+    });
+}

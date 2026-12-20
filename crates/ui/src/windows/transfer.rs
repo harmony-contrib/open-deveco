@@ -5,8 +5,9 @@ mod scope;
 mod tests;
 use crate::{
     controls::{
-        context_menu_action, context_submenu, field_frame, labeled_checkbox, lucide_icon,
-        menu_action, popup_menu, primary_button, secondary_button, text_field,
+        context_menu_action, context_submenu, field_frame, item_background, labeled_checkbox,
+        lucide_icon, menu_action, popup_menu, primary_button, secondary_button, select_trigger,
+        text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,

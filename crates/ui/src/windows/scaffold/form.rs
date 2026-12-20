@@ -6,7 +6,7 @@ use super::{
     gallery::{self, Tile},
 };
 use crate::controls::{
-    field_frame, labeled_checkbox, lucide_icon, menu_action, popup_menu, text_field,
+    labeled_checkbox, lucide_icon, menu_action, popup_menu, select_trigger, text_field,
 };
 use crate::i18n::tr;
 use crate::icons::Lucide;
@@ -36,9 +36,14 @@ fn entry_option(entry: bool) -> impl IntoElement {
     button()
         .on_press(move || change(|d| d.entry = entry))
         .selected(selected)
+        .h(px(26.))
+        .px_1p5()
+        .rounded(px(4.))
         .flex_row()
         .items_center()
         .gap_1p5()
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(lucide_icon(
             move || {
                 if selected() {
@@ -141,7 +146,7 @@ pub(super) fn module_picker() -> View {
         "run_config.module",
         popup_menu()
             .trigger(
-                field_frame()
+                select_trigger()
                     .w_full()
                     .h(px(28.))
                     .test_id("scaffold-module-picker")
@@ -297,7 +302,7 @@ fn picker<T: Copy + 'static, const N: usize>(
         key,
         popup_menu()
             .trigger(
-                field_frame()
+                select_trigger()
                     .w_full()
                     .h(px(28.))
                     .test_id(key)

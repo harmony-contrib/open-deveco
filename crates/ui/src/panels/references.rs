@@ -4,8 +4,11 @@ use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
-use crate::controls::{secondary_icon_button, tool_title};
+use crate::controls::{
+    context_menu_action, menu_divider, secondary_icon_button, tool_title, with_context_menu,
+};
 use crate::i18n::tr;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn references_panel() -> impl IntoElement {
@@ -83,9 +86,12 @@ pub fn references_panel() -> impl IntoElement {
                         loc.file.display()
                     );
                     let file = loc.file.clone();
+                    let open_file = loc.file.clone();
+                    let copy_file = loc.file.clone();
                     let line = loc.range.start.line + 1;
                     let column = loc.range.start.column + 1;
-                    rows.leaf(move || rank.get(), 0)
+                    let row_el = rows
+                        .leaf(move || rank.get(), 0)
                         .w_full()
                         .flex_row()
                         .items_center()
@@ -110,7 +116,43 @@ pub fn references_panel() -> impl IntoElement {
                                 .text_size(px(11.5))
                                 .line_height(LineHeight::Normal)
                                 .text_color(move || theme().foreground),
-                        )
+                        );
+                    with_context_menu(
+                        row_el,
+                        [
+                            context_menu_action(
+                                Some(Lucide::FileCode),
+                                tr("context.open"),
+                                None,
+                                || false,
+                                move || {
+                                    store::open_diagnostic_location(
+                                        open_file.clone(),
+                                        line,
+                                        column,
+                                    );
+                                },
+                            )
+                            .into_element(),
+                            context_menu_action(
+                                Some(Lucide::Copy),
+                                tr("tab_menu.copy_abs"),
+                                None,
+                                || false,
+                                move || store::copy_path(&copy_file, store::CopyPathKind::Absolute),
+                            )
+                            .into_element(),
+                            menu_divider().into_element(),
+                            context_menu_action(
+                                Some(Lucide::Eraser),
+                                tr("panels.references_clear"),
+                                None,
+                                || false,
+                                store::clear_reference_results,
+                            )
+                            .into_element(),
+                        ],
+                    )
                 },
             )),
         ))

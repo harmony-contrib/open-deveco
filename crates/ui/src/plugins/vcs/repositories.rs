@@ -48,9 +48,9 @@ pub(super) fn picker() -> AnyElement {
                 .px_2()
                 .rounded(px(4.))
                 .hover(|s| s.bg(|| theme().accent))
-                .tooltip(nsh_base::tooltip().child(panel::hint(SharedString::from(
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(
                     folder.display().to_string(),
-                ))))
+                )))
                 .child(lucide_icon(Lucide::Folder, 13., || color(theme().ring)))
                 .child(
                     text(SharedString::from(label))

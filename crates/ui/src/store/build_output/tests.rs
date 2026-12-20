@@ -54,6 +54,7 @@ fn Harness() -> impl IntoElement {
         .h_full()
         .child(crate::panels::logs_panel())
         .child(text(status_message))
+        .child(crate::controls::floating_context_menu_layer())
 }
 
 fn start() -> Headless {

@@ -2,8 +2,8 @@
 mod operation;
 use crate::{
     controls::{
-        icon_button, item_background, lucide_icon, menu_action, option_checkbox, popup_menu,
-        primary_button, secondary_button, text_field,
+        icon_button, icon_menu_action, item_background, lucide_icon, menu_action, option_checkbox,
+        popup_menu, primary_button, secondary_button, text_field,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -36,10 +36,18 @@ fn caption(key: &'static str) -> impl IntoElement {
 }
 fn trigger(value: impl IntoReactive<SharedString>) -> View {
     row()
+        .accessible(true)
+        .focusable(true)
         .h(px(26.))
         .px_2()
         .rounded(px(4.))
-        .hover(|s| s.bg(|| theme().accent))
+        .border_1()
+        .border_color(|| theme().border)
+        .hover(|s| {
+            s.bg(|| theme().accent)
+                .border_color(|| theme().ring.opacity(0.65))
+        })
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(value)
                 .text_size(px(12.5))
@@ -183,19 +191,24 @@ fn draft(kind: Kind) {
 }
 fn new_menu() -> impl IntoElement {
     let mut menu = popup_menu().trigger(trigger(tr("cloud.new")).test_id("cloud.new"));
-    for kind in [
-        Kind::Program,
-        Kind::Function,
-        Kind::InvokeInterface,
-        Kind::ObjectType,
-        Kind::DataEntry,
-        Kind::ArkDataUtd,
+    for (kind, icon) in [
+        (Kind::Program, Lucide::Folder),
+        (Kind::Function, Lucide::Zap),
+        (Kind::InvokeInterface, Lucide::Link),
+        (Kind::ObjectType, Lucide::Database),
+        (Kind::DataEntry, Lucide::Table2),
+        (Kind::ArkDataUtd, Lucide::FileBraces),
     ] {
-        menu = menu.child(menu_action(tr(resource_key(kind)), move || {
-            if !busy() {
-                draft(kind)
-            }
-        }))
+        menu = menu.child(icon_menu_action(
+            Some(icon),
+            tr(resource_key(kind)),
+            None,
+            move || {
+                if !busy() {
+                    draft(kind)
+                }
+            },
+        ))
     }
     menu
 }

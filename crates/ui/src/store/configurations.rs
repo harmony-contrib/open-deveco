@@ -229,8 +229,44 @@ pub(super) fn request(s: &IdeState, task: BuildTask) -> BuildRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfigSummary {
+    pub index: usize,
+    pub name: String,
+    pub module_name: String,
+    pub product_name: String,
+    pub target_name: String,
+    pub build_mode: BuildMode,
+    pub target: BuildTarget,
+    pub active: bool,
+}
+
 pub(crate) fn selected_module_label() -> SharedString {
     state().with(|s| active(s).name.clone().into())
+}
+
+pub(crate) fn active_target() -> BuildTarget {
+    state().with(|s| active(s).target)
+}
+
+pub(crate) fn summaries() -> Vec<ConfigSummary> {
+    state().with(|s| {
+        s.profiles
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, c)| ConfigSummary {
+                index,
+                name: c.name.clone(),
+                module_name: c.module_name.clone(),
+                product_name: c.product_name.clone(),
+                target_name: c.target_name.clone(),
+                build_mode: c.build_mode.clone(),
+                target: c.target,
+                active: index == s.profiles.active,
+            })
+            .collect()
+    })
 }
 
 pub(crate) fn summary() -> SharedString {
@@ -284,6 +320,26 @@ pub(crate) fn choose(i: usize) {
         profiles.active = i;
         persist(profiles);
     }
+}
+
+pub(crate) fn run_config(index: usize) {
+    choose(index);
+    super::trigger_run();
+}
+
+pub(crate) fn debug_config(index: usize) {
+    choose(index);
+    super::trigger_debug();
+}
+
+pub(crate) fn edit_config(index: usize) {
+    open();
+    select(index);
+}
+
+pub(crate) fn duplicate_active() {
+    open();
+    add(true);
 }
 
 fn quick(change: impl FnOnce(&mut RunConfiguration)) {

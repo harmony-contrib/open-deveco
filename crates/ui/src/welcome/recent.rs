@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    controls::{config_menu, icon_menu, menu_action, primary_button, secondary_button, text_field},
+    controls::{
+        config_menu, icon_menu, icon_menu_action, menu_action, primary_button, secondary_button,
+        text_field,
+    },
     projects,
 };
 use nsh_core::file_dialog::OpenDialog;
@@ -163,10 +166,100 @@ fn relocate(old: PathBuf) {
     });
 }
 
+fn row_menu_items(p: Signal<PathBuf>) -> Vec<AnyElement> {
+    let pinned = move || projects::settings().pinned.contains(&p.get());
+    vec![
+        icon_menu_action(
+            Some(Lucide::Pin),
+            move || {
+                if pinned() {
+                    tr("projects.unpin")()
+                } else {
+                    tr("projects.pin")()
+                }
+            },
+            None,
+            move || toggle_pin(&p.get()),
+        )
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::FolderPlus),
+            tr("projects.group"),
+            None,
+            move || {
+                edit().set(Edit {
+                    path: Some(p.get()),
+                    name: projects::settings()
+                        .groups
+                        .get(&p.get())
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+            },
+        )
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::CircleMinus),
+            tr("projects.ungroup"),
+            None,
+            move || set_group(&p.get(), ""),
+        )
+        .disabled(move || !projects::settings().groups.contains_key(&p.get()))
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::FolderSearch),
+            tr("projects.locate"),
+            None,
+            move || relocate(p.get()),
+        )
+        .into_element(),
+    ]
+}
+
+pub(super) fn context_items(
+    path: SharedString,
+    on_open: std::rc::Rc<dyn Fn()>,
+    on_remove: std::rc::Rc<dyn Fn()>,
+) -> Vec<AnyElement> {
+    let p = signal(PathBuf::from(path.as_str()));
+    let mut items = vec![
+        icon_menu_action(
+            Some(Lucide::ArrowUpRight),
+            tr("context.open"),
+            None,
+            move || on_open(),
+        )
+        .into_element(),
+        icon_menu_action(
+            Some(Lucide::FolderOpen),
+            tr("context.reveal_project"),
+            None,
+            move || drop(nsh_core::element::reveal_path(p.get())),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+    ];
+    items.extend(row_menu_items(p));
+    items.push(menu_divider().into_element());
+    items.push(
+        icon_menu_action(
+            Some(Lucide::X),
+            tr("welcome.remove_recent"),
+            None,
+            move || on_remove(),
+        )
+        .into_element(),
+    );
+    items
+}
+
 pub(super) fn actions(path: SharedString) -> impl IntoElement {
     let p = signal(PathBuf::from(path.as_str()));
-    let pinned = move || projects::settings().pinned.contains(&p.get());
     let missing = move || store::missing_recent(&p.get());
+    let mut menu = icon_menu(Lucide::EllipsisVertical, "projects.more", 27.);
+    for item in row_menu_items(p) {
+        menu = menu.child(item);
+    }
     view()
         .flex_row()
         .items_center()
@@ -174,36 +267,7 @@ pub(super) fn actions(path: SharedString) -> impl IntoElement {
         .child(when(missing, move || {
             secondary_button(tr("projects.locate"), move || relocate(p.get()))
         }))
-        .child(
-            icon_menu(Lucide::EllipsisVertical, "projects.more", 27.)
-                .child(menu_action(
-                    move || {
-                        if pinned() {
-                            tr("projects.unpin")()
-                        } else {
-                            tr("projects.pin")()
-                        }
-                    },
-                    move || toggle_pin(&p.get()),
-                ))
-                .child(menu_action(tr("projects.group"), move || {
-                    edit().set(Edit {
-                        path: Some(p.get()),
-                        name: projects::settings()
-                            .groups
-                            .get(&p.get())
-                            .cloned()
-                            .unwrap_or_default(),
-                    })
-                }))
-                .child(
-                    menu_action(tr("projects.ungroup"), move || set_group(&p.get(), ""))
-                        .disabled(move || !projects::settings().groups.contains_key(&p.get())),
-                )
-                .child(menu_action(tr("projects.locate"), move || {
-                    relocate(p.get())
-                })),
-        )
+        .child(menu)
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

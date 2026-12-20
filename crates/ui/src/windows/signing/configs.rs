@@ -223,6 +223,16 @@ fn entry(name: String, index: Option<usize>) -> impl IntoElement {
             }
         })
         .style_when(selected, |b| b.bg(|| theme().primary))
+        .hover(move |s| {
+            s.bg(move || {
+                if selected() {
+                    theme().primary
+                } else {
+                    item_background(false, true)
+                }
+            })
+        })
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(
             text(name)
                 .truncate()

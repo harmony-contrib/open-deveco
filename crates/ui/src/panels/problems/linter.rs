@@ -95,7 +95,7 @@ fn report_menu() -> impl IntoElement {
 
 fn action(icon: Lucide, key: &'static str, run: fn()) -> nsh_base::ButtonElement {
     icon_button(icon, tr(key), || false, run)
-        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .tooltip(crate::controls::hint_tooltip(tr(key)))
         .test_id(key)
 }
 
@@ -230,8 +230,11 @@ fn toggle(
         .rounded(px(4.))
         .items_center()
         .justify_center()
+        .hover(|s| s.bg(|| theme().sidebar_accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .style_when(on, |s| s.bg(|| theme().accent))
-        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .cursor_pointer()
+        .tooltip(crate::controls::hint_tooltip(tr(key)))
         .test_id(key)
         .on_press(tap)
         .child(
@@ -415,7 +418,7 @@ pub(crate) fn panel() -> impl IntoElement {
                                 || false,
                                 move || filter.update(|f| f.collapsed.clear()),
                             )
-                            .tooltip(nsh_base::tooltip().child(text(tr("inspection.expand")))),
+                            .tooltip(crate::controls::hint_tooltip(tr("inspection.expand"))),
                         )
                         .child(
                             icon_button(
@@ -433,7 +436,7 @@ pub(crate) fn panel() -> impl IntoElement {
                                     })
                                 },
                             )
-                            .tooltip(nsh_base::tooltip().child(text(tr("inspection.collapse")))),
+                            .tooltip(crate::controls::hint_tooltip(tr("inspection.collapse"))),
                         )
                         .child(report_menu()),
                 )

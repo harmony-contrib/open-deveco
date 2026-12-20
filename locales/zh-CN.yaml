@@ -163,9 +163,19 @@ menu:
 toolbar:
   sync: "同步"
   build: "构建"
+  build_menu: "构建操作"
+  build_module: "构建模块"
   run: "运行"
   debug: "调试"
   lint: "检查"
+
+stripe:
+  more_tools: "更多工具窗口"
+  left_tools: "左侧工具栏"
+  bottom_tools: "底部工具栏"
+  pin: "固定到工具栏"
+  unpin: "从工具栏取消固定"
+  reset: "恢复默认"
 
 tabs:
   project: "项目"
@@ -204,6 +214,8 @@ hvigor:
 
 run_config:
   auto_apply: "保存时自动应用热重载"
+  quick_actions: "运行与调试操作"
+  manage: "管理配置"
   title: "运行/调试配置"
   edit: "编辑配置…"
   new: "新建配置"
@@ -871,6 +883,9 @@ inspection:
   no_fixes: "当前文件没有可自动修复的问题"
 
 device_tools:
+  actions: "设备操作"
+  connect_wireless: "无线 / 远程连接设备…"
+  troubleshoot: "排查设备连接问题…"
   address: "IP:端口，如 192.168.1.2:5555"
   apps: "应用管理"
   back: "返回"
@@ -1476,6 +1491,9 @@ coverage:
   next: "下一页"
 
 vcs:
+  toolbar_label: "版本控制"
+  enable_hint: "启用版本控制或管理工作区 Git 仓库"
+  refresh_roots: "重新扫描仓库"
   abort_op: "中止"
   add_remote: "添加"
   analyze: "分析代码"
@@ -2842,3 +2860,21 @@ appearance:
   actions: "配色方案操作"
   import: "导入 JSON 主题…"
   export: "导出 JSON 主题…"
+
+context:
+  undo: "撤销"
+  redo: "重做"
+  cut: "剪切"
+  copy: "复制"
+  paste: "粘贴"
+  select_all: "全选"
+  toggle_comment: "切换行注释"
+  open: "打开"
+  copy_line: "复制当前行"
+  copy_message: "复制诊断消息"
+  copy_message_location: "复制诊断消息与位置"
+  copy_symbol: "复制符号名称"
+  filter_tag: "按 Tag 过滤"
+  filter_domain: "按 Domain 过滤"
+  toggle_tool: "打开 / 隐藏工具窗口"
+  reveal_project: "打开工程目录"

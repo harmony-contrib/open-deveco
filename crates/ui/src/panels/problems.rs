@@ -2,7 +2,8 @@
 pub(crate) mod linter;
 use crate::{
     controls::{
-        icon_button, lucide_icon, primary_button, secondary_button, semantic_icon, text_field,
+        context_menu_action, icon_button, lucide_icon, menu_divider, primary_button,
+        secondary_button, semantic_icon, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::{Lucide, diagnostic_icon, file_icon_for_path},
@@ -85,7 +86,8 @@ fn severity_filter(level: Severity, filter: Signal<Filter>) -> impl IntoElement 
         .h(px(25.))
         .rounded(px(4.))
         .test_id(key)
-        .tooltip(nsh_base::tooltip().child(text(tr(key))))
+        .cursor_pointer()
+        .tooltip(crate::controls::hint_tooltip(tr(key)))
         .hover(|s| s.bg(|| theme().accent))
         .style_when(selected, |s| s.bg(|| theme().accent))
         .on_press(move || {
@@ -129,7 +131,7 @@ fn toolbar(filter: Signal<Filter>) -> View {
                         || false,
                         inspection::linter::full,
                     )
-                    .tooltip(nsh_base::tooltip().child(text(tr("inspection.linter"))))
+                    .tooltip(crate::controls::hint_tooltip(tr("inspection.linter")))
                     .test_id("inspection.linter"),
                 )
                 .child(
@@ -322,7 +324,13 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
     } else {
         line_view = line_view.child(view().w(px(30.)));
     }
-    line_view
+    let open_file = file.clone();
+    let copy_file = file.clone();
+    let fix_file = file.clone();
+    let fix_diag = diagnostic.clone();
+    let msg_copy = message.clone();
+    let loc_copy = format!("{}:{line}:{col}  {message}", file.display());
+    let row_el = line_view
         .child(
             item.flex_1()
                 .min_w(px(0.))
@@ -369,7 +377,9 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
                         .text_size(px(11.5))
                         .text_color(|| theme().muted_foreground),
                 )
-                .tooltip(nsh_base::tooltip().child(text(format!("{message}  {code}")))),
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(format!(
+                    "{message}  {code}"
+                )))),
         )
         .child((!inspect).then(|| {
             icon_button(
@@ -386,7 +396,70 @@ fn issue(d: &Diagnostic, item: nsh_base::ButtonElement, inspect: bool) -> impl I
                 },
             )
             .test_id("assistant-fix-problem")
-        }))
+        }));
+    let mut menu = vec![
+        context_menu_action(
+            Some(Lucide::FileCode),
+            tr("context.open"),
+            None,
+            || false,
+            move || {
+                store::open_diagnostic_location(open_file.clone(), line, col);
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("context.copy_message"),
+            None,
+            || false,
+            move || {
+                store::copy_text_to_clipboard(
+                    &nsh_core::t!("context.copy_message"),
+                    msg_copy.clone(),
+                )
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("context.copy_message_location"),
+            None,
+            || false,
+            move || {
+                store::copy_text_to_clipboard(
+                    &nsh_core::t!("context.copy_message_location"),
+                    loc_copy.clone(),
+                )
+            },
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Copy),
+            tr("tab_menu.copy_abs"),
+            None,
+            || false,
+            move || store::copy_path(&copy_file, store::CopyPathKind::Absolute),
+        )
+        .into_element(),
+    ];
+    if !inspect {
+        menu.push(menu_divider().into_element());
+        menu.push(
+            context_menu_action(
+                Some(Lucide::Sparkles),
+                tr("ai.fix"),
+                None,
+                || false,
+                move || {
+                    store::open_diagnostic_location(fix_file.clone(), line, col);
+                    store::ai::prepare(open_deveco_core::ai::Task::Fix, Some(fix_diag.clone()));
+                },
+            )
+            .into_element(),
+        );
+    }
+    with_context_menu(row_el, menu)
 }
 
 fn file_header(

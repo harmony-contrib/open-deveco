@@ -62,8 +62,11 @@ fn cell(value: String, width: f32) -> View {
     } else {
         c = c.w(px(width)).flex_shrink_0()
     }
-    c.tooltip(nsh_base::tooltip().child(text(value.clone()).max_w(px(480.))))
-        .child(text(value).truncate().text_size(px(12.5)))
+    c.tooltip(crate::controls::hint_tooltip_with_max_width(
+        SharedString::from(value.clone()),
+        480.,
+    ))
+    .child(text(value).truncate().text_size(px(12.5)))
 }
 
 fn row() -> View {

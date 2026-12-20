@@ -163,9 +163,19 @@ menu:
 toolbar:
   sync: "Sync"
   build: "Сборка"
+  build_menu: "Действия сборки"
+  build_module: "Собрать модуль"
   run: "Запуск"
   debug: "Отладка"
   lint: "Lint"
+
+stripe:
+  more_tools: "Другие окна инструментов"
+  left_tools: "Левая панель"
+  bottom_tools: "Нижняя панель"
+  pin: "Закрепить на панели"
+  unpin: "Открепить от панели"
+  reset: "Сбросить по умолчанию"
 
 tabs:
   project: "Проект"
@@ -204,6 +214,8 @@ hvigor:
 
 run_config:
   auto_apply: "Горячая перезагрузка при сохранении"
+  quick_actions: "Запуск и отладка"
+  manage: "Управление конфигурациями"
   title: "Конфигурации запуска и отладки"
   edit: "Изменить конфигурации…"
   new: "Добавить конфигурацию"
@@ -871,6 +883,9 @@ inspection:
   no_fixes: "Нет доступных автоисправлений"
 
 device_tools:
+  actions: "Действия с устройством"
+  connect_wireless: "Подключить по Wi-Fi / IP…"
+  troubleshoot: "Диагностика подключения устройств…"
   address: "IP:порт (например 192.168.1.2:5555)"
   apps: "Приложения"
   back: "Назад"
@@ -1476,6 +1491,9 @@ coverage:
   next: "Далее"
 
 vcs:
+  toolbar_label: "Контроль версий"
+  enable_hint: "Включить контроль версий или управлять Git-репозиториями"
+  refresh_roots: "Повторно сканировать репозитории"
   abort_op: "Прервать"
   add_remote: "Добавить"
   analyze: "Анализ кода"
@@ -2842,3 +2860,21 @@ appearance:
   actions: "Действия со схемой"
   import: "Импорт темы JSON…"
   export: "Экспорт темы JSON…"
+
+context:
+  undo: "Отменить"
+  redo: "Повторить"
+  cut: "Вырезать"
+  copy: "Копировать"
+  paste: "Вставить"
+  select_all: "Выделить всё"
+  toggle_comment: "Переключить строчный комментарий"
+  open: "Открыть"
+  copy_line: "Копировать строку"
+  copy_message: "Копировать сообщение"
+  copy_message_location: "Копировать сообщение и позицию"
+  copy_symbol: "Копировать имя символа"
+  filter_tag: "Фильтровать по Tag"
+  filter_domain: "Фильтровать по Domain"
+  toggle_tool: "Открыть / скрыть окно инструмента"
+  reveal_project: "Открыть папку проекта"

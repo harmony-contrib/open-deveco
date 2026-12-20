@@ -1,5 +1,5 @@
 use crate::{
-    controls::{scope_chip, secondary_button},
+    controls::{lucide_icon, scope_chip, secondary_button},
     i18n::tr,
     icons::Lucide,
     services::app_services,
@@ -239,7 +239,10 @@ fn table(report: &Report) -> View {
                         .px_2()
                         .flex_row()
                         .items_center()
+                        .gap_2()
+                        .rounded(px(4.))
                         .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                         .bg(move || {
                             if selected() {
                                 theme().muted
@@ -256,6 +259,17 @@ fn table(report: &Report) -> View {
                                 }
                             })
                         })
+                        .child(lucide_icon(
+                            move || {
+                                if selected() {
+                                    Lucide::ChevronDown
+                                } else {
+                                    Lucide::ChevronRight
+                                }
+                            },
+                            13.,
+                            || color(theme().muted_foreground),
+                        ))
                         .child(
                             text(label(item))
                                 .text_size(px(12.))

@@ -26,7 +26,7 @@ pub(super) fn details() -> impl IntoElement {
                 |p: &std::path::Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
             let menu = popup_menu()
                 .trigger(
-                    field_frame()
+                    select_trigger()
                         .w_full()
                         .child(
                             text(format!("{}   {}", path(&conflict.file), conflict.key))

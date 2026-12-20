@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    controls::{context_menu_action, context_submenu},
+    controls::{FloatingMenuItem, context_menu_action, context_submenu},
     icons::Lucide,
 };
 
@@ -22,12 +22,8 @@ pub(crate) fn file_menu(index: usize) -> AnyElement {
     dynamic(move || file_menu_items(index)).into_element()
 }
 
-fn file_menu_items(index: usize) -> AnyElement {
-    let Some((root, path)) = path(index) else {
-        return view().into_element();
-    };
-    let file = path.clone();
-    let entries = [
+fn build_file_entries(path: String) -> [(&'static str, Operation); 8] {
+    [
         ("vcs.stage", Operation::Stage { path: path.clone() }),
         ("vcs.unstage", Operation::Unstage { path: path.clone() }),
         ("vcs.commit_file", Operation::Status),
@@ -47,12 +43,52 @@ fn file_menu_items(index: usize) -> AnyElement {
         ("vcs.compare_ref", Operation::References),
         ("vcs.blame", Operation::Blame { path: path.clone() }),
         ("vcs.discard", Operation::Discard { path }),
-    ];
+    ]
+}
+
+fn dispatch_file_op(root: PathBuf, file: String, op: Operation) {
+    if !store::git::select(root) {
+        return;
+    }
+    if matches!(op, Operation::References) {
+        workflows::at(workflows::Dialog::Compare, file);
+        return;
+    }
+    begin(Provider::git(), op.clone());
+    if matches!(op, Operation::Status) {
+        crate::projects::local::<Window>().update(|w| w.only = Some(file));
+    }
+}
+
+pub(crate) fn file_floating_menu(index: usize) -> Option<FloatingMenuItem> {
+    let (root, path) = path(index)?;
+    let items = build_file_entries(path.clone())
+        .into_iter()
+        .map(|(key, op)| {
+            let file = path.clone();
+            let root = root.clone();
+            FloatingMenuItem::action(None, tr(key)(), None, false, move || {
+                dispatch_file_op(root.clone(), file.clone(), op.clone());
+            })
+        })
+        .collect();
+    Some(FloatingMenuItem::submenu(
+        Some(Lucide::GitBranch),
+        tr("tab_menu.git")(),
+        items,
+    ))
+}
+
+fn file_menu_items(index: usize) -> AnyElement {
+    let Some((root, path)) = path(index) else {
+        return view().into_element();
+    };
+    let entries = build_file_entries(path.clone());
     context_submenu(
         Some(Lucide::GitBranch),
         tr("tab_menu.git"),
         entries.into_iter().map(|(key, op)| {
-            let file = file.clone();
+            let file = path.clone();
             let root = root.clone();
             context_menu_action(
                 None,
@@ -60,17 +96,7 @@ fn file_menu_items(index: usize) -> AnyElement {
                 None,
                 || false,
                 move || {
-                    if !store::git::select(root.clone()) {
-                        return;
-                    }
-                    if matches!(op, Operation::References) {
-                        workflows::at(workflows::Dialog::Compare, file.clone());
-                        return;
-                    }
-                    begin(Provider::git(), op.clone());
-                    if matches!(op, Operation::Status) {
-                        crate::projects::local::<Window>().update(|w| w.only = Some(file.clone()));
-                    }
+                    dispatch_file_op(root.clone(), file.clone(), op.clone());
                 },
             )
             .into_element()

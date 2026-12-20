@@ -1,6 +1,8 @@
 use super::{local_state, store};
 use crate::{
-    controls::{lucide_icon, primary_button, scope_chip, secondary_button, text_field},
+    controls::{
+        hint_tooltip, lucide_icon, primary_button, scope_chip, secondary_button, text_field,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
@@ -274,7 +276,7 @@ fn branch(
                     }
                 }),
         )
-        .tooltip(nsh_base::tooltip().child(text(label)))
+        .tooltip(hint_tooltip(label))
 }
 
 struct Tree<'a> {

@@ -3,7 +3,7 @@ mod console;
 mod tree;
 
 use crate::{
-    controls::{context_menu_action, icon_button, icon_menu, lucide_icon, spinner_icon},
+    controls::{icon_button, icon_menu, icon_menu_action, lucide_icon, spinner_icon},
     i18n::tr,
     icons::Lucide,
     store::{
@@ -141,21 +141,19 @@ fn header() -> View {
         .child(super::analyzer::actions())
         .child(
             icon_menu(Lucide::EllipsisVertical, "build_view.options", 26.)
-                .child(context_menu_action(
+                .child(icon_menu_action(
                     Some(Lucide::ChartNoAxesColumn),
                     tr("analysis.build"),
                     None,
-                    || false,
                     analysis::show,
                 ))
-                .child(context_menu_action(
+                .child(icon_menu_action(
                     Some(Lucide::Package),
                     tr("analysis.package"),
                     None,
-                    || false,
                     analysis::choose_package,
                 ))
-                .child(context_menu_action(
+                .child(icon_menu_action(
                     Some(Lucide::Maximize),
                     || {
                         tr(if store::bottom_panel_maximized() {
@@ -165,14 +163,12 @@ fn header() -> View {
                         })()
                     },
                     None,
-                    || false,
                     store::toggle_bottom_maximize,
                 ))
-                .child(context_menu_action(
+                .child(icon_menu_action(
                     Some(Lucide::Minus),
                     tr("explorer.hide_tool"),
                     None,
-                    || false,
                     store::toggle_bottom_panel,
                 )),
         )
@@ -183,7 +179,7 @@ fn stop() -> impl IntoElement {
     button()
         .test_id("build-stop")
         .accessibility_label(tr("panels.build_cancel"))
-        .tooltip(nsh_base::tooltip().child(text(tr("panels.build_cancel"))))
+        .tooltip(crate::controls::hint_tooltip(tr("panels.build_cancel")))
         .on_press(store::cancel_active_build)
         .disabled(store::cancelling)
         .disabled_style(|s| s.opacity(0.45))

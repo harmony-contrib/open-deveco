@@ -2,7 +2,7 @@
 use super::{tool_window, window_title_bar};
 use crate::{
     controls::{
-        icon_button, lucide_icon, menu_action, primary_button, text_field, with_context_menu,
+        icon_button, icon_menu_action, lucide_icon, primary_button, text_field, with_context_menu,
     },
     i18n::{tr, tr_string},
     icons::Lucide,
@@ -132,7 +132,11 @@ fn check(
         .flex_row()
         .items_center()
         .gap_1p5()
+        .px_1p5()
         .py_1()
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .child(lucide_icon(
             move || {
                 if get() {
@@ -180,9 +184,18 @@ fn group_row(
     row()
         .w_full()
         .h(px(23.))
+        .rounded(px(4.))
+        .hover(|s| s.bg(|| theme().accent))
         .child(
             button()
                 .accessibility_label(name.clone())
+                .w(px(18.))
+                .h(px(18.))
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(expand)
                 .child(lucide_icon(
                     move || {
@@ -199,6 +212,13 @@ fn group_row(
         .child(
             button()
                 .accessibility_label(tr("debugger.enabled"))
+                .w(px(18.))
+                .h(px(18.))
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().sidebar_accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .selected(move || checked.get())
                 .on_press(toggle)
                 .child(lucide_icon(
@@ -318,6 +338,7 @@ fn list() -> impl IntoElement {
                                 row()
                                     .pl(px(36.))
                                     .rounded(px(4.))
+                                    .hover(|s| s.bg(|| theme().sidebar_accent))
                                     .style_when(
                                         || draft().with(|s| s.selected.is_none()),
                                         |v| v.bg(|| theme().accent),
@@ -325,6 +346,15 @@ fn list() -> impl IntoElement {
                                     .child(
                                         button()
                                             .accessibility_label(tr("debugger.enabled"))
+                                            .w(px(18.))
+                                            .h(px(18.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.))
+                                            .hover(|s| s.bg(|| theme().accent))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(toggle_exceptions)
                                             .child(lucide_icon(
                                                 || {
@@ -348,6 +378,9 @@ fn list() -> impl IntoElement {
                                             .flex_1()
                                             .h(px(24.))
                                             .justify_center()
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(|| draft().update(|s| s.selected = None))
                                             .child(
                                                 text(tr("debugger.on_exception"))
@@ -394,6 +427,7 @@ fn list() -> impl IntoElement {
                                 let item = row()
                                     .pl(px(36.))
                                     .rounded(px(4.))
+                                    .hover(|s| s.bg(|| theme().sidebar_accent))
                                     .style_when(
                                         move || draft().with(|s| s.selected == Some(i)),
                                         |v| v.bg(|| theme().accent),
@@ -401,6 +435,15 @@ fn list() -> impl IntoElement {
                                     .child(
                                         button()
                                             .accessibility_label(tr("debugger.enabled"))
+                                            .w(px(18.))
+                                            .h(px(18.))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.))
+                                            .hover(|s| s.bg(|| theme().accent))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(toggle)
                                             .selected(enabled)
                                             .child(lucide_icon(
@@ -419,6 +462,10 @@ fn list() -> impl IntoElement {
                                         button()
                                             .min_w(px(0.))
                                             .flex_1()
+                                            .h(px(24.))
+                                            .focus_visible(|s| {
+                                                s.outline(px(2.)).outline_color(|| theme().ring)
+                                            })
                                             .on_press(select)
                                             .flex_row()
                                             .items_center()
@@ -439,8 +486,20 @@ fn list() -> impl IntoElement {
                                 list = list.child(with_context_menu(
                                     item,
                                     [
-                                        menu_action(tr("debugger.edit"), select).into_element(),
-                                        menu_action(tr("debugger.toggle"), toggle).into_element(),
+                                        icon_menu_action(
+                                            Some(Lucide::Pencil),
+                                            tr("debugger.edit"),
+                                            None,
+                                            select,
+                                        )
+                                        .into_element(),
+                                        icon_menu_action(
+                                            Some(Lucide::CircleDot),
+                                            tr("debugger.toggle"),
+                                            None,
+                                            toggle,
+                                        )
+                                        .into_element(),
                                     ],
                                 ));
                             }

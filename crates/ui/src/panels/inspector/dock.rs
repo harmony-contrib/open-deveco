@@ -205,7 +205,15 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
                     button()
                         .test_id("inspector-live")
                         .h(px(25.))
-                        .px_1()
+                        .px_1p5()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(|| theme().accent))
+                        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                        .cursor_pointer()
+                        .tooltip(crate::controls::hint_tooltip(tr("inspector.live")))
                         .disabled(|| inspector_state().with(|s| s.process.is_none()))
                         .on_press(move || {
                             if live() {
@@ -214,6 +222,13 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
                                 session::start(true)
                             }
                         })
+                        .child(lucide_icon(Lucide::Activity, 12., move || {
+                            color(if live() {
+                                crate::theme::success()
+                            } else {
+                                theme().muted_foreground
+                            })
+                        }))
                         .child(text(tr("inspector.live")).text_size(px(12.)).text_color(
                             move || {
                                 if live() {
@@ -328,6 +343,8 @@ fn tab(tab: Tab, key: &'static str) -> impl IntoElement {
         .min_w(px(0.))
         .px_1p5()
         .selected(active)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .border_b_1()
         .border_color(move || {
             if active() {
@@ -494,6 +511,9 @@ fn events() -> impl IntoElement {
             button()
                 .px_2()
                 .h(px(26.))
+                .rounded(px(4.))
+                .hover(|s| s.bg(|| theme().accent))
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .on_press(move || filter.set(value))
                 .child(text(tr(key)).text_size(px(12.)).text_color(move || {
                     if filter.get() == value {

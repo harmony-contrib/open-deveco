@@ -254,6 +254,8 @@ pub(crate) fn render(split: bool, block: &EditorBlock) -> AnyElement {
             button()
                 .h_full()
                 .px_1()
+                .rounded(px(3.))
+                .hover(|s| s.bg(|| theme().accent))
                 .on_press(move || {
                     if !state.with_untracked(|l| l.0[i].revision == revision) {
                         return;

@@ -185,7 +185,7 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
                     .flex_row()
                     .items_center()
                     .gap_0p5()
-                    .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                    .tooltip(crate::controls::hint_tooltip(tr(key)))
                     .child(semantic_icon(icon, 12.))
                     .child(
                         text(count.to_string())
@@ -225,7 +225,7 @@ fn list(m: Model, summary: Arc<Summary>) -> View {
         list = list.child(
             row(m, item, key)
                 .test_id(&format!("build-issue-{i}"))
-                .tooltip(nsh_base::tooltip().child(text(hint)))
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(hint)))
                 .child(semantic_icon(diagnostic_icon(d.severity).0, 14.))
                 .child(label(message))
                 .child(

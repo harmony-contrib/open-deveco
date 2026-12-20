@@ -329,6 +329,13 @@ pub(super) fn body() -> AnyElement {
                     })
                     .otherwise(|| {
                         button()
+                            .h(px(24.))
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .on_press(|| {
                                 state().update(|s| {
                                     s.existing = !s.existing;

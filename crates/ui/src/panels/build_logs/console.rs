@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    controls::{menu_divider, text_field, with_context_menu},
+    controls::{FloatingMenuItem, show_floating_context_menu, text_field},
     i18n::diagnostic_message,
     icons::Tone,
 };
@@ -126,57 +126,53 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
         follow.set(true);
         log.scroll_to_end(false);
     };
-    let menu = [
-        context_menu_action(
-            Some(Lucide::Copy),
-            tr("build_view.copy"),
-            None,
-            move || shown.with(Vec::is_empty),
-            copy,
-        )
-        .into_element(),
-        context_menu_action(
-            Some(Lucide::Search),
-            tr("build_view.filter"),
-            None,
-            || false,
-            toggle_find,
-        )
-        .into_element(),
-        context_menu_action(
-            Some(Lucide::TextWrap),
-            tr("profiles.wrap"),
-            None,
-            || false,
-            toggle_wrap,
-        )
-        .into_element(),
-        context_menu_action(
-            Some(Lucide::ChevronsDown),
-            tr("profiles.end"),
-            None,
-            || false,
-            scroll_end,
-        )
-        .into_element(),
-        menu_divider().into_element(),
-        context_menu_action(
-            Some(Lucide::Eraser),
-            tr("panels.build_clear"),
-            None,
-            move || source.with(Vec::is_empty),
-            clear,
-        )
-        .into_element(),
-        context_menu_action(
-            Some(Lucide::Gauge),
-            tr("analysis.build"),
-            None,
-            || false,
-            analysis::show,
-        )
-        .into_element(),
-    ];
+    let build_menu = move || {
+        vec![
+            FloatingMenuItem::action(
+                Some(Lucide::Copy),
+                nsh_core::t!("build_view.copy"),
+                None,
+                shown.with(Vec::is_empty),
+                copy,
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::Search),
+                nsh_core::t!("build_view.filter"),
+                None,
+                false,
+                toggle_find,
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::TextWrap),
+                nsh_core::t!("profiles.wrap"),
+                None,
+                false,
+                toggle_wrap,
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::ChevronsDown),
+                nsh_core::t!("profiles.end"),
+                None,
+                false,
+                scroll_end,
+            ),
+            FloatingMenuItem::divider(),
+            FloatingMenuItem::action(
+                Some(Lucide::Eraser),
+                nsh_core::t!("panels.build_clear"),
+                None,
+                source.with(Vec::is_empty),
+                clear,
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::Gauge),
+                nsh_core::t!("analysis.build"),
+                None,
+                false,
+                analysis::show,
+            ),
+        ]
+    };
     view()
         .test_id("build-console")
         .flex_row()
@@ -218,7 +214,7 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                             ))
                     },
                 ))
-                .child(with_context_menu(
+                .child(
                     scroll()
                         .element_ref(&log)
                         .w_full()
@@ -228,12 +224,18 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                             follow
                                 .set(e.offset.y + e.size.height + px(4.) >= e.content_size.height);
                         })
+                        .on_context_menu(move |ev: &ContextMenuEvent| {
+                            show_floating_context_menu(ev.page_position, build_menu());
+                        })
                         .child(
                             view()
                                 .selectable(true)
                                 .w_full()
                                 .px_3()
                                 .py_1p5()
+                                .on_context_menu(move |ev: &ContextMenuEvent| {
+                                    show_floating_context_menu(ev.page_position, build_menu());
+                                })
                                 .on_layout(move |_: &Bounds<Points>| {
                                     if follow.get_untracked() {
                                         log.scroll_to_end(false);
@@ -243,8 +245,7 @@ pub(super) fn panel(m: Model, wrap: Signal<bool>) -> View {
                                     shown.with(|lines| body(lines, wrap.get()))
                                 })),
                         ),
-                    menu,
-                )),
+                ),
         )
         .child(
             scroll()

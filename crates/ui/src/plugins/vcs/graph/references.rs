@@ -128,10 +128,7 @@ fn leaf(
                 .gap_1()
                 .flex_row()
                 .items_center()
-                .tooltip(
-                    nsh_base::tooltip()
-                        .child(crate::plugins::vcs::panel::hint(SharedString::from(full))),
-                )
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(full)))
                 .on_press(move || {
                     crate::projects::local::<Log>().update(|s| s.filter_by(other.clone()));
                     load(false);

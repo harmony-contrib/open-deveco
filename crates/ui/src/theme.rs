@@ -100,6 +100,8 @@ mod tests {
             ("primary-foreground", "primary"),
             ("secondary-foreground", "secondary"),
             ("popover-foreground", "popover"),
+            ("tooltip-foreground", "tooltip"),
+            ("tooltip-muted", "tooltip"),
             ("sidebar-primary-foreground", "sidebar-primary"),
             ("destructive", "card"),
         ] {

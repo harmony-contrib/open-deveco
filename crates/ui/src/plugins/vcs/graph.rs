@@ -390,9 +390,7 @@ fn commits() -> AnyElement {
             .items_center()
             .gap_1p5()
             .on_press(move || select(root.clone(), id.clone()))
-            .tooltip(nsh_base::tooltip().child(crate::plugins::vcs::panel::hint(
-                SharedString::from(caption),
-            )))
+            .tooltip(crate::controls::hint_tooltip(SharedString::from(caption)))
             .bg(move || item_background(active, false))
             .hover(move |s| s.bg(move || item_background(active, true)))
             .child(marker);
@@ -570,8 +568,8 @@ fn files() -> AnyElement {
                         .gap_1()
                         .px_1()
                         .hover(|s| s.bg(|| theme().accent))
-                        .tooltip(nsh_base::tooltip().child(crate::plugins::vcs::panel::hint(
-                            SharedString::from(path.clone()),
+                        .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                            path.clone(),
                         )))
                         .on_press(move || {
                             show_patch(origin.clone(), id.clone(), from.clone(), Some(path.clone()))

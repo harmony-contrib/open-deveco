@@ -971,6 +971,11 @@ pub(crate) fn seed_dirty_project_file(relative: &str) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn seed_outline_symbols(symbols: Vec<OutlineSymbol>) {
+    state().update(|s| s.outline = symbols);
+}
+
 pub(crate) fn has_dirty_path(matches: impl Fn(&Path) -> bool) -> bool {
     state().with_untracked(|s| {
         s.files
@@ -1425,6 +1430,46 @@ pub(crate) fn welcome_error(message: String) {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_sample_workspace_tree() {
+    let root = PathBuf::from("/samples/Atlas");
+    let (tree, mut files, collapsed) = assemble_tree(std::slice::from_ref(&root), |_| {
+        Ok([
+            ("entry", true),
+            ("entry/src", true),
+            ("entry/src/Index.ets", false),
+            ("tools", true),
+            ("tools/run.rs", false),
+            ("README.md", false),
+        ]
+        .into_iter()
+        .map(|(path, is_dir)| ProjectTreeItem {
+            relative_path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            parent_relative_path: path.rsplit_once('/').map(|(parent, _)| parent.to_owned()),
+            depth: path.matches('/').count(),
+            is_dir,
+            language: None,
+        })
+        .collect())
+    })
+    .unwrap();
+    for file in &mut files {
+        file.content = Some("sample".into());
+    }
+    state().update(|s| {
+        s.screen = AppScreen::Workspace;
+        s.project.name = "Atlas".into();
+        s.project.root = root;
+        s.files = files;
+        s.tree_nodes = tree;
+        s.collapsed_dirs = collapsed;
+        s.active_file_index = pick_initial_file_index(&s.files);
+        s.open_tabs = vec![s.active_file_index.unwrap()];
+        reveal_active_ancestors(s);
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use nsh_core::platform::Os;
@@ -1633,8 +1678,10 @@ mod tests {
             "device label must leave room for its disclosure icon: {label:?} {run:?}"
         );
         ui.press(device)?;
-        ui.wait_for("Test Phone [phone]")?;
-        ui.press("Test Phone [phone]")?;
+        // The picker presents the device name and serial on separate lines.
+        ui.wait_for("Test Phone")?;
+        ui.wait_for("phone")?;
+        ui.press("Test Phone")?;
         ui.wait_for_gone("刷新设备", timeout)?;
         ui.wait_for("Test Phone [phone]")
     }

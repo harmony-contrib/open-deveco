@@ -515,7 +515,9 @@ fn clone_content() -> impl IntoElement {
                     .child(
                         view()
                             .w_full()
-                            .tooltip(nsh_base::tooltip().child(text(path)))
+                            .tooltip(crate::controls::hint_tooltip(move || {
+                                SharedString::from(path())
+                            }))
                             .child(
                                 text(move || open_deveco_core::path::elide_middle(&path(), 72))
                                     .w_full()

@@ -129,7 +129,12 @@ fn body(report: Arc<Report>) -> impl IntoElement {
         let mut item = button()
             .flex_row()
             .items_center()
-            .h_full()
+            .gap_1()
+            .h(px(22.))
+            .px_1()
+            .rounded(px(4.))
+            .hover(|s| s.bg(|| theme().accent))
+            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .on_press(move || {
                 sort.update(|v| *v = (order, v.0 == order && !v.1));
                 page.set(0);
@@ -139,7 +144,23 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(|| theme().foreground),
-            );
+            )
+            .child(when(
+                move || sort.get().0 == order && key != "analysis.percent",
+                move || {
+                    lucide_icon(
+                        move || {
+                            if sort.get().1 {
+                                Lucide::ChevronDown
+                            } else {
+                                Lucide::ChevronUp
+                            }
+                        },
+                        12.,
+                        || color(theme().muted_foreground),
+                    )
+                },
+            ));
         item = if width == 0. {
             item.flex_1().justify_start()
         } else {
@@ -286,9 +307,18 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                 row()
                     .child(
                         button()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .disabled(move || page.get() == 0)
                             .on_press(move || page.update(|n| *n = n.saturating_sub(1)))
-                            .child(text("‹")),
+                            .child(lucide_icon(Lucide::ChevronLeft, 14., || {
+                                color(theme().foreground)
+                            })),
                     )
                     .child(text(move || {
                         format!(
@@ -299,9 +329,18 @@ fn body(report: Arc<Report>) -> impl IntoElement {
                     }))
                     .child(
                         button()
+                            .w(px(24.))
+                            .h(px(24.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(|| theme().accent))
+                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .disabled(move || (page.get() + 1) * PAGE >= paths.with(Vec::len))
                             .on_press(move || page.update(|n| *n += 1))
-                            .child(text("›")),
+                            .child(lucide_icon(Lucide::ChevronRight, 14., || {
+                                color(theme().foreground)
+                            })),
                     )
             },
         ));

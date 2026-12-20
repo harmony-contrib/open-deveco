@@ -3,16 +3,15 @@
 use std::{path::PathBuf, rc::Rc};
 
 use nsh_base::editor::{
-    Editor, EditorApi, EditorContextMenuEvent, EditorDecoration, EditorEdit, EditorPosition,
-    EditorRange, EditorSelection,
+    Editor, EditorApi, EditorCommand, EditorContextMenuEvent, EditorDecoration, EditorEdit,
+    EditorPosition, EditorRange, EditorSelection,
 };
-use nsh_core::element::{
-    StyleRefinement,
-    desktop::{MenuItem, popup_menu_at},
-};
+use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 use open_deveco_core::plugin::{Context, Request};
 
+use crate::controls::{FloatingMenuItem, command_shortcut_label, show_floating_context_menu};
+use crate::icons::Lucide;
 use crate::{highlighter, store, theme};
 
 use super::{commands::dispatch, controller::catalog};
@@ -293,110 +292,445 @@ pub(crate) fn refactor_range() -> Option<open_deveco_core::TextRange> {
     })
 }
 
-pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) {
-    let target = Target::Editor(editor);
-    let actions = catalog().actions("editor.context", &target.context());
-    let mut items = if editor == EditorTarget::Primary {
-        super::annotations::menu(event.position)
-    } else {
-        Vec::new()
-    };
-    if editor == EditorTarget::Primary {
-        items.extend(store::cursor_menu(event.position.line));
-        if store::source::available() {
-            items.push(MenuItem::submenu(
-                nsh_core::t!("menu.refactor"),
-                crate::app_menu::source_actions(false, true),
-            ));
-            items.push(MenuItem::submenu(
-                nsh_core::t!("source.generate"),
-                crate::app_menu::source_actions(true, true),
-            ));
-        }
-        items.push(MenuItem::submenu(
-            nsh_core::t!("menu.navigate"),
-            crate::app_menu::navigation_actions(true),
+fn editor_shortcut(key: &'static str) -> Option<SharedString> {
+    let label = command_shortcut_label(key);
+    (!label.is_empty()).then_some(label)
+}
+
+fn push_divider(items: &mut Vec<FloatingMenuItem>) {
+    if !items.is_empty() && !matches!(items.last(), Some(FloatingMenuItem::Divider)) {
+        items.push(FloatingMenuItem::divider());
+    }
+}
+
+fn run_editor_command(editor: EditorTarget, cmd: EditorCommand) {
+    editor.focused();
+    if let Some((_, api)) = editor.api() {
+        api.run(cmd);
+        api.focus();
+    }
+}
+
+fn sync_primary_cursor(pos: EditorPosition) {
+    EditorTarget::Primary.focused();
+    store::set_editor_cursor(pos.line, pos.column);
+    store::set_editor_cursor_pos(pos.line.saturating_add(1), pos.column.saturating_add(1));
+}
+
+fn copy_path_floating_submenu(idx: usize) -> FloatingMenuItem {
+    FloatingMenuItem::submenu(
+        Some(Lucide::Copy),
+        nsh_core::t!("tab_menu.copy_path"),
+        [
+            ("tab_menu.copy_abs", store::CopyPathKind::Absolute),
+            ("tab_menu.copy_rel", store::CopyPathKind::Relative),
+            ("tab_menu.copy_name", store::CopyPathKind::FileName),
+        ]
+        .into_iter()
+        .map(|(key, kind)| {
+            FloatingMenuItem::action(None, nsh_core::t!(key), None, false, move || {
+                store::copy_tab_path(idx, kind)
+            })
+        })
+        .collect(),
+    )
+}
+
+fn open_in_floating_submenu(idx: usize) -> FloatingMenuItem {
+    FloatingMenuItem::submenu(
+        Some(Lucide::FolderOpen),
+        nsh_core::t!("tab_menu.open_in"),
+        vec![
+            FloatingMenuItem::action(
+                Some(Lucide::FolderOpen),
+                nsh_core::t!("tab_menu.open_file_manager"),
+                None,
+                false,
+                move || store::open_in_file_manager(idx),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::FileText),
+                nsh_core::t!("tab_menu.open_system_app"),
+                None,
+                false,
+                move || store::open_in_system_app(idx),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::SquareTerminal),
+                nsh_core::t!("tab_menu.open_terminal"),
+                None,
+                false,
+                move || store::open_in_terminal(idx),
+            ),
+        ],
+    )
+}
+
+fn local_history_floating_submenu(idx: usize) -> FloatingMenuItem {
+    FloatingMenuItem::submenu(
+        Some(Lucide::RotateCcwClock),
+        nsh_core::t!("tab_menu.local_history"),
+        vec![
+            FloatingMenuItem::action(
+                Some(Lucide::RotateCcwClock),
+                nsh_core::t!("tab_menu.show_local_history"),
+                None,
+                false,
+                move || store::open_local_history_stub(idx, "show_history"),
+            ),
+            FloatingMenuItem::action(
+                None,
+                nsh_core::t!("tab_menu.put_label"),
+                None,
+                false,
+                move || store::open_local_history_stub(idx, "put_label"),
+            ),
+        ],
+    )
+}
+
+fn append_primary_code_items(
+    items: &mut Vec<FloatingMenuItem>,
+    pos: EditorPosition,
+    read_only: bool,
+) {
+    if !source_open() {
+        return;
+    }
+    push_divider(items);
+    items.push(FloatingMenuItem::action(
+        Some(Lucide::ArrowUpRight),
+        nsh_core::t!("workbench.definition"),
+        editor_shortcut("workbench.definition"),
+        false,
+        move || {
+            sync_primary_cursor(pos);
+            crate::workbench::definition();
+        },
+    ));
+    items.push(FloatingMenuItem::action(
+        Some(Lucide::Search),
+        nsh_core::t!("menu.references"),
+        editor_shortcut("menu.references"),
+        false,
+        move || {
+            sync_primary_cursor(pos);
+            store::find_references_at_cursor();
+        },
+    ));
+    items.push(FloatingMenuItem::submenu(
+        Some(Lucide::Compass),
+        nsh_core::t!("menu.navigate"),
+        crate::app_menu::navigation_floating_actions(true),
+    ));
+
+    push_divider(items);
+    items.push(FloatingMenuItem::action(
+        Some(Lucide::Sparkles),
+        nsh_core::t!("modals.code_actions_title"),
+        editor_shortcut("modals.code_actions_title"),
+        read_only,
+        move || {
+            sync_primary_cursor(pos);
+            store::request_code_actions_at_cursor();
+        },
+    ));
+    items.push(FloatingMenuItem::action(
+        Some(Lucide::Pencil),
+        nsh_core::t!("modals.rename_symbol_title"),
+        editor_shortcut("modals.rename_symbol_title"),
+        read_only,
+        move || {
+            sync_primary_cursor(pos);
+            store::begin_rename_symbol_at_cursor();
+        },
+    ));
+    if store::source::available() {
+        items.push(FloatingMenuItem::submenu(
+            None,
+            nsh_core::t!("menu.refactor"),
+            crate::app_menu::source_floating_actions(false, true),
+        ));
+        items.push(FloatingMenuItem::submenu(
+            None,
+            nsh_core::t!("source.generate"),
+            crate::app_menu::source_floating_actions(true, true),
         ));
     }
-    if editor == EditorTarget::Primary && source_open() {
-        let at = open_deveco_core::TextPosition {
-            line: event.position.line,
-            column: event.position.column,
-        };
-        if store::cpp::is_cpp() {
-            items.push(MenuItem::new(nsh_core::t!("cpp.switch")).on_select(store::cpp::switch));
-            items.push(MenuItem::new(nsh_core::t!("cpp.import")).on_select(store::cpp::hierarchy));
-            items.push(MenuItem::submenu(
-                nsh_core::t!("cpp.generate"),
-                store::cpp::ACTIONS.map(|kind| {
-                    MenuItem::new(nsh_core::t!(store::cpp::generate_key(kind)))
-                        .on_select(move || store::cpp::generate_at(kind, at))
-                }),
+
+    let at = open_deveco_core::TextPosition {
+        line: pos.line,
+        column: pos.column,
+    };
+    if store::cpp::is_cpp() {
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("cpp.switch"),
+            None,
+            false,
+            store::cpp::switch,
+        ));
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("cpp.import"),
+            None,
+            false,
+            store::cpp::hierarchy,
+        ));
+        items.push(FloatingMenuItem::submenu(
+            None,
+            nsh_core::t!("cpp.generate"),
+            store::cpp::ACTIONS
+                .into_iter()
+                .map(|kind| {
+                    FloatingMenuItem::action(
+                        None,
+                        nsh_core::t!(store::cpp::generate_key(kind)),
+                        None,
+                        false,
+                        move || store::cpp::generate_at(kind, at),
+                    )
+                })
+                .collect(),
+        ));
+    } else if store::cpp::cmake() {
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("cpp.insert"),
+            None,
+            false,
+            move || store::cpp::insert_at(at),
+        ));
+    }
+    if store::refactor::available() {
+        items.push(FloatingMenuItem::action(
+            None,
+            nsh_core::t!("refactor.open"),
+            None,
+            false,
+            store::refactor::open,
+        ));
+    }
+}
+
+pub(crate) fn editor_menu_at(editor: EditorTarget, pos: EditorPosition, at: Point<Points>) {
+    let target = Target::Editor(editor);
+    let ctx = target.context();
+    let actions = catalog().actions("editor.context", &ctx);
+    let primary = editor == EditorTarget::Primary;
+    let read_only = ctx.read_only || store::format::locked(!primary);
+    let mut items = Vec::new();
+
+    if editor.index().is_some() {
+        items.extend([
+            FloatingMenuItem::action(
+                Some(Lucide::Scissors),
+                nsh_core::t!("context.cut"),
+                None,
+                read_only,
+                move || run_editor_command(editor, EditorCommand::Cut),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::Copy),
+                nsh_core::t!("context.copy"),
+                None,
+                false,
+                move || run_editor_command(editor, EditorCommand::Copy),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::ClipboardPaste),
+                nsh_core::t!("context.paste"),
+                None,
+                read_only,
+                move || run_editor_command(editor, EditorCommand::Paste),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::SquareCheck),
+                nsh_core::t!("context.select_all"),
+                None,
+                false,
+                move || run_editor_command(editor, EditorCommand::SelectAll),
+            ),
+            FloatingMenuItem::divider(),
+            FloatingMenuItem::action(
+                Some(Lucide::Undo2),
+                nsh_core::t!("context.undo"),
+                None,
+                read_only,
+                move || run_editor_command(editor, EditorCommand::Undo),
+            ),
+            FloatingMenuItem::action(
+                Some(Lucide::Redo2),
+                nsh_core::t!("context.redo"),
+                None,
+                read_only,
+                move || run_editor_command(editor, EditorCommand::Redo),
+            ),
+        ]);
+    }
+
+    if primary {
+        append_primary_code_items(&mut items, pos, read_only);
+    }
+
+    if source_open() {
+        push_divider(&mut items);
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::Search),
+            nsh_core::t!("lookup.find"),
+            editor_shortcut("lookup.find"),
+            false,
+            move || {
+                editor.focused();
+                crate::editor::find::open(false);
+            },
+        ));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::Replace),
+            nsh_core::t!("lookup.replace"),
+            editor_shortcut("lookup.replace"),
+            read_only,
+            move || {
+                editor.focused();
+                crate::editor::find::open(true);
+            },
+        ));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::FolderSearch),
+            nsh_core::t!("menu.find_in_files"),
+            editor_shortcut("menu.find_in_files"),
+            false,
+            crate::workspace::find_in_files,
+        ));
+
+        push_divider(&mut items);
+        if primary {
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::WandSparkles),
+                nsh_core::t!("menu.code_format"),
+                editor_shortcut("menu.code_format"),
+                read_only,
+                store::format_active_file,
             ));
-            items.push(MenuItem::submenu(
-                nsh_core::t!("menu.refactor"),
-                [
-                    MenuItem::new(nsh_core::t!("modals.rename_symbol_title"))
-                        .on_select(store::begin_rename_symbol_at_cursor),
-                    MenuItem::new(nsh_core::t!("modals.code_actions_title"))
-                        .on_select(store::request_code_actions_at_cursor),
-                ],
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::ListFilter),
+                nsh_core::t!("vision.optimize"),
+                editor_shortcut("vision.optimize"),
+                read_only,
+                store::optimize_imports,
             ));
-        } else if store::cpp::cmake() {
-            items.push(
-                MenuItem::new(nsh_core::t!("cpp.insert"))
-                    .on_select(move || store::cpp::insert_at(at)),
-            );
         }
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::CodeXml),
+            nsh_core::t!("context.toggle_comment"),
+            None,
+            read_only,
+            move || run_editor_command(editor, EditorCommand::ToggleComment),
+        ));
     }
-    if editor == EditorTarget::Primary && store::refactor::available() {
-        items.push(MenuItem::new(nsh_core::t!("refactor.open")).on_select(store::refactor::open));
-    }
-    if let Some(file) = editor.index().and_then(store::plugin_file)
-        && file.path.ends_with(".ets")
-        && !file.path.ends_with(".test.ets")
-    {
-        use open_deveco_core::TestKind::*;
-        let line = event.position.line.saturating_add(1);
-        for (key, kind, mock) in [
-            ("testing.create_local", LocalTest, false),
-            ("testing.create_instrument", OhosInstrumentTest, false),
-            ("testing.create_mock", LocalTest, true),
-        ] {
-            let path = file.full_path.clone();
-            items.push(
-                MenuItem::new(nsh_core::t!(key))
-                    .disabled(store::build_busy() || store::debug_active())
-                    .on_select(move || {
+
+    if primary && source_open() {
+        push_divider(&mut items);
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::Play),
+            nsh_core::t!("toolbar.run"),
+            editor_shortcut("toolbar.run"),
+            store::build_busy(),
+            store::trigger_run,
+        ));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::Bug),
+            nsh_core::t!("toolbar.debug"),
+            editor_shortcut("toolbar.debug"),
+            store::build_busy() || store::debug_active(),
+            store::trigger_debug,
+        ));
+        items.push(FloatingMenuItem::action(
+            Some(Lucide::CircleDot),
+            nsh_core::t!("debugger.line"),
+            editor_shortcut("debugger.line"),
+            false,
+            move || store::toggle_breakpoint_at_line(pos.line),
+        ));
+        items.extend(store::cursor_floating_menu(pos.line));
+        items.extend(super::annotations::menu(pos));
+
+        if let Some(file) = editor.index().and_then(store::plugin_file)
+            && file.path.ends_with(".ets")
+            && !file.path.ends_with(".test.ets")
+        {
+            use open_deveco_core::TestKind::*;
+            let line = pos.line.saturating_add(1);
+            for (key, kind, mock) in [
+                ("testing.create_local", LocalTest, false),
+                ("testing.create_instrument", OhosInstrumentTest, false),
+                ("testing.create_mock", LocalTest, true),
+            ] {
+                let path = file.full_path.clone();
+                items.push(FloatingMenuItem::action(
+                    None,
+                    nsh_core::t!(key),
+                    None,
+                    store::build_busy() || store::debug_active(),
+                    move || {
                         editor.focused();
                         store::testing::generate(path.clone(), line, kind, mock)
-                    }),
-            );
+                    },
+                ));
+            }
         }
     }
-    if source_open() && target.context().has_selection {
+
+    if let Some(idx) = editor.index() {
+        push_divider(&mut items);
+        items.push(copy_path_floating_submenu(idx));
+        items.push(open_in_floating_submenu(idx));
+        items.push(local_history_floating_submenu(idx));
+        if let Some(vcs_menu) = crate::plugins::vcs::file_floating_menu(idx) {
+            items.push(vcs_menu);
+        }
+    }
+
+    if source_open() && ctx.has_selection {
         use open_deveco_core::ai::Task;
+        push_divider(&mut items);
         for (key, task) in [
             ("ai.explain", Task::Explain),
             ("ai.fix", Task::Fix),
             ("ai.tests", Task::Tests),
         ] {
-            items.push(MenuItem::new(nsh_core::t!(key)).on_select(move || {
-                editor.focused();
-                store::ai::prepare(task, None);
-            }));
+            items.push(FloatingMenuItem::action(
+                Some(Lucide::Sparkles),
+                nsh_core::t!(key),
+                None,
+                false,
+                move || {
+                    editor.focused();
+                    store::ai::prepare(task, None);
+                },
+            ));
         }
     }
-    if items.is_empty() && actions.is_empty() {
-        return;
+
+    if !actions.is_empty() {
+        push_divider(&mut items);
+        let locale = store::ui_language().tag();
+        items.extend(actions.into_iter().map(|a| {
+            FloatingMenuItem::action(
+                None,
+                a.command.localized_title(locale).to_owned(),
+                None,
+                !a.enabled,
+                move || dispatch("editor.context", &Target::Editor(editor), &a.command.id),
+            )
+        }));
     }
-    let locale = store::ui_language().tag();
-    items.extend(actions.into_iter().map(|a| {
-        MenuItem::new(a.command.localized_title(locale))
-            .disabled(!a.enabled)
-            .on_select(move || dispatch("editor.context", &Target::Editor(editor), &a.command.id))
-    }));
-    drop(popup_menu_at(items, point(event.x, event.y)));
+
+    show_floating_context_menu(at, items);
+}
+
+pub(crate) fn editor_menu(editor: EditorTarget, event: &EditorContextMenuEvent) {
+    editor_menu_at(editor, event.position, point(event.x, event.y));
 }
 
 #[cfg(test)]

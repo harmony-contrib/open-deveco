@@ -1,7 +1,10 @@
 //! Shared controls for Welcome > Customize and Preferences > Appearance.
 use super::preferences as prefs;
 use crate::{
-    controls::{icon_menu, lucide_icon, menu_action, menu_divider, option_checkbox, popup_menu},
+    controls::{
+        icon_menu, icon_menu_action, icon_menu_check_action, lucide_icon, menu_divider,
+        option_checkbox, popup_menu,
+    },
     i18n::tr,
     icons::Lucide,
     plugins, store,
@@ -113,27 +116,41 @@ fn themes(settings: bool) -> impl IntoElement {
     let mut menu = combo("appearance.theme", move || mode_label(settings));
     for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::HighContrast] {
         menu = menu.child(
-            menu_action(tr(mode_key(mode)), move || choose_mode(settings, mode))
-                .test_id(mode_key(mode)),
+            icon_menu_check_action(
+                move || {
+                    let cur = current(settings);
+                    plugin(settings).is_none() && cur.custom.is_none() && cur.mode == mode
+                },
+                tr(mode_key(mode)),
+                move || choose_mode(settings, mode),
+            )
+            .test_id(mode_key(mode)),
         );
     }
-    for plugin in &plugins::catalog().themes {
-        let id = plugin.id.clone();
-        menu = menu.child(menu_action(plugin.name.clone(), move || {
-            prefs::choose(
-                settings,
-                ThemeSettings {
-                    custom: None,
-                    ..current(settings)
-                },
-                Some(id.clone()),
-            );
-        }));
+    for plugin_entry in &plugins::catalog().themes {
+        let id = plugin_entry.id.clone();
+        let active_id = id.clone();
+        menu = menu.child(icon_menu_check_action(
+            move || plugin(settings).as_deref() == Some(active_id.as_str()),
+            plugin_entry.name.clone(),
+            move || {
+                prefs::choose(
+                    settings,
+                    ThemeSettings {
+                        custom: None,
+                        ..current(settings)
+                    },
+                    Some(id.clone()),
+                );
+            },
+        ));
     }
-    menu.child(menu_divider())
-        .child(menu_action(tr("appearance.import"), move || {
-            prefs::import(settings)
-        }))
+    menu.child(menu_divider()).child(icon_menu_action(
+        Some(Lucide::FolderOpen),
+        tr("appearance.import"),
+        None,
+        move || prefs::import(settings),
+    ))
 }
 fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
     let label = move |value: ColorScheme| {
@@ -166,7 +183,15 @@ fn scheme(settings: bool, terminal: bool) -> impl IntoElement {
         ColorScheme::Dark,
         ColorScheme::HighContrast,
     ] {
-        menu = menu.child(menu_action(
+        menu = menu.child(icon_menu_check_action(
+            move || {
+                let cur = current(settings);
+                if terminal {
+                    cur.terminal == value
+                } else {
+                    cur.editor == value
+                }
+            },
             move || label(value),
             move || {
                 adjust(settings, |p| {
@@ -214,12 +239,16 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                 }))
                 .child(when(sync, move || {
                     icon_menu(Lucide::Settings, "appearance.preferred", 26.)
-                        .child(menu_action(tr("appearance.night_dark"), move || {
-                            adjust(settings, |p| p.contrast_at_night = false)
-                        }))
-                        .child(menu_action(tr("appearance.night_contrast"), move || {
-                            adjust(settings, |p| p.contrast_at_night = true)
-                        }))
+                        .child(icon_menu_check_action(
+                            move || !current(settings).contrast_at_night,
+                            tr("appearance.night_dark"),
+                            move || adjust(settings, |p| p.contrast_at_night = false),
+                        ))
+                        .child(icon_menu_check_action(
+                            move || current(settings).contrast_at_night,
+                            tr("appearance.night_contrast"),
+                            move || adjust(settings, |p| p.contrast_at_night = true),
+                        ))
                 }))
                 .child(when(
                     move || !sync(),
@@ -235,10 +264,18 @@ pub(crate) fn selector(settings: bool) -> impl IntoElement {
                 .child(scheme(settings, false))
                 .child(
                     icon_menu(Lucide::Settings, "appearance.actions", 26.)
-                        .child(menu_action(tr("appearance.export"), prefs::export))
-                        .child(menu_action(tr("appearance.import"), move || {
-                            prefs::import(settings)
-                        })),
+                        .child(icon_menu_action(
+                            Some(Lucide::FileDown),
+                            tr("appearance.export"),
+                            None,
+                            prefs::export,
+                        ))
+                        .child(icon_menu_action(
+                            Some(Lucide::FolderOpen),
+                            tr("appearance.import"),
+                            None,
+                            move || prefs::import(settings),
+                        )),
                 ),
         )
         .child(when(
