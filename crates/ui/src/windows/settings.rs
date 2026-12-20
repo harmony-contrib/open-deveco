@@ -316,11 +316,18 @@ fn group(title: &'static str, content: impl IntoElement) -> impl IntoElement {
 }
 
 fn appearance() -> impl IntoElement {
+    use crate::modals::dialogs::form_row;
+    use crate::theme::interface::Form;
+    let interface = Form::Settings;
     view()
         .w_full()
         .flex_col()
         .gap_5()
         .child(crate::theme::selector(true))
+        .child(form_row("customize.zoom", interface.zoom()))
+        .child(form_row("customize.font_family", interface.font_family()))
+        .child(form_row("customize.font_size", interface.font_size()))
+        .child(interface.red_green())
         .child(group("welcome.language_title", language_choices()))
         .child(view().w_full().h(px(1.0)).bg(|| theme().border))
         .child(crate::plugins::settings_themes())
@@ -1195,6 +1202,64 @@ mod tests {
         app.clear("id:settings-search")?;
         app.wait_for("id:mcp.exposed")?;
         app.press("取消")
+    }
+
+    #[test]
+    fn new_settings_windows_inherit_the_existing_surface_scale() -> Result<(), String> {
+        let mut config = EngineConfig::new(Root::of::<crate::App>());
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.ui_scale = 1.25;
+        let mut app = Headless::start(config).expect("desktop surface");
+        app.wait_for("Open-DevEco")?;
+        for scale in [1.25, 1.5, 1.] {
+            app.set_environment("desktop zoom", |env| env.ui_scale = scale)?;
+            app.press_key("mod+,")?;
+            app.wait_for("id:appearance.zoom")?;
+            let height = app
+                .screen()
+                .layout("id:appearance.zoom")?
+                .unwrap()
+                .bounds
+                .size
+                .height
+                .0;
+            assert!((height - 27. * scale).abs() <= 1., "{height} at {scale}");
+            app.press_window_close("open-deveco-preferences")?;
+            assert_eq!(app.window_ids()?, ["main"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn appearance_cancels_and_applies_zoom_independently() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(px(1120.), px(800.)),
+            ..EngineConfig::new(Root::of::<crate::App>())
+        })
+        .expect("settings");
+        app.wait_for("Open-DevEco")?;
+        app.press_key("mod+,")?;
+        app.wait_for("id:settings-search")?;
+        app.type_text("id:settings-search", "Zoom IDE")?;
+        app.wait_for("id:appearance.zoom")?;
+        app.press("id:appearance.zoom")?;
+        app.press("150%")?;
+        app.wait_for("150%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("100%")?;
+        app.wait_for("100%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("125%")?;
+        app.press("取消")?;
+        app.press_key("mod+,")?;
+        app.wait_for("100%")?;
+        app.press("id:appearance.zoom")?;
+        app.press("125%")?;
+        app.press("id:settings-ok")?;
+        app.press("自定义")?;
+        app.wait_for("125%")?;
+        app.press_key("ctrl+alt+0")?;
+        app.wait_for("100%")
     }
 
     #[test]

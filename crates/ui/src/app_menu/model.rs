@@ -221,6 +221,63 @@ mod tests {
         text("Menus match")
     }
 
+    #[component]
+    fn ZoomCommands() -> impl IntoElement {
+        use crate::theme::display;
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(crate::i18n::LanguageOption::En);
+        crate::plugins::initialize();
+        store::seed_plugin_editor();
+        for zoom in [100, 80, 125, 200] {
+            display::set_zoom(zoom);
+            let menu = super::super::zoom_menu();
+            for (item, (key, disabled)) in menu.children.iter().zip([
+                ("ctrl+alt+=", zoom == 200),
+                ("ctrl+alt+-", zoom == 80),
+                ("ctrl+alt+0", zoom == 100),
+            ]) {
+                assert_eq!(item.shortcut.as_deref(), Some(key));
+                assert_eq!(item.disabled, disabled);
+                assert_eq!(item.run.is_none(), disabled);
+            }
+            let choices = &menu.children[4..];
+            assert_eq!(choices.len(), display::ZOOM_LEVELS.len());
+            for (item, value) in choices.iter().zip(display::ZOOM_LEVELS) {
+                assert_eq!(item.checked, Some(zoom == value));
+                assert_eq!(item.disabled, zoom == value);
+            }
+        }
+        let mut keys = crate::workbench::settings();
+        keys.overrides
+            .entry(keys.preset)
+            .or_default()
+            .insert("appearance.zoom_reset".into(), "ctrl+alt+8".into());
+        crate::workbench::apply_keymap(keys);
+        let menu = super::super::zoom_menu();
+        let reset = &menu.children[2];
+        assert_eq!(reset.shortcut.as_deref(), Some("ctrl+alt+8"));
+        reset.run.as_ref().unwrap()();
+        assert_eq!(display::zoom(), 100);
+        store::open_preferences();
+        let disabled = super::super::zoom_menu();
+        assert!(
+            disabled
+                .children
+                .iter()
+                .filter(|i| !i.separator)
+                .all(|i| i.disabled && i.run.is_none())
+        );
+        text("Zoom commands checked")
+    }
+
+    #[test]
+    fn zoom_menu_respects_bounds_keymap_overrides_and_modal_blocking() -> Result<(), String> {
+        let config = EngineConfig::new(nsh_testing::windowed_root::<ZoomCommands>());
+        Headless::start(config)
+            .expect("zoom menu model")
+            .wait_for("Zoom commands checked")
+    }
+
     #[test]
     fn host_menus_share_structure_state_and_shortcuts() -> Result<(), String> {
         for os in [Os::Windows, Os::Linux, Os::MacOs] {

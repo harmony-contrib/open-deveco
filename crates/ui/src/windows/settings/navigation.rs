@@ -78,7 +78,9 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
     let tags = match page {
         Mcp => "mcp server clients approval audit",
         Exposed => "mcp server exposed tools filter",
-        Appearance => "appearance theme language color",
+        Appearance => {
+            "appearance theme language color zoom ide ui font family ui font size accessibility color blind"
+        }
         Network => "network http proxy https",
         System => "memory usage warning threshold",
         Updates => "updates channel stable preview beta release",
@@ -101,6 +103,22 @@ fn matches_page(page: SettingsPage, q: &str) -> bool {
         || super::options::labels(page)
             .iter()
             .any(|k| nsh_core::t!(*k).to_lowercase().contains(q))
+}
+
+// An exact alias (e.g. "font size") wins over a substring in another
+// page's controls (e.g. "UI font size"). Both remain in the results.
+fn first_match(term: &str) -> Option<SettingsPage> {
+    if !term.is_empty()
+        && let Some(page) = PAGES.into_iter().find(|page| {
+            super::options::labels(*page).iter().any(|key| {
+                nsh_core::t!(*key).to_lowercase() == term
+                    || (*key == "prefs.size" && term == "font size")
+            }) && matches_page(*page, term)
+        })
+    {
+        return Some(page);
+    }
+    PAGES.into_iter().find(|page| matches_page(*page, term))
 }
 
 fn item(
@@ -267,9 +285,7 @@ pub(super) fn sidebar(query: Signal<String>) -> impl IntoElement {
                                             }
                                         });
                                     }
-                                } else if let Some(p) =
-                                    PAGES.into_iter().find(|p| matches_page(*p, &q))
-                                {
+                                } else if let Some(p) = first_match(&q) {
                                     store::select_settings_page(p);
                                 }
                             }),

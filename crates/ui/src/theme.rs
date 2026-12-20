@@ -1,6 +1,7 @@
 //! Adaptive IDE surfaces, editor scheme and Ghostty palette.
 mod controls;
 pub(crate) mod display;
+pub(crate) mod interface;
 mod palette;
 mod preferences;
 pub(crate) use controls::{combo, selector};

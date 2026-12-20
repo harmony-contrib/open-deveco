@@ -39,18 +39,26 @@ fn next_zoom(value: u16, direction: i8) -> u16 {
     }
 }
 
-pub(crate) fn step(direction: i8) {
-    let previous = store::editor_pref(|p| p.interface.zoom_percent);
-    let percent = next_zoom(previous, direction);
-    if previous != percent {
-        store::quick_preference(|p| p.interface.zoom_percent = percent)
+pub(crate) fn zoom() -> u16 {
+    store::editor_pref(|p| p.interface.zoom_percent)
+}
+
+pub(crate) fn can_step(direction: i8) -> bool {
+    let current = zoom();
+    current != next_zoom(current, direction)
+}
+
+pub(crate) fn set_zoom(percent: u16) {
+    if zoom() != percent {
+        store::quick_preference(|p| p.interface.zoom_percent = percent);
     }
 }
 
+pub(crate) fn step(direction: i8) {
+    set_zoom(next_zoom(zoom(), direction));
+}
+
 pub(crate) fn attach() -> AnyElement {
-    for (key, direction) in [("ctrl+alt+=", 1), ("ctrl+alt+-", -1), ("ctrl+alt+0", 0)] {
-        crate::bind_main_shortcut(key, move || step(direction));
-    }
     let scaled = engine_context::<InterfaceScale>().is_some();
     let current = computed(|| store::editor_pref(|p| p.interface.clone()));
     effect(move || {
@@ -98,19 +106,17 @@ fn customize(palette: &mut Tokens, prefs: &InterfacePreferences) {
     }
     if prefs.red_green {
         // Blue and vermilion remain distinguishable for red-green deficiencies.
-        let mut change = |roles: &[&str], light, dark| {
-            let tint = AdaptiveColor::new(
-                Hsla::parse_hex(light).expect("built-in light color"),
-                Hsla::parse_hex(dark).expect("built-in dark color"),
-            );
+        // Reuse the composed colors so an automatic night switch preserves
+        // both the daytime palette and the high-contrast overrides.
+        let mut change = |roles: &[&str], key: &str| {
+            let tint = palette.color(key).expect("accessibility palette");
             for key in roles {
                 palette.set_color(key, tint);
             }
         };
         change(
             &["success", "icon-success", "diff-added"],
-            "#005A9C",
-            "#74BFFF",
+            "accessible-success",
         );
         change(
             &[
@@ -120,8 +126,7 @@ fn customize(palette: &mut Tokens, prefs: &InterfacePreferences) {
                 "hilog-fatal",
                 "diff-removed",
             ],
-            "#A84300",
-            "#FFAB66",
+            "accessible-error",
         );
     }
 }
@@ -129,6 +134,51 @@ fn customize(palette: &mut Tokens, prefs: &InterfacePreferences) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn red_green_assistance_preserves_high_contrast_with_plugins() {
+        use open_deveco_core::{ThemeMode, ThemeSettings, plugin::Theme};
+        let mut plugin = Theme::default();
+        for role in ["accessible-success", "accessible-error"] {
+            plugin.colors.insert(role.into(), "#080808".into());
+        }
+        for mode in [ThemeMode::HighContrast, ThemeMode::System] {
+            let prefs = ThemeSettings {
+                mode,
+                contrast_at_night: true,
+                ..Default::default()
+            };
+            let mut palette = super::super::palette::compose(&prefs, None, Some(&plugin));
+            customize(
+                &mut palette,
+                &InterfacePreferences {
+                    red_green: true,
+                    ..Default::default()
+                },
+            );
+            let color = |role| palette.color(role).unwrap();
+            for role in [
+                "success",
+                "icon-success",
+                "destructive",
+                "diff-removed",
+                "hilog-error",
+            ] {
+                let tint = color(role);
+                for surface in ["background", "sidebar-primary", "accent", "popover"] {
+                    assert!(
+                        tint.dark.contrast_ratio(color(surface).dark) >= 7.,
+                        "{role}"
+                    );
+                    if mode == ThemeMode::HighContrast {
+                        assert_eq!(tint.light, tint.dark);
+                    }
+                }
+            }
+            let action = color("destructive").dark;
+            assert!(action.contrast_ratio(color("destructive-foreground").dark) >= 7.);
+        }
+    }
 
     #[test]
     fn zoom_steps_are_bounded_and_reset_from_nonstandard_scales() {
