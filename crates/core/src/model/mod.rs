@@ -41,10 +41,10 @@ pub use debug::{
     VariableDisplayOptions, WatchAccess,
 };
 pub use device::{
-    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceProcessInfo, DeviceScreen,
-    DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, InspectorEvent, InspectorOptions,
-    InspectorSource, LaunchConfig, StateBindingEntry, UiInspectorNode, UiInspectorSnapshot, UiRect,
-    hit_test_ui_nodes,
+    DeviceFileEntry, DeviceFilePreview, DeviceInfo, DeviceInput, DeviceKey, DeviceProcessInfo,
+    DeviceScreen, DeviceState, FaultLogSummary, HiLogEntry, HiLogLevel, InspectorEvent,
+    InspectorOptions, InspectorSource, LaunchConfig, StateBindingEntry, UiInspectorNode,
+    UiInspectorSnapshot, UiRect, hit_test_ui_nodes,
 };
 pub use event::{
     IdeEvent, LogRecordLevel, PreviewNode, PreviewSnapshot, PreviewState, ProfileHotspot,

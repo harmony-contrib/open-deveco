@@ -32,7 +32,7 @@ pub(super) enum Tab {
 enum Confirm {
     Restart,
     Wireless(u16),
-    Delete(String),
+    Delete(Vec<String>),
     App(Action, String),
     NewFolder(String),
 }
@@ -218,7 +218,7 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
                 move |d, id| d.enable_wireless_debugging(id, port),
                 |_| store::refresh_devices(),
             ),
-            Some(Confirm::Delete(path)) => browser::delete(path),
+            Some(Confirm::Delete(paths)) => browser::delete_many(paths),
             Some(Confirm::NewFolder(parent)) => browser::mkdir(parent, name),
             Some(Confirm::App(action, bundle)) => Self::run(
                 move |d, id| match action {
@@ -243,7 +243,14 @@ impl<Page: Clone + Default + 'static> Tool<Page> {
         let pending = Self::state().with_untracked(|s| s.pending.clone());
         let folder = matches!(pending, Some(Confirm::NewFolder(_)));
         let (key, target) = match pending {
-            Some(Confirm::Delete(path)) => ("device_tools.delete", path),
+            Some(Confirm::Delete(paths)) => {
+                let summary = if paths.len() == 1 {
+                    paths[0].clone()
+                } else {
+                    format!("{} items", paths.len())
+                };
+                ("device_tools.delete", summary)
+            }
             Some(Confirm::NewFolder(p)) => ("device_tools.mkdir", p),
             Some(Confirm::App(a, b)) => (a.key(), b),
             Some(Confirm::Wireless(port)) => ("device_tools.enable_warning", port.to_string()),
