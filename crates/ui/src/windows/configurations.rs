@@ -603,7 +603,7 @@ mod tests {
             .child(pages::diagnostics())
     }
 
-    fn backend_harness() -> Headless {
+    fn start_backend_editor() -> Headless {
         let mut config = EngineConfig::new(nsh_testing::windowed_root::<BackendHarness>());
         config.viewport = Size::new(px(920.), px(1620.));
         Headless::start(config).unwrap()
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn debug_line_only_appears_for_a_supported_backend() -> Result<(), String> {
-        let mut app = backend_harness();
+        let mut app = start_backend_editor();
         app.wait_for("enabled=false")?;
         app.press("Hvigor")?;
         app.wait_for("Enable DebugLine")?;
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn switching_the_backend_keeps_shared_fields_and_arkdown_diagnostics() -> Result<(), String> {
-        let mut app = backend_harness();
+        let mut app = start_backend_editor();
         let gone = Duration::from_secs(1);
         let sign = "Installation requires a signed package. If unchecked, the product and build tool determine whether to sign.";
         let saved = "Sanitizer, Black Coverage and BinXO settings are kept for Arkdown builds.";
