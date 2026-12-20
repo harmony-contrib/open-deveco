@@ -100,7 +100,12 @@ fn main() -> CoreResult<()> {
     assert_eq!(symbols[0].file, script);
     assert_eq!(symbols[0].name, "search");
     // The auxiliary server implements formatting but did not register it.
-    assert_eq!(manager.format_document(&script, "auxiliary")?, "auxiliary");
+    assert_eq!(
+        manager.format_document(&script, "auxiliary"),
+        Err(open_deveco_core::CoreError::UnsupportedFormatting(
+            LanguageId::ArkTs
+        ))
+    );
     manager.close_document(&script)?;
     manager.shutdown()
 }

@@ -710,7 +710,7 @@ fn workspace_menus(document: bool, busy: bool, refactor: bool) -> [Item; 6] {
                             "panels.debug_step_into",
                             store::debug_step_into,
                         ),
-                        action_if(store::can_resume(), "debugger.smart", store::smart_step),
+                        action_if(store::can_smart_step(), "debugger.smart", store::smart_step),
                         action_if(
                             store::can_resume(),
                             "panels.debug_step_out",
@@ -871,6 +871,9 @@ fn menus(native: bool) -> impl Fn() -> Vec<Item> {
                     store::testing::can_run(),
                     store::testing::can_rerun(),
                     store::testing::can_cover(),
+                    store::can_smart_step(),
+                    store::can_restart(),
+                    store::can_jump(),
                 ),
             ),
             store::split_mode().is_some(),

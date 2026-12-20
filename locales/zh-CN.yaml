@@ -2053,6 +2053,23 @@ signing:
   sent: "已上传到 AGC"
   csr_folder: "选择 CSR 保存路径"
 
+debug_capabilities:
+  no_targets: "当前栈帧无法使用智能步入。"
+  empty_line: "当前行没有可步入的调用。"
+  no_data: "当前栈帧无法使用数据断点。"
+  no_exceptions: "当前调试器不支持这些异常筛选条件。"
+  all_only: "当前调试器仅支持遇到任意异常时暂停。"
+  uncaught_only: "当前调试器仅支持遇到未捕获异常时暂停。"
+
+format_tool:
+  unsupported: "当前文件类型不支持格式化。"
+  missing: "找不到格式化工具。请安装工具或检查语言工具链路径。"
+  remote: "配对的计算机上找不到格式化工具。请在该计算机上安装或配置工具。"
+  unchanged: "无需更改格式。"
+
+rust_tests:
+  run: "在宿主机上运行测试"
+
 debugger:
   smart: "智能步入"
   multiple: "选择多个设备…"
@@ -2114,7 +2131,7 @@ debugger:
   add_point: "添加行断点"
   remove: "移除"
   group: "按文件分组"
-  exceptions: "ArkTS/JS 异常断点"
+  exceptions: "异常断点"
   on_exception: "发生异常时暂停"
   enabled: "已启用"
   edit: "编辑断点…"

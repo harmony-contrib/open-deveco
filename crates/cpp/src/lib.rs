@@ -222,7 +222,7 @@ impl LanguageToolchainService for CppNdkManager {
             &["llvm/bin"],
             &["clang-format", "clang-format.exe"],
         )
-        .ok_or(CoreError::NotImplemented("clang-format"))?;
+        .ok_or(CoreError::MissingFormatter("clang-format"))?;
         let mut cmd = Command::new(bin);
         cmd.arg(format!("--assume-filename={}", path.display()));
         tools::format(&mut cmd, content)

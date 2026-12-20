@@ -73,6 +73,17 @@ impl Client {
         self.lsp.request(self, peer, Some(path), query)
     }
 
+    fn formatted(
+        &self,
+        peer: &Arc<Connection>,
+        path: &Path,
+        content: &str,
+        action: Method,
+    ) -> CoreResult<String> {
+        self.query::<protocol::FormatReply>(peer, path, content, action)?
+            .result()
+    }
+
     fn located<T: DeserializeOwned + Paths>(
         &self,
         peer: &Arc<Connection>,
@@ -177,8 +188,8 @@ impl LspService for Client {
         fn document_symbols() -> Vec<OutlineSymbol> => query(Method::DocumentSymbols);
         fn code_lenses() -> Vec<CodeLens> => query(Method::Lenses);
         fn folding_ranges() -> Vec<FoldingRange> => query(Method::FoldingRanges);
-        fn format_document() -> String => query(Method::Format(None));
-        fn format_document_with_options(options: &EditorConfigOptions) -> String => query(Method::Format(Some(options.clone())));
+        fn format_document() -> String => formatted(Method::Format(None));
+        fn format_document_with_options(options: &EditorConfigOptions) -> String => formatted(Method::Format(Some(options.clone())));
         fn organize_imports() -> String => query(Method::OrganizeImports);
     }
 

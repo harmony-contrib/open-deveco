@@ -216,6 +216,11 @@ impl Group {
             {
                 let mut sample = callers.session.snapshot.lock().unwrap();
                 sample.breakpoints.clone_from(&ark.breakpoints);
+                sample.exception_mode = ark.exception_mode;
+                sample.capabilities.clone_from(&ark.capabilities);
+                // A sampled caller is not a live stop in this adapter.
+                sample.capabilities.supports_data_breakpoints = false;
+                sample.capabilities.supports_step_in_targets = false;
                 *ark = sample.clone();
             }
         } else if self.callers.take().is_some() && ark.status == Status::Running {
@@ -373,7 +378,6 @@ impl DapManager {
                 child.local_debug_port = Some(group.forward(device, id, format!("tcp:{port}"))?);
                 child.enable_native_lldb = true;
                 child.dual_mode = false;
-                child.exceptions = Default::default();
                 child.initial_breakpoints.retain(|b| native_file(&b.file));
                 group.native = Some(self.start_engine(child)?);
             }
@@ -500,9 +504,18 @@ impl DapManager {
             .collect()
     }
     pub(super) fn snapshot_for(&self, id: &str) -> Option<Snapshot> {
+        let snapshot = |session: &ManagedDebugSession| {
+            let mut view = session.snapshot.lock().unwrap().clone();
+            if let crate::manager::TransportHandle::ArkCdp(client) = &session.transport {
+                view.capabilities.supports_step_in_targets = view
+                    .selected_frame_id
+                    .is_some_and(|frame| client.can_query_calls(frame));
+            }
+            view
+        };
         let read = |key: &str| {
             let session = self.sessions.lock().unwrap().get(key).cloned()?;
-            Some(session.snapshot.lock().unwrap().clone())
+            Some(snapshot(&session))
         };
         let mut groups = self.groups.lock().unwrap();
         let Some(g) = groups.get_mut(id) else {
@@ -510,7 +523,7 @@ impl DapManager {
         };
         if let (Some(a), Some(n)) = (&g.ark, &g.native) {
             let session = self.sessions.lock().unwrap().get(&a.session_id).cloned()?;
-            let mut ark = session.snapshot.lock().unwrap().clone();
+            let mut ark = snapshot(&session);
             let native = read(&n.session_id)?;
             g.native_callers(&session, &mut ark, &native);
             return Some(g.merge(id, ark, native));

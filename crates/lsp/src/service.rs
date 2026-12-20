@@ -160,9 +160,7 @@ impl LspService for LspManager {
         content: &str,
         options: &open_deveco_core::EditorConfigOptions,
     ) -> CoreResult<String> {
-        let formatted = self
-            .format_buffer(path, content, true)
-            .unwrap_or_else(|_| content.to_owned());
+        let formatted = self.format_buffer(path, content, true)?;
         Ok(crate::spell::apply_editorconfig(&formatted, options))
     }
 
@@ -966,9 +964,8 @@ impl LspService for LspManager {
 impl LspManager {
     fn format_buffer(&self, path: &Path, content: &str, synchronized: bool) -> CoreResult<String> {
         let route = self.dispatch(path, content);
-        if route.local_enabled()
-            && let Some(tool) = self.toolchains.get(&route.kind)
-        {
+        let local = route.local_enabled();
+        if local && let Some(tool) = self.toolchains.get(&route.kind) {
             let settings = self
                 .sidecars
                 .lock()
@@ -976,7 +973,8 @@ impl LspManager {
                 .settings
                 .clone();
             match tool.format_file(path, content, &settings) {
-                Err(CoreError::NotImplemented(_)) => {} // Try an enabled LSP provider.
+                // Only an unavailable tool may fall through to an LSP provider.
+                Err(CoreError::NotImplemented(_) | CoreError::MissingFormatter(_)) => {}
                 result => return result,
             }
         }
@@ -994,19 +992,15 @@ impl LspManager {
         {
             return Ok(result);
         }
-        if !route.local_enabled() {
-            return Ok(content.to_owned());
-        }
         match route.kind {
+            language if !local => Err(CoreError::UnsupportedFormatting(language)),
             LanguageId::Hml | LanguageId::Css | LanguageId::Plugin | LanguageId::PlainText => {
-                Ok(content.to_owned())
+                Err(CoreError::UnsupportedFormatting(route.kind))
             }
             LanguageId::Json5 => json5_validator::format_json5(content),
-            LanguageId::Rust | LanguageId::Cpp | LanguageId::Cangjie => {
-                Err(CoreError::NotImplemented(
-                    "install rustfmt, clang-format or cjfmt for this language",
-                ))
-            }
+            LanguageId::Rust => Err(CoreError::MissingFormatter("rustfmt")),
+            LanguageId::Cpp => Err(CoreError::MissingFormatter("clang-format")),
+            LanguageId::Cangjie => Err(CoreError::MissingFormatter("cjfmt")),
             language => oxc_engine::format_source_code(path, language, content),
         }
     }

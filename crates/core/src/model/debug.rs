@@ -131,10 +131,31 @@ pub enum DebugExecutionControl {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Capabilities of the active engine, scoped to this session. Older peers
+/// that omit a new flag must not gain access to the corresponding request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DebugCapabilities {
     pub restart_frame: bool,
     pub goto_targets: bool,
+    pub supports_step_in_targets: bool,
+    pub supports_data_breakpoints: bool,
+    /// Filter identifiers, not translated labels. Unknown identifiers do not
+    /// imply that the adapter implements the standard all/uncaught modes.
+    pub supported_exception_filters: Vec<String>,
+}
+
+impl DebugCapabilities {
+    /// None can always clear the local preference without contacting an
+    /// adapter that does not expose exception breakpoints.
+    pub fn supports_exceptions(&self, mode: ExceptionBreakpoints) -> bool {
+        let has = |key: &str| self.supported_exception_filters.iter().any(|f| f == key);
+        match mode {
+            ExceptionBreakpoints::None => true,
+            ExceptionBreakpoints::Uncaught => has("uncaught"),
+            ExceptionBreakpoints::All => has("all") || (has("caught") && has("uncaught")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +249,9 @@ pub struct DebugSessionSnapshot {
     pub data_breakpoints: Vec<DataBreakpoint>,
     pub offline: bool,
     pub capabilities: DebugCapabilities,
+    /// Mode applied by the active engine, independent of the saved preference.
+    #[serde(default)]
+    pub exception_mode: ExceptionBreakpoints,
     pub display: VariableDisplayOptions,
     pub session_id: String,
     pub backend: DebugBackendKind,

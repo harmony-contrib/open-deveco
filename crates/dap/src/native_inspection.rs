@@ -7,16 +7,12 @@ use open_deveco_core::{CoreError, CoreResult, DebugResponse as Reply};
 pub(super) struct Capabilities {
     pub(super) memory: bool,
     pub(super) assembly: bool,
-    pub(super) data_breakpoints: bool,
-    pub(super) step_targets: bool,
 }
 impl Capabilities {
     pub(super) fn from_dap(caps: &serde_json::Value) -> Self {
         Self {
             memory: caps["supportsReadMemoryRequest"] == true,
             assembly: caps["supportsDisassembleRequest"] == true,
-            data_breakpoints: caps["supportsDataBreakpoints"] == true,
-            step_targets: caps["supportsStepInTargetsRequest"] == true,
         }
     }
 }

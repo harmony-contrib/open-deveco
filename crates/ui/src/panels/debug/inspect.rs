@@ -8,6 +8,9 @@ pub(super) fn native() -> bool {
     })
     .unwrap_or_default()
 }
+pub(super) fn has_tools() -> bool {
+    native() || store::can_watch_data()
+}
 fn watch_label(access: WatchAccess) -> &'static str {
     match access {
         WatchAccess::Read => "debugger.watch_read",
@@ -16,7 +19,15 @@ fn watch_label(access: WatchAccess) -> &'static str {
     }
 }
 pub(super) fn watch_items(items: &mut Vec<AnyElement>, name: &str, parent: i64, revision: u64) {
-    if !native() || !paused() {
+    if !paused() {
+        return;
+    }
+    if !store::can_watch_data() {
+        items.push(
+            menu_action(tr("debug_capabilities.no_data"), || {})
+                .disabled(true)
+                .into_element(),
+        );
         return;
     }
     for access in [
@@ -217,6 +228,9 @@ fn registers() -> impl IntoElement {
 fn watchpoints() -> impl IntoElement {
     scroll().flex_1().min_h(px(0.)).child(dynamic(|| {
         let mut list = view().flex_col().px_2();
+        if !store::can_watch_data() {
+            return list.child(heading("debug_capabilities.no_data"));
+        }
         let watches = store::read_debug(|s| s.data_breakpoints.clone()).unwrap_or_default();
         if watches.is_empty() {
             list = list.child(heading("debugger.watch_hint"));
@@ -289,8 +303,19 @@ pub(super) fn tools() -> impl IntoElement {
         Tab::Registers,
         Tab::Watchpoints,
     ] {
+        if !native() && !matches!(tab, Tab::Variables | Tab::Watchpoints) {
+            continue;
+        }
         tabs = tabs.child(
             button()
+                .disabled(move || tab == Tab::Watchpoints && !store::can_watch_data())
+                .tooltip(crate::controls::hint_tooltip_dynamic_key(move || {
+                    if tab == Tab::Watchpoints && !store::can_watch_data() {
+                        "debug_capabilities.no_data"
+                    } else {
+                        tab.label()
+                    }
+                }))
                 .px_2()
                 .h(px(23.))
                 .justify_center()
@@ -344,7 +369,11 @@ pub(super) fn choices() -> impl IntoElement {
                     .text_color(|| theme().destructive),
             );
         } else if let Some(DebugResponse::StepTargets(items)) = state.response {
-            line = line.child(heading("debugger.smart"));
+            line = line.child(heading(if items.is_empty() {
+                "debug_capabilities.empty_line"
+            } else {
+                "debugger.smart"
+            }));
             for item in items {
                 line = line.child(
                     button()

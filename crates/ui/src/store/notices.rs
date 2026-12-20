@@ -18,6 +18,7 @@ pub(crate) enum Level {
 pub(crate) enum Action {
     Output,
     Toolchain,
+    LanguageToolchain,
     ArkUiX,
     Git,
 }

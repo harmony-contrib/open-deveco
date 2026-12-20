@@ -241,7 +241,7 @@ actions! {
         "panels.debug_step_over", "f8", "f10", store::can_resume, store::debug_step_over;
         "panels.debug_step_into", "f7", "f11", store::can_resume, store::debug_step_into;
         "panels.debug_step_out", "shift+f8", "shift+f11", store::can_resume, store::debug_step_out;
-        "debugger.smart", "shift+f7", "shift+f7", store::can_resume, store::smart_step;
+        "debugger.smart", "shift+f7", "shift+f7", store::can_smart_step, store::smart_step;
         "debugger.dump", "", "", || idle() && !store::debug_active(), crate::windows::debug_targets::core;
         "debugger.multiple", "", "", always, crate::windows::debug_targets::devices;
         "debugger.launch", "", "", || idle() && !store::debug_active(), crate::windows::launch::open;

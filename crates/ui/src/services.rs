@@ -86,8 +86,10 @@ impl LspService for FallbackStub {
     fn open_document(&self, _: &Path, _: LanguageId, _: &str) -> CoreResult<()> {
         Ok(())
     }
-    fn format_document(&self, _: &Path, content: &str) -> CoreResult<String> {
-        Ok(content.to_string())
+    fn format_document(&self, path: &Path, _: &str) -> CoreResult<String> {
+        Err(CoreError::UnsupportedFormatting(
+            LanguageId::builtin(path).unwrap_or(LanguageId::PlainText),
+        ))
     }
     fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
         Ok(Vec::new())

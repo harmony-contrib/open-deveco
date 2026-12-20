@@ -25,8 +25,13 @@ impl LspService for MockLsp {
     fn lint_document(&self, _: &Path, _: &str) -> CoreResult<Vec<Diagnostic>> {
         Ok(vec![])
     }
-    fn format_document(&self, _: &Path, text: &str) -> CoreResult<String> {
-        Ok(text.trim().into())
+    fn format_document(&self, path: &Path, text: &str) -> CoreResult<String> {
+        use open_deveco_core::CoreError;
+        match LanguageId::builtin(path) {
+            Some(LanguageId::Rust) => Err(CoreError::MissingFormatter("rustfmt")),
+            Some(LanguageId::Css) => Err(CoreError::UnsupportedFormatting(LanguageId::Css)),
+            _ => Ok(text.trim().into()),
+        }
     }
     fn hover(&self, _: &Path, text: &str, pos: TextPosition) -> CoreResult<Option<HoverInfo>> {
         Ok(Some(HoverInfo {
@@ -155,6 +160,23 @@ fn server_handles_unsaved_edits_and_remaps_only_workspace_locations() {
             (root.join("src/Index.ets"), "💬".into()),
             (root.join("src/Index.ets"), "closed".into()),
         ]
+    );
+    let format = |path, options| {
+        let value = request(path, Method::Format(options))?;
+        serde_json::from_value::<protocol::FormatReply>(value)
+            .unwrap()
+            .result()
+    };
+    assert_eq!(format("main.ets", None).unwrap(), "💬");
+    assert_eq!(
+        format("main.rs", Some(Default::default())),
+        Err(open_deveco_core::CoreError::MissingFormatter("rustfmt"))
+    );
+    assert_eq!(
+        format("main.css", None),
+        Err(open_deveco_core::CoreError::UnsupportedFormatting(
+            LanguageId::Css
+        ))
     );
     let mut location: LocationLink =
         serde_json::from_value(request("src/Index.ets", Method::Definition(pos)).unwrap()).unwrap();

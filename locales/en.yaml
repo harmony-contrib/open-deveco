@@ -2053,6 +2053,23 @@ signing:
   sent: "Uploaded to AGC"
   csr_folder: "Select CSR save path"
 
+debug_capabilities:
+  no_targets: "Smart Step Into is unavailable in the current stack frame."
+  empty_line: "No calls to step into on this line."
+  no_data: "Data breakpoints are unavailable in the current stack frame."
+  no_exceptions: "The current debugger does not support these exception filters."
+  all_only: "This debugger can only pause on all exceptions."
+  uncaught_only: "This debugger can only pause on uncaught exceptions."
+
+format_tool:
+  unsupported: "Formatting is unavailable for this file type."
+  missing: "Formatter not found. Install it or check the language toolchain path."
+  remote: "Formatter not found on the paired computer. Install or configure it there."
+  unchanged: "No formatting changes needed."
+
+rust_tests:
+  run: "Run Tests on Host"
+
 debugger:
   smart: "Smart Step Into"
   multiple: "Select Multiple Devices…"
@@ -2114,7 +2131,7 @@ debugger:
   add_point: "Add Line Breakpoint"
   remove: "Remove"
   group: "Group by File"
-  exceptions: "ArkTS/JS Exception Breakpoints"
+  exceptions: "Exception Breakpoints"
   on_exception: "Paused on exception"
   enabled: "Enabled"
   edit: "Edit Breakpoint…"

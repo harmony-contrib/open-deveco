@@ -193,6 +193,9 @@ pub trait LspService: Send + Sync {
     ) -> CoreResult<()> {
         Err(crate::CoreError::NotImplemented("Kit code"))
     }
+    /// An unchanged result means a formatter ran and found nothing to edit.
+    /// Report absent providers as `CoreError::UnsupportedFormatting` and
+    /// missing native tools as `CoreError::MissingFormatter`.
     fn format_document(&self, path: &Path, content: &str) -> CoreResult<String>;
     fn format_document_with_options(
         &self,
@@ -2277,6 +2280,8 @@ pub trait LanguageToolchainService: Send + Sync {
         Err(crate::CoreError::NotImplemented("binding generation"))
     }
     /// Format the unsaved buffer. Never rewrite the source file.
+    /// Return `CoreError::MissingFormatter` if the executable is unavailable
+    /// so the caller can try a language server before prompting for setup.
     fn format_file(
         &self,
         _path: &Path,

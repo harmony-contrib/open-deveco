@@ -186,7 +186,7 @@ impl DapManager {
             .map(|(k, v)| format!("{k}={v}"))
             .collect::<Vec<_>>();
         let params = json!({"program":entry.program,"cwd":entry.cwd,"args":run.launch_args,"env":env,"stopOnEntry":entry.stop_on_entry});
-        let (buffered, breakpoints) = Startup::attach().configure(
+        let (buffered, breakpoints, exception_mode) = Startup::attach().configure(
             &client,
             &events,
             "launch",
@@ -205,6 +205,7 @@ impl DapManager {
                 status: DebugSessionStatus::Running,
                 active_thread_id: Some(1),
                 breakpoints,
+                exception_mode,
                 watches: pending(&config.watches),
                 console_lines: vec![format!("[lldb] {}", run.name)],
                 ..Default::default()

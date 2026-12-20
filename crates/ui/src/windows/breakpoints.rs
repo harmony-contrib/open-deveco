@@ -19,6 +19,7 @@ struct Draft {
     points: Vec<Point>,
     selected: Option<usize>,
     exceptions: Exceptions,
+    original_mode: Exceptions,
     caught: bool,
     grouped: bool,
     collapsed: std::collections::BTreeSet<std::path::PathBuf>,
@@ -46,12 +47,13 @@ fn start(point: Option<Point>) {
                 points.len() - 1
             })
     });
-    let exceptions = store::exceptions();
+    let exceptions = store::displayed_exceptions();
     draft().set(Draft {
         open: true,
         points,
         selected,
         exceptions,
+        original_mode: exceptions,
         caught: exceptions == Exceptions::All,
         grouped: true,
         ..Default::default()
@@ -76,7 +78,12 @@ fn done() {
     if invalid() {
         return;
     }
-    let (points, mode) = draft().with_untracked(|s| (s.points.clone(), s.exceptions));
+    let (points, mode) = draft().with_untracked(|s| {
+        (
+            s.points.clone(),
+            (s.exceptions != s.original_mode).then_some(s.exceptions),
+        )
+    });
     store::update_breakpoints(points, mode);
     close();
 }
@@ -94,7 +101,7 @@ pub(crate) fn toggle_enabled() {
         .find(|p| p.file == point.file && p.line == point.line)
     {
         p.enabled = !p.enabled;
-        store::update_breakpoints(items, store::exceptions())
+        store::update_breakpoints(items, None)
     }
 }
 
@@ -125,7 +132,7 @@ fn check(
     label: &'static str,
     get: impl Fn() -> bool + Copy + 'static,
     change: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     button()
         .accessibility_label(tr(label))
         .on_press(change)
@@ -161,11 +168,28 @@ fn check(
 fn row() -> View {
     view().flex_row().items_center().gap_1p5().min_w(px(0.))
 }
+fn can_toggle_exceptions() -> bool {
+    store::supports_exceptions(Exceptions::All) || store::supports_exceptions(Exceptions::Uncaught)
+}
+fn can_change_caught() -> bool {
+    let mode = draft().with(|s| s.exceptions);
+    store::supports_exceptions(if mode == Exceptions::All {
+        Exceptions::Uncaught
+    } else {
+        Exceptions::All
+    })
+}
+
 fn toggle_exceptions() {
+    if !can_toggle_exceptions() {
+        return;
+    }
+    let all = store::supports_exceptions(Exceptions::All);
+    let uncaught = store::supports_exceptions(Exceptions::Uncaught);
     draft().update(|s| {
         s.exceptions = if s.exceptions != Exceptions::None {
             Exceptions::None
-        } else if s.caught {
+        } else if all && (s.caught || !uncaught) {
             Exceptions::All
         } else {
             Exceptions::Uncaught
@@ -180,6 +204,7 @@ fn group_row(
     expand: impl Fn() + 'static,
     enabled: impl Fn() -> bool + 'static,
     toggle: impl Fn() + 'static,
+    editable: fn() -> bool,
 ) -> impl IntoElement {
     let checked = computed(enabled);
     row()
@@ -222,6 +247,7 @@ fn group_row(
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                 .selected(move || checked.get())
                 .on_press(toggle)
+                .disabled(move || !editable())
                 .child(lucide_icon(
                     move || {
                         if checked.get() {
@@ -274,6 +300,7 @@ fn file_group(path: std::path::PathBuf, name: String, collapsed: bool) -> impl I
                 }
             })
         },
+        || true,
     )
 }
 
@@ -368,6 +395,7 @@ fn list() -> impl IntoElement {
                             || draft().update(|s| s.hide_exceptions = !s.hide_exceptions),
                             || draft().with(|s| s.exceptions != Exceptions::None),
                             toggle_exceptions,
+                            can_toggle_exceptions,
                         ))
                         .child(when(
                             || draft().with(|s| !s.hide_exceptions),
@@ -393,6 +421,7 @@ fn list() -> impl IntoElement {
                                                 s.outline(px(2.)).outline_color(|| theme().ring)
                                             })
                                             .on_press(toggle_exceptions)
+                                            .disabled(|| !can_toggle_exceptions())
                                             .child(lucide_icon(
                                                 || {
                                                     if draft()
@@ -711,29 +740,60 @@ fn options() -> impl IntoElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.)),
                 )
-                .child(check(
-                    "debugger.enabled",
-                    || draft().with(|s| s.exceptions != Exceptions::None),
-                    toggle_exceptions,
-                ))
+                .child(
+                    check(
+                        "debugger.enabled",
+                        || draft().with(|s| s.exceptions != Exceptions::None),
+                        toggle_exceptions,
+                    )
+                    .disabled(|| !can_toggle_exceptions()),
+                )
                 .child(text(tr("debugger.suspend")).text_size(px(13.)))
-                .child(check(
-                    "debugger.uncaught",
-                    || draft().with(|s| s.exceptions != Exceptions::None),
-                    toggle_exceptions,
-                ))
-                .child(check(
-                    "debugger.caught",
-                    || draft().with(|s| s.exceptions == Exceptions::All),
+                .child(
+                    check(
+                        "debugger.uncaught",
+                        || draft().with(|s| s.exceptions != Exceptions::None),
+                        toggle_exceptions,
+                    )
+                    .disabled(|| !can_toggle_exceptions()),
+                )
+                .child(
+                    check(
+                        "debugger.caught",
+                        || draft().with(|s| s.exceptions == Exceptions::All),
+                        || {
+                            draft().update(|s| {
+                                s.caught = s.exceptions != Exceptions::All;
+                                s.exceptions = if s.caught {
+                                    Exceptions::All
+                                } else {
+                                    Exceptions::Uncaught
+                                };
+                            })
+                        },
+                    )
+                    .disabled(|| !can_change_caught()),
+                )
+                .child(when(
                     || {
-                        draft().update(|s| {
-                            s.caught = s.exceptions != Exceptions::All;
-                            s.exceptions = if s.caught {
-                                Exceptions::All
+                        !store::supports_exceptions(Exceptions::All)
+                            || !store::supports_exceptions(Exceptions::Uncaught)
+                    },
+                    || {
+                        text(|| {
+                            let key = if !can_toggle_exceptions() {
+                                "debug_capabilities.no_exceptions"
+                            } else if store::supports_exceptions(Exceptions::All) {
+                                "debug_capabilities.all_only"
                             } else {
-                                Exceptions::Uncaught
+                                "debug_capabilities.uncaught_only"
                             };
+                            tr(key)()
                         })
+                        .test_id("debugger.exception_hint")
+                        .w_full()
+                        .text_size(px(12.))
+                        .text_color(|| theme().muted_foreground)
                     },
                 ));
         }

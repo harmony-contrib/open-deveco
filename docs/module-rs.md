@@ -9,3 +9,11 @@
 在清单所在目录执行 `ohpm-rs build --arch arm64 --sdk-native <NDK>`。编译并发由工具链配置决定。未指定 NDK 时交由 CLI 发现。该命令同时生成 NAPI 声明和动态库，`generate_bindings` 复用同一路径。输出面板列出 `dist` 下的 `.so` 和 `.d.ts`。清理使用 `cargo clean`，保留已导出的 `dist`。适配器识别 rustc 文本诊断和 Cargo JSON 的主跨度。
 
 编辑器使用清单中的 Rust edition 和 `rustfmt --emit stdout` 格式化内存文本。语言服务器的 OHOS 目标和清单列表见 [LSP 模块](module-lsp.md)。
+
+## 宿主机测试
+
+在「构建」或工具栏模块菜单中选择 Rust 子工程的 `Cargo.toml`，点击「在宿主机上运行测试」。先保存该子工程的改动。测试会编译并执行项目代码及其构建脚本，请仅针对受信任的工程运行。
+
+[测试运行器](../crates/rs/src/host.rs) 在清单目录执行 `cargo test --manifest-path Cargo.toml --target host-tuple --no-fail-fast --color never`。使用支持 `host-tuple` 的 Cargo，该参数会覆盖工程默认的 OHOS 编译目标。工作区根清单遵循 Cargo 的默认成员规则。测试无需连接设备，依赖 OHOS 专用库的代码需提供宿主机实现或通过条件编译隔离。
+
+「构建」面板显示测试输出及退出结果，支持停止和重新运行。「问题」面板列出带位置的编译诊断和测试 panic，点击条目可定位到源文件。未报告位置的错误保留在输出中。
