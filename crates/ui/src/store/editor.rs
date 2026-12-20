@@ -587,8 +587,11 @@ pub(super) fn select(index: usize, record: bool) {
 fn reconcile_open_tabs(s: &mut IdeState, preferred_pos: Option<usize>, previous: Option<usize>) {
     let tabs = s.group_tabs(s.groups.split_focused);
     if tabs.is_empty() {
+        // The surviving view can show the same file at a different caret.
+        // Restore its cursor before discarding the secondary group state.
+        s.change_group(!s.groups.split_focused);
         s.active_file_index = s
-            .split_file_index
+            .active_file_index
             .filter(|i| s.open_tabs.contains(i))
             .or_else(|| s.open_tabs.first().copied());
         s.unsplit();
@@ -1533,6 +1536,25 @@ pub fn close_local_history_modal() {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
+
+    #[test]
+    fn closing_the_last_split_tab_restores_the_remaining_caret() {
+        let mut s = IdeState::default();
+        s.open_tabs.push(0);
+        s.active_file_index = Some(0);
+        s.join_group(0, true);
+        s.split_file_index = Some(0);
+        s.split_mode = Some(SplitDirection::Right);
+        (s.cursor_line, s.cursor_column) = (4, 14);
+        s.change_group(true);
+        (s.cursor_line, s.cursor_column) = (9, 1);
+        remove_tab(&mut s, 0, true, true);
+        reconcile_open_tabs(&mut s, Some(0), Some(0));
+        assert_eq!(s.split_mode, None);
+        assert_eq!(s.active_file_index, Some(0));
+        assert_eq!((s.cursor_line, s.cursor_column), (4, 14));
+        assert_eq!((s.editor_cursor_line, s.editor_cursor_col), (5, 15));
+    }
 
     #[test]
     fn closing_unmodified_tabs_retires_only_their_symbols() {
