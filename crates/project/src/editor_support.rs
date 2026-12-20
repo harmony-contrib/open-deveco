@@ -155,9 +155,9 @@ pub fn resolve_editorconfig(root: &Path, file: &Path) -> EditorConfigOptions {
             }
         }
     }
-    if pending_indent_tab {
-        effective.indent_size = effective.tab_width;
-    } else if effective.indent_style == Some(IndentStyle::Tab) && effective.indent_size.is_none() {
+    if pending_indent_tab
+        || (effective.indent_style == Some(IndentStyle::Tab) && effective.indent_size.is_none())
+    {
         effective.indent_size = effective.tab_width;
     }
     if effective.tab_width.is_none() && effective.indent_size.is_some() {
