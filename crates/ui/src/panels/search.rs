@@ -1,6 +1,9 @@
 //! Find and Replace in Files. The project service owns all matching and writes.
 use crate::{
-    controls::{icon_button, lucide_icon, primary_button, secondary_button, text_field},
+    controls::{
+        context_menu_action, context_submenu, icon_button, lucide_icon, menu_divider,
+        primary_button, secondary_button, text_field, with_context_menu,
+    },
     i18n::{tr, tr_string},
     icons::Lucide,
     services::app_services,
@@ -539,8 +542,9 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
     for (path, hits) in groups {
         let folded = s.folded.contains(path);
         let id = path.to_owned();
-        list = list.child(
-            rows.group(rank, !folded, move || {
+        let group_file = hits.first().map(|h| h.full_path.clone());
+        let header = rows
+            .group(rank, !folded, move || {
                 state().update(|s| {
                     if !s.folded.remove(&id) {
                         s.folded.insert(id.clone());
@@ -574,14 +578,84 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                 text(hits.len().to_string())
                     .text_size(px(11.))
                     .text_color(|| theme().muted_foreground),
-            ),
+            );
+        let mut group_menu = Vec::new();
+        if let Some(group_path) = group_file {
+            let abs = group_path.clone();
+            let rel = group_path.clone();
+            let name = group_path;
+            group_menu.push(
+                context_submenu(
+                    Some(Lucide::Copy),
+                    tr("tab_menu.copy_path"),
+                    [
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_abs"),
+                            None,
+                            || false,
+                            move || store::copy_path(&abs, store::CopyPathKind::Absolute),
+                        )
+                        .into_element(),
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_rel"),
+                            None,
+                            || false,
+                            move || store::copy_path(&rel, store::CopyPathKind::Relative),
+                        )
+                        .into_element(),
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_name"),
+                            None,
+                            || false,
+                            move || store::copy_path(&name, store::CopyPathKind::FileName),
+                        )
+                        .into_element(),
+                    ],
+                )
+                .into_element(),
+            );
+            group_menu.push(menu_divider().into_element());
+        }
+        group_menu.push(
+            context_menu_action(
+                Some(Lucide::ChevronsUpDown),
+                tr("explorer.expand_all"),
+                None,
+                || false,
+                || state().update(|s| s.folded.clear()),
+            )
+            .into_element(),
         );
+        group_menu.push(
+            context_menu_action(
+                Some(Lucide::ChevronsDownUp),
+                tr("explorer.collapse_all"),
+                None,
+                || false,
+                || {
+                    state().update(|s| {
+                        let keys: Vec<_> = s.hits.iter().map(|h| h.relative_path.clone()).collect();
+                        s.folded.extend(keys);
+                    })
+                },
+            )
+            .into_element(),
+        );
+        list = list.child(with_context_menu(header, group_menu));
         rank += 1;
         if folded {
             continue;
         }
         for hit in hits {
             let file = hit.full_path.clone();
+            let open_file = hit.full_path.clone();
+            let abs_file = hit.full_path.clone();
+            let rel_file = hit.full_path.clone();
+            let name_file = hit.full_path.clone();
+            let line_copy = hit.preview.clone();
             let (line, col) = (hit.line, hit.column);
             let loc = format!("{path}:{line}:{col}");
             let at = rank;
@@ -619,7 +693,61 @@ fn results(s: &Search, rows: crate::controls::rows::Rows) -> View {
                     move || preview(Some(choice.clone())),
                 ));
             }
-            list = list.child(item);
+            let match_menu = vec![
+                context_menu_action(
+                    Some(Lucide::FileCode),
+                    tr("context.open"),
+                    None,
+                    || false,
+                    move || store::open_diagnostic_location(open_file.clone(), line, col),
+                )
+                .into_element(),
+                context_menu_action(
+                    Some(Lucide::Copy),
+                    tr("context.copy_line"),
+                    None,
+                    || false,
+                    move || {
+                        store::copy_text_to_clipboard(
+                            &nsh_core::t!("context.copy_line"),
+                            line_copy.clone(),
+                        )
+                    },
+                )
+                .into_element(),
+                context_submenu(
+                    Some(Lucide::Copy),
+                    tr("tab_menu.copy_path"),
+                    [
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_abs"),
+                            None,
+                            || false,
+                            move || store::copy_path(&abs_file, store::CopyPathKind::Absolute),
+                        )
+                        .into_element(),
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_rel"),
+                            None,
+                            || false,
+                            move || store::copy_path(&rel_file, store::CopyPathKind::Relative),
+                        )
+                        .into_element(),
+                        context_menu_action(
+                            None,
+                            tr("tab_menu.copy_name"),
+                            None,
+                            || false,
+                            move || store::copy_path(&name_file, store::CopyPathKind::FileName),
+                        )
+                        .into_element(),
+                    ],
+                )
+                .into_element(),
+            ];
+            list = list.child(with_context_menu(item, match_menu));
         }
     }
     list

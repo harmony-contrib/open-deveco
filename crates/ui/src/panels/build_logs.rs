@@ -74,6 +74,42 @@ pub fn logs_panel() -> impl IntoElement {
                                 >= event.content_size.height,
                         );
                     })
+                    .on_context_menu(move |ev: &ContextMenuEvent| {
+                        let empty = store::output_logs().is_empty();
+                        crate::controls::show_floating_context_menu(
+                            ev.page_position,
+                            vec![
+                                crate::controls::FloatingMenuItem::action(
+                                    Some(Lucide::Copy),
+                                    nsh_core::t!("context.copy"),
+                                    None,
+                                    empty,
+                                    || {
+                                        let value = store::output_logs()
+                                            .into_iter()
+                                            .map(|s| s.to_string())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        drop(set_clipboard_text(value));
+                                    },
+                                ),
+                                crate::controls::FloatingMenuItem::action(
+                                    Some(Lucide::Eraser),
+                                    nsh_core::t!("panels.build_clear"),
+                                    None,
+                                    empty,
+                                    store::clear_output_logs,
+                                ),
+                                crate::controls::FloatingMenuItem::action(
+                                    Some(Lucide::Gauge),
+                                    nsh_core::t!("analysis.build"),
+                                    None,
+                                    false,
+                                    store::analysis::show,
+                                ),
+                            ],
+                        );
+                    })
                     .flex_1()
                     .w_full()
                     .min_h(px(0.0))

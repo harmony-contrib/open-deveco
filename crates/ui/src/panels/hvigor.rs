@@ -124,7 +124,9 @@ fn task_row(task: HvigorTask, selected: Signal<Option<HvigorTask>>, level: usize
                         .truncate()
                         .text_color(|| theme().foreground),
                 )
-                .tooltip(nsh_base::tooltip().child(text(description))),
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                    description,
+                ))),
         )
         .into_element()
 }

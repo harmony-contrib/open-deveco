@@ -338,7 +338,9 @@ pub(super) fn panel(action: &ToolAction, files: &[CoverageFile]) -> AnyElement {
                     .py_1()
                     .gap_2()
                     .hover(|s| s.bg(|| theme().accent))
-                    .tooltip(nsh_base::tooltip().child(text(SharedString::from(path.clone()))))
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                        path.clone(),
+                    )))
                     .on_press(move || {
                         if !crate::projects::local::<Tracking>().with_untracked(|s| s.stale) {
                             results::navigate(&runner, &file, line, false);

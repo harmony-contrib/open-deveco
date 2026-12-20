@@ -12,7 +12,7 @@ use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 
 use crate::controls::{
-    language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
+    hint_tooltip, language_choices, log_choices, lucide_icon, primary_button, primary_icon_button,
     secondary_button, secondary_icon_button, section_header, text_field, version_badge,
 };
 use crate::i18n::{tr, tr_string};
@@ -1116,11 +1116,11 @@ fn field_status_pill(kind: PathPickerKind, get_val: fn() -> String) -> impl Into
     };
     view()
         .h(px(20.0))
-        .tooltip(nsh_base::tooltip().child(text(move || {
-            open_deveco_core::path::display_path(&open_deveco_core::path::expand_user_input_path(
-                &get_val(),
+        .tooltip(hint_tooltip(move || {
+            SharedString::from(open_deveco_core::path::display_path(
+                &open_deveco_core::path::expand_user_input_path(&get_val()),
             ))
-        })))
+        }))
         .px_2()
         .flex_shrink_0()
         .flex_row()

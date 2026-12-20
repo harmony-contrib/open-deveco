@@ -365,7 +365,8 @@ fn sidebar() -> impl IntoElement {
                                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                                 .disabled(unavailable)
                                 .style_when(unavailable, |s| s.opacity(0.5))
-                                .tooltip(nsh_base::tooltip().child(text(tr("run_config.hot_tip"))))
+                                .cursor_pointer()
+                                .tooltip(crate::controls::hint_tooltip(tr("run_config.hot_tip")))
                                 .on_press(|| {
                                     if profiles::apply(true) {
                                         store::hot_reload()
@@ -522,7 +523,8 @@ fn footer() -> impl IntoElement {
                                     .focus_visible(|s| {
                                         s.outline(px(2.)).outline_color(|| theme().ring)
                                     })
-                                    .tooltip(nsh_base::tooltip().child(text(tr("toolbar.debug"))))
+                                    .tooltip(crate::controls::hint_tooltip(tr("toolbar.debug")))
+                                    .cursor_pointer()
                                     .child(lucide_icon(Lucide::ChevronDown, 14., || {
                                         color(theme().foreground)
                                     })),

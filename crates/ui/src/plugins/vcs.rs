@@ -5,7 +5,7 @@ mod menus;
 mod panel;
 mod repositories;
 pub(crate) use branches::{branch_menu, status_menu};
-pub(crate) use menus::{compare, file_menu};
+pub(crate) use menus::{compare, file_floating_menu, file_menu};
 pub(crate) use panel::{change_color, toolbar};
 pub(crate) mod graph;
 pub(crate) mod merge;

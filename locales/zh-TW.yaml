@@ -163,9 +163,19 @@ menu:
 toolbar:
   sync: "同步"
   build: "建置"
+  build_menu: "建置動作"
+  build_module: "建置模組"
   run: "執行"
   debug: "偵錯"
   lint: "檢查"
+
+stripe:
+  more_tools: "更多工具視窗"
+  left_tools: "左側工具列"
+  bottom_tools: "底部工具列"
+  pin: "釘選至工具列"
+  unpin: "從工具列取消釘選"
+  reset: "重設為預設"
 
 tabs:
   project: "專案"
@@ -204,6 +214,8 @@ hvigor:
 
 run_config:
   auto_apply: "儲存時自動套用熱重載"
+  quick_actions: "執行與偵錯動作"
+  manage: "管理組態"
   title: "執行／偵錯組態"
   edit: "編輯組態…"
   new: "新增組態"
@@ -871,6 +883,9 @@ inspection:
   no_fixes: "目前檔案沒有可自動修復的問題"
 
 device_tools:
+  actions: "裝置動作"
+  connect_wireless: "透過無線／遠端連線裝置…"
+  troubleshoot: "排解裝置連線問題…"
   address: "IP:連接埠，如 192.168.1.2:5555"
   apps: "應用程式管理"
   back: "返回"
@@ -1476,6 +1491,9 @@ coverage:
   next: "下一頁"
 
 vcs:
+  toolbar_label: "版本控制"
+  enable_hint: "啟用版本控制或管理工作區 Git 存放庫"
+  refresh_roots: "重新掃描存放庫"
   abort_op: "中止"
   add_remote: "新增"
   analyze: "分析程式碼"
@@ -2832,3 +2850,21 @@ appearance:
   actions: "配色方案操作"
   import: "匯入 JSON 佈景主題…"
   export: "匯出 JSON 佈景主題…"
+
+context:
+  undo: "復原"
+  redo: "重做"
+  cut: "剪下"
+  copy: "複製"
+  paste: "貼上"
+  select_all: "全選"
+  toggle_comment: "切換行註解"
+  open: "開啟"
+  copy_line: "複製目前行"
+  copy_message: "複製診斷訊息"
+  copy_message_location: "複製診斷訊息與位置"
+  copy_symbol: "複製符號名稱"
+  filter_tag: "依 Tag 篩選"
+  filter_domain: "依 Domain 篩選"
+  toggle_tool: "開啟／隱藏工具視窗"
+  reveal_project: "開啟專案目錄"

@@ -8,12 +8,13 @@ use crate::store::configurations as profiles;
 use nsh_base::{h_resizable, resizable_panel, theme, v_resizable};
 use nsh_core::prelude::*;
 use nsh_core::{EllipsizeMode, LineHeight};
-use open_deveco_core::{BuildMode, BuildTarget, LogRecordLevel};
+use open_deveco_core::{BuildMode, BuildTarget, EmulatorCommand, EmulatorStatus, LogRecordLevel};
 
 use crate::controls::{
-    app_icon, command_menu_action, config_menu, context_submenu, icon_button, icon_menu_action,
-    icon_menu_check_action, lucide_icon, menu_action, menu_divider, spinner_icon, stripe_button,
-    tool_title, top_menu,
+    app_icon, badge_pill, command_menu_action, context_menu_action, context_submenu,
+    floating_context_menu_layer, hint_tooltip, hint_tooltip_with_shortcut, icon_button,
+    icon_menu_action, icon_menu_check_action, item_background, lucide_icon, menu_divider, popup,
+    popup_menu, spinner_icon, stripe_button, tool_title, top_menu, with_context_menu,
 };
 use crate::editor::editor_pane;
 use crate::i18n::{LanguageOption, tr};
@@ -108,6 +109,7 @@ pub fn workspace_shell() -> impl IntoElement {
             move || store::hover_tooltip().is_some(),
             hover_tooltip_popup,
         ))
+        .child(floating_context_menu_layer())
 }
 
 fn hover_tooltip_popup() -> impl IntoElement {
@@ -542,7 +544,7 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
         (
             Lucide::Hammer,
             "menu.build",
-            vec![
+            [
                 command_menu_action(
                     Some(Lucide::RefreshCw),
                     "menu.sync_project",
@@ -573,50 +575,10 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
                 )
                 .into_element(),
                 menu_divider().into_element(),
-                command_menu_action(
-                    Some(Lucide::KeyRound),
-                    "signing.wizard",
-                    crate::windows::signing::open_wizard,
-                )
-                .disabled(store::build_busy)
-                .into_element(),
-                command_menu_action(
-                    Some(Lucide::ShieldCheck),
-                    "release.title",
-                    crate::windows::signing::open_release,
-                )
-                .disabled(store::build_busy)
-                .into_element(),
-                command_menu_action(
-                    Some(Lucide::FileSliders),
-                    "release.helper",
-                    crate::windows::signing::open_rules,
-                )
-                .disabled(store::build_busy)
-                .into_element(),
-                command_menu_action(
-                    Some(Lucide::Upload),
-                    "signing.upload",
-                    crate::windows::signing::open_upload,
-                )
-                .disabled(store::build_busy)
-                .into_element(),
-                menu_divider().into_element(),
-                command_menu_action(Some(Lucide::Eraser), "run_config.clean", store::clean)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                command_menu_action(Some(Lucide::RotateCw), "run_config.rebuild", store::rebuild)
-                    .disabled(store::build_busy)
-                    .into_element(),
-                menu_divider().into_element(),
-                command_menu_action(Some(Lucide::Gauge), "analysis.build", store::analysis::show)
-                    .into_element(),
-                command_menu_action(
-                    Some(Lucide::PackageSearch),
-                    "analysis.package",
-                    store::analysis::choose_package,
-                )
-                .into_element(),
+            ]
+            .into_iter()
+            .chain(build_packaging_and_analysis_items())
+            .chain([
                 menu_divider().into_element(),
                 icon_menu_check_action(
                     || profiles::mode() == BuildMode::Debug,
@@ -652,7 +614,8 @@ fn menu_groups() -> Vec<(Lucide, &'static str, Vec<AnyElement>)> {
                 .into_element(),
                 native_actions(),
                 crate::plugins::main_menu("menu.build"),
-            ],
+            ])
+            .collect(),
         ),
         (
             Lucide::Play,
@@ -1034,8 +997,9 @@ fn toolbar_action(icon: Lucide, key: &'static str, on_press: fn()) -> nsh_base::
     nsh_base::button()
         .test_id(key)
         .accessibility_label(tr(key))
-        .tooltip(nsh_base::tooltip().child(text(crate::controls::action_hint(key))))
+        .tooltip(hint_tooltip_with_shortcut(key))
         .on_press(on_press)
+        .cursor_pointer()
         .w(px(30.))
         .h(px(30.))
         .flex_shrink_0()
@@ -1111,6 +1075,7 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
                 .test_id("toolbar.project")
                 .accessible(true)
                 .focusable(true)
+                .cursor_pointer()
                 .min_w(px(0.))
                 .overflow_hidden()
                 .max_w(move || px(((room.get() - 540.) * 0.5).clamp(100., 200.)))
@@ -1122,10 +1087,9 @@ fn project_menu(room: Memo<f32>) -> impl IntoElement {
                 .rounded(|| theme().radius)
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .tooltip(
-                    nsh_base::tooltip()
-                        .child(text(|| store::current_project_root().display().to_string())),
-                )
+                .tooltip(hint_tooltip(|| {
+                    SharedString::from(store::current_project_root().display().to_string())
+                }))
                 .child(
                     view()
                         .w(px(20.))
@@ -1283,7 +1247,7 @@ fn menu_bar_row() -> impl IntoElement {
                         .gap_1()
                         .child(project_menu(room))
                         .child(when(
-                            move || room.get() >= 640. && store::git_branch().is_some(),
+                            move || room.get() >= 640.,
                             move || crate::plugins::vcs::branch_menu(room),
                         )),
                 )
@@ -1343,12 +1307,12 @@ fn breadcrumbs() -> impl IntoElement {
             // 每段预留约 64 px，收起中间目录时保留项目名、省略图标和文件名。
             capacity.set(((bounds.size.width.0 / 64.0) as usize).max(3));
         })
-        .tooltip(nsh_base::tooltip().child(text(move || {
+        .tooltip(hint_tooltip(move || {
             let file = store::active_file_index()
                 .map(|idx| std::path::PathBuf::from(store::tab_path(idx).as_str()))
                 .unwrap_or_else(store::current_project_root);
-            open_deveco_core::path::display_path(&file)
-        })))
+            SharedString::from(open_deveco_core::path::display_path(&file))
+        }))
         .flex_1()
         .min_w(px(0.0))
         .overflow_hidden()
@@ -1402,6 +1366,55 @@ fn breadcrumbs() -> impl IntoElement {
         }))
 }
 
+fn build_packaging_and_analysis_items() -> Vec<AnyElement> {
+    vec![
+        command_menu_action(
+            Some(Lucide::KeyRound),
+            "signing.wizard",
+            crate::windows::signing::open_wizard,
+        )
+        .disabled(store::build_busy)
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::ShieldCheck),
+            "release.title",
+            crate::windows::signing::open_release,
+        )
+        .disabled(store::build_busy)
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::FileSliders),
+            "release.helper",
+            crate::windows::signing::open_rules,
+        )
+        .disabled(store::build_busy)
+        .into_element(),
+        command_menu_action(
+            Some(Lucide::Upload),
+            "signing.upload",
+            crate::windows::signing::open_upload,
+        )
+        .disabled(store::build_busy)
+        .into_element(),
+        menu_divider().into_element(),
+        command_menu_action(Some(Lucide::Eraser), "run_config.clean", store::clean)
+            .disabled(store::build_busy)
+            .into_element(),
+        command_menu_action(Some(Lucide::RotateCw), "run_config.rebuild", store::rebuild)
+            .disabled(store::build_busy)
+            .into_element(),
+        menu_divider().into_element(),
+        command_menu_action(Some(Lucide::Gauge), "analysis.build", store::analysis::show)
+            .into_element(),
+        command_menu_action(
+            Some(Lucide::PackageSearch),
+            "analysis.package",
+            store::analysis::choose_package,
+        )
+        .into_element(),
+    ]
+}
+
 fn task_action(
     icon: Lucide,
     key: &'static str,
@@ -1415,7 +1428,7 @@ fn task_action(
                 .test_id(&format!("{key}.progress"))
                 .accessible(true)
                 .label(store::progress_label)
-                .tooltip(nsh_base::tooltip().child(text(store::progress_label)))
+                .tooltip(hint_tooltip(store::progress_label))
                 .size(px(30.))
                 .flex_shrink_0()
                 .items_center()
@@ -1432,6 +1445,113 @@ fn task_action(
     })
 }
 
+fn build_menu() -> impl IntoElement {
+    when(
+        move || {
+            matches!(
+                store::activity(),
+                Some(Activity::Build(_) | Activity::Native(_))
+            )
+        },
+        || {
+            view()
+                .test_id("toolbar.build.progress")
+                .accessible(true)
+                .label(store::progress_label)
+                .tooltip(hint_tooltip(store::progress_label))
+                .size(px(30.))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(|| theme().radius)
+                .bg(|| theme().ring.opacity(0.12))
+                .child(spinner_icon(17., || color(theme().ring)))
+        },
+    )
+    .otherwise(|| {
+        let mut menu = popup_menu()
+            .offset(px(4.))
+            .popup_style(|s| {
+                s.p_1()
+                    .min_w(px(248.))
+                    .rounded(|| theme().radius)
+                    .bg(|| theme().popover)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .shadow_md()
+            })
+            .trigger(
+                view()
+                    .test_id("toolbar.build")
+                    .accessible(true)
+                    .focusable(true)
+                    .label(tr("toolbar.build"))
+                    .cursor_pointer()
+                    .h(px(30.))
+                    .px_1p5()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .rounded(|| theme().radius)
+                    .hover(|s| s.bg(|| theme().accent))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .tooltip(hint_tooltip_with_shortcut("toolbar.build"))
+                    .disabled(store::build_busy)
+                    .style_when(store::build_busy, |s| s.opacity(0.38))
+                    .child(lucide_icon(Lucide::Hammer, 16.5, || {
+                        color(theme().sidebar_foreground)
+                    }))
+                    .child(lucide_icon(Lucide::ChevronDown, 10., || {
+                        color(theme().muted_foreground)
+                    })),
+            )
+            .child(project_menu_heading("toolbar.build_menu"))
+            .child(
+                icon_menu_action(
+                    Some(Lucide::Hammer),
+                    || {
+                        SharedString::from(format!(
+                            "{} '{}'",
+                            nsh_core::t!("toolbar.build_module"),
+                            store::selected_module_label()
+                        ))
+                    },
+                    crate::workbench::shortcut("menu.build_target")
+                        .map(|keys| SharedString::from(key_label(&keys))),
+                    store::trigger_build,
+                )
+                .disabled(store::build_busy),
+            )
+            .child(context_submenu(
+                Some(Lucide::Package),
+                tr("run_config.build_as"),
+                BuildTarget::ALL.map(|target| {
+                    icon_menu_action(
+                        Some(Lucide::Package),
+                        target.as_str().to_uppercase(),
+                        None,
+                        move || store::build_as(target),
+                    )
+                    .disabled(store::build_busy)
+                    .into_element()
+                }),
+            ))
+            .child(
+                command_menu_action(
+                    Some(Lucide::RefreshCw),
+                    "menu.sync_project",
+                    store::trigger_sync,
+                )
+                .disabled(store::build_busy),
+            )
+            .child(menu_divider());
+        for item in build_packaging_and_analysis_items() {
+            menu = menu.child(item);
+        }
+        menu.child(native_actions())
+    })
+}
+
 fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
     view()
         .flex_shrink_0()
@@ -1444,12 +1564,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
             store::trigger_sync,
             |job| matches!(job, Some(Activity::Sync | Activity::Packages)),
         ))
-        .child(task_action(
-            Lucide::Hammer,
-            "toolbar.build",
-            store::trigger_build,
-            |job| matches!(job, Some(Activity::Build(_) | Activity::Native(_))),
-        ))
+        .child(build_menu())
         .child(when(store::build_busy, || {
             toolbar_action(
                 Lucide::Square,
@@ -1462,7 +1577,7 @@ fn run_toolbar(available: Memo<f32>) -> impl IntoElement {
         .child(separator())
         .child(module_config_menu())
         .child(device_menu(move || {
-            px(((available.get() - 800.) * 0.55 + 152.).clamp(132., 436.))
+            px(((available.get() - 800.) * 0.50 + 144.).clamp(120., 420.))
         }))
         .child(run_actions())
         .child(
@@ -1529,160 +1644,565 @@ fn run_actions() -> impl IntoElement {
         )
 }
 
+fn toolbar_pill_trigger(
+    id: &'static str,
+    max_width: impl Fn() -> Points + Copy + 'static,
+    hint: impl IntoReactive<SharedString>,
+    leading: impl IntoElement,
+    label: impl IntoReactive<SharedString>,
+) -> View {
+    view()
+        .test_id(id)
+        .accessible(true)
+        .focusable(true)
+        .cursor_pointer()
+        .h(px(28.))
+        .max_w(max_width)
+        .overflow_hidden()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(|| theme().radius)
+        .bg(|| theme().card.opacity(0.65))
+        .border_1()
+        .border_color(|| theme().border)
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .tooltip(hint_tooltip(hint))
+        .child(leading)
+        .child(
+            text(label)
+                .min_w(px(0.))
+                .flex_shrink(1.)
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().foreground),
+        )
+        .child(lucide_icon(Lucide::ChevronDown, 11., || {
+            color(theme().muted_foreground)
+        }))
+}
+
+fn inline_mini_button(
+    icon: Lucide,
+    tint: impl Fn() -> AdaptiveColor + Copy + 'static,
+    tip: impl IntoReactive<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    nsh_base::button()
+        .on_press(on_press)
+        .disabled(disabled)
+        .w(px(22.))
+        .h(px(22.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .style_when(disabled, |s| s.opacity(0.35))
+        .hover(|s| s.bg(|| theme().sidebar_primary))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .tooltip(hint_tooltip(tip))
+        .child(lucide_icon(icon, 13., move || color(tint())))
+}
+
+fn popup_row_action(
+    icon: Lucide,
+    tint: impl Fn() -> AdaptiveColor + Copy + 'static,
+    label: impl IntoReactive<SharedString>,
+    shortcut: Option<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    shown: Signal<bool>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::button()
+        .disabled(disabled)
+        .on_press(move || {
+            shown.set(false);
+            on_press();
+        })
+        .h(px(27.))
+        .w_full()
+        .px_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .style_when(disabled, |s| s.opacity(0.45))
+        .hover(|s| s.bg(|| theme().accent))
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(lucide_icon(icon, 13.5, move || color(tint())))
+                .child(
+                    text(label)
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(|| theme().popover_foreground),
+                ),
+        )
+        .when_some(shortcut.filter(|s| !s.is_empty()), |v, keys| {
+            v.child(
+                text(keys)
+                    .text_size(px(11.))
+                    .text_color(|| theme().muted_foreground),
+            )
+        })
+}
+
+fn popup_command_action(
+    icon: Lucide,
+    key: &'static str,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    shown: Signal<bool>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let shortcut = crate::controls::command_shortcut_label(key);
+    popup_row_action(
+        icon,
+        || theme().muted_foreground,
+        tr(key),
+        (!shortcut.is_empty()).then_some(shortcut),
+        disabled,
+        shown,
+        on_press,
+    )
+}
+
+fn device_form_icon(name: &str, id: &str, kind_hint: Option<&str>) -> Lucide {
+    let kind = kind_hint.unwrap_or("").to_ascii_lowercase();
+    let combined = format!("{name} {id}").to_ascii_lowercase();
+    if kind.contains("tablet") || combined.contains("tablet") || combined.contains("matepad") {
+        Lucide::Tablet
+    } else if kind.contains("2in1") || combined.contains("2in1") || combined.contains("pc") {
+        Lucide::Laptop
+    } else if kind.contains("wearable") || combined.contains("watch") {
+        Lucide::Watch
+    } else if kind.contains("tv") {
+        Lucide::Tv
+    } else if combined.contains("emulator") || id.starts_with("127.0.0.1:") {
+        Lucide::MonitorSmartphone
+    } else {
+        Lucide::Smartphone
+    }
+}
+
 pub(crate) fn device_menu(max_width: impl Fn() -> Points + Copy + 'static) -> impl IntoElement {
     let devices = computed(store::devices);
-    config_menu(
-        Lucide::Smartphone,
-        store::device_summary,
-        max_width,
-        vec![
-            dynamic(move || {
-                let mut items = Vec::new();
-                use open_deveco_core::DeviceState;
-                let all = devices.get();
-                for online in [true, false] {
-                    let filtered = all
-                        .iter()
-                        .filter(|d| (d.state == DeviceState::Online) == online);
-                    let mut heading = true;
-                    for device in filtered {
-                        if heading {
+    let shown = signal(false);
+    let has_online = computed(move || {
+        devices
+            .get()
+            .iter()
+            .any(|d| d.state == open_deveco_core::DeviceState::Online)
+    });
+    let active_icon = move || {
+        if store::run_targets().len() > 1 {
+            return Lucide::MonitorSmartphone;
+        }
+        let target = store::selected_device_id();
+        devices
+            .get()
+            .into_iter()
+            .find(|d| Some(&d.id) == target.as_ref())
+            .map(|d| device_form_icon(&d.name, &d.id, None))
+            .unwrap_or(Lucide::Smartphone)
+    };
+    popup(Placement::Bottom)
+        .align(Align::Start)
+        .open(move || Some(shown.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(v, _) = event {
+                shown.set(*v);
+            }
+        })
+        .trigger(toolbar_pill_trigger(
+            "toolbar.device",
+            max_width,
+            store::device_summary,
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(view().w(px(6.)).h(px(6.)).rounded_full().bg(move || {
+                    if has_online.get() {
+                        crate::theme::success()
+                    } else {
+                        theme().muted_foreground.opacity(0.45)
+                    }
+                }))
+                .child(lucide_icon(active_icon, 14.5, || {
+                    color(theme().muted_foreground)
+                })),
+            store::device_summary,
+        ))
+        .child(when(
+            move || shown.get(),
+            move || {
+                view()
+                    .w(px(332.))
+                    .p_1()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(dynamic(move || {
+                        use open_deveco_core::DeviceState;
+                        let all = devices.get();
+                        let targets = store::run_targets();
+                        let online_devs: Vec<_> = all
+                            .iter()
+                            .filter(|d| d.state == DeviceState::Online)
+                            .collect();
+                        let unavailable_devs: Vec<_> = all
+                            .iter()
+                            .filter(|d| d.state != DeviceState::Online)
+                            .collect();
+
+                        let mut items = Vec::new();
+                        items.push(project_menu_heading("inline.running").into_element());
+                        if online_devs.is_empty() {
                             items.push(
-                                project_menu_heading(if online {
-                                    "inline.running"
-                                } else {
-                                    "inline.unavailable"
-                                })
-                                .into_element(),
+                                view()
+                                    .h(px(30.))
+                                    .px_2()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(lucide_icon(Lucide::Unplug, 14., || {
+                                        color(theme().muted_foreground)
+                                    }))
+                                    .child(
+                                        text(tr("status.no_hdc_device"))
+                                            .text_size(px(12.))
+                                            .text_color(|| theme().muted_foreground),
+                                    )
+                                    .into_element(),
                             );
-                            heading = false;
+                        } else {
+                            for device in online_devs {
+                                let id = device.id.clone();
+                                let selected = targets.contains(&id);
+                                let title = if device.name.is_empty() {
+                                    id.clone()
+                                } else {
+                                    device.name.clone()
+                                };
+                                let subtitle = (title != id).then_some(id.clone());
+                                let icon = device_form_icon(&device.name, &device.id, None);
+                                items.push(
+                                    nsh_base::button()
+                                        .on_press(move || {
+                                            shown.set(false);
+                                            store::select_device(id.clone());
+                                        })
+                                        .h(px(38.))
+                                        .w_full()
+                                        .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .bg(move || item_background(selected, false))
+                                        .hover(move |s| {
+                                            s.bg(move || item_background(selected, true))
+                                        })
+                                        .focus_visible(|s| {
+                                            s.outline(px(2.)).outline_color(|| theme().ring)
+                                        })
+                                        .child(view().w(px(14.)).items_center().child(when(
+                                            move || selected,
+                                            || {
+                                                lucide_icon(Lucide::Check, 13.5, || {
+                                                    color(theme().ring)
+                                                })
+                                            },
+                                        )))
+                                        .child(lucide_icon(icon, 15., || {
+                                            color(crate::icons::Tone::Success.color())
+                                        }))
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .flex_col()
+                                                .child(
+                                                    text(title)
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(|| theme().popover_foreground),
+                                                )
+                                                .when_some(subtitle, |v, sub| {
+                                                    v.child(
+                                                        text(sub)
+                                                            .w_full()
+                                                            .truncate()
+                                                            .text_size(px(11.))
+                                                            .text_color(|| {
+                                                                theme().muted_foreground
+                                                            }),
+                                                    )
+                                                }),
+                                        )
+                                        .child(badge_pill(
+                                            tr("panels.device_online"),
+                                            crate::theme::success,
+                                        ))
+                                        .into_element(),
+                                );
+                            }
                         }
-                        let id = device.id.clone();
-                        let selected = id.clone();
-                        let label = store::device_label(&device.name, &id);
-                        let badge = match device.state {
-                            DeviceState::Online => "panels.device_online",
-                            DeviceState::Offline => "panels.device_offline",
-                            DeviceState::Unauthorized => "panels.device_unauthorized",
-                        };
-                        items.push(
-                            nsh_base::menu_item()
-                                .disabled(!online)
-                                .on_select(move || store::select_device(id.clone()))
-                                .h(px(28.))
-                                .px_2()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .hover(|s| s.bg(|| theme().accent))
-                                .child(view().w(px(16.)).child(when(
-                                    move || store::run_targets().contains(&selected),
-                                    || lucide_icon(Lucide::Check, 14., || color(theme().ring)),
-                                )))
-                                .child(
-                                    text(label)
-                                        .max_w(px(440.))
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .text_color(|| theme().foreground),
-                                )
-                                .child(text(tr(badge)).px_1().text_size(px(11.)).text_color(
-                                    move || {
-                                        if online {
-                                            theme().ring
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    },
-                                ))
-                                .into_element(),
-                        );
-                    }
-                }
-                items.push(
-                    menu_action(
+
+                        if !unavailable_devs.is_empty() {
+                            items.push(project_menu_heading("inline.unavailable").into_element());
+                            for device in unavailable_devs {
+                                let label = store::device_label(&device.name, &device.id);
+                                let icon = device_form_icon(&device.name, &device.id, None);
+                                let (badge, tone) = match device.state {
+                                    DeviceState::Unauthorized => {
+                                        ("panels.device_unauthorized", crate::icons::Tone::Warning)
+                                    }
+                                    _ => ("panels.device_offline", crate::icons::Tone::Neutral),
+                                };
+                                items.push(
+                                    view()
+                                        .h(px(30.))
+                                        .w_full()
+                                        .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .opacity(0.65)
+                                        .child(view().w(px(14.)))
+                                        .child(lucide_icon(icon, 14., move || color(tone.color())))
+                                        .child(
+                                            text(label)
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .text_color(|| theme().muted_foreground),
+                                        )
+                                        .child(badge_pill(tr(badge), move || tone.color()))
+                                        .into_element(),
+                                );
+                            }
+                        }
+
+                        let emulators = store::emulator::instances();
+                        if !emulators.is_empty() {
+                            items.push(menu_divider().into_element());
+                            items.push(project_menu_heading("inline.emulators").into_element());
+                            for emulator in emulators {
+                                let emu_id = emulator.id.clone();
+                                let kind_icon = device_form_icon(
+                                    &emulator.spec.name,
+                                    &emulator.id,
+                                    Some(&emulator.spec.kind),
+                                );
+                                let status_key = match emulator.status {
+                                    EmulatorStatus::Running => "emulator.running",
+                                    EmulatorStatus::Starting => "emulator.starting",
+                                    EmulatorStatus::Stopping => "emulator.stopping",
+                                    EmulatorStatus::Error => "emulator.error",
+                                    EmulatorStatus::Stopped => "emulator.stopped",
+                                };
+                                let running = emulator.status == EmulatorStatus::Running;
+                                let ready = matches!(
+                                    emulator.status,
+                                    EmulatorStatus::Stopped | EmulatorStatus::Error
+                                );
+                                let for_controls = emulator.clone();
+                                let start_id = emu_id.clone();
+                                let cold_id = emu_id.clone();
+                                let stop_id = emu_id.clone();
+                                items.push(
+                                    view()
+                                        .h(px(36.))
+                                        .w_full()
+                                        .px_2()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .hover(|s| s.bg(|| theme().accent))
+                                        .child(lucide_icon(kind_icon, 15., move || {
+                                            color(if running {
+                                                crate::icons::Tone::Success.color()
+                                            } else {
+                                                theme().muted_foreground
+                                            })
+                                        }))
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(0.))
+                                                .flex_col()
+                                                .child(
+                                                    text(emulator.spec.name)
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(|| theme().popover_foreground),
+                                                )
+                                                .child(
+                                                    text(tr(status_key))
+                                                        .w_full()
+                                                        .truncate()
+                                                        .text_size(px(11.))
+                                                        .text_color(|| theme().muted_foreground),
+                                                ),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .when(running, |v| {
+                                                    v.child(inline_mini_button(
+                                                        Lucide::SlidersHorizontal,
+                                                        || theme().muted_foreground,
+                                                        tr("extended.title"),
+                                                        store::emulator::busy,
+                                                        move || {
+                                                            shown.set(false);
+                                                            store::open_device_window();
+                                                            store::emulator::action(
+                                                                for_controls.clone(),
+                                                                store::emulator::Page::Controls,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(inline_mini_button(
+                                                        Lucide::Square,
+                                                        || theme().destructive,
+                                                        tr("emulator.stop"),
+                                                        store::emulator::busy,
+                                                        move || {
+                                                            shown.set(false);
+                                                            store::emulator::execute(
+                                                                EmulatorCommand::Stop(
+                                                                    stop_id.clone(),
+                                                                ),
+                                                            );
+                                                        },
+                                                    ))
+                                                })
+                                                .when(!running, |v| {
+                                                    v.child(inline_mini_button(
+                                                        Lucide::Play,
+                                                        || crate::icons::Tone::Success.color(),
+                                                        tr("emulator.start"),
+                                                        move || !ready || store::emulator::busy(),
+                                                        move || {
+                                                            shown.set(false);
+                                                            store::emulator::start(
+                                                                start_id.clone(),
+                                                                false,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(inline_mini_button(
+                                                        Lucide::RotateCw,
+                                                        || theme().muted_foreground,
+                                                        tr("emulator.cold"),
+                                                        move || !ready || store::emulator::busy(),
+                                                        move || {
+                                                            shown.set(false);
+                                                            store::emulator::start(
+                                                                cold_id.clone(),
+                                                                true,
+                                                            );
+                                                        },
+                                                    ))
+                                                }),
+                                        )
+                                        .into_element(),
+                                );
+                            }
+                        }
+                        items
+                    }))
+                    .child(menu_divider())
+                    .child(project_menu_heading("device_tools.actions"))
+                    .child(popup_row_action(
+                        Lucide::MonitorSmartphone,
+                        || theme().muted_foreground,
                         tr("debugger.multiple"),
+                        None,
+                        || false,
+                        shown,
                         crate::windows::debug_targets::devices,
-                    )
-                    .into_element(),
-                );
-                let mut first = true;
-                for emulator in store::emulator::instances() {
-                    use open_deveco_core::EmulatorStatus;
-                    if emulator.status == EmulatorStatus::Running {
-                        let title = format!(
-                            "{} · {}",
-                            emulator.spec.name,
-                            nsh_core::t!("extended.title")
-                        );
-                        items.push(
-                            crate::controls::context_menu_action(
-                                Some(Lucide::SlidersHorizontal),
-                                title,
-                                None,
-                                store::emulator::busy,
-                                move || {
-                                    store::open_device_window();
-                                    store::emulator::action(
-                                        emulator.clone(),
-                                        store::emulator::Page::Controls,
-                                    );
-                                },
-                            )
-                            .into_element(),
-                        );
-                        continue;
-                    }
-                    if first {
-                        items.push(project_menu_heading("inline.emulators").into_element());
-                        first = false;
-                    }
-                    let ready = matches!(
-                        emulator.status,
-                        EmulatorStatus::Stopped | EmulatorStatus::Error
-                    );
-                    let label = format!(
-                        "{} · {}",
-                        emulator.spec.name,
-                        tr(match emulator.status {
-                            EmulatorStatus::Starting => "emulator.starting",
-                            EmulatorStatus::Stopping => "emulator.stopping",
-                            _ => "emulator.start",
-                        })()
-                    );
-                    items.push(
-                        crate::controls::context_menu_action(
-                            Some(Lucide::Play),
-                            label,
-                            None,
-                            move || !ready || store::emulator::busy(),
-                            move || store::emulator::start(emulator.id.clone(), false),
-                        )
-                        .into_element(),
-                    );
-                }
-                if !items.is_empty() {
-                    items.push(menu_divider().into_element());
-                }
-                items
-            })
-            .into_element(),
-            crate::controls::context_menu_action(
-                Some(Lucide::RefreshCw),
-                tr("panels.refresh_devices"),
-                None,
-                store::devices_refreshing,
-                store::refresh_devices,
-            )
-            .into_element(),
-            command_menu_action(
-                Some(Lucide::MonitorSmartphone),
-                "menu.open_device_manager",
-                store::open_device_window,
-            )
-            .into_element(),
-        ],
-    )
+                    ))
+                    .child(popup_row_action(
+                        Lucide::Wifi,
+                        || theme().muted_foreground,
+                        tr("device_tools.connect_wireless"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::device::open_online_manager,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::Smartphone,
+                        || theme().muted_foreground,
+                        tr("device_tools.mirror"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::device::open_mirror,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::FolderOpen,
+                        || theme().muted_foreground,
+                        tr("device_tools.files"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::device::open_files,
+                    ))
+                    .child(menu_divider())
+                    .child(popup_row_action(
+                        Lucide::RefreshCw,
+                        || theme().muted_foreground,
+                        tr("panels.refresh_devices"),
+                        None,
+                        store::devices_refreshing,
+                        shown,
+                        store::refresh_devices,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::Wrench,
+                        || theme().muted_foreground,
+                        tr("device_tools.troubleshoot"),
+                        None,
+                        || false,
+                        shown,
+                        crate::windows::device::open_online_manager,
+                    ))
+                    .child(popup_command_action(
+                        Lucide::Settings2,
+                        "menu.open_device_manager",
+                        || false,
+                        shown,
+                        store::open_device_window,
+                    ))
+            },
+        ))
 }
 
 fn native_actions() -> AnyElement {
@@ -1697,18 +2217,25 @@ fn native_actions() -> AnyElement {
                 .actions()
                 .map(|(action, key)| {
                     let target = project.clone();
-                    menu_action(tr(key), move || store::native::start(&target, action))
-                        .disabled(store::build_busy)
-                        .into_element()
+                    icon_menu_action(Some(Lucide::Hammer), tr(key), None, move || {
+                        store::native::start(&target, action)
+                    })
+                    .disabled(store::build_busy)
+                    .into_element()
                 })
                 .collect();
             if project.language == open_deveco_core::LanguageId::Cpp {
                 let target = project.clone();
                 entries.insert(
                     0,
-                    menu_action(tr("cpp.refresh"), move || store::native::refresh(&target))
-                        .disabled(store::build_busy)
-                        .into_element(),
+                    icon_menu_action(
+                        Some(Lucide::RefreshCw),
+                        tr("cpp.refresh"),
+                        None,
+                        move || store::native::refresh(&target),
+                    )
+                    .disabled(store::build_busy)
+                    .into_element(),
                 );
             }
             items.push(
@@ -1721,52 +2248,281 @@ fn native_actions() -> AnyElement {
 }
 
 fn module_config_menu() -> impl IntoElement {
-    let choices = computed(profiles::choices);
-    config_menu(
-        Lucide::Blocks,
-        store::selected_module_label,
-        || px(144.),
-        vec![
-            dynamic(move || {
-                let (active, names) = choices.get();
-                names
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, name)| {
-                        crate::controls::context_menu_action(
-                            (index == active).then_some(Lucide::Check),
-                            name,
-                            None,
-                            || false,
-                            move || profiles::choose(index),
-                        )
-                        .into_element()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .into_element(),
-            menu_divider().into_element(),
-            crate::controls::context_menu_action(
-                Some(Lucide::SlidersHorizontal),
-                tr("run_config.edit"),
-                None,
-                || false,
-                profiles::open,
-            )
-            .into_element(),
-            native_actions(),
-        ],
-    )
+    let configs = computed(profiles::summaries);
+    let shown = signal(false);
+    let trigger_icon = move || {
+        if matches!(store::active_target(), BuildTarget::Har | BuildTarget::Hsp) {
+            Lucide::Package
+        } else {
+            Lucide::AppWindow
+        }
+    };
+    popup(Placement::Bottom)
+        .align(Align::Start)
+        .open(move || Some(shown.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(v, _) = event {
+                shown.set(*v);
+            }
+        })
+        .trigger(toolbar_pill_trigger(
+            "toolbar.run_config",
+            || px(140.),
+            move || {
+                SharedString::from(format!(
+                    "{}  ({})",
+                    store::selected_module_label(),
+                    profiles::summary()
+                ))
+            },
+            lucide_icon(trigger_icon, 14.5, || {
+                color(crate::icons::Tone::Code.color())
+            }),
+            store::selected_module_label,
+        ))
+        .child(when(
+            move || shown.get(),
+            move || {
+                view()
+                    .w(px(304.))
+                    .p_1()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(project_menu_heading("run_config.group"))
+                    .child(dynamic(move || {
+                        configs
+                            .get()
+                            .into_iter()
+                            .map(|cfg| {
+                                let idx = cfg.index;
+                                let active = cfg.active;
+                                let kind_icon =
+                                    if matches!(cfg.target, BuildTarget::Har | BuildTarget::Hsp) {
+                                        (Lucide::Package, crate::icons::Tone::Data)
+                                    } else {
+                                        (Lucide::AppWindow, crate::icons::Tone::Code)
+                                    };
+                                let subtitle = format!(
+                                    "{} · {} · {}",
+                                    cfg.product_name,
+                                    cfg.build_mode.as_str(),
+                                    cfg.target.as_str().to_uppercase()
+                                );
+                                view()
+                                    .h(px(36.))
+                                    .w_full()
+                                    .px_1p5()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .bg(move || item_background(active, false))
+                                    .hover(move |s| s.bg(move || item_background(active, true)))
+                                    .child(
+                                        nsh_base::button()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .h_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_start()
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .on_press(move || {
+                                                shown.set(false);
+                                                profiles::choose(idx);
+                                            })
+                                            .child(view().w(px(14.)).items_center().child(when(
+                                                move || active,
+                                                || {
+                                                    lucide_icon(Lucide::Check, 13.5, || {
+                                                        color(theme().ring)
+                                                    })
+                                                },
+                                            )))
+                                            .child(lucide_icon(kind_icon.0, 14.5, move || {
+                                                color(kind_icon.1.color())
+                                            }))
+                                            .child(
+                                                view()
+                                                    .flex_1()
+                                                    .min_w(px(0.))
+                                                    .flex_col()
+                                                    .child(
+                                                        text(cfg.name)
+                                                            .w_full()
+                                                            .truncate()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(if active {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(|| {
+                                                                theme().popover_foreground
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        text(subtitle)
+                                                            .w_full()
+                                                            .truncate()
+                                                            .text_size(px(11.))
+                                                            .text_color(|| {
+                                                                theme().muted_foreground
+                                                            }),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .child(inline_mini_button(
+                                                Lucide::Play,
+                                                || crate::icons::Tone::Success.color(),
+                                                tr("toolbar.run"),
+                                                store::build_busy,
+                                                move || {
+                                                    shown.set(false);
+                                                    store::run_config(idx);
+                                                },
+                                            ))
+                                            .child(inline_mini_button(
+                                                Lucide::Bug,
+                                                || crate::icons::Tone::Success.color(),
+                                                tr("toolbar.debug"),
+                                                || store::build_busy() || store::debug_active(),
+                                                move || {
+                                                    shown.set(false);
+                                                    store::debug_config(idx);
+                                                },
+                                            ))
+                                            .child(inline_mini_button(
+                                                Lucide::SlidersHorizontal,
+                                                || theme().muted_foreground,
+                                                tr("run_config.edit"),
+                                                || false,
+                                                move || {
+                                                    shown.set(false);
+                                                    store::edit_config(idx);
+                                                },
+                                            )),
+                                    )
+                                    .into_element()
+                            })
+                            .collect::<Vec<_>>()
+                    }))
+                    .child(menu_divider())
+                    .child(project_menu_heading("run_config.quick_actions"))
+                    .child(popup_command_action(
+                        Lucide::ChartNoAxesColumn,
+                        "testing.with_coverage",
+                        || !store::testing::can_cover(),
+                        shown,
+                        store::testing::run_coverage,
+                    ))
+                    .child(popup_command_action(
+                        Lucide::Play,
+                        "debugger.launch",
+                        || store::build_busy() || store::debug_active(),
+                        shown,
+                        crate::windows::launch::open,
+                    ))
+                    .child(popup_command_action(
+                        Lucide::Link,
+                        "attach.menu",
+                        || store::build_busy() || store::debug_active(),
+                        shown,
+                        crate::windows::attach::open,
+                    ))
+                    .child(popup_command_action(
+                        Lucide::FileBox,
+                        "debugger.dump",
+                        || store::build_busy() || store::debug_active(),
+                        shown,
+                        crate::windows::debug_targets::core,
+                    ))
+                    .child(menu_divider())
+                    .child(project_menu_heading("run_config.manage"))
+                    .child(popup_command_action(
+                        Lucide::SlidersHorizontal,
+                        "run_config.edit",
+                        || false,
+                        shown,
+                        profiles::open,
+                    ))
+                    .child(popup_row_action(
+                        Lucide::Copy,
+                        || theme().muted_foreground,
+                        tr("run_config.copy"),
+                        None,
+                        || false,
+                        shown,
+                        store::duplicate_active,
+                    ))
+                    .child(dynamic(move || {
+                        let projects = store::native::projects();
+                        if projects.is_empty() {
+                            return Vec::new();
+                        }
+                        let mut extra = vec![menu_divider().into_element()];
+                        for project in projects {
+                            extra.push(
+                                text(project.label.clone())
+                                    .px_2()
+                                    .py_1()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().muted_foreground)
+                                    .into_element(),
+                            );
+                            if project.language == open_deveco_core::LanguageId::Cpp {
+                                let target = project.clone();
+                                extra.push(
+                                    popup_row_action(
+                                        Lucide::RefreshCw,
+                                        || theme().muted_foreground,
+                                        tr("cpp.refresh"),
+                                        None,
+                                        store::build_busy,
+                                        shown,
+                                        move || store::native::refresh(&target),
+                                    )
+                                    .into_element(),
+                                );
+                            }
+                            for (action, key) in project.actions() {
+                                let target = project.clone();
+                                extra.push(
+                                    popup_row_action(
+                                        Lucide::Hammer,
+                                        || theme().muted_foreground,
+                                        tr(key),
+                                        None,
+                                        store::build_busy,
+                                        shown,
+                                        move || store::native::start(&target, action),
+                                    )
+                                    .into_element(),
+                                );
+                            }
+                        }
+                        extra
+                    }))
+            },
+        ))
 }
 
 fn variant_menu() -> impl IntoElement {
     let variants = computed(profiles::variants);
-    crate::controls::popup_menu()
+    popup_menu()
         .trigger(
             view()
                 .test_id("select-product")
                 .accessible(true)
                 .focusable(true)
+                .cursor_pointer()
                 .label(tr("run_config.product_menu"))
                 .h(px(28.))
                 .px_1p5()
@@ -1776,7 +2532,7 @@ fn variant_menu() -> impl IntoElement {
                 .rounded(|| theme().radius)
                 .hover(|s| s.bg(|| theme().accent))
                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                .tooltip(nsh_base::tooltip().child(text(profiles::summary)))
+                .tooltip(hint_tooltip(profiles::summary))
                 .child(lucide_icon(Lucide::Layers, 16., || {
                     color(theme().sidebar_foreground)
                 }))
@@ -2049,15 +2805,311 @@ fn main_workspace_row(left: ElementRef, right: ElementRef) -> impl IntoElement {
         )
 }
 
-fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoElement {
-    let left = move |tab: LeftToolTab| {
-        stripe_button(
-            focused,
-            tab.icon(),
-            move || tab.i18n_key(),
-            move || store::show_left_sidebar() && store::active_left_tab() == tab,
-            move || store::select_left_stripe_tab(tab),
+fn bottom_tab_available(tab: BottomTab) -> bool {
+    match tab {
+        BottomTab::Reports => store::has_report(),
+        BottomTab::ApiChange => store::migration::visible(),
+        BottomTab::CodeLinter => store::inspection::linter::visible(),
+        _ => true,
+    }
+}
+
+fn bottom_tab_active(tab: BottomTab) -> bool {
+    if tab == BottomTab::Git {
+        crate::plugins::vcs::graph::visible()
+    } else {
+        store::show_bottom_panel() && store::active_bottom_tab() == tab
+    }
+}
+
+fn toggle_bottom_tab(tab: BottomTab) {
+    if tab == BottomTab::Git {
+        crate::plugins::vcs::graph::toggle();
+    } else {
+        store::select_bottom_stripe_tab(tab);
+    }
+}
+
+fn more_tools_button() -> impl IntoElement {
+    let shown = signal(false);
+    let stripe_tool_row = move |icon: Lucide,
+                                key: &'static str,
+                                active: bool,
+                                open: Box<dyn Fn()>,
+                                shown: Signal<bool>| {
+        let shortcut = crate::controls::command_shortcut_label(key);
+        let pinned = move || store::stripe_tool_pinned(key);
+        view()
+            .h(px(28.))
+            .w_full()
+            .px_1()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .rounded(px(4.))
+            .hover(|s| s.bg(|| theme().accent))
+            .child(
+                nsh_base::button()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .px_1p5()
+                    .flex_row()
+                    .items_center()
+                    .justify_start()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_press(move || {
+                        shown.set(false);
+                        open();
+                    })
+                    .child(lucide_icon(icon, 14.5, move || {
+                        color(if active {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground
+                        })
+                    }))
+                    .child(
+                        text(tr(key))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(|| theme().popover_foreground),
+                    )
+                    .when(!shortcut.is_empty(), |v| {
+                        v.child(
+                            text(shortcut)
+                                .text_size(px(11.))
+                                .text_color(|| theme().muted_foreground),
+                        )
+                    }),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id(&format!("stripe.pin.{key}"))
+                    .accessibility_label(move || {
+                        if pinned() {
+                            tr("stripe.unpin")()
+                        } else {
+                            tr("stripe.pin")()
+                        }
+                    })
+                    .w(px(24.))
+                    .h(px(24.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(|| theme().sidebar_primary))
+                    .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                    .tooltip(hint_tooltip(move || {
+                        if pinned() {
+                            tr("stripe.unpin")()
+                        } else {
+                            tr("stripe.pin")()
+                        }
+                    }))
+                    .on_press(move || store::toggle_stripe_pin(key))
+                    .child(lucide_icon(Lucide::Pin, 13.5, move || {
+                        color(if pinned() {
+                            theme().ring
+                        } else {
+                            theme().muted_foreground.opacity(0.45)
+                        })
+                    })),
+            )
+            .into_element()
+    };
+
+    popup(Placement::Right)
+        .align(Align::Start)
+        .open(move || Some(shown.get()))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(v, _) = event {
+                shown.set(*v);
+            }
+        })
+        .trigger(
+            view()
+                .test_id("stripe.more")
+                .accessible(true)
+                .focusable(true)
+                .label(tr("stripe.more_tools"))
+                .cursor_pointer()
+                .w(px(30.))
+                .h(px(38.))
+                .min_h(px(27.))
+                .items_center()
+                .justify_center()
+                .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
+                .tooltip(hint_tooltip(tr("stripe.more_tools")))
+                .child(
+                    view()
+                        .w(px(30.))
+                        .h(px(30.))
+                        .rounded(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .bg(move || {
+                            if shown.get() {
+                                theme().sidebar_primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .hover(|s| s.bg(|| theme().accent))
+                        .child(lucide_icon(Lucide::Ellipsis, 18., move || {
+                            color(if shown.get() {
+                                theme().sidebar_primary_foreground
+                            } else {
+                                theme().muted_foreground
+                            })
+                        })),
+                ),
         )
+        .child(when(
+            move || shown.get(),
+            move || {
+                view()
+                    .w(px(284.))
+                    .p_1()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        view()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .border_b_1()
+                            .border_color(|| theme().border)
+                            .child(
+                                text(tr("stripe.more_tools"))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(
+                                nsh_base::button()
+                                    .test_id("stripe.reset")
+                                    .on_press(store::reset_stripe_pins)
+                                    .h(px(22.))
+                                    .px_1p5()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(|| theme().accent))
+                                    .focus_visible(|s| {
+                                        s.outline(px(2.)).outline_color(|| theme().ring)
+                                    })
+                                    .child(lucide_icon(Lucide::RotateCcw, 11.5, || {
+                                        color(theme().muted_foreground)
+                                    }))
+                                    .child(
+                                        text(tr("stripe.reset"))
+                                            .text_size(px(11.5))
+                                            .text_color(|| theme().muted_foreground),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        scroll().max_h(px(400.)).w_full().child(
+                            view()
+                                .w_full()
+                                .flex_col()
+                                .child(project_menu_heading("stripe.left_tools"))
+                                .child(dynamic(move || {
+                                    LeftToolTab::ALL
+                                        .into_iter()
+                                        .filter(|&tab| {
+                                            tab != LeftToolTab::Git
+                                                || crate::plugins::vcs::commit_available()
+                                        })
+                                        .map(|tab| {
+                                            let active = store::show_left_sidebar()
+                                                && store::active_left_tab() == tab;
+                                            let open: Box<dyn Fn()> = if tab == LeftToolTab::Git {
+                                                Box::new(crate::plugins::vcs::toggle)
+                                            } else {
+                                                Box::new(move || store::select_left_stripe_tab(tab))
+                                            };
+                                            stripe_tool_row(
+                                                tab.icon(),
+                                                tab.i18n_key(),
+                                                active,
+                                                open,
+                                                shown,
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                }))
+                                .child(menu_divider())
+                                .child(project_menu_heading("stripe.bottom_tools"))
+                                .child(dynamic(move || {
+                                    [
+                                        BottomTab::BuildOutput,
+                                        BottomTab::Debug,
+                                        BottomTab::Profiler,
+                                        BottomTab::HiLog,
+                                        BottomTab::Terminal,
+                                        BottomTab::Problems,
+                                        BottomTab::Git,
+                                        BottomTab::Tests,
+                                        BottomTab::Inspector,
+                                        BottomTab::ScreenMirroring,
+                                        BottomTab::References,
+                                        BottomTab::CodeLinter,
+                                        BottomTab::Operation,
+                                        BottomTab::Requestor,
+                                        BottomTab::Reports,
+                                        BottomTab::ApiChange,
+                                    ]
+                                    .into_iter()
+                                    .filter(|&tab| {
+                                        !matches!(
+                                            tab,
+                                            BottomTab::Reports
+                                                | BottomTab::ApiChange
+                                                | BottomTab::CodeLinter
+                                        ) || bottom_tab_available(tab)
+                                    })
+                                    .map(|tab| {
+                                        stripe_tool_row(
+                                            tab.icon(),
+                                            tab.i18n_key(),
+                                            bottom_tab_active(tab),
+                                            Box::new(move || toggle_bottom_tab(tab)),
+                                            shown,
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                })),
+                        ),
+                    )
+            },
+        ))
+}
+
+fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoElement {
+    let show_left = move |tab: LeftToolTab| {
+        let active = store::show_left_sidebar() && store::active_left_tab() == tab;
+        let available = tab != LeftToolTab::Git || crate::plugins::vcs::commit_available();
+        available && (active || store::stripe_tool_pinned(tab.i18n_key()))
+    };
+    let show_bottom = move |tab: BottomTab| {
+        bottom_tab_available(tab)
+            && (bottom_tab_active(tab) || store::stripe_tool_pinned(tab.i18n_key()))
     };
     view()
         .w(px(40.0))
@@ -2069,54 +3121,168 @@ fn left_tool_stripe(focused: Signal<bool>, dock: Signal<bool>) -> impl IntoEleme
         .bg(move || theme().sidebar)
         .border_r_1()
         .border_color(move || theme().sidebar_border)
-        .child(left(LeftToolTab::Project))
-        .child(when(crate::plugins::vcs::commit_available, move || {
-            stripe_button(
-                focused,
-                LeftToolTab::Git.icon(),
-                || "vcs.commit_tab",
-                || store::show_left_sidebar() && store::active_left_tab() == LeftToolTab::Git,
-                crate::plugins::vcs::toggle,
+        .children(LeftToolTab::ALL.into_iter().map(move |tab| {
+            let key = tab.i18n_key();
+            let on_press: fn() = match tab {
+                LeftToolTab::Git => crate::plugins::vcs::toggle,
+                LeftToolTab::Project => || store::select_left_stripe_tab(LeftToolTab::Project),
+                LeftToolTab::Resource => || store::select_left_stripe_tab(LeftToolTab::Resource),
+                LeftToolTab::Structure => || store::select_left_stripe_tab(LeftToolTab::Structure),
+                LeftToolTab::Search => || store::select_left_stripe_tab(LeftToolTab::Search),
+                LeftToolTab::Cloud => || store::select_left_stripe_tab(LeftToolTab::Cloud),
+            };
+            when(
+                move || show_left(tab),
+                move || {
+                    let btn = stripe_button(
+                        focused,
+                        tab.icon(),
+                        move || tab.i18n_key(),
+                        move || store::show_left_sidebar() && store::active_left_tab() == tab,
+                        on_press,
+                    );
+                    with_context_menu(btn, stripe_context_menu(key, on_press))
+                },
             )
         }))
-        .child(left(LeftToolTab::Resource))
-        .child(left(LeftToolTab::Structure))
-        .child(left(LeftToolTab::Search))
-        .child(left(LeftToolTab::Cloud))
+        .child(more_tools_button())
         .child(view().flex_1().min_h(px(0.)))
-        .child(when(store::has_report, move || {
-            dock_button(dock, BottomTab::Reports)
-        }))
-        .child(when(store::migration::visible, move || {
-            dock_button(dock, BottomTab::ApiChange)
-        }))
-        .child(dock_button(dock, BottomTab::References))
-        .child(dock_button(dock, BottomTab::Tests))
-        .child(dock_button(dock, BottomTab::Inspector))
-        .child(dock_button(dock, BottomTab::Operation))
-        .child(dock_button(dock, BottomTab::Profiler))
-        .child(dock_button(dock, BottomTab::Debug))
-        .child(dock_button(dock, BottomTab::BuildOutput))
-        .child(dock_button(dock, BottomTab::ScreenMirroring))
-        .child(dock_button(dock, BottomTab::HiLog))
-        .child(dock_button(dock, BottomTab::Terminal))
-        .child(when(store::inspection::linter::visible, move || {
-            dock_button(dock, BottomTab::CodeLinter)
-        }))
-        .child(dock_button(dock, BottomTab::Problems))
-        .child(stripe_button(
-            dock,
-            BottomTab::Git.icon(),
-            move || {
-                if store::git::selected().is_some() {
-                    "vcs.git"
+        .children(
+            [
+                BottomTab::Reports,
+                BottomTab::ApiChange,
+                BottomTab::References,
+                BottomTab::Tests,
+                BottomTab::Inspector,
+                BottomTab::Operation,
+                BottomTab::Requestor,
+                BottomTab::Profiler,
+                BottomTab::Debug,
+                BottomTab::BuildOutput,
+                BottomTab::ScreenMirroring,
+                BottomTab::HiLog,
+                BottomTab::Terminal,
+                BottomTab::CodeLinter,
+                BottomTab::Problems,
+                BottomTab::Git,
+            ]
+            .into_iter()
+            .map(move |tab| {
+                let key = tab.i18n_key();
+                when(
+                    move || show_bottom(tab),
+                    move || {
+                        if tab == BottomTab::Git {
+                            let btn = stripe_button(
+                                dock,
+                                BottomTab::Git.icon(),
+                                move || {
+                                    if store::git::selected().is_some() {
+                                        "vcs.git"
+                                    } else {
+                                        "vcs.open"
+                                    }
+                                },
+                                crate::plugins::vcs::graph::visible,
+                                crate::plugins::vcs::graph::toggle,
+                            );
+                            with_context_menu(
+                                btn,
+                                stripe_context_menu(key, crate::plugins::vcs::graph::toggle),
+                            )
+                            .into_element()
+                        } else {
+                            let btn = dock_button(dock, tab);
+                            let open: fn() = match tab {
+                                BottomTab::Operation => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Operation)
+                                }
+                                BottomTab::Requestor => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Requestor)
+                                }
+                                BottomTab::BuildOutput => {
+                                    || store::select_bottom_stripe_tab(BottomTab::BuildOutput)
+                                }
+                                BottomTab::Problems => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Problems)
+                                }
+                                BottomTab::CodeLinter => {
+                                    || store::select_bottom_stripe_tab(BottomTab::CodeLinter)
+                                }
+                                BottomTab::ScreenMirroring => {
+                                    || store::select_bottom_stripe_tab(BottomTab::ScreenMirroring)
+                                }
+                                BottomTab::Inspector => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Inspector)
+                                }
+                                BottomTab::HiLog => {
+                                    || store::select_bottom_stripe_tab(BottomTab::HiLog)
+                                }
+                                BottomTab::Profiler => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Profiler)
+                                }
+                                BottomTab::Debug => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Debug)
+                                }
+                                BottomTab::Terminal => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Terminal)
+                                }
+                                BottomTab::References => {
+                                    || store::select_bottom_stripe_tab(BottomTab::References)
+                                }
+                                BottomTab::Reports => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Reports)
+                                }
+                                BottomTab::ApiChange => {
+                                    || store::select_bottom_stripe_tab(BottomTab::ApiChange)
+                                }
+                                BottomTab::Tests => {
+                                    || store::select_bottom_stripe_tab(BottomTab::Tests)
+                                }
+                                BottomTab::Git => crate::plugins::vcs::graph::toggle,
+                            };
+                            with_context_menu(btn, stripe_context_menu(key, open)).into_element()
+                        }
+                    },
+                )
+            }),
+        )
+}
+
+fn stripe_context_menu(key: &'static str, toggle: fn()) -> Vec<AnyElement> {
+    vec![
+        context_menu_action(
+            Some(Lucide::PanelLeft),
+            tr("context.toggle_tool"),
+            None,
+            || false,
+            toggle,
+        )
+        .into_element(),
+        context_menu_action(
+            Some(Lucide::Pin),
+            move || -> SharedString {
+                if store::stripe_tool_pinned(key) {
+                    tr("stripe.unpin")()
                 } else {
-                    "vcs.open"
+                    tr("stripe.pin")()
                 }
             },
-            crate::plugins::vcs::graph::visible,
-            crate::plugins::vcs::graph::toggle,
-        ))
+            None,
+            || false,
+            move || store::toggle_stripe_pin(key),
+        )
+        .into_element(),
+        menu_divider().into_element(),
+        context_menu_action(
+            Some(Lucide::RotateCcw),
+            tr("stripe.reset"),
+            None,
+            || false,
+            store::reset_stripe_pins,
+        )
+        .into_element(),
+    ]
 }
 
 fn dock_button(focused: Signal<bool>, tab: BottomTab) -> impl IntoElement {
@@ -2531,7 +3697,7 @@ fn status_items() -> impl IntoElement {
                         .max_w(relative(0.32))
                         .min_w(px(0.))
                         .overflow_hidden()
-                        .tooltip(nsh_base::tooltip().child(text(store::status_message)))
+                        .tooltip(hint_tooltip(store::status_message))
                         .child(
                             text(store::status_message)
                                 .test_id("workspace-status")
@@ -2564,9 +3730,10 @@ fn status_items() -> impl IntoElement {
                                 .px_1p5()
                                 .h(px(22.))
                                 .rounded(px(3.))
+                                .cursor_pointer()
                                 .hover(|s| s.bg(|| theme().accent))
                                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                                .tooltip(nsh_base::tooltip().child(text(tr("menu.language"))))
+                                .tooltip(hint_tooltip(tr("menu.language")))
                                 .child(lucide_icon(Lucide::Globe, 12., || {
                                     color(theme().muted_foreground)
                                 }))
@@ -2913,6 +4080,162 @@ mod tests {
         app.press("id:status-locale")?;
         app.press("简体中文")?;
         app.wait_for("简")?;
+        Ok(())
+    }
+
+    #[test]
+    fn top_toolbar_exposes_vcs_build_run_config_and_device_menus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<ToolbarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.0), px(720.0));
+        let mut app = Headless::start(config).expect("start top toolbar menu test");
+
+        app.wait_for("id:toolbar.vcs")?;
+        app.press("id:toolbar.vcs")?;
+        app.wait_for("创建 Git 仓库")?;
+        // The trigger and the command now share the same title.
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .filter(|&&t| t == "版本控制")
+                .count()
+                >= 2
+        );
+        app.press_key("escape")?;
+
+        app.wait_for("id:toolbar.build")?;
+        app.press("id:toolbar.build")?;
+        app.wait_for("构建操作")?;
+        app.wait_for("清理工程")?;
+        app.wait_for("构建分析器")?;
+        app.press_key("escape")?;
+
+        app.wait_for("id:toolbar.run_config")?;
+        app.press("id:toolbar.run_config")?;
+        app.wait_for("运行与调试操作")?;
+        app.wait_for("编辑配置…")?;
+        app.press_key("escape")?;
+
+        app.wait_for("id:toolbar.device")?;
+        app.press("id:toolbar.device")?;
+        app.wait_for("选择多个设备…")?;
+        app.wait_for("无线 / 远程连接设备…")?;
+        app.wait_for("排查设备连接问题…")?;
+        app.wait_for("设备管理器...")?;
+        Ok(())
+    }
+
+    #[test]
+    fn left_stripe_uses_concise_defaults_and_custom_pinning() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.0), px(820.0));
+        let mut app = Headless::start(config).expect("start stripe test");
+        let timeout = Duration::from_secs(1);
+
+        app.wait_for("id:stripe.more")?;
+        app.wait_for("Profiler")?;
+        app.wait_for("终端")?;
+        app.wait_for_gone("云开发", timeout)?;
+        app.wait_for_gone("测试", timeout)?;
+
+        app.press("id:stripe.more")?;
+        app.wait_for("更多工具窗口")?;
+        app.wait_for("id:stripe.pin.testing.title")?;
+        app.press("id:stripe.pin.testing.title")?;
+        app.wait_for("测试")?;
+
+        app.press("id:stripe.reset")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("id:stripe.reset", timeout)?;
+        app.wait_for_gone("测试", timeout)?;
+
+        app.press("id:stripe.more")?;
+        app.wait_for("测试")?;
+        app.press("测试")?;
+        app.wait_for_gone("id:stripe.reset", timeout)?;
+        app.wait_for("测试")?;
+        Ok(())
+    }
+
+    #[component]
+    fn EditorContextHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::store::seed_plugin_editor();
+        workspace_shell()
+    }
+
+    #[component]
+    fn TreeContextHarness() -> impl IntoElement {
+        crate::theme::apply_ide_theme();
+        crate::i18n::init_i18n(LanguageOption::ZhCn);
+        crate::store::seed_sample_workspace_tree();
+        workspace_shell()
+    }
+
+    #[test]
+    fn editor_right_click_opens_in_window_context_menu() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<EditorContextHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.0), px(740.0));
+        let mut app = Headless::start(config).expect("start editor context menu test");
+
+        app.wait_for("id:workspace-editor")?;
+        app.right_click("id:workspace-editor")?;
+        app.wait_for("剪切")?;
+        app.wait_for("复制")?;
+        app.wait_for("复制路径/引用…")?;
+        app.press("查找")?;
+        app.wait_for("id:find.query")?;
+        Ok(())
+    }
+
+    #[test]
+    fn left_stripe_right_click_unpins_tool() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<DockHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.0), px(820.0));
+        let mut app = Headless::start(config).expect("start stripe context menu test");
+        let timeout = Duration::from_secs(1);
+
+        app.wait_for("结构")?;
+        app.right_click("结构")?;
+        app.wait_for("从工具栏取消固定")?;
+        app.press("从工具栏取消固定")?;
+        app.wait_for_gone("结构", timeout)?;
+
+        app.press("id:stripe.more")?;
+        app.wait_for("id:stripe.pin.tabs.structure")?;
+        app.press("id:stripe.pin.tabs.structure")?;
+        app.press_key("escape")?;
+        app.wait_for("结构")?;
+        Ok(())
+    }
+
+    #[test]
+    fn project_tree_right_click_exposes_file_and_empty_area_menus() -> Result<(), String> {
+        let mut config = EngineConfig::new(nsh_testing::windowed_root::<TreeContextHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(px(1280.0), px(740.0));
+        let mut app = Headless::start(config).expect("start project tree context menu test");
+        let timeout = Duration::from_secs(1);
+
+        app.wait_for("id:project-node:entry/src/Index.ets")?;
+        app.right_click("id:project-node:entry/src/Index.ets")?;
+        app.wait_for("打开")?;
+        app.wait_for("向右拆分")?;
+        app.wait_for("复制路径/引用…")?;
+        app.wait_for("打开于")?;
+        app.press_key("escape")?;
+        app.wait_for_gone("复制路径/引用…", timeout)?;
+
+        app.wait_for("id:project-tree-scroll")?;
+        app.right_click("id:project-tree-scroll")?;
+        app.wait_for("新建文件…")?;
+        app.wait_for("全部展开")?;
+        app.wait_for("全部折叠")?;
         Ok(())
     }
 }

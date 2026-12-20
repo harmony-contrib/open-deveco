@@ -15,7 +15,7 @@ use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use open_deveco_core::{CompletionKind, DiagnosticSeverity, MediaKind, TextPosition, TextRange};
 
-use crate::controls::{lucide_icon, with_context_menu};
+use crate::controls::{hint_tooltip, lucide_icon, with_context_menu};
 use crate::i18n::tr;
 use crate::icons::Lucide;
 use crate::plugins::{self, EditorTarget, Target};
@@ -28,7 +28,7 @@ fn unsaved_indicator() -> impl IntoElement {
         .test_id("tab-unsaved")
         .accessible(true)
         .label(tr("editor.unsaved"))
-        .tooltip(nsh_base::tooltip().child(text(tr("editor.unsaved"))))
+        .tooltip(hint_tooltip(tr("editor.unsaved")))
         .child(
             view()
                 .w(px(7.))
@@ -100,7 +100,7 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("editor-tab-{idx}"))
                             .selected(selected)
-                            .tooltip(nsh_base::tooltip().child(text(move || store::tab_path(idx))))
+                            .tooltip(hint_tooltip(move || store::tab_path(idx)))
                             .on_press(move || super::activate_file(idx))
                             .h_full()
                             .flex_row()
@@ -137,10 +137,9 @@ pub fn editor_pane() -> impl IntoElement {
                         nsh_base::button()
                             .test_id(&format!("close-tab-{idx}"))
                             .accessibility_label(tr("editor.close_tab"))
-                            .tooltip(
-                                nsh_base::tooltip()
-                                    .child(text(crate::controls::action_hint("editor.close_tab"))),
-                            )
+                            .tooltip(crate::controls::hint_tooltip_with_shortcut(
+                                "editor.close_tab",
+                            ))
                             .style_when(move || !selected() && !hovered.get(), |s| s.opacity(0.))
                             .on_press(move || store::close_tab(idx))
                             .w(px(18.0))
@@ -540,6 +539,7 @@ fn primary_editor_view() -> impl IntoElement {
                 return;
             };
             let range = api.visible_range();
+            let mut handled_gutter = false;
             for line in range.start.line..=range.end.line {
                 let pos = EditorPosition::new(line, 0);
                 if api
@@ -552,31 +552,38 @@ fn primary_editor_view() -> impl IntoElement {
                             && ev.page_position.x < bounds.left() + api.scroll_offset().x
                     })
                 {
-                    use nsh_core::element::desktop::{MenuItem, popup_menu_at};
-                    let mut items = store::cursor_menu(line);
+                    use crate::controls::{FloatingMenuItem, show_floating_context_menu};
+                    let mut items = store::cursor_floating_menu(line);
                     let bp = store::active_points()
                         .into_iter()
                         .find(|p| p.line == line + 1);
-                    if items.is_empty() {
-                        if let Some(bp) = bp {
-                            crate::windows::breakpoints::edit(bp);
-                        }
-                    } else {
-                        items.push(
-                            MenuItem::new(nsh_core::t!("debugger.line"))
-                                .on_select(move || store::toggle_breakpoint_at_line(line)),
-                        );
-                        if let Some(bp) = bp {
-                            items.push(
-                                MenuItem::new(nsh_core::t!("debugger.view")).on_select(move || {
-                                    crate::windows::breakpoints::edit(bp.clone())
-                                }),
-                            );
-                        }
-                        drop(popup_menu_at(items, ev.page_position));
+                    if !items.is_empty() {
+                        items.push(FloatingMenuItem::divider());
                     }
+                    items.push(FloatingMenuItem::action(
+                        Some(Lucide::CircleDot),
+                        nsh_core::t!("debugger.line"),
+                        None,
+                        false,
+                        move || store::toggle_breakpoint_at_line(line),
+                    ));
+                    if let Some(bp) = bp {
+                        items.push(FloatingMenuItem::action(
+                            Some(Lucide::SlidersHorizontal),
+                            nsh_core::t!("debugger.view"),
+                            None,
+                            false,
+                            move || crate::windows::breakpoints::edit(bp.clone()),
+                        ));
+                    }
+                    show_floating_context_menu(ev.page_position, items);
+                    handled_gutter = true;
                     break;
                 }
+            }
+            if !handled_gutter {
+                let pos = api.selections().last().map(|s| s.head).unwrap_or_default();
+                plugins::editor_menu_at(EditorTarget::Primary, pos, ev.page_position);
             }
         })
         .on_mouse_leave(|_: &MouseEvent| store::clear_hover_tooltip())
@@ -901,6 +908,13 @@ fn split_text_view() -> impl IntoElement {
         .min_h(px(0.))
         .min_w(px(0.))
         .flex_col()
+        .on_context_menu(move |ev: &ContextMenuEvent| {
+            let pos = editor_ref
+                .api::<EditorApi>()
+                .and_then(|api| api.selections().last().map(|s| s.head))
+                .unwrap_or_default();
+            plugins::editor_menu_at(EditorTarget::Split, pos, ev.page_position);
+        })
         .child(super::find::bar(EditorTarget::Split))
         .font_feature_settings(font_features(false))
         .style_when(

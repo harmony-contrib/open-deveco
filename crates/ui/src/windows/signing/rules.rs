@@ -158,7 +158,7 @@ fn scenarios() -> View {
         content = content.child(
             view()
                 .pl_3()
-                .tooltip(nsh_base::tooltip().child(text(f)))
+                .tooltip(crate::controls::hint_tooltip(f))
                 .child(check(
                     label,
                     move || editor().with(|s| has(&s.draft.rules, f)),

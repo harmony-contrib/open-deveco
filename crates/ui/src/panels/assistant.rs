@@ -264,7 +264,8 @@ fn composer() -> View {
                                 .rounded(px(4.))
                                 .hover(|s| s.bg(|| theme().accent))
                                 .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                                .tooltip(nsh_base::tooltip().child(text(tr("ai.model"))))
+                                .cursor_pointer()
+                                .tooltip(crate::controls::hint_tooltip(tr("ai.model")))
                                 .on_press(|| ai::page(Page::Model))
                                 .child(lucide_icon(Lucide::Bot, 12., || {
                                     color(theme().muted_foreground)

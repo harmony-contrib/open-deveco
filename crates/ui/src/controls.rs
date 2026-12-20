@@ -100,6 +100,7 @@ fn action_button(
         .justify_center()
         .gap_1p5()
         .rounded(px(4.0))
+        .cursor_pointer()
         .active(|s| s.opacity(0.8))
         .disabled_style(|s| s.opacity(0.4))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
@@ -189,6 +190,7 @@ pub(crate) fn select_trigger() -> View {
     field_frame()
         .accessible(true)
         .focusable(true)
+        .cursor_pointer()
         .hover(|s| {
             s.bg(move || theme().accent)
                 .border_color(move || theme().ring.opacity(0.65))
@@ -252,14 +254,91 @@ pub(crate) fn action_hint(key: &'static str) -> impl Fn() -> SharedString + Copy
     }
 }
 
+fn tooltip_bubble(content: impl IntoElement, max_width: f32) -> nsh_base::TooltipElement {
+    nsh_base::tooltip().child(
+        view()
+            .max_w(px(max_width))
+            .px_2()
+            .py_1()
+            .rounded(px(5.0))
+            .bg(|| theme().color("tooltip").unwrap_or_else(|| theme().popover))
+            .border_1()
+            .border_color(|| {
+                theme()
+                    .color("tooltip-border")
+                    .unwrap_or_else(|| theme().border)
+            })
+            .shadow_md()
+            .child(content),
+    )
+}
+
+pub(crate) fn hint_tooltip_with_max_width(
+    label: impl IntoReactive<SharedString>,
+    max_width: f32,
+) -> nsh_base::TooltipElement {
+    tooltip_bubble(
+        text(label)
+            .text_size(px(12.0))
+            .line_height(LineHeight::Normal)
+            .text_color(|| {
+                theme()
+                    .color("tooltip-foreground")
+                    .unwrap_or_else(|| theme().popover_foreground)
+            }),
+        max_width,
+    )
+}
+
+pub(crate) fn hint_tooltip(label: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
+    hint_tooltip_with_max_width(label, 380.0)
+}
+
+pub(crate) fn hint_tooltip_with_shortcut(key: &'static str) -> nsh_base::TooltipElement {
+    hint_tooltip_dynamic_key(move || key)
+}
+
+pub(crate) fn hint_tooltip_dynamic_key(
+    key: impl Fn() -> &'static str + Copy + 'static,
+) -> nsh_base::TooltipElement {
+    let shortcut_label = move || command_shortcut_label(key());
+    let content = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            text(move || SharedString::from(nsh_core::t!(key())))
+                .text_size(px(12.0))
+                .line_height(LineHeight::Normal)
+                .text_color(|| {
+                    theme()
+                        .color("tooltip-foreground")
+                        .unwrap_or_else(|| theme().popover_foreground)
+                }),
+        )
+        .child(when(
+            move || !shortcut_label().is_empty(),
+            move || {
+                text(shortcut_label)
+                    .text_size(px(11.5))
+                    .line_height(LineHeight::Normal)
+                    .text_color(|| {
+                        theme()
+                            .color("tooltip-muted")
+                            .unwrap_or_else(|| theme().muted_foreground)
+                    })
+            },
+        ));
+    tooltip_bubble(content, 380.0)
+}
+
 pub(crate) fn command_button(
     icon: Lucide,
     key: &'static str,
     active: impl Fn() -> bool + Copy + 'static,
     run: impl Fn() + 'static,
 ) -> ButtonElement {
-    icon_button(icon, crate::i18n::tr(key), active, run)
-        .tooltip(nsh_base::tooltip().child(text(action_hint(key))))
+    icon_button(icon, crate::i18n::tr(key), active, run).tooltip(hint_tooltip_with_shortcut(key))
 }
 
 /// 紧凑图标按钮（工具栏面板开关、折叠按钮、关闭按钮）。
@@ -282,9 +361,10 @@ pub fn stripe_button(
     let highlighted = move || active() && focused.get();
     button()
         .accessibility_label(move || crate::i18n::tr(key())())
-        .tooltip(nsh_base::tooltip().child(text(move || action_hint(key())())))
+        .tooltip(hint_tooltip_dynamic_key(key))
         .selected(active)
         .on_press(on_press)
+        .cursor_pointer()
         .w(px(30.))
         .h(px(38.))
         .min_h(px(27.))
@@ -309,7 +389,9 @@ pub fn stripe_button(
                 .hover(|s| {
                     s.bg(move || {
                         if highlighted() {
-                            theme().primary
+                            theme().primary.opacity(0.92)
+                        } else if active() {
+                            theme().sidebar_primary
                         } else {
                             theme().accent
                         }
@@ -339,9 +421,10 @@ fn tool_button<M>(
     let label: Prop<Option<SharedString>> = label.into_prop().into();
     button()
         .accessibility_label(label)
-        .tooltip(nsh_base::tooltip().child(text(move || label.get().unwrap_or_default())))
+        .tooltip(hint_tooltip(move || label.get().unwrap_or_default()))
         .selected(active)
         .on_press(on_press)
+        .cursor_pointer()
         .w(px(size))
         .h(px(size))
         .items_center()
@@ -371,6 +454,7 @@ pub fn tab_item(
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
+        .cursor_pointer()
         .bg(move || item_background(selected(), false))
         .hover(|s| s.bg(move || item_background(selected(), true)))
         .active(|s| s.opacity(0.82))
@@ -405,10 +489,11 @@ pub fn config_menu(
             view()
                 .accessible(true)
                 .focusable(true)
+                .cursor_pointer()
                 .h(px(28.0))
                 .max_w(max_width)
                 .overflow_hidden()
-                .tooltip(nsh_base::tooltip().child(text(label)))
+                .tooltip(hint_tooltip(label))
                 .px_2()
                 .flex_row()
                 .items_center()
@@ -481,12 +566,13 @@ pub(crate) fn icon_menu(icon: Lucide, key: &'static str, size: f32) -> nsh_base:
             .h(px(size))
             .accessible(true)
             .label(label)
+            .cursor_pointer()
             .items_center()
             .justify_center()
             .rounded(|| theme().radius)
             .hover(|s| s.bg(|| theme().accent))
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-            .tooltip(nsh_base::tooltip().child(text(action_hint(key))))
+            .tooltip(hint_tooltip_with_shortcut(key))
             .child(lucide_icon(icon, size * 0.6, || {
                 color(theme().sidebar_foreground)
             })),
@@ -513,6 +599,7 @@ pub fn top_menu(
             view()
                 .accessible(true)
                 .focusable(true)
+                .cursor_pointer()
                 .h(px(24.0))
                 .px_2()
                 .items_center()
@@ -543,6 +630,7 @@ pub fn menu_action(
         .px_2p5()
         .py_1p5()
         .rounded(px(4.0))
+        .cursor_pointer()
         .hover(|s| s.bg(move || theme().accent))
         .disabled_style(|s| s.opacity(0.45))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -571,6 +659,7 @@ fn menu_action_row<E: IntoElement>(
         .justify_between()
         .gap_4()
         .rounded(px(4.0))
+        .cursor_pointer()
         .hover(|s| s.bg(move || theme().accent))
         .disabled_style(|s| s.opacity(0.45))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -691,6 +780,7 @@ pub fn context_menu_action(
         .justify_between()
         .gap_4()
         .rounded(px(4.0))
+        .cursor_pointer()
         .hover(|s| s.bg(move || theme().accent))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .style_when(disabled, |s| s.opacity(0.45))
@@ -745,6 +835,7 @@ pub fn context_submenu(
                 .justify_between()
                 .gap_4()
                 .rounded(px(4.0))
+                .cursor_pointer()
                 .hover(|s| s.bg(move || theme().accent))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
@@ -776,6 +867,147 @@ pub fn context_submenu(
                 })),
         )
         .children(items)
+}
+
+#[derive(Clone)]
+pub(crate) enum FloatingMenuItem {
+    Action {
+        icon: Option<Lucide>,
+        label: SharedString,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        on_select: std::rc::Rc<dyn Fn()>,
+    },
+    Divider,
+    Submenu {
+        icon: Option<Lucide>,
+        label: SharedString,
+        items: Vec<FloatingMenuItem>,
+    },
+}
+
+impl FloatingMenuItem {
+    pub(crate) fn action(
+        icon: Option<Lucide>,
+        label: impl Into<SharedString>,
+        shortcut: Option<SharedString>,
+        disabled: bool,
+        on_select: impl Fn() + 'static,
+    ) -> Self {
+        Self::Action {
+            icon,
+            label: label.into(),
+            shortcut,
+            disabled,
+            on_select: std::rc::Rc::new(on_select),
+        }
+    }
+
+    pub(crate) fn divider() -> Self {
+        Self::Divider
+    }
+
+    pub(crate) fn submenu(
+        icon: Option<Lucide>,
+        label: impl Into<SharedString>,
+        items: Vec<Self>,
+    ) -> Self {
+        Self::Submenu {
+            icon,
+            label: label.into(),
+            items,
+        }
+    }
+
+    fn into_element(self) -> AnyElement {
+        match self {
+            Self::Divider => menu_divider().into_element(),
+            Self::Action {
+                icon,
+                label,
+                shortcut,
+                disabled,
+                on_select,
+            } => icon_menu_action(icon, label, shortcut, move || on_select())
+                .disabled(disabled)
+                .into_element(),
+            Self::Submenu { icon, label, items } => {
+                context_submenu(icon, label, items.into_iter().map(Self::into_element))
+                    .into_element()
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FloatingMenu {
+    generation: u64,
+    at: Point<Points>,
+    items: Vec<FloatingMenuItem>,
+}
+
+impl PartialEq for FloatingMenu {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+    }
+}
+
+#[derive(Clone, Default)]
+struct FloatingMenuState {
+    next_generation: u64,
+    current: Option<FloatingMenu>,
+}
+
+pub(crate) fn show_floating_context_menu(at: Point<Points>, items: Vec<FloatingMenuItem>) {
+    if items.is_empty() {
+        return;
+    }
+    crate::projects::local::<FloatingMenuState>().update(|s| {
+        s.next_generation = s.next_generation.wrapping_add(1);
+        s.current = Some(FloatingMenu {
+            generation: s.next_generation,
+            at,
+            items,
+        });
+    });
+}
+
+pub(crate) fn floating_context_menu_layer() -> impl IntoElement {
+    let host = crate::projects::local::<FloatingMenuState>();
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::None)
+        .child(each(
+            move || host.with(|s| s.current.clone().into_iter().collect::<Vec<_>>()),
+            |m| m.generation,
+            move |item, _| {
+                let menu_data = item.get_untracked();
+                let generation = menu_data.generation;
+                let mut m = popup_menu()
+                    .default_open(true)
+                    .offset(px(2.0))
+                    .on_close(move || {
+                        host.update(|s| {
+                            if s.current
+                                .as_ref()
+                                .is_some_and(|cur| cur.generation == generation)
+                            {
+                                s.current = None;
+                            }
+                        });
+                    })
+                    .trigger(view().w(px(1.0)).h(px(1.0)));
+                for entry in menu_data.items {
+                    m = m.child(entry.into_element());
+                }
+                view()
+                    .absolute()
+                    .left(menu_data.at.x)
+                    .top(menu_data.at.y)
+                    .child(m)
+            },
+        ))
 }
 
 /// 只读徽章以语义色显示文字，并用同色浅底区别于可点击操作。
@@ -836,6 +1068,7 @@ pub fn scope_chip(
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
+        .cursor_pointer()
         .bg(move || {
             if active.get() {
                 theme().sidebar_primary
@@ -1049,7 +1282,8 @@ pub(crate) fn state_checkbox(
         .items_center()
         .gap_2()
         .rounded(px(4.0))
-        .hover(|s| s.opacity(0.86))
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent.opacity(0.65)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .indicator_style(|s| {
             s.size(px(16.))
@@ -1445,5 +1679,26 @@ mod tests {
             assert_ne!(idle, bg(&app));
         }
         Ok(())
+    }
+
+    #[test]
+    fn tooltip_and_hover_tokens_maintain_contrast_and_distinct_hover_delta() {
+        let tokens = nsh_base::theme_overrides(crate::theme::DEVECO_THEME_JSON).unwrap();
+        let tooltip = tokens.color("tooltip").unwrap();
+        let fg = tokens.color("tooltip-foreground").unwrap();
+        let muted = tokens.color("tooltip-muted").unwrap();
+        let border = tokens.color("tooltip-border").unwrap();
+        assert!(fg.light.contrast_ratio(tooltip.light) >= 4.5);
+        assert!(fg.dark.contrast_ratio(tooltip.dark) >= 4.5);
+        assert!(muted.light.contrast_ratio(tooltip.light) >= 4.5);
+        assert!(muted.dark.contrast_ratio(tooltip.dark) >= 4.5);
+        assert_ne!(tooltip.light, border.light);
+
+        let sidebar = tokens.color("sidebar").unwrap();
+        let accent = tokens.color("accent").unwrap();
+        let selected = tokens.color("sidebar-primary").unwrap();
+        assert_ne!(sidebar.light, accent.light);
+        assert_ne!(selected.light, accent.light);
+        assert_ne!(sidebar.dark, accent.dark);
     }
 }

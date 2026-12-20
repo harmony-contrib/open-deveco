@@ -8,9 +8,9 @@ use nsh_core::{EllipsizeMode, LineHeight};
 use open_deveco_core::LanguageToolchainReport;
 
 use crate::controls::{
-    app_icon, badge_pill, field_frame, icon_menu_action, inline_input, item_background,
-    language_choices, log_choices, lucide_icon, menu_divider, popup_menu, primary_icon_button,
-    secondary_icon_button, section_header, version_badge,
+    app_icon, badge_pill, field_frame, hint_tooltip, icon_menu_action, inline_input,
+    item_background, language_choices, log_choices, lucide_icon, menu_divider, popup_menu,
+    primary_icon_button, secondary_icon_button, section_header, version_badge, with_context_menu,
 };
 use crate::i18n::{self, tr, tr_string};
 use crate::icons::{IconSpec, Lucide, project_icon};
@@ -94,6 +94,7 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             .h(px(38.0))
             .px_3()
             .rounded(move || theme().radius)
+            .cursor_pointer()
             .flex_row()
             .items_center()
             .justify_start()
@@ -105,7 +106,7 @@ fn welcome_sidebar(compact: bool) -> impl IntoElement {
             .child(lucide_icon(icon, 16.0, move || color(foreground())));
         nav = nav.child(if compact {
             action
-                .tooltip(nsh_base::tooltip().child(text(move || tab.label())))
+                .tooltip(hint_tooltip(move || tab.label()))
                 .justify_center()
                 .px_0()
         } else {
@@ -214,9 +215,10 @@ fn sidebar_footer() -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .rounded(move || theme().radius)
+                        .cursor_pointer()
                         .hover(|s| s.bg(move || theme().sidebar_accent))
                         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                        .tooltip(nsh_base::tooltip().child(text(tr("welcome.settings_tooltip"))))
+                        .tooltip(hint_tooltip(tr("welcome.settings_tooltip")))
                         .child(lucide_icon(Lucide::Settings, 16.0, move || {
                             color(theme().muted_foreground)
                         }))
@@ -277,7 +279,8 @@ fn sidebar_footer() -> impl IntoElement {
         .child(
             button()
                 .accessibility_label(tr("plugins.title"))
-                .tooltip(nsh_base::tooltip().child(text(tr("plugins.title"))))
+                .cursor_pointer()
+                .tooltip(hint_tooltip(tr("plugins.title")))
                 .on_press(crate::plugins::open_manager)
                 .h(px(32.0))
                 .px_2()
@@ -437,9 +440,10 @@ fn project_actions(compact: bool) -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .rounded(move || theme().radius)
+                    .cursor_pointer()
                     .hover(|s| s.bg(move || theme().accent))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                    .tooltip(nsh_base::tooltip().child(text(tr("projects.more"))))
+                    .tooltip(hint_tooltip(tr("projects.more")))
                     .child(lucide_icon(Lucide::EllipsisVertical, 15.0, move || {
                         color(theme().muted_foreground)
                     })),
@@ -525,10 +529,13 @@ fn recent_project_row(
     on_remove: impl Fn() + 'static,
 ) -> impl IntoElement {
     let badge = computed(badge);
+    let on_open: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(on_open);
+    let on_remove: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(on_remove);
     let actions = recent::actions(path.clone());
+    let menu_items = recent::context_items(path.clone(), on_open.clone(), on_remove.clone());
     let check = path.clone();
     let display = open_deveco_core::path::display_path(std::path::Path::new(path.as_str()));
-    view()
+    let row = view()
         .group()
         .w_full()
         .min_w(px(0.0))
@@ -539,8 +546,9 @@ fn recent_project_row(
         .hover(|s| s.bg(move || theme().foreground.opacity(0.06)))
         .child(
             button()
-                .on_press(on_open)
-                .tooltip(nsh_base::tooltip().child(text(path.clone())))
+                .on_press(move || on_open())
+                .cursor_pointer()
+                .tooltip(hint_tooltip(path.clone()))
                 .flex_1()
                 .min_w(px(0.0))
                 .px_3()
@@ -604,7 +612,7 @@ fn recent_project_row(
         .child(
             button()
                 .accessibility_label(tr("welcome.remove_recent"))
-                .on_press(on_remove)
+                .on_press(move || on_remove())
                 .w(px(28.0))
                 .h(px(28.0))
                 .flex_shrink_0()
@@ -624,7 +632,8 @@ fn recent_project_row(
                 .child(lucide_icon(Lucide::X, 14.0, move || {
                     color(theme().foreground)
                 })),
-        )
+        );
+    with_context_menu(row, menu_items)
 }
 
 fn customize_panel() -> impl IntoElement {

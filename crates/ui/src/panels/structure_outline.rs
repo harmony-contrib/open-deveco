@@ -4,7 +4,9 @@ use nsh_base::theme;
 use nsh_core::LineHeight;
 use nsh_core::prelude::*;
 
+use crate::controls::{context_menu_action, with_context_menu};
 use crate::i18n::tr;
+use crate::icons::Lucide;
 use crate::store;
 
 pub fn structure_outline_body() -> impl IntoElement {
@@ -37,7 +39,8 @@ pub fn structure_outline_body() -> impl IntoElement {
                         let indent = px((s.depth * 14) as f32 + 6.0);
                         let line = s.line;
                         let name = s.name.clone();
-                        nsh_base::button()
+                        let copy_name = s.name.clone();
+                        let btn = nsh_base::button()
                             .accessibility_label(SharedString::from(name.clone()))
                             .on_press(move || store::navigation::jump(line, 1))
                             .w_full()
@@ -54,7 +57,9 @@ pub fn structure_outline_body() -> impl IntoElement {
                             .focus_visible(|st| {
                                 st.outline(px(2.0)).outline_color(move || theme().ring)
                             })
-                            .tooltip(nsh_base::tooltip().child(text(s.kind.clone())))
+                            .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                s.kind.clone(),
+                            )))
                             .child(crate::controls::semantic_icon(
                                 crate::icons::outline_icon(&s.kind),
                                 15.,
@@ -73,7 +78,33 @@ pub fn structure_outline_body() -> impl IntoElement {
                                     .text_size(px(11.0))
                                     .line_height(LineHeight::Normal)
                                     .text_color(move || theme().muted_foreground),
-                            )
+                            );
+                        with_context_menu(
+                            btn,
+                            [
+                                context_menu_action(
+                                    Some(Lucide::FileCode),
+                                    tr("context.open"),
+                                    None,
+                                    || false,
+                                    move || store::navigation::jump(line, 1),
+                                )
+                                .into_element(),
+                                context_menu_action(
+                                    Some(Lucide::Copy),
+                                    tr("context.copy_symbol"),
+                                    None,
+                                    || false,
+                                    move || {
+                                        store::copy_text_to_clipboard(
+                                            &nsh_core::t!("context.copy_symbol"),
+                                            copy_name.clone(),
+                                        )
+                                    },
+                                )
+                                .into_element(),
+                            ],
+                        )
                     },
                 )),
         )

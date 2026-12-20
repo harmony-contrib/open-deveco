@@ -653,7 +653,9 @@ fn tasks(
                                             *current = (*current != Some(i)).then_some(i)
                                         })
                                     })
-                                    .tooltip(nsh_base::tooltip().child(text(hint)))
+                                    .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                        hint,
+                                    )))
                                     .child(
                                         text(name)
                                             .text_size(px(11.))
@@ -798,7 +800,9 @@ fn tasks(
                                     }
                                 })
                                 .hover(|s| s.bg(|| theme().accent))
-                                .tooltip(nsh_base::tooltip().child(text(name.clone())))
+                                .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                                    name.clone(),
+                                )))
                                 .child(bar(name, t.elapsed_ms, t.elapsed_ms as f64 / total)),
                         );
                     }

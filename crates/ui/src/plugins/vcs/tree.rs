@@ -225,7 +225,7 @@ fn file_row(provider: &Provider, c: &VcsChange, depth: usize, w: &Window) -> Any
             .flex_row()
             .items_center()
             .gap_1p5()
-            .tooltip(nsh_base::tooltip().child(crate::plugins::vcs::panel::hint(hint)))
+            .tooltip(crate::controls::hint_tooltip(hint))
             .disabled(!provider.supports(op.name()))
             .on_press(move || run(op.clone()))
             .child(crate::plugins::file_icon(

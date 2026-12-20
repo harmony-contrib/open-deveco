@@ -19,15 +19,24 @@ pub(super) fn hint(value: SharedString) -> AnyElement {
         .max_w(px(380.))
         .px_2()
         .py_1()
-        .rounded(px(4.))
+        .rounded(px(5.))
         .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().popover)
+        .border_color(|| {
+            theme()
+                .color("tooltip-border")
+                .unwrap_or_else(|| theme().border)
+        })
+        .bg(|| theme().color("tooltip").unwrap_or_else(|| theme().popover))
         .shadow_md()
         .child(
             text(value)
                 .text_size(px(12.))
-                .text_color(|| theme().popover_foreground),
+                .line_height(LineHeight::Normal)
+                .text_color(|| {
+                    theme()
+                        .color("tooltip-foreground")
+                        .unwrap_or_else(|| theme().popover_foreground)
+                }),
         )
         .into_element()
 }

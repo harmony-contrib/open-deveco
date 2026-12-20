@@ -96,7 +96,7 @@ fn problem() -> impl IntoElement {
                 .truncate()
                 .text_color(|| theme().destructive)
                 .text_size(px(12.))
-                .tooltip(nsh_base::tooltip().child(text(msg).max_w(px(500.))))
+                .tooltip(crate::controls::hint_tooltip_with_max_width(msg, 500.))
         },
     )
 }
@@ -314,9 +314,9 @@ pub(super) fn list() -> impl IntoElement {
                                                 .text_size(px(12.))
                                                 .truncate(),
                                         )
-                                        .tooltip(
-                                            nsh_base::tooltip().child(text(detail).max_w(px(360.))),
-                                        ),
+                                        .tooltip(crate::controls::hint_tooltip_with_max_width(
+                                            detail, 360.,
+                                        )),
                                 )
                                 .child(
                                     row()
@@ -404,7 +404,7 @@ pub(super) fn list() -> impl IntoElement {
                             text(directory)
                                 .text_size(px(12.))
                                 .truncate()
-                                .tooltip(nsh_base::tooltip().child(text(directory))),
+                                .tooltip(crate::controls::hint_tooltip(directory)),
                         ),
                 )
                 .child(

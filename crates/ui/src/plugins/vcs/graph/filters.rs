@@ -75,10 +75,9 @@ fn dropdown(key: &'static str, value: Option<String>, items: Vec<AnyElement>) ->
                 .px_1()
                 .rounded(px(4.))
                 .hover(|s| s.bg(|| theme().accent))
-                .tooltip(
-                    nsh_base::tooltip()
-                        .child(super::super::panel::hint(SharedString::from(label.clone()))),
-                )
+                .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                    label.clone(),
+                )))
                 .child(
                     text(SharedString::from(label))
                         .min_w(px(0.))

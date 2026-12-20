@@ -288,7 +288,9 @@ fn results(collapsed: Signal<BTreeSet<String>>) -> View {
                             .text_size(px(12.))
                             .text_color(|| theme().muted_foreground),
                     )
-                    .tooltip(nsh_base::tooltip().child(text(format!("{desc}  {location}"))))
+                    .tooltip(crate::controls::hint_tooltip(SharedString::from(format!(
+                        "{desc}  {location}"
+                    ))))
                     .on_press(move || store::open_diagnostic_location(file.clone(), line, col)),
             );
         }

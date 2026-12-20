@@ -558,10 +558,10 @@ fn titlebar(panel: Panel) -> impl IntoElement {
         .border_color(|| theme().border)
         .child(
             text(tr("tabs.previewer"))
-                .tooltip(nsh_base::tooltip().child(text(move || {
+                .tooltip(crate::controls::hint_tooltip(move || {
                     let _ = panel.status.get();
                     store::preview_state_label()
-                })))
+                }))
                 .pl_1()
                 .flex_1()
                 .min_w(px(0.))
@@ -583,7 +583,8 @@ fn titlebar(panel: Panel) -> impl IntoElement {
                 let label = tr("panels.preview_stop");
                 button()
                     .accessibility_label(label)
-                    .tooltip(nsh_base::tooltip().child(text(label)))
+                    .cursor_pointer()
+                    .tooltip(crate::controls::hint_tooltip(label))
                     .w(px(26.))
                     .h(px(26.))
                     .items_center()
@@ -754,7 +755,7 @@ fn actions(panel: Panel, room: Signal<f32>) -> impl IntoElement {
                             .text_size(px(13.))
                             .truncate()
                             .text_color(|| theme().foreground)
-                            .tooltip(nsh_base::tooltip().child(text(move || page_label(panel))))
+                            .tooltip(crate::controls::hint_tooltip(move || page_label(panel)))
                             .into_element()
                     } else {
                         config_menu(

@@ -212,7 +212,8 @@ pub(super) fn center(compact: bool) -> impl IntoElement {
                         .rounded(px(4.))
                         .hover(|s| s.bg(|| theme().accent))
                         .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
-                        .tooltip(nsh_base::tooltip().child(text(tr("inspector.live"))))
+                        .cursor_pointer()
+                        .tooltip(crate::controls::hint_tooltip(tr("inspector.live")))
                         .disabled(|| inspector_state().with(|s| s.process.is_none()))
                         .on_press(move || {
                             if live() {

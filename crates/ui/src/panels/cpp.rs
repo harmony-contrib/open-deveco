@@ -99,7 +99,9 @@ fn row(node: &IncludeHierarchyNode, id: Vec<usize>, closed: bool) -> View {
             })
             .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
             .accessibility_label(SharedString::from(name.clone()))
-            .tooltip(nsh_base::tooltip().child(text(path.display().to_string())))
+            .tooltip(crate::controls::hint_tooltip(SharedString::from(
+                path.display().to_string(),
+            )))
             .on_press(move || {
                 let jump = read(|s| s.single || s.selected.as_ref() == Some(&id));
                 change(|s| s.selected = Some(id.clone()));

@@ -392,7 +392,7 @@ fn status() -> impl IntoElement {
                 theme().muted_foreground
             }
         })
-        .tooltip(nsh_base::tooltip().child(text(message).max_w(px(440.))))
+        .tooltip(crate::controls::hint_tooltip_with_max_width(message, 440.))
 }
 fn cancel() -> impl IntoElement {
     secondary_button(tr("modals.cancel"), close).min_w(px(82.))
@@ -482,7 +482,8 @@ fn values(
         .trigger(
             select_trigger()
                 .w_full()
-                .tooltip(nsh_base::tooltip().child(text(tr(key))))
+                .cursor_pointer()
+                .tooltip(crate::controls::hint_tooltip(tr(key)))
                 .child(
                     text(move || SharedString::from(selected.get()))
                         .flex_1()

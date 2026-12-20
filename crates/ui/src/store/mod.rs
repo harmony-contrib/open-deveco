@@ -25,7 +25,10 @@ pub(crate) mod cloud;
 pub(crate) mod configurations;
 pub(crate) mod cpp;
 pub(crate) mod kit;
-pub(crate) use configurations::{active_product, apply_signing, selected_module_label};
+pub(crate) use configurations::{
+    active_product, active_target, apply_signing, debug_config, duplicate_active, edit_config,
+    run_config, selected_module_label,
+};
 mod debug;
 mod device;
 mod editor;
@@ -129,6 +132,17 @@ pub enum LeftToolTab {
 }
 
 impl LeftToolTab {
+    pub const ALL: [Self; 6] = [
+        Self::Project,
+        Self::Git,
+        Self::Structure,
+        Self::Resource,
+        Self::Search,
+        Self::Cloud,
+    ];
+
+    pub const DEFAULT_PINNED: [Self; 3] = [Self::Project, Self::Git, Self::Structure];
+
     pub fn i18n_key(self) -> &'static str {
         match self {
             Self::Project => "tabs.project",
@@ -183,6 +197,16 @@ impl BottomTab {
         Self::Git,
         Self::Reports,
         Self::ApiChange,
+    ];
+
+    pub const DEFAULT_PINNED: [Self; 7] = [
+        Self::BuildOutput,
+        Self::Debug,
+        Self::Profiler,
+        Self::HiLog,
+        Self::Terminal,
+        Self::Problems,
+        Self::Git,
     ];
 
     pub fn i18n_key(self) -> &'static str {
