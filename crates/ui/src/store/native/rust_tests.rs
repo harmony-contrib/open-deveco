@@ -133,7 +133,7 @@ fn a_discovered_cargo_test_streams_and_links_failures_and_reruns_cleanly() -> Re
     ui.press("Mark saved")?;
     ui.press("Run Tests on Host")?;
     ui.wait_for("test result: FAILED. 1 failed")?;
-    ui.wait_for("tests::addition panicked")?;
+    ui.wait_for("text:tests::addition panicked")?;
     ui.press("id:inspection.problem")?;
     let location = format!(
         "{}:3:5",
@@ -142,10 +142,10 @@ fn a_discovered_cargo_test_streams_and_links_failures_and_reruns_cleanly() -> Re
             .join("src/lib.rs")
             .display()
     );
-    ui.wait_for(&location)?;
+    ui.wait_for(&format!("text:{location}"))?;
     ui.press("Rerun")?;
     ui.wait_for("test result: ok. 1 passed")?;
-    assert!(!ui.shows("tests::addition panicked"));
+    assert!(!ui.shows("text:tests::addition panicked"));
     assert_eq!(rust.0.load(Ordering::Relaxed), 2);
     Ok(())
 }

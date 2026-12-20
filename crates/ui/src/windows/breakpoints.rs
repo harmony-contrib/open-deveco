@@ -746,6 +746,7 @@ fn options() -> impl IntoElement {
                         || draft().with(|s| s.exceptions != Exceptions::None),
                         toggle_exceptions,
                     )
+                    .test_id("debugger.exception_toggle")
                     .disabled(|| !can_toggle_exceptions()),
                 )
                 .child(text(tr("debugger.suspend")).text_size(px(13.)))

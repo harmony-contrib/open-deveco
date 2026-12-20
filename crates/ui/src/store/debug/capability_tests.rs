@@ -171,7 +171,7 @@ fn an_explicit_retry_updates_the_live_filter_even_when_the_preference_matches() 
     ui.wait_for("Edit exceptions")?;
     ui.press("Edit exceptions")?;
     ui.wait_for("id:debugger.exception_hint")?;
-    ui.press("Enabled")?;
+    ui.press("id:debugger.exception_toggle")?;
     ui.press("id:debugger.done")?;
     ui.wait_for("[dap] process failed: filter rejected")?;
     ui.wait_for("saved All, active None")?;
@@ -183,7 +183,7 @@ fn an_explicit_retry_updates_the_live_filter_even_when_the_preference_matches() 
     ui.wait_for("saved All, active None")?;
     ui.press("Edit exceptions")?;
     ui.wait_for("id:debugger.exception_hint")?;
-    ui.press("Enabled")?;
+    ui.press("id:debugger.exception_toggle")?;
     ui.press("id:debugger.done")?;
     ui.wait_for("saved All, active All")?;
     assert_eq!(adapter.0.load(Ordering::SeqCst), 2);
