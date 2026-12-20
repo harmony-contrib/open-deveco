@@ -176,12 +176,13 @@ fn settings_window_content() -> impl IntoElement {
             None,
         ))
         .child(crate::controls::viewport::horizontal(
-            660.,
+            // Allow the sidebar to shrink before introducing horizontal
+            // scrolling, including at 150% and 200% on the default window.
+            470.,
             h_resizable()
                 .handle_class("bg-border group-hover:bg-primary group-active:bg-primary")
                 .child(
                     resizable_panel()
-                        .fixed(true)
                         .size(px(280.))
                         .size_range(px(190.)..px(440.))
                         .child(navigation::sidebar(query)),
@@ -1266,6 +1267,11 @@ mod tests {
         assert!(
             scheme.right() <= gear.left() && gear.right() <= px(940.) && gear.size.width >= px(37.),
             "{scheme:?} {gear:?}"
+        );
+        let card = bounds("id:appearance.builtin");
+        assert!(
+            card.right() <= px(925.),
+            "theme card overlaps the scroll bar: {card:?}"
         );
         Ok(())
     }

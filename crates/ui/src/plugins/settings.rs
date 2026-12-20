@@ -585,7 +585,14 @@ fn theme_choice(candidate: Option<&Theme>, active: bool, base: &Tokens) -> impl 
         ),
     };
     button()
+        .test_id(&id.clone().map_or_else(
+            || "appearance.builtin".to_owned(),
+            |id| format!("appearance.theme.{id}"),
+        ))
+        .accessibility_label(title.clone())
+        .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
         .w_full()
+        .min_w(px(0.))
         .p_3()
         .flex_row()
         .items_center()

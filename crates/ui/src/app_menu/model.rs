@@ -151,21 +151,40 @@ pub(crate) fn main_menu(icon: Lucide) -> impl IntoElement {
 }
 
 pub(crate) fn expanded_menu() -> impl IntoElement {
-    let groups = menus(false);
+    // Keep the focusable triggers mounted when editing a buffer changes
+    // undo availability. Replacing them between pointer down and pointer
+    // up would drop the click and dismiss the popup.
+    let groups = std::rc::Rc::new(menus(false));
+    let headings = computed({
+        let groups = groups.clone();
+        move || {
+            groups()
+                .into_iter()
+                .map(|group| (group.key, group.label))
+                .collect::<Vec<_>>()
+        }
+    });
     view()
         .flex_row()
         .items_center()
         .pr_1()
         .child(app_icon(19.))
         .child(dynamic(move || {
-            groups()
+            headings
+                .get()
                 .into_iter()
-                .map(|group| {
-                    top_menu(
-                        SharedString::from(group.label),
-                        group.children.into_iter().map(Item::custom).collect(),
-                    )
-                    .into_element()
+                .map(|(key, label)| {
+                    let groups = groups.clone();
+                    let items = dynamic(move || {
+                        groups()
+                            .into_iter()
+                            .find(|item| item.key == key)
+                            .into_iter()
+                            .flat_map(|group| group.children)
+                            .map(Item::custom)
+                            .collect::<Vec<_>>()
+                    });
+                    top_menu(SharedString::from(label), vec![items.into_element()]).into_element()
                 })
                 .collect::<Vec<_>>()
         }))
